@@ -274,6 +274,18 @@ export function sentMessageFromToolItem(item: {
   return output?.isError ? undefined : output?.sentMessage;
 }
 
+export function conversationToolContent(item: {
+  readonly status: string;
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): { readonly text: string; readonly title: string | null } | undefined {
+  if (item.status !== "completed") return undefined;
+  const message = sentMessageFromToolItem(item);
+  const title = htmlRenderFromToolItem(item)?.title;
+  if (message !== undefined) return { text: message, title: title ?? null };
+  if (title !== undefined) return { text: title, title };
+}
+
 /** The thread-owned file `preview_recording_stop` stored for the agent. */
 const isPreviewRecordingTool = (tool: string | null) =>
   tool === "preview_recording" || tool === "preview_recording_stop";

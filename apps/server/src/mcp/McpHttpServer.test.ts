@@ -338,6 +338,11 @@ it.effect.each([
   { mode: "default", input: {}, images: false },
   { mode: "explicit image", input: { includeImage: true }, images: true },
   { mode: "text only", input: { includeImage: false }, images: false },
+  {
+    mode: "full page metadata",
+    input: { fullPage: true, save: false, includeImage: false },
+    images: false,
+  },
 ])("returns fresh $mode snapshots on repeated MCP calls", ({ input, images }) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -366,9 +371,10 @@ it.effect.each([
           tabId: alternateTabId,
           threadId,
         });
-        expect(event.request.input).toEqual(
-          images && requests !== 7 ? {} : { pixelsRequired: false },
-        );
+        expect(event.request.input).toEqual({
+          ...(images && requests !== 7 ? {} : { pixelsRequired: false }),
+          ...("fullPage" in input && requests !== 7 ? { fullPage: true } : {}),
+        });
         return broker.respond({
           clientId: "mcp-image-option-client",
           connectionId: event.connectionId,

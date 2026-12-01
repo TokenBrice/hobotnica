@@ -34,6 +34,8 @@ const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 const MAX_EVALUATION_BYTES = 64_000;
 const MAX_VISIBLE_TEXT_LENGTH = 20_000;
 const MAX_SCREENSHOT_WIDTH = 1280;
+const MAX_FULL_PAGE_EDGE = 8192;
+const MAX_FULL_PAGE_PIXELS = 16 * 1024 * 1024;
 // Two attempts must fit in a snapshot's 10-second deadline.
 const SCREENSHOT_TIMEOUT_MS = 3_000;
 const WAIT_POLL_MS = 100;
@@ -233,16 +235,13 @@ export const withoutDataPayload = (url: string) => {
   return `data:${mediaType},…`;
 };
 
-/**
- * Chromium's own console messages, which carry no arguments, quote `data:` URLs whole, as in a
- * blocked navigation or a CSP violation. Everything after the first one goes, since Chromium
- * accepts any type and a payload can hold any character. What a page logs itself is its own
- * text, like anything else it shows, so it stays.
- */
+// A data payload can contain any character, so discard the rest of the diagnostic.
+export const withoutDiagnosticDataPayload = (text: string) =>
+  text.replace(/(?<![a-z\d])data:[^,;]*[,;][\s\S]*/i, withoutDataPayload);
+
+// Messages without arguments are Chromium's own diagnostics, such as a CSP violation.
 export const consoleText = (message: ConsoleMessage) =>
-  message.args().length > 0
-    ? message.text()
-    : message.text().replace(/(?<![a-z\d])data:[^,;]*[,;][\s\S]*/i, withoutDataPayload);
+  message.args().length > 0 ? message.text() : withoutDiagnosticDataPayload(message.text());
 
 // Split on LF alone: a value keeps any U+2028 that a multiline regex would treat as a line end.
 const withoutTreeDataPayloads = (tree: string) =>
@@ -553,15 +552,21 @@ const readPageMetrics = async (cdp: CDPSession) => {
   );
 };
 
-// Never pass a clip scale: Chromium mirrors the top-left of the page into a `backdrop-filter`
-// in any capture it shrinks.
+// Keep clips at scale 1. Chromium can mirror the top-left of the page when downscaling.
 export const captureViewport = async (
   cdp: CDPSession,
-  options: { readonly format: "png" | "jpeg"; readonly quality?: number },
+  options: {
+    readonly format: "png" | "jpeg";
+    readonly quality?: number;
+    readonly clip?: { readonly width: number; readonly height: number };
+  },
 ) => {
   const capture = cdp.send("Page.captureScreenshot", {
     format: options.format,
     ...(options.quality === undefined ? {} : { quality: options.quality }),
+    ...(options.clip === undefined
+      ? {}
+      : { clip: { x: 0, y: 0, scale: 1, ...options.clip }, captureBeyondViewport: true }),
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
@@ -667,6 +672,26 @@ const renderingOf = async (input: SnapshotInput) => {
   };
 };
 
+const fullPageCapture = async (cdp: CDPSession) => {
+  const { ratio } = await readPageMetrics(cdp);
+  const { cssContentSize } = await cdp.send("Page.getLayoutMetrics");
+  const width = Math.max(
+    1,
+    Math.min(Math.ceil(cssContentSize.width), Math.floor(MAX_FULL_PAGE_EDGE / ratio)),
+  );
+  const pixelWidth = Math.round(width * ratio);
+  const maxHeight = Math.min(MAX_FULL_PAGE_EDGE, Math.floor(MAX_FULL_PAGE_PIXELS / pixelWidth));
+  const height = Math.max(
+    1,
+    Math.min(Math.ceil(cssContentSize.height), Math.floor(maxHeight / ratio)),
+  );
+  const size = { width: pixelWidth, height: Math.round(height * ratio) };
+  return {
+    clip: { width, height },
+    size: scaledSize(size, Math.min(1, MAX_SCREENSHOT_WIDTH / size.width)),
+  };
+};
+
 const capture = async (
   input: SnapshotInput,
   deadline: number,
@@ -689,10 +714,18 @@ const capture = async (
       else running.set(stage, count);
     }
   };
-  const { renderScale, viewport } = await track("metrics", () => renderingOf(input));
+  const fullPage = input.fullPage
+    ? await track("metrics", () => fullPageCapture(input.cdp))
+    : undefined;
+  const rendering =
+    fullPage === undefined ? await track("metrics", () => renderingOf(input)) : undefined;
+  const viewportPixels = rendering && {
+    width: rendering.viewport.width * rendering.renderScale,
+    height: rendering.viewport.height * rendering.renderScale,
+  };
+  const scale = viewportPixels ? Math.min(1, MAX_SCREENSHOT_WIDTH / viewportPixels.width) : 1;
   // A late metrics reply must not begin a capture after viewers have resumed.
   if (Date.now() >= deadline) throw snapshotTimedOut();
-  const scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * renderScale));
   const target = targetLocator(input.page, input);
   const state = refsFor(input.page);
   invalidateRefs(input.page);
@@ -708,16 +741,18 @@ const capture = async (
         )
       : undefined;
   // Bracket the tree with value reads to detect changes; await tree completion before retrying failed captures.
-  const estimatedSize =
-    metadataOnly && input.exactViewportSize && !input.fullPage
-      ? scaledSize(
-          {
-            width: Math.round(viewport.width * renderScale),
-            height: Math.round(viewport.height * renderScale),
-          },
-          scale,
-        )
-      : undefined;
+  const estimatedSize = metadataOnly
+    ? (fullPage?.size ??
+      (input.exactViewportSize && viewportPixels
+        ? scaledSize(
+            {
+              width: Math.round(viewportPixels.width),
+              height: Math.round(viewportPixels.height),
+            },
+            scale,
+          )
+        : undefined))
+    : undefined;
   const pageAndScreenshot = Promise.all([
     track(
       "page state",
@@ -735,13 +770,11 @@ const capture = async (
                 data,
                 full: undefined,
               }))
-            : (input.fullPage
-                ? input.page
-                    .screenshot({ fullPage: true, timeout: SCREENSHOT_TIMEOUT_MS })
-                    .then((bytes) => bytes.toString("base64"))
-                : captureViewport(input.cdp, { format: "png" })
-              ).then(async (full) => {
-                const captureScale = input.fullPage
+            : captureViewport(input.cdp, {
+                format: "png",
+                ...(fullPage && { clip: fullPage.clip }),
+              }).then(async (full) => {
+                const captureScale = fullPage
                   ? Math.min(1, MAX_SCREENSHOT_WIDTH / pngSize(full).width)
                   : scale;
                 return captureScale < 1

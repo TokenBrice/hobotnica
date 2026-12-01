@@ -95,3 +95,38 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
     });
   });
 });
+
+export const makeManagedWorktreeFileExclusion = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const config = yield* ServerConfig.ServerConfig;
+  const settings = yield* ServerSettings.ServerSettingsService;
+  return Effect.gen(function* () {
+    const state = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (state === null) return () => true;
+
+    const directories = managedWorktreesDirectories(
+      state,
+      config.worktreesDir,
+      path,
+      yield* HostProcess.HomeDirectory,
+    );
+    const roots = yield* Effect.forEach(directories, (directory) =>
+      fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory)),
+    );
+    return (file: string, workspace: string) =>
+      roots.some((root) => {
+        if (isFilesystemRoot(root, path)) return false;
+        const relative = path.relative(root, file);
+        if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`))
+          return false;
+        const owned = path.relative(root, workspace);
+        // Managed checkouts are a repository folder and a worktree folder below the directory.
+        return (
+          path.isAbsolute(owned) ||
+          owned.split(path.sep).length < 2 ||
+          owned.startsWith(`..${path.sep}`)
+        );
+      });
+  });
+});

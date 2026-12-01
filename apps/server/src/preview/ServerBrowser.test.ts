@@ -18,6 +18,7 @@ import {
   type PreviewAutomationLoadError,
   type PreviewAutomationResizeResult,
   type PreviewAutomationSnapshot,
+  type PreviewAutomationSnapshotInput,
   type PreviewAutomationStatus,
 } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
@@ -4459,7 +4460,9 @@ it.effect("reports page errors, console locations and bounded text response bodi
   Effect.gen(function* () {
     const { broker, tabId } = yield* ready;
     const page = contexts[0]!.page;
-    page.emit("pageerror", new Error("Unexpected widget failure"));
+    const error = new Error("Unexpected widget failure");
+    error.stack = `Error: ${error.message}\n    at broken (data:text/html,private-page-payload:4:2)`;
+    page.emit("pageerror", error);
     page.emit("console", {
       type: () => "warning",
       args: () => [1],
@@ -4469,13 +4472,25 @@ it.effect("reports page errors, console locations and bounded text response bodi
     for (const [status, contentType] of [
       [404, "application/json"],
       [502, "image/png"],
+      [503, "application/json"],
     ] as const) {
       page.emit("response", {
         url: () => "https://example.test/api",
         request: () => ({ method: () => "GET", resourceType: () => "fetch" }),
         status: () => status,
         headers: () => ({ "content-type": contentType, "content-length": "650" }),
-        body: async () => Buffer.from("x".repeat(650)),
+        body: async () =>
+          Buffer.from(
+            status === 503
+              ? JSON.stringify({
+                  password: 'plain-password"secret-suffix',
+                  token: "opaque-value",
+                  email: "owner@example.test",
+                  hint: "Bearer signed-credential",
+                  debug: "sk-abcd1234efgh5678",
+                })
+              : "x".repeat(650),
+          ),
       });
     }
     const snapshot = () =>
@@ -4490,7 +4505,7 @@ it.effect("reports page errors, console locations and bounded text response bodi
       expect.objectContaining({
         level: "error",
         text: "Unexpected widget failure",
-        stack: expect.stringContaining("Unexpected widget failure"),
+        stack: "Error: Unexpected widget failure\n    at broken (data:text/html,…",
       }),
       expect.objectContaining({ level: "warning", source: "https://example.test/widget.js:3:9" }),
     ]);
@@ -4501,7 +4516,72 @@ it.effect("reports page errors, console locations and bounded text response bodi
         responseSnippet: "x".repeat(500),
       }),
       expect.objectContaining({ status: 502, resourceType: "fetch", responseSnippet: undefined }),
+      expect.objectContaining({
+        status: 503,
+        responseSnippet: expect.stringContaining("[REDACTED]"),
+      }),
     ]);
+    expect(first.networkEntries[2]?.responseSnippet).not.toMatch(
+      /plain-password|secret-suffix|opaque-value|owner@example.test|signed-credential|abcd1234efgh5678/,
+    );
+    expect(yield* snapshot()).toMatchObject({ consoleEntries: [], networkEntries: [] });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("keeps diagnostics that arrive during capture or were excluded from a snapshot", () =>
+  Effect.gen(function* () {
+    const { broker, tabId } = yield* ready;
+    const { page, sessions } = contexts[0]!;
+    const cdp = sessions[0]!;
+    const capture = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const body = Promise.withResolvers<Buffer>();
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        finish.resolve();
+        body.resolve(Buffer.alloc(0));
+      }),
+    );
+    const send = cdp.send.getMockImplementation()!;
+    cdp.send.mockImplementation(async (method, input) => {
+      if (method === "Page.captureScreenshot") {
+        capture.resolve();
+        await finish.promise;
+      }
+      return send(method, input);
+    });
+    page.emit("response", {
+      url: () => "https://example.test/slow",
+      request: () => ({ method: () => "GET" }),
+      status: () => 500,
+      headers: () => ({ "content-type": "text/plain", "content-length": "12" }),
+      body: () => body.promise,
+    });
+    const snapshot = (sections?: PreviewAutomationSnapshotInput["sections"]) =>
+      broker.invoke<PreviewAutomationSnapshot>({
+        scope,
+        tabId,
+        operation: "snapshot",
+        input: { sinceLastSnapshot: true, sections },
+      });
+    const first = yield* snapshot().pipe(Effect.forkScoped);
+    yield* Effect.promise(() => capture.promise);
+    page.emit("pageerror", new Error("Arrived during capture"));
+    body.resolve(Buffer.from("late snippet"));
+    yield* Effect.promise(() => body.promise);
+    finish.resolve();
+    expect(yield* Fiber.join(first)).toMatchObject({
+      consoleEntries: [],
+      networkEntries: [{ status: 500, responseSnippet: undefined }],
+    });
+    expect(yield* snapshot(["visibleText"])).toMatchObject({
+      consoleEntries: [],
+      networkEntries: [],
+    });
+    expect(yield* snapshot()).toMatchObject({
+      consoleEntries: [{ level: "error", text: "Arrived during capture" }],
+      networkEntries: [{ status: 500, responseSnippet: "late snippet" }],
+    });
     expect(yield* snapshot()).toMatchObject({ consoleEntries: [], networkEntries: [] });
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );

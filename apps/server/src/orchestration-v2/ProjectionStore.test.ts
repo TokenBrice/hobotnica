@@ -12063,12 +12063,29 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ],
       );
 
+      const sentMessage = { sentMessage: "Milestone status" };
+      const htmlRender = {
+        htmlRender: { attachmentId: "render", title: "Render title", height: 360 },
+      };
       const messageTools = [
-        "mcp__hobotnica__send_to_user",
-        "hobotnica.html_render",
-        "shell",
+        { toolName: "vendor.send_to_user", output: sentMessage, status: "completed" },
+        { toolName: "mcp__hobotnica__send_to_user", output: sentMessage, status: "completed" },
+        { toolName: "hobotnica.html_render", output: {}, status: "completed" },
+        { toolName: "send_to_user", output: { sentMessage: "  " }, status: "completed" },
+        { toolName: "hobotnica.html_render", output: htmlRender, status: "failed" },
+        {
+          toolName: "send_to_user",
+          output: { ...sentMessage, isError: true },
+          status: "completed",
+        },
+        {
+          toolName: "hobotnica.html_render",
+          output: { structuredContent: htmlRender },
+          status: "completed",
+        },
+        { toolName: "shell", output: htmlRender, status: "completed" },
       ] as const;
-      for (const [index, toolName] of messageTools.entries()) {
+      for (const [index, tool] of messageTools.entries()) {
         const id = TurnItemId.make(`turn-item:message-tool:${index}`);
         yield* projectionStore.apply({
           id: EventId.make(`event:message-tool:${index}`),
@@ -12083,14 +12100,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             nodeId: sourceRun1NodeId,
             type: "dynamic_tool",
             ordinal: 103 + index,
-            status: "completed",
             providerThreadId: null,
             providerTurnId: null,
             nativeItemRef: null,
             parentItemId: null,
-            toolName,
+            ...tool,
             input: {},
-            output: {},
             title: null,
             startedAt: now,
             completedAt: now,
@@ -12098,23 +12113,31 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           },
         });
       }
-      const messages = { view: "messages", itemTypes: ["dynamic_tool"], limit: 10 } as const;
-      const sourcePage = yield* projectionStore.getTimelinePage(sourceThreadId, messages);
-      const forkPage = yield* projectionStore.getTimelinePage(targetThreadId, messages);
-      assert.deepEqual(
-        sourcePage.items.map((item) => item.sourceItemId),
-        [TurnItemId.make("turn-item:message-tool:0"), TurnItemId.make("turn-item:message-tool:1")],
-      );
-      assert.deepEqual(
-        forkPage.items.map((item) => item.sourceItemId),
-        sourcePage.items.map((item) => item.sourceItemId),
-      );
-      assert.isTrue(
-        (yield* projectionStore.getTimelinePage(sourceThreadId, {
+      const messages = { view: "messages", itemTypes: ["dynamic_tool"], limit: 1 } as const;
+      for (const threadId of [sourceThreadId, targetThreadId]) {
+        const first = yield* projectionStore.getTimelinePage(threadId, messages);
+        assert.deepEqual(
+          first.items.map((item) => item.sourceItemId),
+          ["turn-item:message-tool:1"],
+        );
+        assert.isTrue(first.hasMore);
+        assert.isFalse(first.hasEarlier);
+        const onlyExcludedBefore = yield* projectionStore.getTimelinePage(threadId, {
           ...messages,
-          afterPosition: sourcePage.items[0]!.position,
-        })).hasEarlier,
-      );
+          afterPosition: first.items[0]!.position - 1,
+        });
+        assert.isFalse(onlyExcludedBefore.hasEarlier);
+        const second = yield* projectionStore.getTimelinePage(threadId, {
+          ...messages,
+          afterPosition: first.items[0]!.position,
+        });
+        assert.deepEqual(
+          second.items.map((item) => item.sourceItemId),
+          ["turn-item:message-tool:6"],
+        );
+        assert.isTrue(second.hasEarlier);
+        assert.isFalse(second.hasMore);
+      }
 
       const sourceThread = (yield* projectionStore.getThreadProjection(sourceThreadId)).thread;
       yield* projectionStore.apply({

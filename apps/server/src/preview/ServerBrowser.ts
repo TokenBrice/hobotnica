@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Playwright callbacks run outside the Effect runtime.
 // Screencasts ignore emulated device scale; real 2x keeps captures sharp.
 // --disable-gpu uses cheaper software compositing while preserving SwiftShader WebGL.
+import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import {
   BrowserProfile,
   BrowserProfileId,
@@ -464,12 +465,13 @@ interface ServerTab {
   viewerAttached: PromiseWithResolvers<void> | null;
   lastSnapshot: {
     readonly console: ReadonlySet<PreviewAutomationConsoleEntry>;
-    readonly network: ReadonlySet<PreviewAutomationNetworkEntry>;
+    readonly network: ReadonlyMap<PreviewAutomationNetworkEntry, number>;
     readonly actions: ReadonlySet<PreviewAutomationActionEvent>;
   } | null;
   popup: Promise<PreviewTabId | undefined> | null;
   readonly consoleEntries: Array<PreviewAutomationConsoleEntry>;
   readonly networkEntries: Array<PreviewAutomationNetworkEntry>;
+  readonly snippetRevisions: WeakMap<PreviewAutomationNetworkEntry, number>;
   readonly actionTimeline: Array<PreviewAutomationActionEvent>;
   readonly control: SessionControl;
   agentOperating: boolean;
@@ -592,9 +594,13 @@ const responseSnippet = async (response: Response) => {
     headers["content-length"] ?? (await response.request().sizes()).responseBodySize,
   );
   if (!Number.isFinite(size) || size <= 0 || size > 65_536) return undefined;
-  const bytes = (await response.body()).subarray(0, 500);
-  const snippet = new TextDecoder().decode(bytes, { stream: bytes.length === 500 });
-  return snippet.includes("\0") || snippet.includes("�") ? undefined : snippet;
+  const body = await response.body();
+  if (body.length > 65_536) return undefined;
+  const snippet = new TextDecoder().decode(body);
+  if (snippet.includes("\0") || snippet.includes("�")) return undefined;
+  return redactProviderFailureText(ServerBrowserPage.withoutDiagnosticDataPayload(snippet))
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[REDACTED]")
+    .slice(0, 500);
 };
 
 const viewportSettingsEqual = (left: PreviewViewportSetting, right: PreviewViewportSetting) =>
@@ -1311,6 +1317,7 @@ const make = Effect.gen(function* () {
       viewers: new Set(),
       viewerAttached: null,
       lastSnapshot: null,
+      snippetRevisions: new WeakMap(),
       popup: null,
       consoleEntries: [],
       networkEntries: [],
@@ -1528,7 +1535,9 @@ const make = Effect.gen(function* () {
       if (entry.status >= 400) {
         void responseSnippet(response)
           .then((snippet) => {
+            if (snippet === undefined || snippet === "") return;
             entry.responseSnippet = snippet;
+            tab.snippetRevisions.set(entry, (tab.snippetRevisions.get(entry) ?? 0) + 1);
           })
           .catch(constVoid);
       }
@@ -1556,8 +1565,10 @@ const make = Effect.gen(function* () {
         tab.consoleEntries,
         {
           level: "error",
-          text: error.message.slice(0, 2_000),
-          ...(error.stack ? { stack: error.stack.slice(0, 2_000) } : {}),
+          text: ServerBrowserPage.withoutDiagnosticDataPayload(error.message).slice(0, 2_000),
+          ...(error.stack
+            ? { stack: ServerBrowserPage.withoutDiagnosticDataPayload(error.stack).slice(0, 2_000) }
+            : {}),
           timestamp: new Date().toISOString(),
         },
         ServerBrowserPage.DIAGNOSTIC_BUFFER_LIMIT,
@@ -3166,20 +3177,28 @@ const make = Effect.gen(function* () {
       }
       case "snapshot": {
         const snapshotInput = input as PreviewAutomationSnapshotInput | undefined;
+        const previous = tab.lastSnapshot;
+        const console = new Set(tab.consoleEntries);
+        const network = new Map(
+          tab.networkEntries.map((entry) => [entry, tab.snippetRevisions.get(entry) ?? 0]),
+        );
+        const actions = new Set(tab.actionTimeline);
         const rendering = {
           ...tab,
           renderScale: tab.desktop ? "display" : RENDER_SCALE,
           exactViewportSize:
             !tab.desktop && tab.zoomFactor === 1 && tab.page.viewportSize() !== null,
           ...snapshotInput,
-          consoleEntries: tab.consoleEntries.filter(
-            (entry) => !snapshotInput?.sinceLastSnapshot || !tab.lastSnapshot?.console.has(entry),
+          consoleEntries: [...console].filter(
+            (entry) => !snapshotInput?.sinceLastSnapshot || !previous?.console.has(entry),
           ),
-          networkEntries: tab.networkEntries.filter(
-            (entry) => !snapshotInput?.sinceLastSnapshot || !tab.lastSnapshot?.network.has(entry),
+          networkEntries: [...network].flatMap(([entry, revision]) =>
+            !snapshotInput?.sinceLastSnapshot || previous?.network.get(entry) !== revision
+              ? [{ ...entry }]
+              : [],
           ),
-          actionTimeline: tab.actionTimeline.filter(
-            (entry) => !snapshotInput?.sinceLastSnapshot || !tab.lastSnapshot?.actions.has(entry),
+          actionTimeline: [...actions].filter(
+            (entry) => !snapshotInput?.sinceLastSnapshot || !previous?.actions.has(entry),
           ),
         } as const;
         const snapshot = await withScreencastsPaused(tab, () =>
@@ -3187,10 +3206,13 @@ const make = Effect.gen(function* () {
             ? ServerBrowserPage.snapshotMetadata(rendering)
             : ServerBrowserPage.snapshot(rendering),
         );
+        const includes = (
+          section: NonNullable<PreviewAutomationSnapshotInput["sections"]>[number],
+        ) => snapshotInput?.sections === undefined || snapshotInput.sections.includes(section);
         tab.lastSnapshot = {
-          console: new Set(tab.consoleEntries),
-          network: new Set(tab.networkEntries),
-          actions: new Set(tab.actionTimeline),
+          console: includes("consoleEntries") ? console : (previous?.console ?? new Set()),
+          network: includes("networkEntries") ? network : (previous?.network ?? new Map()),
+          actions: includes("actionTimeline") ? actions : (previous?.actions ?? new Set()),
         };
         const loadError = loadErrorOf(tab);
         return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;

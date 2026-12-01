@@ -17,6 +17,7 @@ import * as Path from "effect/Path";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ServerSecretStore from "../../../security/ServerSecretStore.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -59,6 +60,7 @@ const AttachmentSendTool = Tool.make("hobotnica_thread_send_attachments", {
   dependencies: [
     ...shared.dependencies,
     DocumentText.DocumentText,
+    ServerSettings.ServerSettingsService,
     Path.Path,
     Project.ProjectService,
   ],

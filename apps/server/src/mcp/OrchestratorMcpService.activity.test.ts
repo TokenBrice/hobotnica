@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  EventId,
   MessageId,
   NodeId,
   type OrchestratorMcpThreadReadResult,
@@ -28,6 +29,9 @@ import * as TestClock from "effect/testing/TestClock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "vite-plus/test";
 
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -335,7 +339,7 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
   } as unknown as OrchestrationV2ThreadProjection;
   const row = {
     position: 0,
-    visibility: "visible",
+    visibility: "local",
     sourceThreadId: parentThreadId,
     sourceItemId: itemId,
     item: {
@@ -363,7 +367,8 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
   ].map((item, index) => ({
     ...row,
     position: index,
-    item: { ...row.item, ...item, type: "dynamic_tool" },
+    sourceItemId: TurnItemId.make(`display-tool:${index}`),
+    item: { ...row.item, ...item, type: "dynamic_tool" as const },
   }));
   const rows = [
     row,
@@ -376,31 +381,96 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
   ];
 
   const layer = layerOrchestratorService.pipe(
-    Layer.provide(
+    Layer.provideMerge(
       Layer.mergeAll(
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getTimelinePage: (_threadId, options) => {
-            const remaining = (options.view === "messages" ? messageTools : rows).filter(
-              (candidate) =>
-                candidate.position > (options.afterPosition ?? -1) &&
-                (options.itemId === undefined || candidate.sourceItemId === options.itemId),
-            );
-            return Effect.succeed({
-              items: remaining.slice(
-                0,
-                options.limit,
-              ) as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
-              totalItems: rows.length,
-              hasMore: remaining.length > options.limit,
-              hasEarlier: false,
+        Layer.unwrap(
+          Effect.gen(function* () {
+            const projects = yield* ProjectStore.ProjectStoreV2;
+            const store = yield* ProjectionStore.ProjectionStoreV2;
+            const at = DateTime.formatIso(now);
+            yield* projects.apply({
+              sequence: 0,
+              eventId: EventId.make("project:thread-read"),
+              aggregateKind: "project",
+              aggregateId: projectId,
+              occurredAt: at,
+              commandId: null,
+              causationEventId: null,
+              correlationId: null,
+              metadata: {},
+              type: "project.created",
+              payload: {
+                projectId,
+                title: "Thread read",
+                workspaceRoot: "/work",
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: at,
+                updatedAt: at,
+              },
             });
-          },
-          getThreadRecords: () => Effect.succeed(projection),
-          getProjectThreadRecords: () => Effect.succeed(projection),
-          getRunCount: () => Effect.succeed(projection.runs.length),
-          getThreadShell: () =>
-            Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
-        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+            yield* store.apply({
+              id: EventId.make("thread:thread-read"),
+              threadId: parentThreadId,
+              type: "thread.created",
+              occurredAt: now,
+              payload: { ...projection.thread, forkedFrom: null, activeProviderThreadId: null },
+            });
+            for (const { sourceItemId, item, position } of messageTools) {
+              yield* store.apply({
+                id: EventId.make(`event:${sourceItemId}`),
+                threadId: parentThreadId,
+                type: "turn-item.updated",
+                occurredAt: now,
+                payload: {
+                  ...item,
+                  status: "completed",
+                  id: sourceItemId,
+                  threadId: parentThreadId,
+                  runId: null,
+                  nodeId: null,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: position + 1,
+                  startedAt: now,
+                  completedAt: now,
+                },
+              });
+            }
+            return Layer.mock(ThreadManagementService.ThreadManagementService)({
+              searchThread: (input) => store.searchThread(input).pipe(Effect.orDie),
+              getTimelinePage: (_threadId, options) => {
+                const remaining = (options.view === "messages" ? messageTools : rows).filter(
+                  (candidate) =>
+                    candidate.position > (options.afterPosition ?? -1) &&
+                    (options.itemId === undefined || candidate.sourceItemId === options.itemId),
+                );
+                return Effect.succeed({
+                  items: remaining.slice(
+                    0,
+                    options.limit,
+                  ) as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
+                  totalItems: rows.length,
+                  hasMore: remaining.length > options.limit,
+                  hasEarlier: false,
+                });
+              },
+              getThreadRecords: () => Effect.succeed(projection),
+              getProjectThreadRecords: () => Effect.succeed(projection),
+              getRunCount: () => Effect.succeed(projection.runs.length),
+              getThreadShell: () =>
+                Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
+            });
+          }),
+        ).pipe(
+          Layer.provide(
+            Layer.merge(ProjectionStore.layer, ProjectStore.layer).pipe(
+              Layer.provide(SqlitePersistence.layerMemory),
+            ),
+          ),
+        ),
         ServerSettings.layerTest(),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([]),
@@ -447,6 +517,21 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
       "Quarterly report",
     ]);
     expect(JSON.stringify(messagePage.items)).not.toMatch(/private content|private request/);
+    const toolkit = yield* OrchestratorToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer)),
+    );
+    for (const [index, query] of ["progress update", "Quarterly report"].entries()) {
+      const responses = yield* toolkit
+        .handle("hobotnica_thread_read", { threadId: parentThreadId, query })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()),
+        );
+      expect(responses.at(-1)?.result).toMatchObject({
+        find: { totalMatches: 1, match: { entryId: messageTools[index]?.sourceItemId } },
+      });
+    }
     const first = yield* service.readThread(makeScope(), {
       threadId: parentThreadId,
       view: "activity",

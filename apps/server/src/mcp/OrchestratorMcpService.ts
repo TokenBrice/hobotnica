@@ -1,4 +1,4 @@
-import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@hobotnica/shared/toolOutput";
+import { conversationToolContent } from "@hobotnica/shared/toolOutput";
 import {
   advertisedModel,
   invalidOptionSelections,
@@ -1275,10 +1275,8 @@ function timelineItem(input: {
 }): OrchestratorMcpThreadTimelineItem {
   const item = input.row.item;
   const messageTool = input.messagesOnly && item.type === "dynamic_tool";
-  const renderTitle = messageTool ? htmlRenderFromToolItem(item)?.title : undefined;
-  const text = messageTool
-    ? (sentMessageFromToolItem(item) ?? renderTitle ?? null)
-    : turnItemText(item);
+  const content = messageTool ? conversationToolContent(item) : undefined;
+  const text = messageTool ? (content?.text ?? null) : turnItemText(item);
   const offset = input.textOffset ?? 0;
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
@@ -1321,7 +1319,7 @@ function timelineItem(input: {
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
     type: input.row.item.type,
     status: input.row.item.status,
-    title: messageTool ? (renderTitle ?? null) : item.title,
+    title: messageTool ? (content?.title ?? null) : item.title,
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
     nextTextOffset: textTruncated ? end : null,
@@ -3961,7 +3959,7 @@ const make = Effect.gen(function* () {
         input.query === undefined
           ? undefined
           : yield* threadManagement
-              .searchThread({ threadId, query: input.query })
+              .searchThread({ threadId, query: input.query, includeMessageTools: true })
               .pipe(Effect.mapError(threadManagementFailure));
       const header = input.omitHeader ? {} : { thread, recentRuns, ...ledger };
       const { items, start } = timelineItemsWithinBudget(

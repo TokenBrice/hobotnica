@@ -21,6 +21,7 @@ import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 import { captureHtmlScreenshot, HtmlRenderBrowserError } from "./headlessChrome.ts";
@@ -52,6 +53,7 @@ const layerHtmlRender = (
       ),
     ),
     Layer.provideMerge(McpProviderSessions.layer),
+    Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-html-render-" })),
     Layer.provideMerge(NodeServices.layer),
   );
@@ -518,10 +520,18 @@ describe("HtmlRender", () => {
       const outside = yield* fs.makeTempDirectoryScoped();
       const local = path.join(workspace, "page.html");
       const foreign = path.join(outside, "page.html");
+      const managed = path.join(workspace, "managed");
+      const foreignWorktree = path.join(managed, "project", "foreign");
+      const nested = path.join(foreignWorktree, "page.html");
+      yield* fs.makeDirectory(foreignWorktree, { recursive: true });
+      yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+        worktreesDirectory: managed,
+      });
       const html =
-        '<!doctype html><style>/* 100vh */p::before{content:"/*"} p{color:red}</style><p>ok</p>';
+        '<!doctype html><style>/* 100vh */p::before{content:"100vh /*"} p{color:red}</style><p>ok</p>';
       yield* fs.writeFileString(local, html);
       yield* fs.writeFileString(foreign, html);
+      yield* fs.writeFileString(nested, html);
       const htmlRender = yield* HtmlRender.HtmlRender;
       const publish = (path: string) =>
         htmlRender.publish({
@@ -531,9 +541,11 @@ describe("HtmlRender", () => {
           localImageRoot: Effect.succeed(workspace),
         });
       expect((yield* publish(local)).height).toBe(360);
-      expect(yield* publish(foreign).pipe(Effect.flip)).toBeInstanceOf(
-        HtmlRender.HtmlRenderLocalImageAccessError,
-      );
+      for (const file of [foreign, nested]) {
+        expect(yield* publish(file).pipe(Effect.flip)).toBeInstanceOf(
+          HtmlRender.HtmlRenderLocalImageAccessError,
+        );
+      }
       yield* fs.link(foreign, path.join(workspace, "linked.html"));
       expect(yield* publish(path.join(workspace, "linked.html")).pipe(Effect.flip)).toBeInstanceOf(
         HtmlRender.HtmlRenderFileError,

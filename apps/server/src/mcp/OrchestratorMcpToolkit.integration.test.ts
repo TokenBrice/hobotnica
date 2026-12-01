@@ -721,7 +721,7 @@ describe("orchestrator MCP toolkit", () => {
         const read = yield* invoke("hobotnica_thread_read", {
           threadId: delegated.childThreadId,
           limit: 100,
-          ...(result === "😀" ? { maxCharsPerItem: 1 } : {}),
+          maxCharsPerItem: result === "😀" ? 1 : 500,
         }).pipe(Effect.withTracer(tracer));
         expect(read.isError).not.toBe(true);
         expect(transferReads.length).toBeGreaterThan(0);

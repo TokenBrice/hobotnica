@@ -1,3 +1,4 @@
+import { conversationToolContent } from "@hobotnica/shared/toolOutput";
 import type { ProjectThreadAwarenessV2Input } from "@hobotnica/shared/agentAwareness";
 import {
   type VerifyGateResult,
@@ -8,11 +9,10 @@ import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullReq
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
-import { makeThreadFind } from "./ThreadFind.ts";
+import { type ThreadFindInput, makeThreadFind } from "./ThreadFind.ts";
 import { unsentManualContinuationSource } from "@hobotnica/shared/orchestrationV2ManualContinuation";
 import type {
   OrchestrationV2ThreadLinkMetadata,
-  OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
   OrchestrationV2ThreadHistoryPage,
 } from "@hobotnica/contracts";
@@ -538,10 +538,10 @@ export type ThreadSubagentPageRow = Omit<OrchestrationV2Subagent, "waveId"> & {
 
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
-    input: OrchestrationV2SearchThreadInput,
+    input: ThreadFindInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
   readonly searchThread: (
-    input: OrchestrationV2SearchThreadInput,
+    input: ThreadFindInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
   /** Files thread deletion may remove; `includeShownByLiveFork` adds ones a live fork shows. */
   readonly getThreadAttachmentIds: (
@@ -8084,15 +8084,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           AND subagent.thread_id = item.thread_id
       ) END AS subagent_bytes`;
 
-    const conversationItem = sql`
-      item.type IN ('user_message', 'assistant_message', 'proposed_plan') OR
-      (item.type = 'dynamic_tool' AND (
-        lower(${displayJsonField("item.payload_json", "$.toolName")}) GLOB '*html_render*' OR
-        lower(${displayJsonField("item.payload_json", "$.toolName")}) GLOB '*send_to_user*' OR
-        (${displayJsonField("item.payload_json", "$.toolName")} = 'execute' AND (
-          instr(item.payload_json, '"htmlRender"') > 0 OR instr(item.payload_json, '"sentMessage"') > 0
-        ))
-      ))`;
+    const messageToolIds = Effect.fn("ProjectionStore.messageToolIds")(function* (
+      threadId: ThreadId,
+    ) {
+      const rows = yield* sql<{ turn_item_id: string; payload_json: string }>`
+        SELECT item.turn_item_id, item.payload_json
+        FROM orchestration_v2_projection_turn_items AS item
+        WHERE item.thread_id = ${threadId} AND item.type = 'dynamic_tool' AND item.status = 'completed'
+          AND (instr(item.payload_json, 'sentMessage') > 0 OR instr(item.payload_json, 'htmlRender') > 0)
+      `;
+      const ids: string[] = [];
+      for (const row of rows) {
+        const item = yield* isolateDisplayRow(decodeTurnItemPayload(row.payload_json), {
+          threadId,
+          itemId: row.turn_item_id,
+          record: "timeline message tool",
+        });
+        if (item?.type === "dynamic_tool" && conversationToolContent(item) !== undefined)
+          ids.push(row.turn_item_id);
+      }
+      return ids;
+    });
     const isConversationItem = (item: TimelineIndexItem) =>
       item.messageTool === true ||
       ["user_message", "assistant_message", "proposed_plan"].includes(item.type);
@@ -8106,6 +8118,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     )(
       function* (threadId: ThreadId, seen: ReadonlySet<ThreadId>, includeAttempts = false) {
         const records = yield* getThreadRecords(threadId, ["runs", "attempts"]);
+        const messageTools = new Set(yield* messageToolIds(threadId));
         const rows = yield* sql<{
           turn_item_id: string;
           run_id: string | null;
@@ -8115,7 +8128,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           input_intent: NonNullable<TimelineIndexItem["inputIntent"]> | null;
           created_by: "user" | "agent" | "system" | null;
           message_id: unknown;
-          message_tool: number | null;
           status: OrchestrationV2TurnItem["status"];
           ordinal: number;
           attempt_id: string | null;
@@ -8124,7 +8136,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           subagent_bytes: number | null;
         }>`SELECT item.turn_item_id, item.run_id, item.node_id, item.parent_item_id, item.type, item.status, item.ordinal,
           ${timelinePayloadSizes},
-          CASE WHEN item.type = 'dynamic_tool' THEN (${conversationItem}) END AS message_tool,
           ${includeAttempts ? sql`attempt.attempt_id` : sql`NULL`} AS attempt_id,
           ${includeAttempts ? sql`attempt.status` : sql`NULL`} AS attempt_status,
           CASE WHEN item.type = 'user_message' THEN ${displayJsonField("item.payload_json", "$.inputIntent")} END AS input_intent,
@@ -8157,7 +8168,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           attemptId: row.attempt_id,
           attemptStatus: row.attempt_status,
           payloadBytes: row.payload_bytes,
-          ...(row.message_tool === 1 ? { messageTool: true } : {}),
+          ...(messageTools.has(row.turn_item_id) ? { messageTool: true } : {}),
           ...(row.subagent_bytes === null ? {} : { subagentBytes: row.subagent_bytes }),
           ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
           ...(row.created_by === null ? {} : { createdBy: row.created_by }),
@@ -9208,6 +9219,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       local: LocalTimeline,
       options: ProjectionTimelinePageOptions,
       totalItems: number,
+      viewFilter: Statement.Fragment,
     ) {
       const threadId = local.records.thread.id;
       const typeFilter = options.itemTypes?.length
@@ -9238,7 +9250,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       const hiddenAfter = local.hidden.filter((row) => row.ordinal >= start).length;
       const messagesOnly = options.view !== "activity";
       const filtered = messagesOnly || !!options.itemTypes?.length;
-      const viewFilter = messagesOnly ? sql`AND (${conversationItem})` : sql``;
       const candidates = (yield* local.read(
         sql`AND item.ordinal >= ${start} ${viewFilter} ${typeFilter}`,
         sql`LIMIT ${firstPosition - base + Math.min(options.limit, totalItems) + 1 + hiddenAfter}`,
@@ -9286,8 +9297,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${local.records.thread.id}`;
       const totalItems = (totals[0]?.count ?? 0) - local.hidden.length;
+      const viewFilter =
+        options.view === "activity" || options.itemId !== undefined
+          ? sql``
+          : sql`AND (item.type IN ('user_message', 'assistant_message', 'proposed_plan')
+            OR item.turn_item_id IN (SELECT value FROM json_each(
+              ${encodeIdList(yield* messageToolIds(local.records.thread.id))}
+            )))`;
       if (options.beforePosition === undefined || options.itemId !== undefined) {
-        const { matching, hasEarlier } = yield* matchLocalTimelineRows(local, options, totalItems);
+        const { matching, hasEarlier } = yield* matchLocalTimelineRows(
+          local,
+          options,
+          totalItems,
+          viewFilter,
+        );
         return {
           page: matching.slice(0, options.limit),
           totalItems,
@@ -9306,6 +9329,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           local,
           { ...options, afterPosition: from, limit: span },
           totalItems,
+          viewFilter,
         );
         const before = read.matching.filter((row) => row.position < end);
         if (before.length >= options.limit || from === afterPosition) {

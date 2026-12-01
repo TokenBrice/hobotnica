@@ -33,6 +33,7 @@ import { openMediaFile, streamMediaFile } from "../assets/MediaFile.ts";
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId } from "../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../security/serverInternalPaths.ts";
+import { makeManagedWorktreeFileExclusion } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
@@ -125,10 +126,7 @@ const rejectViewportHeight = (html: string) => {
   for (const [, sheet, doubleQuoted, singleQuoted, unquoted] of html.matchAll(CSS_SOURCE)) {
     const css = sheet ?? doubleQuoted ?? singleQuoted ?? unquoted ?? "";
     const found = VIEWPORT_HEIGHT_UNIT.exec(
-      css.replace(
-        /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\/\*[\s\S]*?(?:\*\/|$)/g,
-        (token) => (token.startsWith("/*") ? " " : token),
-      ),
+      css.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\/\*[\s\S]*?(?:\*\/|$)/g, " "),
     )?.[0];
     if (found !== undefined) return Effect.fail(new HtmlRenderViewportHeightError({ found }));
   }
@@ -305,6 +303,7 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
   html: string,
   isServerInternalPath: Effect.Success<typeof makeIsServerInternalPath>,
   localImageRoot: Effect.Effect<string | null> | undefined,
+  worktreeExclusion: Effect.Success<typeof makeManagedWorktreeFileExclusion>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const platformPath = yield* Path.Path;
@@ -319,6 +318,7 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
       ? yield* fileSystem.realPath(requestedRoot).pipe(Effect.orElseSucceed(() => null))
       : null;
   if (localImageRoot !== undefined && root === null) return yield* denied;
+  const excludesWorktree = root === null ? null : yield* worktreeExclusion;
   const files = yield* Effect.forEach(
     [...new Set(references.map((reference) => reference.path))],
     (path) =>
@@ -334,7 +334,11 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
         const resolved = yield* fileSystem.realPath(requested).pipe(Effect.option);
         if (Option.isNone(resolved)) return { path };
         const canonical = resolved.value;
-        if (root !== null && !isWithinRoot(platformPath, canonical, root)) return yield* denied;
+        if (
+          root !== null &&
+          (!isWithinRoot(platformPath, canonical, root) || excludesWorktree?.(canonical, root))
+        )
+          return yield* denied;
         if (yield* isServerInternalPath(canonical)) return { path };
         return yield* openMediaFile(canonical).pipe(
           Effect.orElseSucceed(() => null),
@@ -447,6 +451,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const worktreeExclusion = yield* makeManagedWorktreeFileExclusion;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const services = yield* Effect.context<
@@ -511,7 +516,11 @@ const make = Effect.gen(function* () {
     const realPath = yield* fileSystem
       .realPath(filePath)
       .pipe(Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })));
-    if (root !== null && !isWithinRoot(path, realPath, root)) return yield* denied;
+    if (
+      root !== null &&
+      (!isWithinRoot(path, realPath, root) || (yield* worktreeExclusion)(realPath, root))
+    )
+      return yield* denied;
     if (!HTML_FILE_EXTENSION.test(realPath) || (yield* isServerInternalPath(realPath))) {
       return yield* unreadable;
     }
@@ -552,9 +561,12 @@ const make = Effect.gen(function* () {
 
   // The bootstrap goes in first so its head scan never runs over inlined image data.
   const inline = (html: string, localImageRoot: Effect.Effect<string | null> | undefined) =>
-    inlineLocalImages(injectHtmlRenderBootstrap(html), isServerInternalPath, localImageRoot).pipe(
-      Effect.provideContext(services),
-    );
+    inlineLocalImages(
+      injectHtmlRenderBootstrap(html),
+      isServerInternalPath,
+      localImageRoot,
+      worktreeExclusion,
+    ).pipe(Effect.provideContext(services));
 
   const prepare = Effect.fn("HtmlRender.prepare")(function* (
     html: string,

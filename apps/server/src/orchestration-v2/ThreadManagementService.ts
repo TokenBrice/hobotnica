@@ -1,8 +1,4 @@
 import type {
-  OrchestrationV2SearchThreadInput,
-  OrchestrationV2SearchThreadResult,
-} from "@hobotnica/contracts";
-import type {
   ActiveThreadListEntry,
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -384,12 +380,8 @@ export type ThreadManagementError = typeof ThreadManagementError.Type;
 type ThreadManagementFailure = ThreadManagementError | Orchestrator.OrchestratorV2Error;
 
 export interface ThreadManagementServiceShape {
-  readonly searchThreadStream: (
-    input: OrchestrationV2SearchThreadInput,
-  ) => Stream.Stream<OrchestrationV2SearchThreadResult, Orchestrator.OrchestratorV2Error>;
-  readonly searchThread: (
-    input: OrchestrationV2SearchThreadInput,
-  ) => Effect.Effect<OrchestrationV2SearchThreadResult, Orchestrator.OrchestratorV2Error>;
+  readonly searchThreadStream: Orchestrator.OrchestratorV2["Service"]["searchThreadStream"];
+  readonly searchThread: Orchestrator.OrchestratorV2["Service"]["searchThread"];
   readonly dispatch: (
     command: Parameters<Orchestrator.OrchestratorV2["Service"]["dispatch"]>[0],
   ) => Effect.Effect<
@@ -1434,6 +1426,8 @@ const make = Effect.gen(function* () {
                 providerTurnId: providerTurn.id,
                 reason: FORCE_STOP_REASON,
               });
+        // Queue promotion also runs in the event reactor and can lag behind session teardown.
+        if (active) yield* orchestrator.resumeQueuedRun(input.threadId);
       }
       const ownProviderThreadIds = records.providerThreads.flatMap((providerThread) =>
         providerThread.appThreadId === input.threadId ? [providerThread.id] : [],
@@ -1745,8 +1739,7 @@ const make = Effect.gen(function* () {
     );
     const subagents = allTasks.filter(
       (task) =>
-        (input.waveId === undefined ||
-          (task.waveId === input.waveId && isOrchestrationV2WorkActive(task.status))) &&
+        (input.waveId === undefined || task.waveId === input.waveId) &&
         (ownerRunIds === null ||
           (task.runId !== null &&
             ownerRunIds.has(task.runId) &&

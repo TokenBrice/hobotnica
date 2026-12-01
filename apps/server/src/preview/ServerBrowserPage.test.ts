@@ -785,6 +785,40 @@ describe("server browser snapshot screenshot", () => {
     });
   });
 
+  it.each([2, 1.25])(
+    "bounds tall full-page pixel captures and matches metadata at device scale %s",
+    async (deviceScaleFactor) => {
+      const page = await context.newPage();
+      await page.setViewportSize({ width: 641, height: 480 });
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 641,
+        height: 480,
+        deviceScaleFactor,
+        mobile: false,
+      });
+      await page.setContent('<main style="height: 20000px">Tall page</main>');
+      const input = {
+        page,
+        cdp,
+        renderScale: 2,
+        fullPage: true,
+        sections: [] as const,
+        consoleEntries: [],
+        networkEntries: [],
+        actionTimeline: [],
+      };
+      const { screenshot, fullScreenshot } = await ServerBrowserPage.snapshot({
+        ...input,
+        fullScreenshot: true,
+      });
+      const metadata = await ServerBrowserPage.snapshotMetadata(input);
+      expect((fullScreenshot ?? screenshot).height).toBeGreaterThan(8190);
+      expect((fullScreenshot ?? screenshot).height).toBeLessThanOrEqual(8192);
+      expect(metadata.screenshot).toEqual({ width: screenshot.width, height: screenshot.height });
+    },
+  );
+
   it("records the destination of a finite entrance animation without waiting on infinite ones", async () => {
     const page = await context.newPage();
     await page.setContent(`

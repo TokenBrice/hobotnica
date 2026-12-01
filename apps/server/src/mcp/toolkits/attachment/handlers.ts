@@ -7,6 +7,7 @@ import * as Mime from "effect/http/Mime";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ServerConfig from "../../../config.ts";
 import { makeIsServerInternalPath } from "../../../security/serverInternalPaths.ts";
+import { makeManagedWorktreeFileExclusion } from "../../../worktreesDirectory.ts";
 import { isWithinRoot } from "../../../workspace/KnownWorkspaces.ts";
 import { browserArtifactThreadDirectoryName } from "../../../assets/browserArtifactPaths.ts";
 import {
@@ -110,10 +111,12 @@ export const stageLocalAttachment = Effect.fn("AttachmentToolkit.stageLocal")(fu
       return yield* denied;
   } else {
     const root = workspaceRoot === null ? null : yield* realPath(workspaceRoot);
+    const excludesWorktree = yield* Effect.flatten(makeManagedWorktreeFileExclusion);
     if (
       root === null ||
       !(isWithinRoot(path, named, workspaceRoot!) || isWithinRoot(path, named, root)) ||
-      !isWithinRoot(path, real, root)
+      !isWithinRoot(path, real, root) ||
+      excludesWorktree(real, root)
     )
       return yield* denied;
   }

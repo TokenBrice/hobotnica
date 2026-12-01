@@ -380,6 +380,7 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
   }).pipe(
     Effect.provide(
       McpHttpServer.layerHtmlToolkit.pipe(
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(McpProviderSessions.layer),
         Layer.provide(PreviewBrowser.layer),
@@ -1267,6 +1268,7 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
   }).pipe(
     Effect.provide(
       McpHttpServer.layerAttachmentToolkit.pipe(
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
@@ -1294,7 +1296,20 @@ it.effect("stages only caller-owned local files and enforces the combined attach
     const artifactParent = config.browserArtifactsDir;
     const artifactRoot = path.join(artifactParent, "source-artifacts");
     const foreignArtifacts = path.join(artifactParent, "target-artifacts");
-    for (const directory of [source, target, artifactRoot, foreignArtifacts]) {
+    const managed = path.join(source, "managed");
+    yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+      worktreesDirectory: managed,
+    });
+    const foreignWorktree = path.join(managed, "project", "foreign");
+    const ownWorktree = path.join(managed, "project", "own");
+    for (const directory of [
+      source,
+      target,
+      artifactRoot,
+      foreignArtifacts,
+      foreignWorktree,
+      ownWorktree,
+    ]) {
       yield* fs.makeDirectory(directory, { recursive: true });
       yield* fs.writeFileString(
         path.join(directory, "note.txt"),
@@ -1304,7 +1319,7 @@ it.effect("stages only caller-owned local files and enforces the combined attach
     const ids: string[] = [];
     const stage = (file: string) =>
       AttachmentHandlers.stageLocalAttachment(file, source, artifactRoot, artifactParent, ids);
-    for (const directory of [target, foreignArtifacts]) {
+    for (const directory of [target, foreignArtifacts, foreignWorktree]) {
       expect(yield* stage(path.join(directory, "note.txt")).pipe(Effect.flip)).toMatchObject({
         code: "invalid_request",
       });
@@ -1319,7 +1334,16 @@ it.effect("stages only caller-owned local files and enforces the combined attach
       sizeBytes: 6,
     });
     expect(yield* stage(path.join(artifactRoot, "note.txt"))).toMatchObject({ name: "note.txt" });
-    expect(ids).toHaveLength(2);
+    expect(
+      yield* AttachmentHandlers.stageLocalAttachment(
+        path.join(ownWorktree, "note.txt"),
+        ownWorktree,
+        artifactRoot,
+        artifactParent,
+        ids,
+      ),
+    ).toMatchObject({ name: "note.txt" });
+    expect(ids).toHaveLength(3);
     const decode = Schema.decodeUnknownEffect(
       AttachmentToolkit.tools.hobotnica_thread_send_attachments.parametersSchema,
     );
@@ -1341,6 +1365,7 @@ it.effect("stages only caller-owned local files and enforces the combined attach
     Effect.scoped,
     Effect.provide(
       ServerConfig.layerTest(process.cwd(), { prefix: "mcp-local-attachment-test-" }).pipe(
+        Layer.provideMerge(ServerSettings.layerTest()),
         Layer.provideMerge(DocumentText.layer),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
@@ -1415,6 +1440,7 @@ it.effect.each([
   }).pipe(
     Effect.provide(
       McpHttpServer.layerAttachmentToolkit.pipe(
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(

@@ -355,10 +355,19 @@ function addWorkingSetItems(
     }
     next.push({ path: pathValue, op: addition.op, at, source: "push" });
   }
-  if (next.length > SUBAGENT_WORKING_SET_MAX_ENTRIES) {
-    return next.slice(next.length - SUBAGENT_WORKING_SET_MAX_ENTRIES);
+  if (next.length <= SUBAGENT_WORKING_SET_MAX_ENTRIES) return next;
+  const protectedPaths = new Map<string, SubagentWorkingSetEntry>();
+  for (const entry of next.toReversed()) {
+    if (entry.op === "exec" || entry.op === "search" || protectedPaths.has(entry.path)) continue;
+    protectedPaths.set(entry.path, entry);
+    if (protectedPaths.size === 8) break;
   }
-  return next;
+  const protectedEntries = new Set(protectedPaths.values());
+  let remaining = SUBAGENT_WORKING_SET_MAX_ENTRIES - protectedEntries.size;
+  return next
+    .toReversed()
+    .filter((entry) => protectedEntries.has(entry) || remaining-- > 0)
+    .reverse();
 }
 
 function classifyDynamicToolOp(toolName: string | null): SubagentWorkingSetOp {

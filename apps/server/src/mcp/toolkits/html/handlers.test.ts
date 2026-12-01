@@ -16,6 +16,7 @@ import * as Path from "effect/Path";
 import { McpSchema, McpServer } from "effect/ai";
 
 import { resolveAttachmentPathById } from "../../../attachmentStore.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PreviewBrowser from "../../../preview/PreviewBrowser.ts";
@@ -55,6 +56,7 @@ const browserUnavailable = new PreviewBrowser.PreviewBrowserInstallError({
   detail: "test browser sentinel",
 });
 const layer = McpHttpServer.layerHtmlToolkit.pipe(
+  Layer.provide(ServerSettings.layerTest()),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(
     Layer.mock(PreviewBrowser.PreviewBrowser)({

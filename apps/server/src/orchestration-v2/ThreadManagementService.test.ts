@@ -1260,6 +1260,7 @@ it.effect.each([
                 },
               ],
             } as unknown as OrchestrationV2ThreadProjection),
+          resumeQueuedRun: () => Effect.succeed(false),
           dispatch: (command) =>
             Effect.sync(() => {
               dispatched.push(command);

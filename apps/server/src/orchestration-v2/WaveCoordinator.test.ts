@@ -2362,7 +2362,9 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
 
   it.effect.each([
     "preflight remote",
+    "settled preflight remote",
     "late remote",
+    "settled late remote",
     "elevated pause",
     "authorized pause",
     "queued turn",
@@ -2373,18 +2375,47 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const parent = yield* seed(`wave-stop-worker:${scenario}`);
       const modes = { runtimeMode: "approval-required", interactionMode: "default" } as const;
-      const command = request(parent, "stop-worker", "each", 1);
+      const settledSeat = scenario.startsWith("settled");
+      const command = request(parent, "stop-worker", "each", settledSeat ? 2 : 1);
       const { wave } = yield* orchestrator.dispatch({
         ...command,
-        manifest: { ...command.manifest, seats: [{ ...command.manifest.seats[0]!, ...modes }] },
+        manifest: {
+          ...command.manifest,
+          seats: command.manifest.seats.map((seat) => ({ ...seat, ...modes })),
+        },
       });
       const waveId = wave!.waveId;
       const child = childId(yield* launch(parent.threadId, waveId, 0));
+      if (settledSeat) yield* launch(parent.threadId, waveId, 1);
       const {
         runs: [childRun],
       } = yield* orchestrator.getThreadRecords(child, ["runs"]);
       const readWave = orchestrator.getWave(parent.threadId, waveId);
       const taskId = (yield* readWave)!.members[0]!.task_id!;
+      const settleSeat = Effect.gen(function* () {
+        yield* finish(child);
+        const { subagents } = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
+        const task = subagents.find(({ id }) => id === taskId)!;
+        const now = yield* DateTime.now;
+        const scope = { threadId: parent.threadId, runId: parent.runId, occurredAt: now };
+        yield* sink.write({
+          events: [
+            {
+              ...scope,
+              id: EventId.make(`event:wave-stop-worker:${scenario}:task-settled`),
+              type: "subagent.updated",
+              nodeId: taskId,
+              payload: { ...task, status: "completed", completedAt: now, updatedAt: now },
+            },
+            {
+              ...scope,
+              id: EventId.make(`event:wave-stop-worker:${scenario}:seat-settled`),
+              type: "wave.member.settled",
+              payload: { waveId, seatIndex: 0, status: "completed" },
+            },
+          ],
+        });
+      });
       const addRemote = orchestrator.dispatch({
         type: "delegated_task.remote.request",
         commandId: CommandId.make(`command:wave-stop-worker:${scenario}:remote`),
@@ -2416,9 +2447,15 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         })
         .pipe(Effect.provideService(DispatchModeLimit, modes));
 
-      if (scenario === "preflight remote") {
+      if (scenario.endsWith("preflight remote")) {
         yield* addRemote;
+        if (settledSeat) yield* settleSeat;
         const before = yield* readWave;
+        if (settledSeat)
+          assert.deepEqual(
+            before?.members.map(({ status }) => status),
+            ["completed", "running"],
+          );
         const denied = yield* stop.pipe(Effect.flip);
         assert.include(userFacingDispatchErrorMessage(denied), "linked environment");
         assert.deepEqual(yield* readWave, before);
@@ -2430,7 +2467,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const before = yield* parentTasks;
       yield* stop;
 
-      if (scenario === "late remote") yield* addRemote;
+      if (scenario.endsWith("late remote")) {
+        yield* addRemote;
+        if (settledSeat) {
+          yield* settleSeat;
+          assert.equal((yield* readWave)?.members[0]?.status, "completed");
+        }
+      }
       if (scenario === "elevated pause") {
         yield* orchestrator.dispatch({
           type: "thread.runtime-mode.set",
@@ -2491,11 +2534,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       if (scenario === "queued turn" || scenario === "authorized pause") yield* execute;
       else {
         const denied = yield* execute.pipe(Effect.flip);
-        if (scenario === "late remote")
+        if (scenario.endsWith("late remote"))
           assert.include(userFacingDispatchErrorMessage(denied), "linked environment");
         else assert.equal(denied._tag, "OrchestratorThreadAboveModeLimitError");
       }
-      if (scenario === "late remote") {
+      if (scenario.endsWith("late remote")) {
         const {
           subagents: [remote],
         } = yield* orchestrator.getThreadRecords(child, ["subagents"]);
@@ -2550,6 +2593,33 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
+  it.effect("keeps the source of a short summary when a later cap has no output", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("pause-empty-output");
+      const { wave } = yield* orchestrator.dispatch(request(parent, "excerpt", "each", 1));
+      const child = childId(yield* launch(parent.threadId, wave!.waveId, 0));
+      const first = yield* capRun(child, "Short partial report");
+      const taskId = (yield* orchestrator.getWave(parent.threadId, wave!.waveId))!.members[0]!
+        .task_id!;
+      yield* OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
+        mcp.resumeTask(mcpScope(parent.threadId), {
+          taskId,
+          expectedSourceRunId: first.id,
+          clientRequestId: "resume-short-summary",
+        }),
+      ).pipe(Effect.provide(makeMcpLayer(orchestrator)));
+      const second = yield* capRun(child, "");
+      const { subagents } = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
+      assert.deepInclude(subagents.find(({ id }) => id === taskId)?.pause, {
+        sourceRunId: second.id,
+        partialSummary: "Short partial report",
+        partialSummaryTruncated: false,
+        partialSummarySourceRunId: first.id,
+      });
+    }),
+  );
+
   it.effect("reports compact live activity on a task and its wave", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2578,6 +2648,16 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           pattern: "search expression",
           results: [{ fileName: "file-8.ts" }, { fileName: "first.ts" }],
         },
+        ...Array.from({ length: 2 }, (_, group) => ({
+          type: "file_search" as const,
+          results: Array.from({ length: 4 }, (_, index) => ({
+            fileName: `read-${group * 4 + index}.ts`,
+          })),
+        })),
+        ...Array.from({ length: 16 }, (_, index) => ({
+          type: "command_execution" as const,
+          input: `echo ${index}`,
+        })),
       ] as const;
       for (const [index, item] of items.entries()) {
         yield* hub.ingestProviderEvent({
@@ -2615,19 +2695,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const task = yield* mcp.taskStatus(scope, { taskId });
       assert.deepInclude(task.telemetry, {
         phase: "tool_running",
-        activeToolName: "file_search",
-        toolCallCount: 3,
+        activeToolName: "command_execution",
+        toolCallCount: items.length,
       });
-      assert.deepEqual(task.telemetry!.workingSet, [
-        "first.ts",
-        "file-8.ts",
-        "file-9.ts",
-        "file-7.ts",
-        "file-6.ts",
-        "file-5.ts",
-        "file-4.ts",
-        "file-3.ts",
-      ]);
+      assert.deepEqual(
+        task.telemetry!.workingSet,
+        Array.from({ length: 8 }, (_, index) => `read-${7 - index}.ts`),
+      );
       const status = yield* mcp.taskStatus(scope, { waveId });
       assert.deepEqual("members" in status && status.members[0]?.task?.telemetry, task.telemetry);
     }),

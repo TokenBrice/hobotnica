@@ -1,9 +1,9 @@
+import type { ThreadFindInput } from "./ThreadFind.ts";
 import * as Cause from "effect/Cause";
 import type {
   OrchestrationV2ThreadLinkMetadata,
-  GuestShareId,
-  OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
+  GuestShareId,
   OrchestrationV2ThreadHistoryPage,
   ProjectId,
 } from "@hobotnica/contracts";
@@ -504,10 +504,10 @@ export interface OrchestratorV2Shape {
     readonly limitRecovery: OrchestrationV2LimitRecoveryUpdate;
   }) => Effect.Effect<void, OrchestratorV2Error>;
   readonly searchThreadStream: (
-    input: OrchestrationV2SearchThreadInput,
+    input: ThreadFindInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, OrchestratorV2Error>;
   readonly searchThread: (
-    input: OrchestrationV2SearchThreadInput,
+    input: ThreadFindInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, OrchestratorV2Error>;
   readonly getThreadHistoryPage: (
     threadId: ThreadId,
@@ -11353,9 +11353,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (limit !== undefined) yield* assertQueuedWaveSeatModes(command, command.threadId, members);
       if (command.type === "wave.stop") {
         if (limit !== undefined) {
-          const { subagents } = yield* loadProjectionForCommand(command, ["subagents"], {
-            omitSettledSubagents: true,
-          });
+          const { subagents } = yield* loadProjectionForCommand(command, ["subagents"]);
           const localChildren = (tasks: ReadonlyArray<OrchestrationV2Subagent>) => {
             if (tasks.some((task) => task.origin === "app_owned" && task.remoteChild !== undefined))
               return Effect.fail(
@@ -11375,9 +11373,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             );
           };
           const children = yield* localChildren(
-            subagents.filter(
-              (task) => task.waveId === wave.wave_id && isOrchestrationV2WorkActive(task.status),
-            ),
+            subagents.filter((task) => task.waveId === wave.wave_id),
           );
           yield* checkDelegatedStopModes(
             children,
@@ -16820,12 +16816,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       ...(previous.partialSummaryTruncated === undefined
                         ? {}
                         : { partialSummaryTruncated: previous.partialSummaryTruncated }),
-                      ...(previous.partialSummaryTruncated === true
-                        ? {
-                            partialSummarySourceRunId:
-                              previous.partialSummarySourceRunId ?? previous.sourceRunId,
-                          }
-                        : {}),
+                      partialSummarySourceRunId:
+                        previous.partialSummarySourceRunId ?? previous.sourceRunId,
                     }
                   : { partialSummaryTruncated: output.length > 8_000 }),
                 requiredNativeSessionId: sessionId,

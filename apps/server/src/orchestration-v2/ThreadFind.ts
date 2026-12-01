@@ -12,7 +12,11 @@ import {
   searchablePlanSegments,
 } from "@hobotnica/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@hobotnica/shared/threadSearch";
-import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@hobotnica/shared/toolOutput";
+import {
+  conversationToolContent,
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+} from "@hobotnica/shared/toolOutput";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -26,6 +30,10 @@ import {
   ProjectionStoreThreadNotFoundError,
   type ProjectionStoreV2Error,
 } from "./ProjectionStore.ts";
+
+export type ThreadFindInput = OrchestrationV2SearchThreadInput & {
+  readonly includeMessageTools?: true;
+};
 
 interface FindRow {
   readonly position: number;
@@ -201,7 +209,9 @@ function resultForSelection(
 export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
   readIndex: (threadId: ThreadId) => Effect.Effect<
     readonly (Omit<FindRow, "position"> & {
-      readonly item: Pick<OrchestrationV2TurnItem, "type" | "runId">;
+      readonly item: Pick<OrchestrationV2TurnItem, "type" | "runId"> & {
+        readonly messageTool?: boolean;
+      };
     })[],
     ProjectionStoreV2Error
   >,
@@ -215,6 +225,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         query: Schema.optional(Schema.String),
         skills: OrchestrationV2SearchThreadInput.fields.skills,
         theme: OrchestrationV2SearchThreadInput.fields.theme,
+        includeMessageTools: Schema.optional(Schema.Literal(true)),
       }),
     ),
   );
@@ -312,11 +323,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
     return revision[0]?.sequence ?? 0;
   });
   const snapshot = Effect.fn("ThreadFind.snapshot")(
-    function* (
-      input: OrchestrationV2SearchThreadInput,
-      scans: CompletedScans,
-      renderedSnapshot: RenderedSnapshot,
-    ) {
+    function* (input: ThreadFindInput, scans: CompletedScans, renderedSnapshot: RenderedSnapshot) {
       const { threadId, theme } = input;
       const active = yield* sql<{ cwd: string | null }>`
       SELECT COALESCE(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root) AS cwd
@@ -330,6 +337,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         cwd,
         query: input.query,
         skills: input.skills ?? [],
+        ...(input.includeMessageTools ? { includeMessageTools: true as const } : {}),
         ...(theme === undefined ? {} : { theme }),
       });
       const cached = scans.get(cacheKey);
@@ -343,6 +351,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         threadId,
         cwd,
         skills: input.skills ?? [],
+        ...(input.includeMessageTools ? { includeMessageTools: true as const } : {}),
         ...(theme === undefined ? {} : { theme }),
       });
       const rendered = renderedSnapshot.current;
@@ -364,10 +373,12 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       const sequence = yield* readRevision(sourceThreadIds);
       const candidates = index
         .map((row, position) => ({ ...row, position }))
-        .filter((row) =>
-          ["user_message", "assistant_message", "proposed_plan", "user_input_request"].includes(
-            row.item.type,
-          ),
+        .filter(
+          (row) =>
+            (input.includeMessageTools && row.item.messageTool) ||
+            ["user_message", "assistant_message", "proposed_plan", "user_input_request"].includes(
+              row.item.type,
+            ),
         );
       const loadAll = Effect.fnUntraced(function* (rows: readonly FindRow[]) {
         const loaded: FindPayload[] = [];
@@ -407,7 +418,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         ),
       ),
   );
-  const searchThreadStream = (input: OrchestrationV2SearchThreadInput) =>
+  const searchThreadStream = (input: ThreadFindInput) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const { scans, rendered: renderedSnapshot, ...textCache } = yield* RcRef.get(findCaches);
@@ -459,17 +470,27 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             rendered = row;
           } else {
             const decoded = yield* decode(row);
+            const tool =
+              decoded.item.type === "dynamic_tool"
+                ? conversationToolContent(decoded.item)
+                : undefined;
             const key = textKey(decoded.item, cwd, input.skills ?? [], input.theme);
             const segments =
-              decoded.item.type === "assistant_message" &&
-              decoded.item.text === "" &&
-              embeddedResultRunIds.has(decoded.item.runId)
-                ? []
-                : yield* Cache.get(
-                    key.text.length <= 32_768 ? textCache.text : textCache.largeText,
-                    key,
-                  );
-            rendered = { ...documentFor(decoded, 0), segments, sourceLength: key.text.length };
+              tool !== undefined
+                ? [tool.text]
+                : decoded.item.type === "assistant_message" &&
+                    decoded.item.text === "" &&
+                    embeddedResultRunIds.has(decoded.item.runId)
+                  ? []
+                  : yield* Cache.get(
+                      key.text.length <= 32_768 ? textCache.text : textCache.largeText,
+                      key,
+                    );
+            rendered = {
+              ...documentFor(decoded, 0),
+              segments,
+              sourceLength: tool?.text.length ?? key.text.length,
+            };
           }
           const document = {
             ...rendered,
@@ -535,7 +556,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
     );
   return {
     searchThreadStream,
-    searchThread: (input: OrchestrationV2SearchThreadInput) =>
+    searchThread: (input: ThreadFindInput) =>
       searchThreadStream(input).pipe(
         Stream.runCollect,
         Effect.map((results) => results[results.length - 1]!),
