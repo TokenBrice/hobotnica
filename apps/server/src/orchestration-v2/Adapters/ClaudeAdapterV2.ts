@@ -5738,6 +5738,7 @@ interface ClaudeLiveQueryContext {
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
+  readonly toolSearchOverride: "true" | undefined;
   selection: CompiledClaudeModelSelection;
   readonly program: string | undefined;
   readonly startedWithApiModelId: string;
@@ -14247,6 +14248,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             launchArgSettings,
             query: querySession,
             queryPolicyKey,
+            toolSearchOverride,
             selection: compiledSelection,
             program,
             startedWithApiModelId: compiledSelection.apiModelId,
@@ -15084,16 +15086,33 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               persistAttachmentBudget(existing.nativeThreadId),
             );
             // A selection sent with the steer applies to the running turn when the live process can switch to it.
-            const steerSelection =
+            const steerCatalog =
               turnInput.modelSelection === undefined
                 ? undefined
-                : compileClaudeModelSelection(
-                    turnInput.modelSelection,
-                    yield* routedCatalogFor(existing),
+                : yield* routedCatalogFor(existing);
+            const steerSelection =
+              turnInput.modelSelection === undefined || steerCatalog === undefined
+                ? undefined
+                : compileClaudeModelSelection(turnInput.modelSelection, steerCatalog);
+            const steerToolSearchOverride =
+              turnInput.modelSelection === undefined ||
+              steerSelection === undefined ||
+              steerCatalog === undefined
+                ? existing.toolSearchOverride
+                : yield* resolveToolSearchOverride(
+                    existing.settingsCwd,
+                    existing.launchArgSettings,
+                    resolveClaudeCatalogContextWindowTokens(
+                      steerCatalog,
+                      turnInput.modelSelection,
+                    ) ??
+                      reportedContextWindows.get(steerSelection.apiModelId) ??
+                      null,
                   );
             const liveSteerSelection =
               steerSelection !== undefined &&
               existing.selection.queryIdentity !== steerSelection.queryIdentity &&
+              existing.toolSearchOverride === steerToolSearchOverride &&
               canApplyClaudeSelectionLive(existing.selection, steerSelection) &&
               (existing.selection.apiModelId === steerSelection.apiModelId ||
                 existing.openedPermissionMode === currentTurn.queryPolicy.permissionMode)

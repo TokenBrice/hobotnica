@@ -7,6 +7,7 @@
   "callerToolListJsonBytes": {
     "topLevelFull": 41000,
     "topLevelNoPreviewNoForge": 26000,
+    "topLevelNoPreviewNoForgeWithTracker": 30000,
     "subagent": 33000,
     "deferredFirstList": 7700
   }

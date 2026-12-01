@@ -6031,6 +6031,107 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect(
+    "defers a steer model switch when the incoming context window changes ENABLE_TOOL_SEARCH",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-steer-1m-" });
+        const harness = yield* makeWakeHarnessWithOptions({
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: cwd },
+          freshQueueOnReopen: true,
+        });
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const selection200k = {
+          instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
+          model: "claude-opus-4-6",
+          options: [{ id: "contextWindow", value: "200k" }],
+        } satisfies ModelSelection;
+        const selection1m = {
+          instanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
+          model: "claude-opus-4-6",
+          options: [{ id: "contextWindow", value: "1m" }],
+        } satisfies ModelSelection;
+        const turn1 = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-steer-200k-to-1m-1"),
+          providerTurnOrdinal: 1,
+          text: "Start work.",
+          attachments: [],
+          modelSelection: selection200k,
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            ...CLAUDE_TEST_RUNTIME_POLICY,
+            cwd,
+          }),
+        });
+        yield* harness.runtime.startTurn(turn1);
+        const firstSettings = harness.getOpenedOptions()?.settings;
+        assert.isUndefined(
+          typeof firstSettings === "object" ? firstSettings.env?.ENABLE_TOOL_SEARCH : undefined,
+        );
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: turn1.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${turn1.attemptId}`,
+          }),
+          modelSelection: selection1m,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("steer-200k-to-1m"),
+            text: "Switch to 1M.",
+            attachments: [],
+          },
+        });
+        assert.deepEqual(harness.liveSelectionChanges, []);
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "steer-1m-result-1", result: "Done." }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-steer-200k-to-1m-2"),
+            providerTurnOrdinal: 2,
+            text: "Continue in 1M.",
+            attachments: [],
+            modelSelection: selection1m,
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              ...CLAUDE_TEST_RUNTIME_POLICY,
+              cwd,
+            }),
+          }),
+        );
+        assert.lengthOf(harness.processQueues, 2);
+        const secondSettings = harness.getOpenedOptions()?.settings;
+        assert.equal(
+          typeof secondSettings === "object" ? secondSettings.env?.ENABLE_TOOL_SEARCH : undefined,
+          "true",
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "steer-1m-result-2", result: "Done." }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   describe("Plan-mode tool approval", () => {
     const openPlanTurn = Effect.fn("openPlanTurn")(function* (
       runtimeMode: "auto" | "full-access",
@@ -8926,7 +9027,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   // regression: #34549 a model change sent with a steer was shown but never applied to the turn.
   it.effect("applies a model change sent with a steer to the running turn", () =>
     Effect.gen(function* () {
-      const harness = yield* makeWakeHarness;
+      const harness = yield* makeWakeHarnessWithOptions({
+        environment: { ENABLE_TOOL_SEARCH: "auto" },
+      });
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const opus = {
         instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
@@ -8980,6 +9083,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     Effect.gen(function* () {
       let duringFlags: Effect.Effect<void> = Effect.void;
       const harness = yield* makeWakeHarnessWithOptions({
+        environment: { ENABLE_TOOL_SEARCH: "auto" },
         applyFlagSettings: () => Effect.suspend(() => duringFlags),
       });
       const idAllocator = yield* IdAllocator.IdAllocatorV2;

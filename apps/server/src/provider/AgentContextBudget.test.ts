@@ -276,11 +276,15 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         preview: false,
         issueTracker: false,
       }),
+      topLevelNoPreviewNoForgeWithTracker: threadScope("codex", {
+        forge: false,
+        preview: false,
+      }),
       subagent: threadScope("codex", { subagent: true }),
       deferredFirstList: threadScope("codex", { deferred: true }),
     };
     const trackerless = budgetScopes.topLevelNoPreviewNoForge;
-    const tracked = threadScope("codex", { forge: false, preview: false });
+    const tracked = budgetScopes.topLevelNoPreviewNoForgeWithTracker;
     const trackedProject = ProjectId.make(tracked.thread.threadId);
     const linkedIssue = {
       projectId: trackedProject,
@@ -297,7 +301,6 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
     const threadScopes = [
       ...Object.values(budgetScopes),
       ...["codex", "antigravity", "acp"].map((provider) => threadScope(provider)),
-      tracked,
       threadScope("codex", { subagent: true, issueTracker: false, outputSchema: true }),
     ];
     const credentials = new Map(
