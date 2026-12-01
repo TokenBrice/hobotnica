@@ -7,7 +7,7 @@ describe("Markdown segment cache", () => {
     const cache = createMarkdownSegmentCache();
     const parse = (text: string) => [{ kind: "html" as const, key: "html", html: text }];
     const get = (text: string, options = "default") =>
-      cache(text, options, false, () => parse(text));
+      cache(text, options, false, false, () => parse(text));
     const first = get("0");
     const second = get("1");
     for (let index = 2; index < 256; index += 1) get(String(index));
@@ -22,7 +22,7 @@ describe("Markdown segment cache", () => {
     const cache = createMarkdownSegmentCache();
     const text = "x".repeat(600_000);
     const parse = () => [{ kind: "html" as const, key: "html", html: text }];
-    const get = (key: string) => cache(key, "default", false, parse);
+    const get = (key: string) => cache(key, "default", false, false, parse);
     const first = get(`${text}a`);
     const second = get(`${text}b`);
     const oversized = `${text}${text}${text}${text}`;
@@ -36,10 +36,11 @@ describe("Markdown segment cache", () => {
   it("bypasses the cache for partials and keeps settled entries warm", () => {
     const cache = createMarkdownSegmentCache();
     const parse = vi.fn(() => [{ kind: "html" as const, key: "html", html: "safe" }]);
-    const settled = cache("settled", "default", false, parse);
-    expect(cache("settled", "default", true, parse)).not.toBe(settled);
-    for (let index = 0; index < 256; index += 1) cache(String(index), "default", true, parse);
-    expect(cache("settled", "default", false, parse)).toBe(settled);
+    const settled = cache("settled", "default", false, false, parse);
+    expect(cache("settled", "default", true, false, parse)).not.toBe(settled);
+    for (let index = 0; index < 256; index += 1)
+      cache(String(index), "default", true, false, parse);
+    expect(cache("settled", "default", false, false, parse)).toBe(settled);
     expect(parse).toHaveBeenCalledTimes(258);
   });
 });

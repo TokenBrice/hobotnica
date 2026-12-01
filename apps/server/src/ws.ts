@@ -167,7 +167,7 @@ import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecr
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import { withOutputWindow } from "./rpc/OutputWindow.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
-import { issueAssetUrl } from "./assets/AssetAccess.ts";
+import { issueAssetUrl, issueMarkdownMediaUrls } from "./assets/AssetAccess.ts";
 import { deletePendingAttachment, issueAttachmentUploadUrl } from "./assets/AttachmentUpload.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -2253,11 +2253,13 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.attachmentsCreateUploadUrl]: (input) => issueAttachmentUploadUrl(input),
         [WS_METHODS.attachmentsDelete]: (input) => deletePendingAttachment(input.attachmentId),
+        [WS_METHODS.assetsCreateMarkdownMediaUrls]: issueMarkdownMediaUrls,
         [WS_METHODS.assetsCreateUrl]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (input) {
             const path = yield* Path.Path;
             if (
+              input.resource._tag === "markdown-media" ||
               input.resource._tag === "attachment" ||
               input.resource._tag === "native-app-icon" ||
               input.resource._tag === "environment-theme-background" ||

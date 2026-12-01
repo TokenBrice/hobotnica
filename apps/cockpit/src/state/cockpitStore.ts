@@ -1,4 +1,6 @@
 import type {
+  WireAssetCreateMarkdownMediaUrlsInput,
+  WireAssetCreateMarkdownMediaUrlsResult,
   WireAssetCreateUrlInput,
   WireAssetCreateUrlResult,
   WireChatAttachment,
@@ -581,6 +583,9 @@ export interface CockpitStoreState {
   readonly unsubscribeCommandOutput: (itemId: string) => void;
   readonly answerSecretRequest: (input: WireSecretRequestAnswerInput) => Promise<void>;
   readonly uploadAttachment: (threadId: string, file: File) => Promise<WireChatAttachment>;
+  readonly mintMarkdownMediaUrls: (
+    input: WireAssetCreateMarkdownMediaUrlsInput,
+  ) => Promise<WireAssetCreateMarkdownMediaUrlsResult>;
   readonly mintAssetUrl: (input: WireAssetCreateUrlInput) => Promise<WireAssetCreateUrlResult>;
   readonly refreshProviders: (
     input?: WireServerRefreshProvidersInput,
@@ -4524,6 +4529,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               sizeBytes: file.size,
             };
       },
+
+      mintMarkdownMediaUrls: (input) =>
+        requireConnectedClient().callUnary("assets.createMarkdownMediaUrls", input),
 
       mintAssetUrl: async (input) => {
         const client = requireConnectedClient();

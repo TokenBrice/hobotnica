@@ -176,6 +176,19 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
 - The Cockpit binds a `MessageChannel` port to the initial document for each host-initiated load and checks that the document is alive. Unexpected navigation revokes the port and resets live board readiness and selection. Restores send only item IDs and states over the document-bound bridge.
 - Board labels and notes are untrusted render-authored text. The Cockpit disables feedback actions for 500 ms after selection changes and requires an explicit host button click against the displayed selection. Feedback quotes fence render-authored text and label its provenance. Operator notes remain outside that quote.
 
+## Local media in Cockpit Markdown
+
+The authenticated Cockpit mints `markdown-media` URLs only for a persisted, finalized
+assistant message. Inherited messages use the source thread's workspace, active task-folder
+worktrees, and screenshot directory. The screenshot directory name hashes the exact authenticated
+thread ID. Legacy flat screenshots and other threads' screenshot directories are excluded.
+
+The server checks canonical containment, a single hard link, and matching file extension and
+magic bytes for raster images, audio, and video. Signed URLs pin the exact file, device, inode,
+revision, and validated MIME type. The server rechecks the link count and revision on the open
+descriptor before serving a full or ranged response. The Cockpit leaves quoted Markdown,
+user messages, plans, and tool output in the ordinary sanitizer path.
+
 ## Auditing and proving findings
 
 - State the precondition and actor first (for example, unauthenticated loopback caller vs. delegated subagent vs. untrusted Markdown).

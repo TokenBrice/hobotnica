@@ -523,6 +523,10 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
     limit: number,
   ) => Effect.Effect<number, OrchestratorV2Error>;
+  readonly getAssistantMessageItem: (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) => Effect.Effect<OrchestrationV2TurnItem | null, OrchestratorV2Error>;
   readonly getTurnItem: (input: {
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
@@ -19079,6 +19083,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .getTranscriptByteFloor(threadId, limit)
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       },
+    ),
+    getAssistantMessageItem: Effect.fn("OrchestratorV2.getAssistantMessageItem")(
+      (threadId, messageId) =>
+        projectionStore
+          .getAssistantMessageItem(threadId, messageId)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
     ),
     getTurnItem: Effect.fn("OrchestratorV2.getTurnItem")(function (input) {
       return projectionStore

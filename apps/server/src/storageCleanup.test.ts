@@ -4032,6 +4032,11 @@ describe("storage cleanup reports and local file policies", () => {
           yield* fs.writeFileString(file, "capture");
           yield* fs.utimes(file, 1, 1);
         }
+        const threadDirectory = `${config.browserArtifactsDir}/t-${"a".repeat(64)}`;
+        yield* fs.makeDirectory(threadDirectory);
+        yield* fs.writeFileString(`${threadDirectory}/expired.png`, "capture");
+        yield* fs.utimes(`${threadDirectory}/expired.png`, 1, 1);
+        yield* fs.writeFileString(`${threadDirectory}/fresh.png`, "capture");
         for (const name of ["server.log.1", "server.log.2", "server.log"]) {
           const file = config.logsDir + "/" + name;
           yield* fs.writeFileString(file, "log");
@@ -4042,9 +4047,9 @@ describe("storage cleanup reports and local file policies", () => {
           {
             kind: "browser-artifacts",
             outcome: "removed",
-            reason: "Removed 2 browser artifacts",
-            bytes: 14,
-            files: 2,
+            reason: "Removed 3 browser artifacts",
+            bytes: 21,
+            files: 3,
           },
           {
             kind: "logs",
@@ -4054,8 +4059,10 @@ describe("storage cleanup reports and local file policies", () => {
             files: 2,
           },
         ]);
-        expect(report.bytesFreed).toBe(20);
-        expect(yield* fs.readDirectory(config.browserArtifactsDir)).toEqual([]);
+        expect(report.bytesFreed).toBe(27);
+        expect(yield* fs.readDirectory(threadDirectory)).toEqual(["fresh.png"]);
+        expect(yield* fs.exists(config.browserArtifactsDir + "/one.png")).toBe(false);
+        expect(yield* fs.exists(config.browserArtifactsDir + "/two.webm")).toBe(false);
         expect(yield* fs.exists(config.logsDir + "/server.log")).toBe(true);
         expect(yield* fs.exists(config.logsDir + "/server.log.1")).toBe(false);
         expect(yield* fs.exists(config.logsDir + "/server.log.2")).toBe(false);

@@ -32,7 +32,12 @@ import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as HyprlandFocus from "./bridge/HyprlandFocus.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
-import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
+import {
+  mediaFileRevision,
+  statMediaFile,
+  streamMediaFile,
+  type OpenMediaFile,
+} from "./assets/MediaFile.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   storeAttachmentUpload,
@@ -163,6 +168,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     readonly fileName?: string;
     readonly mimeType?: string;
     readonly file?: OpenMediaFile;
+    readonly markdownMediaRevision?: string;
     readonly renderIntent?: "mcp-app" | "file-preview";
   },
   rangeHeader?: string,
@@ -216,7 +222,15 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
   const mediaFile = asset.file;
   const mediaInfo = mediaFile ? yield* statMediaFile(asset.path, mediaFile) : undefined;
   const isMedia = /^(?:audio|video)\//i.test(asset.mimeType ?? "");
-  if (isMedia) {
+  if (
+    asset.markdownMediaRevision !== undefined &&
+    (!mediaInfo ||
+      mediaInfo.nlink !== 1n ||
+      mediaFileRevision(mediaInfo) !== asset.markdownMediaRevision)
+  ) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
+  if (isMedia || asset.markdownMediaRevision !== undefined) {
     // Without file identity, validators cannot guarantee byte equality; attachments must also expire with their URL.
     headers["Cache-Control"] = "private, no-store";
   }

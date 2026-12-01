@@ -28,6 +28,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as LocalAuth from "../security/LocalAuth.ts";
 import { hasAnySessionCookie, parseBearerToken } from "../security/utils.ts";
+import { browserArtifactThreadDirectoryName } from "../assets/browserArtifactPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
@@ -497,6 +498,7 @@ const screenshotSiteSlug = (rawUrl: string): string => {
 };
 
 const saveScreenshot = Effect.fn("McpHttpServer.saveScreenshot")(function* (
+  threadId: ThreadId,
   pageUrl: string,
   data: Uint8Array,
 ) {
@@ -507,11 +509,26 @@ const saveScreenshot = Effect.fn("McpHttpServer.saveScreenshot")(function* (
   const random = yield* SecureRandom.SecureRandom;
   const unique = (yield* random.uuidV4()).slice(0, 8);
   const fileName = `browser-screenshot-${screenshotSiteSlug(pageUrl)}-${millis.toString(36)}-${unique}.png`;
-  const screenshotPath = path.join(config.browserArtifactsDir, fileName);
-  yield* fileSystem.makeDirectory(config.browserArtifactsDir, { recursive: true }).pipe(
-    Effect.andThen(fileSystem.writeFile(screenshotPath, data)),
-    Effect.mapError((cause) => new PreviewScreenshotSaveError({ screenshotPath, cause })),
-  );
+  const directoryName = browserArtifactThreadDirectoryName(threadId);
+  const screenshotPath = path.join(config.browserArtifactsDir, directoryName, fileName);
+  const saveError = (cause: unknown) => new PreviewScreenshotSaveError({ screenshotPath, cause });
+  const directory = yield* Effect.gen(function* () {
+    yield* fileSystem.makeDirectory(config.browserArtifactsDir, { recursive: true });
+    const [parent, base] = yield* Effect.all([
+      fileSystem.realPath(path.dirname(config.browserArtifactsDir)),
+      fileSystem.realPath(config.browserArtifactsDir),
+    ]);
+    if (base !== path.join(parent, path.basename(config.browserArtifactsDir))) return null;
+    const directory = path.join(base, directoryName);
+    yield* fileSystem.makeDirectory(directory, { recursive: true });
+    return (yield* fileSystem.realPath(directory)) === directory ? directory : null;
+  }).pipe(Effect.mapError(saveError));
+  if (directory === null) {
+    return yield* saveError(new Error("Screenshot directory contains a symbolic link."));
+  }
+  yield* fileSystem
+    .writeFile(path.join(directory, fileName), data, { flag: "wx" })
+    .pipe(Effect.mapError(saveError));
   return screenshotPath;
 });
 
@@ -669,8 +686,9 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                   ? new Uint8Array(Buffer.from(screenshot.data, "base64"))
                   : undefined;
               const screenshotPath =
-                payload?.save === true && png
+                payload?.save === true && png && invocation.thread
                   ? yield* saveScreenshot(
+                      invocation.thread.threadId,
                       snapshot.url,
                       fullScreenshot
                         ? new Uint8Array(Buffer.from(fullScreenshot.data, "base64"))

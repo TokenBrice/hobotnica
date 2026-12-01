@@ -1,5 +1,7 @@
 import DOMPurify, { type Config, type DOMPurify as DOMPurifyInstance } from "dompurify";
 
+import type { LocalMarkdownMedia } from "./sanitizeBridge.ts";
+
 const SAFE_LINK_SCHEMES = new Set(["http:", "https:", "mailto:", "hobotnica-thread:", "file:"]);
 const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i;
 const SAFE_CLASS_PATTERNS: ReadonlyArray<RegExp> = [
@@ -103,6 +105,23 @@ const SANITIZE_CONFIG: Config = {
   FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "svg", "math"],
   FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "srcdoc"],
 };
+
+const mediaCollectors = new WeakMap<
+  DOMPurifyInstance,
+  { readonly nodes: WeakMap<Element, LocalMarkdownMedia>; readonly paths: Set<string> }
+>();
+
+function localMediaPath(src: string) {
+  let path: string;
+  try {
+    path = decodeURIComponent(src.replace(/^file:\/\/(?=\/)/i, ""));
+  } catch {
+    return null;
+  }
+  path = path.replace(/^\/(?=[a-z]:[\\/])/i, "");
+  if (path.length > 1024 || /[\u0000-\u001f\u007f]/.test(path)) return null;
+  return /^(?:\/(?![/\\])|[a-z]:[/\\])/i.test(path) ? path : null;
+}
 
 const configuredPurifiers = new WeakSet<DOMPurifyInstance>();
 
@@ -265,6 +284,29 @@ function ensureHooks(purifier: DOMPurifyInstance): void {
     if (tag === "img") {
       const src = node.getAttribute("src") ?? "";
       if (!isSafeCockpitImageSrc(src)) {
+        const collector = mediaCollectors.get(purifier);
+        const path =
+          collector && !node.closest("blockquote, pre, code") ? localMediaPath(src) : null;
+        const extension = path?.split(".").at(-1)?.toLowerCase() ?? "";
+        const mediaKind = /^(png|jpe?g|webp|gif)$/.test(extension)
+          ? "image"
+          : /^(mp4|webm)$/.test(extension)
+            ? "video"
+            : /^(mp3|wav|ogg|m4a)$/.test(extension)
+              ? "audio"
+              : null;
+        if (
+          collector &&
+          path &&
+          mediaKind &&
+          (collector.paths.has(path) || collector.paths.size < 32)
+        ) {
+          const alt = node.getAttribute("alt") ?? "";
+          collector.paths.add(path);
+          collector.nodes.set(node, { path, mediaKind, alt });
+          node.removeAttribute("src");
+          return;
+        }
         node.removeAttribute("src");
         const alt = node.getAttribute("alt")?.trim() ?? "";
         const doc = node.ownerDocument;
@@ -305,4 +347,18 @@ export function sanitizeMarkdownHtml(
   }
   ensureHooks(purifier);
   return String(purifier.sanitize(html, SANITIZE_CONFIG));
+}
+
+export function sanitizeMarkdownMediaHtml(
+  html: string,
+  nodes: WeakMap<Element, LocalMarkdownMedia>,
+): string | DocumentFragment {
+  if (!DOMPurify.isSupported) return escapeHtmlText(html);
+  ensureHooks(DOMPurify);
+  mediaCollectors.set(DOMPurify, { nodes, paths: new Set() });
+  try {
+    return DOMPurify.sanitize(html, { ...SANITIZE_CONFIG, RETURN_DOM_FRAGMENT: true });
+  } finally {
+    mediaCollectors.delete(DOMPurify);
+  }
 }

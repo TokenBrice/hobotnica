@@ -4,6 +4,8 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 
 import {
   AssetAccessError,
+  AssetCreateMarkdownMediaUrlsInput,
+  AssetCreateMarkdownMediaUrlsResult,
   AssetCreateUrlInput,
   AssetCreateUrlResult,
   AttachmentCreateUploadUrlInput,
@@ -152,6 +154,7 @@ export const WS_METHODS = {
 
   filesystemBrowse: "filesystem.browse",
 
+  assetsCreateMarkdownMediaUrls: "assets.createMarkdownMediaUrls",
   assetsCreateUrl: "assets.createUrl",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
   attachmentsDelete: "attachments.delete",
@@ -359,6 +362,12 @@ const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
   payload: FilesystemBrowseInput,
   success: FilesystemBrowseResult,
   error: Schema.Union([FilesystemBrowseError, EnvironmentAuthorizationError]),
+});
+
+const WsAssetsCreateMarkdownMediaUrlsRpc = Rpc.make(WS_METHODS.assetsCreateMarkdownMediaUrls, {
+  payload: AssetCreateMarkdownMediaUrlsInput,
+  success: AssetCreateMarkdownMediaUrlsResult,
+  error: Schema.Union([AssetAccessError, EnvironmentAuthorizationError]),
 });
 
 const WsAssetsCreateUrlRpc = Rpc.make(WS_METHODS.assetsCreateUrl, {
@@ -698,6 +707,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsShellOpenExternalRpc,
   WsFilesystemBrowseRpc,
   WsAssetsCreateUrlRpc,
+  WsAssetsCreateMarkdownMediaUrlsRpc,
   WsAttachmentsCreateUploadUrlRpc,
   WsAttachmentsDeleteRpc,
   WsSubscribeWorktreeSetupRpc,

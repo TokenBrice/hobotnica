@@ -1,4 +1,13 @@
-export type MarkdownSanitizer = (html: string) => string;
+export interface LocalMarkdownMedia {
+  readonly path: string;
+  readonly mediaKind: "image" | "video" | "audio";
+  readonly alt: string;
+}
+
+export type MarkdownSanitizer = {
+  (html: string): string;
+  (html: string, media: WeakMap<Element, LocalMarkdownMedia>): string | DocumentFragment;
+};
 
 let pendingSanitizer: Promise<MarkdownSanitizer> | null = null;
 let cachedSanitizer: MarkdownSanitizer | null = null;
@@ -29,7 +38,14 @@ export function loadMarkdownSanitizer(): Promise<MarkdownSanitizer> {
   }
   const loading = import("./sanitizeHtml.ts")
     .then((mod): MarkdownSanitizer => {
-      const fn: MarkdownSanitizer = (html) => mod.sanitizeMarkdownHtml(html);
+      function fn(html: string): string;
+      function fn(
+        html: string,
+        media: WeakMap<Element, LocalMarkdownMedia>,
+      ): string | DocumentFragment;
+      function fn(html: string, media?: WeakMap<Element, LocalMarkdownMedia>) {
+        return media ? mod.sanitizeMarkdownMediaHtml(html, media) : mod.sanitizeMarkdownHtml(html);
+      }
       cachedSanitizer = fn;
       return fn;
     })

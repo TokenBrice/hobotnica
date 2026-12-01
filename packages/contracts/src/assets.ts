@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { NonNegativeInt, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import {
+  MessageId,
+  NonNegativeInt,
+  ThreadId,
+  TrimmedNonEmptyString,
+  TurnItemId,
+} from "./baseSchemas.ts";
 import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -11,6 +17,7 @@ import { ToolActivityNativeAppReference } from "./providerRuntime.ts";
 import { EnvironmentThemeId } from "./server.ts";
 
 const ASSET_PATH_MAX_LENGTH = 1024;
+const MarkdownMediaPath = TrimmedNonEmptyString.check(Schema.isMaxLength(ASSET_PATH_MAX_LENGTH));
 
 /**
  * The wire tag of a source control host's credentialed media. It names GitHub because GitHub had
@@ -26,7 +33,14 @@ export const NativeAppIconReference = Schema.Union([
 ]);
 export type NativeAppIconReference = typeof NativeAppIconReference.Type;
 
+const MarkdownMediaResource = Schema.TaggedStruct("markdown-media", {
+  threadId: ThreadId,
+  messageId: MessageId,
+  path: MarkdownMediaPath,
+});
+
 export const AssetResource = Schema.Union([
+  MarkdownMediaResource,
   Schema.TaggedStruct("workspace-file", {
     threadId: ThreadId,
     path: TrimmedNonEmptyString.check(Schema.isMaxLength(ASSET_PATH_MAX_LENGTH)),
@@ -104,6 +118,21 @@ export const AssetCreateUrlResult = Schema.Struct({
   fileRevision: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
 });
 export type AssetCreateUrlResult = typeof AssetCreateUrlResult.Type;
+
+export const AssetCreateMarkdownMediaUrlsInput = Schema.Struct({
+  threadId: ThreadId,
+  messageId: MessageId,
+  paths: Schema.Array(MarkdownMediaPath).check(Schema.isMaxLength(32), Schema.isUnique()),
+});
+export type AssetCreateMarkdownMediaUrlsInput = typeof AssetCreateMarkdownMediaUrlsInput.Type;
+
+export const AssetCreateMarkdownMediaUrlsResult = Schema.Array(
+  Schema.Struct({
+    path: MarkdownMediaPath,
+    relativeUrl: AssetCreateUrlResult.fields.relativeUrl,
+    expiresAt: AssetCreateUrlResult.fields.expiresAt,
+  }),
+);
 
 export const ATTACHMENT_UPLOAD_URL_TTL_MS = 10 * 60_000;
 

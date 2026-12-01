@@ -539,12 +539,14 @@ const UserMessageRow = memo(function UserMessageRow({
 
 const AssistantMessageRow = memo(function AssistantMessageRow({
   item,
+  threadId,
   projectRoot,
   providerColorVar,
   isNarration,
   workedDuration,
   onOpenImage,
 }: {
+  readonly threadId: string;
   readonly item: WireOrchestrationV2AssistantMessageTurnItem;
   readonly projectRoot?: string | null | undefined;
   readonly providerColorVar: string;
@@ -589,6 +591,9 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
     >
       <MarkdownContent
         markdown={item.text}
+        threadId={threadId}
+        messageId={item.messageId}
+        allowLocalMedia
         projectRoot={projectRoot}
         compact={false}
         streaming={Boolean(item.streaming)}
@@ -723,6 +728,7 @@ const TimelineRow = memo(function TimelineRow({
         <UserMessageRow item={row.item} onOpenImage={onOpenImage} />
       ) : row.item.type === "assistant_message" ? (
         <AssistantMessageRow
+          threadId={threadId}
           item={row.item}
           projectRoot={projectRoot}
           providerColorVar={providerColorVar}

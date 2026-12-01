@@ -13,7 +13,11 @@ import {
 
 import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
 import { createMarkdownSegmentCache } from "../markdown/markdownSegmentCache.ts";
-import { escapeHtmlText, getCachedMarkdownSanitizer } from "../markdown/sanitizeBridge.ts";
+import {
+  escapeHtmlText,
+  getCachedMarkdownSanitizer,
+  type LocalMarkdownMedia,
+} from "../markdown/sanitizeBridge.ts";
 import {
   getCachedWordsMarkdown,
   loadWordsMarkdown,
@@ -26,6 +30,7 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import "../styles/prose.css";
+import { LocalMediaEmbed } from "./LocalMediaEmbed.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 
 const MermaidDiagram = retryableLazy(() =>
@@ -81,6 +86,9 @@ export function getCodeBlockSourceText(element: Element | null): string | null {
 
 export interface MarkdownContentProps {
   readonly markdown: string;
+  readonly threadId?: string | undefined;
+  readonly messageId?: string | undefined;
+  readonly allowLocalMedia?: boolean | undefined;
   readonly projectRoot?: string | null | undefined;
   readonly onOpenImage?:
     | ((images: ReadonlyArray<LightboxImage>, index: number) => void)
@@ -91,17 +99,30 @@ export interface MarkdownContentProps {
   readonly className?: string | undefined;
 }
 
-export type MarkdownContainerTag =
+type MarkdownContainerTag =
   | "ul"
   | "ol"
   | "li"
   | "blockquote"
   | "details"
   | "summary"
-  | "div";
+  | "div"
+  | "p"
+  | "span"
+  | "a"
+  | "em"
+  | "strong"
+  | "del"
+  | "h1"
+  | "h2"
+  | "h3"
+  | "h4"
+  | "h5"
+  | "h6";
 
 export type MarkdownSegment =
   | { readonly key: string; readonly kind: "html"; readonly html: string }
+  | ({ readonly key: string; readonly kind: "local-media" } & LocalMarkdownMedia)
   | {
       readonly key: string;
       readonly kind: "code";
@@ -119,6 +140,7 @@ export type MarkdownSegment =
       readonly tag: MarkdownContainerTag;
       readonly start?: number | undefined;
       readonly open?: boolean | undefined;
+      readonly href?: string | undefined;
       readonly children: ReadonlyArray<MarkdownSegment>;
     };
 
@@ -131,6 +153,27 @@ const CONTAINER_TAGS = new Set<MarkdownContainerTag>([
   "summary",
   "div",
 ]);
+
+const INLINE_MEDIA_CONTAINERS = new Set<MarkdownContainerTag>([
+  "p",
+  "span",
+  "summary",
+  "a",
+  "em",
+  "strong",
+  "del",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+]);
+
+interface MediaNodes {
+  readonly entries: WeakMap<Element, LocalMarkdownMedia>;
+  readonly ancestors: WeakSet<Element>;
+}
 
 function wrapSanitizedTables(safeHtml: string): string {
   if (typeof globalThis.DOMParser === "undefined" || !/<table\b/i.test(safeHtml)) {
@@ -198,6 +241,7 @@ function extractSegmentsFromParent(
   parent: Element,
   parentTag: string,
   keyPrefix: string,
+  media?: MediaNodes,
 ): ReadonlyArray<MarkdownSegment> {
   const segments: MarkdownSegment[] = [];
   let htmlBuffer = "";
@@ -227,6 +271,17 @@ function extractSegmentsFromParent(
     if (node.nodeType === 1) {
       const el = node as Element;
       const tag = el.tagName.toLowerCase();
+      const local = media?.entries.get(el);
+      if (local) {
+        flushHtml();
+        segments.push({
+          key: `${keyPrefix}-media-${segmentIndex++}`,
+          kind: "local-media",
+          ...local,
+        });
+        continue;
+      }
+      const containsMedia = media?.ancestors.has(el) ?? false;
 
       if (tag === "pre") {
         flushHtml();
@@ -255,12 +310,12 @@ function extractSegmentsFromParent(
       if ((parentTag === "ul" || parentTag === "ol") && tag === "li") {
         flushHtml();
         const liKey = `${keyPrefix}-li-${segmentIndex++}`;
-        if (el.querySelector("pre") !== null) {
+        if (containsMedia || el.querySelector("pre") !== null) {
           segments.push({
             key: liKey,
             kind: "container",
             tag: "li",
-            children: extractSegmentsFromParent(el, "li", liKey),
+            children: extractSegmentsFromParent(el, "li", liKey, media),
           });
         } else {
           const safeInner = resanitizeSliceForParent(el.innerHTML, "li");
@@ -280,12 +335,12 @@ function extractSegmentsFromParent(
       if (parentTag === "details" && tag === "summary") {
         flushHtml();
         const summaryKey = `${keyPrefix}-summary-${segmentIndex++}`;
-        if (el.querySelector("pre") !== null) {
+        if (containsMedia || el.querySelector("pre") !== null) {
           segments.push({
             key: summaryKey,
             kind: "container",
             tag: "summary",
-            children: extractSegmentsFromParent(el, "summary", summaryKey),
+            children: extractSegmentsFromParent(el, "summary", summaryKey, media),
           });
         } else {
           const safeInner = resanitizeSliceForParent(el.innerHTML, "summary");
@@ -302,11 +357,13 @@ function extractSegmentsFromParent(
         continue;
       }
 
-      if (el.querySelector("pre") !== null) {
+      if (containsMedia || el.querySelector("pre") !== null) {
         flushHtml();
-        const resolvedTag: MarkdownContainerTag = CONTAINER_TAGS.has(tag as MarkdownContainerTag)
-          ? (tag as MarkdownContainerTag)
-          : "div";
+        const candidate = tag as MarkdownContainerTag;
+        const resolvedTag =
+          CONTAINER_TAGS.has(candidate) || (containsMedia && INLINE_MEDIA_CONTAINERS.has(candidate))
+            ? candidate
+            : "div";
         const containerKey = `${keyPrefix}-${resolvedTag}-${segmentIndex++}`;
         const startAttr = resolvedTag === "ol" ? el.getAttribute("start") : null;
         const parsedStart =
@@ -321,7 +378,8 @@ function extractSegmentsFromParent(
           tag: resolvedTag,
           ...(parsedStart !== undefined ? { start: parsedStart } : {}),
           ...(isOpen !== undefined ? { open: isOpen } : {}),
-          children: extractSegmentsFromParent(el, resolvedTag, containerKey),
+          ...(resolvedTag === "a" ? { href: el.getAttribute("href") ?? undefined } : {}),
+          children: extractSegmentsFromParent(el, resolvedTag, containerKey, media),
         });
         continue;
       }
@@ -400,6 +458,28 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
   return segments.length > 0
     ? segments
     : [{ key: "html-0", kind: "html", html: wrapSanitizedTables(sanitizedHtml) }];
+}
+
+function parseMarkdownSegments(rawHtml: string, allowLocalMedia: boolean) {
+  const sanitize = getCachedMarkdownSanitizer();
+  if (!sanitize || !allowLocalMedia || !/<img\b/i.test(rawHtml)) {
+    return splitSanitizedHtmlSegments(sanitizeHtmlFailClosed(rawHtml));
+  }
+  const entries = new WeakMap<Element, LocalMarkdownMedia>();
+  const fragment = sanitize(rawHtml, entries);
+  if (typeof fragment === "string") return splitSanitizedHtmlSegments(fragment);
+  const wrapper = fragment.ownerDocument.createElement("div");
+  wrapper.append(fragment);
+  const ancestors = new WeakSet<Element>();
+  for (const img of wrapper.querySelectorAll("img")) {
+    if (!entries.has(img)) continue;
+    for (let parent = img.parentElement; parent; parent = parent.parentElement) {
+      ancestors.add(parent);
+    }
+  }
+  return ancestors.has(wrapper)
+    ? extractSegmentsFromParent(wrapper, "div", "seg", { entries, ancestors })
+    : splitSanitizedHtmlSegments(wrapper.innerHTML);
 }
 
 function splitHighlightedCodeLines(sanitizedPreHtml: string): ReadonlyArray<string> | null {
@@ -729,7 +809,12 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   );
 });
 
-function renderSegment(segment: MarkdownSegment, streaming = false): ReactNode {
+function renderSegment(
+  segment: MarkdownSegment,
+  streaming: boolean,
+  identity?: { readonly threadId: string; readonly messageId: string },
+  inline = false,
+): ReactNode {
   if (segment.kind === "code") {
     return segment.language.toLowerCase() === "mermaid" ? (
       <PanelErrorBoundary key={segment.key} panelName="Mermaid diagram" inline={true}>
@@ -760,85 +845,45 @@ function renderSegment(segment: MarkdownSegment, streaming = false): ReactNode {
     );
   }
 
+  if (segment.kind === "local-media") {
+    return identity ? (
+      <LocalMediaEmbed
+        key={JSON.stringify([segment.key, identity.threadId, identity.messageId, segment.path])}
+        {...identity}
+        path={segment.path}
+        mediaKind={segment.mediaKind}
+        alt={segment.alt}
+        streaming={streaming}
+      />
+    ) : (
+      <span key={segment.key}>{segment.alt}</span>
+    );
+  }
+
   if (segment.kind === "html") {
-    return <div key={segment.key} dangerouslySetInnerHTML={{ __html: segment.html }} />;
+    const Tag = inline ? "span" : "div";
+    return <Tag key={segment.key} dangerouslySetInnerHTML={{ __html: segment.html }} />;
   }
 
-  const singleHtmlChild =
-    segment.children.length === 1 && segment.children[0]?.kind === "html"
-      ? segment.children[0].html
-      : null;
-
-  switch (segment.tag) {
-    case "ul":
-      return singleHtmlChild !== null ? (
-        <ul key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
-      ) : (
-        <ul key={segment.key}>
-          {segment.children.map((child) => renderSegment(child, streaming))}
-        </ul>
-      );
-    case "ol":
-      return singleHtmlChild !== null ? (
-        <ol
-          key={segment.key}
-          start={segment.start}
-          dangerouslySetInnerHTML={{ __html: singleHtmlChild }}
-        />
-      ) : (
-        <ol key={segment.key} start={segment.start}>
-          {segment.children.map((child) => renderSegment(child, streaming))}
-        </ol>
-      );
-    case "li":
-      return singleHtmlChild !== null ? (
-        <li key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
-      ) : (
-        <li key={segment.key}>
-          {segment.children.map((child) => renderSegment(child, streaming))}
-        </li>
-      );
-    case "blockquote":
-      return singleHtmlChild !== null ? (
-        <blockquote key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
-      ) : (
-        <blockquote key={segment.key}>
-          {segment.children.map((child) => renderSegment(child, streaming))}
-        </blockquote>
-      );
-    case "details":
-      return singleHtmlChild !== null ? (
-        <details
-          key={segment.key}
-          open={segment.open}
-          dangerouslySetInnerHTML={{ __html: singleHtmlChild }}
-        />
-      ) : (
-        <details key={segment.key} open={segment.open}>
-          {segment.children.map((child) => renderSegment(child, streaming))}
-        </details>
-      );
-    case "summary":
-      return singleHtmlChild !== null ? (
-        <summary key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
-      ) : (
-        <summary key={segment.key}>
-          {segment.children.map((child) => renderSegment(child, streaming))}
-        </summary>
-      );
-    case "div":
-      return singleHtmlChild !== null ? (
-        <div key={segment.key} dangerouslySetInnerHTML={{ __html: singleHtmlChild }} />
-      ) : (
-        <div key={segment.key}>
-          {segment.children.map((child) => renderSegment(child, streaming))}
-        </div>
-      );
-  }
+  const Tag = segment.tag;
+  const props = { start: segment.start, open: segment.open, href: segment.href };
+  const single = segment.children.length === 1 ? segment.children[0] : undefined;
+  return single?.kind === "html" ? (
+    <Tag key={segment.key} {...props} dangerouslySetInnerHTML={{ __html: single.html }} />
+  ) : (
+    <Tag key={segment.key} {...props}>
+      {segment.children.map((child) =>
+        renderSegment(child, streaming, identity, INLINE_MEDIA_CONTAINERS.has(Tag)),
+      )}
+    </Tag>
+  );
 }
 
 export const MarkdownContent = memo(function MarkdownContent({
   markdown,
+  threadId,
+  messageId,
+  allowLocalMedia = false,
   projectRoot,
   onOpenImage,
   compact,
@@ -869,15 +914,22 @@ export const MarkdownContent = memo(function MarkdownContent({
   const segments = useMemo(() => {
     if (activeEngine === null) return null;
     try {
-      const parse = () =>
-        splitSanitizedHtmlSegments(sanitizeHtmlFailClosed(activeEngine.renderHtml(markdown)));
+      const parse = () => parseMarkdownSegments(activeEngine.renderHtml(markdown), allowLocalMedia);
       if (getCachedMarkdownSanitizer() === null) return parse();
       // Rendering and sanitization are page-wide. Project roots only resolve links on click.
-      return cacheMarkdownSegments(markdown, "words-default", Boolean(streaming), parse);
+      return cacheMarkdownSegments(
+        markdown,
+        "words-default",
+        Boolean(streaming),
+        allowLocalMedia,
+        parse,
+      );
     } catch {
       return null;
     }
-  }, [activeEngine, markdown, streaming]);
+  }, [activeEngine, markdown, streaming, allowLocalMedia]);
+
+  const identity = allowLocalMedia && threadId && messageId ? { threadId, messageId } : undefined;
 
   const rootClassName = ["cockpit-prose", compact ? "cockpit-prose-compact" : "", className ?? ""]
     .filter((token) => token.length > 0)
@@ -974,7 +1026,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       style={streamStyle}
       onClick={handleClick}
     >
-      {segments.map((segment) => renderSegment(segment, Boolean(streaming)))}
+      {segments.map((segment) => renderSegment(segment, Boolean(streaming), identity))}
     </div>
   );
 });

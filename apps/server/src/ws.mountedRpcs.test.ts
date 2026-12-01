@@ -92,6 +92,7 @@ import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import { layerWsRpc, ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS } from "./ws.ts";
 
 const EXPECTED_MOUNTED_WS_RPC_TAGS = [
+  "assets.createMarkdownMediaUrls",
   "assets.createUrl",
   "attachments.createUploadUrl",
   "attachments.delete",
@@ -203,12 +204,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 57 WS RPC tags", () => {
+  it("mounts the exact set of 58 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(57);
+    expect(serverTags).toHaveLength(58);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);

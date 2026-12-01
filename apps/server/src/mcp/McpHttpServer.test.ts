@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -468,6 +469,8 @@ it.effect("saves the uncapped screenshot while the agent sees the capped one", (
           Effect.provideService(McpSchema.McpServerClient, client),
         );
       const { screenshotPath } = snapshot.structuredContent as { readonly screenshotPath: string };
+      const path = yield* Path.Path;
+      expect(path.basename(path.dirname(screenshotPath))).toMatch(/^t-[a-f0-9]{64}$/);
       const saved = yield* (yield* FileSystem.FileSystem).readFile(screenshotPath);
 
       expect(Buffer.from(saved).toString("base64")).toBe(full);

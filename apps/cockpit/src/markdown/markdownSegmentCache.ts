@@ -9,7 +9,10 @@ function segmentBytes(segments: ReadonlyArray<MarkdownSegment>): number {
     bytes += 64 + 2 * segment.key.length;
     if (segment.kind === "html") bytes += 2 * segment.html.length;
     if (segment.kind === "code") bytes += 2 * (segment.code.length + segment.language.length);
-    if (segment.kind === "container") bytes += segmentBytes(segment.children);
+    if (segment.kind === "local-media") bytes += 2 * (segment.path.length + segment.alt.length);
+    if (segment.kind === "container") {
+      bytes += 2 * (segment.href?.length ?? 0) + segmentBytes(segment.children);
+    }
   }
   return bytes;
 }
@@ -25,11 +28,12 @@ export function createMarkdownSegmentCache() {
     text: string,
     optionsKey: string,
     streaming: boolean,
+    allowLocalMedia: boolean,
     parse: () => ReadonlyArray<MarkdownSegment>,
   ): ReadonlyArray<MarkdownSegment> => {
     if (streaming) return parse();
 
-    const key = `${optionsKey.length}:${optionsKey}${text}`;
+    const key = `${allowLocalMedia}:${optionsKey.length}:${optionsKey}${text}`;
     const hit = entries.get(key);
     if (hit !== undefined) {
       entries.delete(key);

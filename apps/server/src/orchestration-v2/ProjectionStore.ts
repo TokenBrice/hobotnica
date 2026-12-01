@@ -631,6 +631,10 @@ export interface ProjectionStoreV2Shape {
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
   }) => Effect.Effect<OrchestrationV2TurnItem | null, ProjectionStoreV2Error>;
+  readonly getAssistantMessageItem: (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) => Effect.Effect<OrchestrationV2TurnItem | null, ProjectionStoreV2Error>;
   readonly getMessagesById: (
     threadId: ThreadId,
     messageIds: ReadonlyArray<MessageId>,
@@ -8255,6 +8259,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       },
     );
 
+    const getAssistantMessageItem: ProjectionStoreV2Shape["getAssistantMessageItem"] = Effect.fn(
+      "ProjectionStore.getAssistantMessageItem",
+    )(
+      function* (threadId, messageId) {
+        const { thread } = yield* getThreadRecords(threadId, []);
+        if (thread.deletedAt !== null) return null;
+        if (inheritedRunFork(thread) === null) {
+          const rows = yield* sql<PayloadRow>`
+            SELECT payload_json FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId} AND type = 'assistant_message'
+              AND ${displayJsonField("payload_json", "$.messageId")} = ${messageId}
+            LIMIT 1
+          `;
+          return rows[0] ? yield* decodeTurnItemPayload(rows[0].payload_json) : null;
+        }
+        const index = yield* readSnapshotTimelineIndex(threadId, false);
+        const row = index.visible.findLast(
+          ({ item }) => item.type === "assistant_message" && item.messageId === messageId,
+        );
+        return row
+          ? yield* getTurnItem({ threadId: row.sourceThreadId, itemId: row.sourceItemId })
+          : null;
+      },
+      (effect, threadId) =>
+        sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
+    );
+
     const { searchThread, searchThreadStream } = yield* makeThreadFind((threadId) =>
       readTimelineIndex(threadId, new Set()).pipe(Effect.map((index) => index.visible)),
     );
@@ -11425,6 +11456,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
       getTurnItem: readOnReader(getTurnItem),
       getMessagesById: readOnReader(getMessagesById),
+      getAssistantMessageItem: readOnReader(getAssistantMessageItem),
       getForkSourceRunIds: readOnReader(getForkSourceRunIds),
       getThreadRecords: (threadId, fields, filter) =>
         getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly),

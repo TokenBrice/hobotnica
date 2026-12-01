@@ -50,6 +50,11 @@ importing Effect or duplicating server domain logic.
   blocks all remote `http(s)://` `<img src>` URLs, permitting only minted `/api/assets/*` URLs and
   safe base64 raster data URIs. Untrusted HTML renders stay inside sandboxed iframes without
   `allow-same-origin`, and client calls use single-origin relative paths (never baked origins).
+- **Local Markdown media.** Finalized assistant messages can embed `markdown-media` assets from
+  their owning thread's workspace, active task-folder worktrees, and per-thread screenshots.
+  Inherited fork rows retain the source thread's roots. The server signs the validated media
+  type and file revision, which are checked before range responses. Segments cache paths with
+  their author trust level. React renders the signed media separately from sanitized HTML.
 
 ## ClaudeVille and Hyprland bridge (`apps/server/src/bridge/`)
 

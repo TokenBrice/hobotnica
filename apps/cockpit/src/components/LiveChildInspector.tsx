@@ -1756,6 +1756,9 @@ function LiveChildInspectorBody({
                                 </div>
                                 <MarkdownContent
                                   markdown={row.item.text}
+                                  threadId={target.childThreadId ?? rowThreadId}
+                                  messageId={row.item.messageId}
+                                  allowLocalMedia
                                   streaming={Boolean(row.item.streaming)}
                                   projectRoot={projectRoot}
                                   onOpenImage={handleOpenImage}

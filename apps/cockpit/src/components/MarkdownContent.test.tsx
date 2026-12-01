@@ -1,4 +1,5 @@
 import { act } from "react";
+import type { WireAssetCreateMarkdownMediaUrlsInput } from "@hobotnica/contracts/cockpitWireTypes";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -146,6 +147,116 @@ describe("MarkdownContent XSS and link hardening", () => {
       expect(container.textContent).toContain("Cache sanitization check");
     }
     expect(renderHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])(
+    "isolates cached local media when the first author is trusted: %s",
+    async (first) => {
+      const mintMarkdownMediaUrls = vi.fn(
+        async ({ paths }: WireAssetCreateMarkdownMediaUrlsInput) =>
+          paths.map((path: string) => ({
+            path,
+            relativeUrl: "/api/assets/token/local.png",
+            expiresAt: Date.now() + 60_000,
+          })),
+      );
+      const previous = useCockpitStore.getState().mintMarkdownMediaUrls;
+      useCockpitStore.setState({ mintMarkdownMediaUrls });
+      try {
+        await loadWordsMarkdown();
+        const markdown = `![local](/workspace/cache-${first}.png)`;
+        for (const allowLocalMedia of [first, !first]) {
+          await act(async () => {
+            root.render(
+              <MarkdownContent
+                markdown={markdown}
+                threadId="thread-cache"
+                messageId={`message-cache-${first}`}
+                allowLocalMedia={allowLocalMedia}
+              />,
+            );
+          });
+          expect(container.querySelector("img")?.getAttribute("src")).toBe(
+            allowLocalMedia ? "/api/assets/token/local.png" : undefined,
+          );
+        }
+        expect(mintMarkdownMediaUrls).toHaveBeenCalledTimes(1);
+      } finally {
+        useCockpitStore.setState({ mintMarkdownMediaUrls: previous });
+      }
+    },
+  );
+
+  it("batches final local media, deduplicates paths, and retries an unavailable URL once", async () => {
+    let version = 0;
+    const mintMarkdownMediaUrls = vi.fn(
+      async ({ paths }: WireAssetCreateMarkdownMediaUrlsInput) => {
+        const token = ++version;
+        return paths.map((path: string) => ({
+          path,
+          relativeUrl: `/api/assets/${token}/${path.split("/").at(-1)}`,
+          expiresAt: Date.now() + 60_000,
+        }));
+      },
+    );
+    const previous = useCockpitStore.getState().mintMarkdownMediaUrls;
+    useCockpitStore.setState({ mintMarkdownMediaUrls });
+    try {
+      const markdown = [
+        "- **![nested](/workspace/nested.png)** and ![duplicate](/workspace/nested.png)",
+        "- ![clip](/workspace/clip.webm) ![sound](/workspace/sound.wav)",
+        "",
+        "> ![quoted](/workspace/quoted.png)",
+        "",
+        '<span data-local-media="/workspace/forged.png">forged</span>',
+        "![remote](https://example.net/pixel.png)",
+        "",
+        "```ts",
+        "const ok = 1;",
+        "```",
+      ].join("\n");
+      await loadWordsMarkdown();
+      const render = (streaming: boolean) =>
+        act(async () => {
+          root.render(
+            <MarkdownContent
+              markdown={markdown}
+              threadId="thread-mix"
+              messageId="message-mix"
+              allowLocalMedia
+              streaming={streaming}
+            />,
+          );
+        });
+      await render(true);
+      expect(mintMarkdownMediaUrls).not.toHaveBeenCalled();
+      expect(container.querySelector("img,video,audio")).toBeNull();
+      await render(false);
+      expect(mintMarkdownMediaUrls).toHaveBeenCalledExactlyOnceWith({
+        threadId: "thread-mix",
+        messageId: "message-mix",
+        paths: ["/workspace/nested.png", "/workspace/clip.webm", "/workspace/sound.wav"],
+      });
+      expect(container.querySelector("li strong img")?.getAttribute("alt")).toBe("nested");
+      expect(container.querySelectorAll("img")).toHaveLength(2);
+      expect(container.querySelector("video[controls][preload=metadata]")).not.toBeNull();
+      expect(container.querySelector("audio[controls][preload=metadata]")).not.toBeNull();
+      expect(container.querySelector("[data-local-media], blockquote img")).toBeNull();
+      expect(container.querySelector("pre")).not.toBeNull();
+      const failImages = () =>
+        act(async () => {
+          for (const image of container.querySelectorAll("img"))
+            image.dispatchEvent(new Event("error"));
+        });
+      await failImages();
+      expect(mintMarkdownMediaUrls).toHaveBeenCalledTimes(2);
+      expect(container.querySelector("img")?.getAttribute("src")).toBe("/api/assets/2/nested.png");
+      await failImages();
+      expect(container.querySelector("img")).toBeNull();
+      expect(mintMarkdownMediaUrls).toHaveBeenCalledTimes(2);
+    } finally {
+      useCockpitStore.setState({ mintMarkdownMediaUrls: previous });
+    }
   });
 
   it("prevents SPA navigation on ignored query links while allowing in-page fragment anchors", async () => {

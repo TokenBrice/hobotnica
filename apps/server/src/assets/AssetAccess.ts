@@ -1,4 +1,4 @@
-import type { AssetResource } from "@hobotnica/contracts";
+import type { AssetCreateMarkdownMediaUrlsInput, AssetResource } from "@hobotnica/contracts";
 import {
   AssetAttachmentNotFoundError,
   AssetSourceControlMediaUrlValidationError,
@@ -10,6 +10,7 @@ import {
   AssetWorkspaceAssetInspectionError,
   AssetWorkspaceAssetNotFoundError,
   AssetWorkspaceContextNotFoundError,
+  AssetWorkspaceContextResolutionError,
   AssetWorkspacePathValidationError,
   AssetWorkspaceResolutionError,
   AssetWorkspaceRootNormalizationError,
@@ -72,12 +73,17 @@ import {
   realPathWithoutNativeResolver,
   type OpenMediaFile,
 } from "./MediaFile.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { browserArtifactThreadDirectoryName } from "./browserArtifactPaths.ts";
+import { markdownMediaMimeType } from "./MarkdownMedia.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 export const ASSET_ROUTE_PREFIX = "/api/assets";
 
 const ASSET_TOKEN_TTL_MS = 60 * 60 * 1000;
+const MARKDOWN_MEDIA_TTL_MS = 45 * 60 * 1000;
 const PROJECT_FAVICON_TOKEN_BUCKET_MS = 30 * 60 * 1000;
 const HTML_ATTACHMENT_TOKEN_BUCKET_MS = 30 * 60 * 1000;
 const PROJECT_FAVICON_VERSION_PREFIX = "v";
@@ -162,6 +168,16 @@ const AssetClaimsSchema = Schema.Union([
   }),
   Schema.Struct({
     version: Schema.Literal(1),
+    kind: Schema.Literal("markdown-media"),
+    filePath: Schema.String,
+    device: Schema.String,
+    inode: Schema.String,
+    mimeType: Schema.String,
+    fileRevision: Schema.String,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
     kind: Schema.Literal("attachment"),
     attachmentId: Schema.String,
     download: Schema.optionalKey(Schema.Boolean),
@@ -227,6 +243,7 @@ export type ResolvedAsset =
       readonly fileName?: string;
       readonly mimeType?: string;
       readonly file?: OpenMediaFile;
+      readonly markdownMediaRevision?: string;
       readonly renderIntent?: "mcp-app" | "file-preview";
     }
   | {
@@ -676,6 +693,8 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   let fileRevision: string | undefined;
 
   switch (input.resource._tag) {
+    case "markdown-media":
+      return yield* new AssetPreviewTypeValidationError({ resource: input.resource });
     case "media-file": {
       let requestedPath = expandHomePath(
         yield* toHostDrivePath(input.resource.path),
@@ -1006,21 +1025,142 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       Math.ceil(expiresAt / HTML_ATTACHMENT_TOKEN_BUCKET_MS) * HTML_ATTACHMENT_TOKEN_BUCKET_MS;
     claims = { ...claims, expiresAt };
   }
-  const encodedPayload = base64UrlEncode(encodeAssetClaims(claims));
-  const signer = yield* AssetSigner.AssetSigner;
-  const signature = yield* signer
-    .sign(encodedPayload)
-    .pipe(
-      Effect.mapError((cause) => new AssetSigningKeyLoadError({ resource: input.resource, cause })),
-    );
-  const token = `${encodedPayload}.${signature}`;
   return {
-    relativeUrl: `${ASSET_ROUTE_PREFIX}/${token}/${encodeURIComponent(fileName)}`,
-    expiresAt,
+    ...(yield* signAssetUrl(claims, fileName, input.resource)),
     ...(sourcePath !== undefined ? { sourcePath } : {}),
     ...(imageDimensions !== null ? { imageDimensions } : {}),
     ...(fileRevision !== undefined ? { fileRevision } : {}),
   };
+});
+
+const signAssetUrl = Effect.fn("AssetAccess.signAssetUrl")(function* (
+  claims: AssetClaims,
+  fileName: string,
+  resource: AssetResource,
+) {
+  const encodedPayload = base64UrlEncode(encodeAssetClaims(claims));
+  const signer = yield* AssetSigner.AssetSigner;
+  const signature = yield* signer
+    .sign(encodedPayload)
+    .pipe(Effect.mapError((cause) => new AssetSigningKeyLoadError({ resource, cause })));
+  return {
+    relativeUrl: `${ASSET_ROUTE_PREFIX}/${encodedPayload}.${signature}/${encodeURIComponent(fileName)}`,
+    expiresAt: claims.expiresAt,
+  };
+});
+
+export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaUrls")(function* ({
+  threadId,
+  messageId,
+  paths,
+}: AssetCreateMarkdownMediaUrlsInput) {
+  const firstPath = paths[0];
+  if (firstPath === undefined) return [];
+  const resource = { _tag: "markdown-media" as const, threadId, messageId, path: firstPath };
+  const resolutionError = (cause: unknown) =>
+    new AssetWorkspaceContextResolutionError({ resource, cause });
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const item = yield* orchestrator
+    .getAssistantMessageItem(threadId, messageId)
+    .pipe(Effect.mapError(resolutionError));
+  if (item?.type !== "assistant_message" || item.messageId !== messageId || item.streaming)
+    return [];
+  const owner = (yield* orchestrator
+    .getThreadRecords(item.threadId, [])
+    .pipe(Effect.mapError(resolutionError))).thread;
+  const projects = yield* ProjectService.ProjectService;
+  const workspaceRoot =
+    owner.worktreePath ??
+    Option.getOrUndefined(
+      yield* projects.getById(owner.projectId).pipe(Effect.mapError(resolutionError)),
+    )?.workspaceRoot;
+  const taskFolders = yield* TaskFolders.TaskFolders;
+  const taskFolder = owner.worktreePath
+    ? yield* taskFolders.find(owner.worktreePath).pipe(Effect.mapError(resolutionError))
+    : null;
+  const workingRoots = [
+    ...(workspaceRoot ? [workspaceRoot] : []),
+    ...(taskFolder?.projectId === owner.projectId && taskFolder.projectPath === owner.worktreePath
+      ? taskFolder.repositories.map((repo) => repo.worktreePath)
+      : []),
+  ];
+
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const config = yield* ServerConfig.ServerConfig;
+  const artifactParent = path.resolve(config.browserArtifactsDir);
+  const directoryName = browserArtifactThreadDirectoryName(owner.id);
+  const ownedDirectory = path.join(artifactParent, directoryName);
+  const realPath = (value: string) => fs.realPath(value).pipe(Effect.orElseSucceed(() => null));
+  const canonicalParent = yield* realPath(artifactParent);
+  const expectedParent = yield* realPath(path.dirname(artifactParent));
+  const canonicalOwned =
+    canonicalParent !== null &&
+    expectedParent !== null &&
+    canonicalParent === path.join(expectedParent, path.basename(artifactParent))
+      ? path.join(canonicalParent, directoryName)
+      : null;
+  const roots = yield* Effect.forEach(workingRoots, (root) =>
+    Effect.map(realPath(root), (canonical) => ({ named: path.resolve(root), canonical })),
+  );
+  const expiresAt = (yield* Clock.currentTimeMillis) + MARKDOWN_MEDIA_TTL_MS;
+
+  return yield* Effect.forEach(paths, (requested) =>
+    Effect.gen(function* () {
+      if (requested.includes("\0") || isNetworkPath(requested) || !path.isAbsolute(requested))
+        return null;
+      const named = path.resolve(requested);
+      const extension = path.extname(named).toLowerCase();
+      if (!/^\.(?:png|jpe?g|webp|gif|mp4|webm|mp3|wav|ogg|m4a)$/.test(extension)) return null;
+      const owned = isWithinRoot(path, named, ownedDirectory);
+      if (isWithinRoot(path, named, artifactParent) && (!owned || canonicalOwned === null))
+        return null;
+      if (
+        !owned &&
+        !roots.some(
+          (root) =>
+            root.canonical !== null &&
+            (isWithinRoot(path, named, root.named) || isWithinRoot(path, named, root.canonical)),
+        )
+      )
+        return null;
+      const canonical = yield* resolveCanonicalFile(named);
+      if (canonical === null || path.extname(canonical).toLowerCase() !== extension) return null;
+      if (owned || (canonicalParent !== null && isWithinRoot(path, canonical, canonicalParent))) {
+        if (canonicalOwned === null || !isWithinRoot(path, canonical, canonicalOwned)) return null;
+      } else if (
+        !roots.some(
+          (root) => root.canonical !== null && isWithinRoot(path, canonical, root.canonical),
+        )
+      ) {
+        return null;
+      }
+
+      const file = yield* openMediaFile(canonical);
+      if (file === null) return null;
+      const mimeType = yield* markdownMediaMimeType(file, extension);
+      if (mimeType === null) return null;
+      return {
+        filePath: canonical,
+        device: file.info.dev.toString(),
+        inode: file.info.ino.toString(),
+        mimeType,
+        fileRevision: mediaFileRevision(file.info),
+      };
+    }).pipe(
+      Effect.scoped,
+      Effect.orElseSucceed(() => null),
+      Effect.flatMap((file) =>
+        file === null
+          ? Effect.succeed(null)
+          : signAssetUrl(
+              { version: 1, kind: "markdown-media", ...file, expiresAt },
+              path.basename(file.filePath),
+              { ...resource, path: requested },
+            ).pipe(Effect.map((signed) => ({ path: requested, ...signed }))),
+      ),
+    ),
+  ).pipe(Effect.map((results) => results.filter((result) => result !== null)));
 });
 
 export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
@@ -1126,6 +1266,26 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   const decodedPath = decodeRelativePath(relativePath);
   if (decodedPath === null) return null;
   const path = yield* Path.Path;
+  if (claims.kind === "markdown-media") {
+    if (decodedPath !== path.basename(claims.filePath)) return null;
+    const file = yield* openMediaFile(claims.filePath, claims).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (
+      file === null ||
+      file.info.nlink !== 1n ||
+      mediaFileRevision(file.info) !== claims.fileRevision
+    ) {
+      return null;
+    }
+    return {
+      kind: "file",
+      path: claims.filePath,
+      mimeType: claims.mimeType,
+      file,
+      markdownMediaRevision: claims.fileRevision,
+    } satisfies ResolvedAsset;
+  }
   if (claims.kind === "media-file-exact") {
     if (decodedPath !== path.basename(claims.filePath)) return null;
     const canonicalFile = yield* resolveCanonicalFile(claims.filePath).pipe(

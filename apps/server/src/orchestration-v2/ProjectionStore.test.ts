@@ -11252,6 +11252,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         },
       });
 
+      const inheritedAssistant = MessageId.make(
+        "message:projection-fork-source-rollback:assistant:2",
+      );
+      const inheritedUser = MessageId.make("message:projection-fork-source-rollback:user:2");
+      assert.include(
+        yield* projectionStore.getAssistantMessageItem(targetThreadId, inheritedAssistant),
+        { threadId: sourceThreadId, type: "assistant_message", messageId: inheritedAssistant },
+      );
+      assert.isNull(yield* projectionStore.getAssistantMessageItem(targetThreadId, inheritedUser));
+
       const targetBeforeRollback = yield* projectionStore.getThreadProjection(targetThreadId);
       assert.deepEqual(
         targetBeforeRollback.visibleTurnItems.map((row) => row.item.type),

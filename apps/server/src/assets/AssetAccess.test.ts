@@ -7,6 +7,11 @@ import {
   AssetAccessError,
   AssetCreateUrlInput,
   AssetPreviewTypeValidationError,
+  AssetCreateMarkdownMediaUrlsInput,
+  EventId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
   SOURCE_CONTROL_MEDIA_ASSET,
   ThreadId,
   TurnItemId,
@@ -31,12 +36,22 @@ import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { emptyProjection } from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { assetFileResponse } from "../http.ts";
-import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
+import {
+  ASSET_ROUTE_PREFIX,
+  issueAssetUrl,
+  issueMarkdownMediaUrls,
+  readMcpAppHtml,
+  resolveAsset,
+} from "./AssetAccess.ts";
 import { openMediaFile } from "./MediaFile.ts";
+import { browserArtifactThreadDirectoryName } from "./browserArtifactPaths.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
@@ -389,6 +404,176 @@ describe("AssetAccess", () => {
         });
       }
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it("bounds Markdown media batches to 32 unique paths", () => {
+    const valid = Schema.is(AssetCreateMarkdownMediaUrlsInput);
+    const input = { threadId: "Team-A", messageId: "response" };
+    const paths = Array.from({ length: 32 }, (_, i) => `/capture/${i}.png`);
+    expect(valid({ ...input, paths })).toBe(true);
+    expect(valid({ ...input, paths: [...paths, "/capture/32.png"] })).toBe(false);
+    expect(valid({ ...input, paths: [paths[0], paths[0]] })).toBe(false);
+  });
+
+  it.effect(
+    "confines Markdown media to the durable assistant message owner's roots and revision",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const ownerId = ThreadId.make("Team-A");
+        const forkId = ThreadId.make("team-a");
+        const messageId = MessageId.make("inherited-response");
+        const projectId = ProjectId.make("media-project");
+        const providerInstanceId = ProviderInstanceId.make("codex");
+        const now = screenshotItem.startedAt;
+        const workspace = path.join(config.stateDir, "workspace");
+        const repo = path.join(config.stateDir, "sibling-worktree");
+        const ownerDirName = browserArtifactThreadDirectoryName(ownerId);
+        const forkDirName = browserArtifactThreadDirectoryName(forkId);
+        expect(ownerDirName).not.toBe(forkDirName);
+        expect(ownerDirName).toBe(
+          "t-5ee609b6f01fa9be2c5602d7e9a5b0d939c6e37c8667017146f988d7bdc441e4",
+        );
+        const ownerDir = path.join(config.browserArtifactsDir, ownerDirName);
+        const forkDir = path.join(config.browserArtifactsDir, forkDirName);
+        for (const dir of [workspace, repo, ownerDir, forkDir]) {
+          yield* fs.makeDirectory(dir, { recursive: true });
+        }
+
+        const ownScreenshot = path.join(ownerDir, "capture.png");
+        const foreignScreenshot = path.join(forkDir, "capture.png");
+        const legacy = path.join(config.browserArtifactsDir, "legacy.png");
+        const outside = path.join(config.stateDir, "outside.png");
+        const clip = path.join(repo, "clip.wav");
+        const hardlink = path.join(workspace, "hardlink.png");
+        const badMagic = path.join(workspace, "misnamed.png");
+        const forbidden = ["svg", "html", "pdf"].map((ext) =>
+          path.join(workspace, `forbidden.${ext}`),
+        );
+        for (const image of [ownScreenshot, foreignScreenshot, legacy, outside, ...forbidden]) {
+          yield* fs.writeFile(image, screenshotPng);
+        }
+        yield* fs.link(outside, hardlink);
+        yield* fs.writeFileString(badMagic, "not PNG");
+        yield* fs.writeFileString(clip, "RIFF0000WAVEfmt ");
+        const owner = emptyProjection({
+          id: EventId.make("event:markdown-media:owner"),
+          type: "thread.created",
+          threadId: ownerId,
+          occurredAt: now,
+          payload: {
+            id: ownerId,
+            projectId,
+            title: "Owner",
+            providerInstanceId,
+            modelSelection: { instanceId: providerInstanceId, model: "test" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: workspace,
+            activeProviderThreadId: null,
+            lineage: { rootThreadId: ownerId, parentThreadId: null, relationshipToParent: null },
+            forkedFrom: null,
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+        const mint = (id: MessageId, paths: ReadonlyArray<string>) =>
+          issueMarkdownMediaUrls({ threadId: forkId, messageId: id, paths }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.mock(Orchestrator.OrchestratorV2)({
+                  getAssistantMessageItem: (requestedThread, requestedMessage) =>
+                    Effect.succeed(
+                      requestedThread === forkId && requestedMessage === messageId
+                        ? {
+                            ...screenshotItem,
+                            threadId: ownerId,
+                            type: "assistant_message",
+                            messageId,
+                            text: "",
+                            streaming: false,
+                          }
+                        : null,
+                    ),
+                  getThreadRecords: (threadId) =>
+                    threadId === ownerId
+                      ? Effect.succeed(owner)
+                      : Effect.die("Expected the message owner's thread"),
+                }),
+                Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+                Layer.mock(TaskFolders.TaskFolders)({
+                  find: (target) =>
+                    Effect.succeed(
+                      target === workspace
+                        ? {
+                            root: config.stateDir,
+                            projectId,
+                            projectRoot: workspace,
+                            anchor: config.stateDir,
+                            projectPath: workspace,
+                            projectIsWorktree: true,
+                            repositories: [
+                              { repositoryPath: outside, worktreePath: repo, name: "sibling" },
+                            ],
+                          }
+                        : null,
+                    ),
+                }),
+              ),
+            ),
+          );
+        expect(yield* mint(MessageId.make("user-or-tool"), [ownScreenshot])).toEqual([]);
+        const urls = yield* mint(messageId, [
+          ownScreenshot,
+          foreignScreenshot,
+          outside,
+          legacy,
+          hardlink,
+          badMagic,
+          ...forbidden,
+          clip,
+        ]);
+        expect(urls.map((url) => url.path)).toEqual([ownScreenshot, clip]);
+
+        const [screenshot, audio] = urls;
+        if (!screenshot || !audio) throw new Error("Expected both media URLs");
+        const resolve = ({ relativeUrl }: { readonly relativeUrl: string }) => {
+          const [token, name] = relativeUrl.slice(ASSET_ROUTE_PREFIX.length + 1).split("/");
+          return resolveAsset(token!, name!);
+        };
+        const audioAsset = yield* resolve(audio);
+        if (audioAsset?.kind !== "file") throw new Error("Expected a pinned audio file");
+        const response = HttpServerResponse.toWeb(
+          yield* assetFileResponse(audioAsset, "bytes=8-11"),
+        );
+        expect(response.status).toBe(206);
+        expect(response.headers.get("content-type")).toBe("audio/wav");
+        expect(response.headers.get("content-range")).toBe("bytes 8-11/16");
+        expect(yield* Effect.promise(() => response.text())).toBe("WAVE");
+
+        const pinned = yield* resolve(screenshot);
+        if (pinned?.kind !== "file") throw new Error("Expected a pinned screenshot");
+        yield* fs.link(ownScreenshot, path.join(ownerDir, "extra-link.png"));
+        expect(yield* resolve(screenshot)).toBeNull();
+        expect((yield* assetFileResponse(pinned, "bytes=0-4")).status).toBe(404);
+        yield* fs.writeFileString(clip, "RIFF0000WAVEfmt changed");
+        expect(yield* resolve(audio)).toBeNull();
+        expect((yield* assetFileResponse(audioAsset, "bytes=0-4")).status).toBe(404);
+        const [freshAudio] = yield* mint(messageId, [clip]);
+        if (!freshAudio) throw new Error("Expected a fresh audio URL");
+        yield* TestClock.adjust("45 minutes");
+        expect(yield* resolve(freshAudio)).toBeNull();
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("previews draft audio and video from relative workspace paths", () =>

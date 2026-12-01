@@ -4867,7 +4867,25 @@ export type WireNativeAppIconReference =
   | WireToolActivityNativeAppReference
   | { readonly _tag: "app-path"; readonly path: string };
 
+export interface WireAssetCreateMarkdownMediaUrlsInput {
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly paths: ReadonlyArray<string>;
+}
+
+export type WireAssetCreateMarkdownMediaUrlsResult = ReadonlyArray<{
+  readonly path: string;
+  readonly relativeUrl: string;
+  readonly expiresAt: number;
+}>;
+
 export type WireAssetResource =
+  | {
+      readonly _tag: "markdown-media";
+      readonly threadId: string;
+      readonly messageId: string;
+      readonly path: string;
+    }
   | {
       readonly _tag: "workspace-file";
       readonly threadId: string;
@@ -5669,6 +5687,11 @@ export interface WireWsUnaryRpcMap {
   readonly "filesystem.browse": {
     readonly payload: WireFilesystemBrowseInput;
     readonly response: WireFilesystemBrowseResult;
+    readonly stream: false;
+  };
+  readonly "assets.createMarkdownMediaUrls": {
+    readonly payload: WireAssetCreateMarkdownMediaUrlsInput;
+    readonly response: WireAssetCreateMarkdownMediaUrlsResult;
     readonly stream: false;
   };
   readonly "assets.createUrl": {

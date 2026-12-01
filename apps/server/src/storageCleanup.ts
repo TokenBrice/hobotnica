@@ -41,6 +41,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
+import { isBrowserArtifactThreadDirectoryName } from "./assets/browserArtifactPaths.ts";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -2154,7 +2155,10 @@ const make = Effect.gen(function* () {
         const stat = yield* fs.lstat(target);
         if (stat.type === "SymbolicLink") continue;
         if ((yield* fs.realPath(target)) !== target) continue;
-        if (stat.type === "Directory" && rotatedLogs) {
+        if (
+          stat.type === "Directory" &&
+          (rotatedLogs || (directory === realRoot && isBrowserArtifactThreadDirectoryName(name)))
+        ) {
           yield* visit(target);
         } else if (stat.type === "File" && (!rotatedLogs || /\.(?:log|ndjson)\.\d+$/.test(name))) {
           const modified = Option.getOrNull(stat.mtime);
