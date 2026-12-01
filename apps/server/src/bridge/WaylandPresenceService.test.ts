@@ -35,7 +35,12 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as Settings from "../serverSettings.ts";
 import type { launchLocalCockpitThread } from "../process/localCockpitLauncher.ts";
 import type { HyprlandExecFile } from "./HyprlandFocus.ts";
-import { make, openPresenceFile, sendAttentionNotification } from "./WaylandPresenceService.ts";
+import {
+  make,
+  openPresenceFile,
+  resolveNotificationIcon,
+  sendAttentionNotification,
+} from "./WaylandPresenceService.ts";
 
 it.effect("suppresses focused alerts, escapes external text, and tolerates a missing daemon", () =>
   Effect.gen(function* () {
@@ -62,13 +67,75 @@ it.effect("suppresses focused alerts, escapes external text, and tolerates a mis
     expect(
       yield* sendAttentionNotification("--<Q&>\u0000", "A\u202e<B>\n&", failedNotify, runHyprctl),
     ).toBeNull();
-    expect(notifications).toEqual([["--", "--&lt;Q&amp;&gt;", "A&lt;B&gt;&amp;"]]);
+    expect(notifications).toEqual([
+      [
+        "--app-name=Hobotnica",
+        "--icon=hobotnica",
+        "--hint=string:desktop-entry:hobotnica",
+        "--",
+        "--&lt;Q&amp;&gt;",
+        "A&lt;B&gt;&amp;",
+      ],
+    ]);
   }).pipe(
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Environment, {
       HOBOTNICA_HYPRLAND_WINDOW_CLASS: "custom-cockpit",
     }),
   ),
+);
+
+it.effect("prefers installed and static icons in order, with a theme-name fallback", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-icons-" });
+    const staticDir = path.join(home, "client");
+    const theme = path.join(home, ".local/share/icons/hicolor");
+    const icons = [
+      path.join(theme, "128x128/apps/hobotnica.png"),
+      path.join(staticDir, "hobotnica-128.png"),
+      path.join(theme, "scalable/apps/hobotnica.svg"),
+      path.join(staticDir, "favicon.svg"),
+    ];
+    const resolve = resolveNotificationIcon({ staticDir, devUrl: undefined }).pipe(
+      Effect.provideService(HostProcess.Environment, { HOME: home, XDG_DATA_HOME: "" }),
+    );
+    for (const icon of icons) {
+      yield* fs.makeDirectory(path.dirname(icon), { recursive: true });
+      yield* fs.writeFileString(icon, "");
+    }
+    for (const icon of icons) {
+      expect(yield* resolve).toBe(icon);
+      yield* fs.remove(icon);
+      yield* fs.makeDirectory(icon);
+    }
+    expect(yield* resolve).toBe("hobotnica");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("uses source public icons in clean Vite dev", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-dev-icons-" });
+    const source = path.resolve(import.meta.dirname, "../../../cockpit/public");
+    const png = path.join(source, "hobotnica-128.png");
+    const resolve = resolveNotificationIcon({
+      staticDir: undefined,
+      devUrl: new URL("http://localhost:5833"),
+    }).pipe(Effect.provideService(HostProcess.Environment, { XDG_DATA_HOME: home }));
+    const cleanFs = { ...fs, exists: () => Effect.succeed(false) };
+    expect(yield* resolve.pipe(Effect.provideService(FileSystem.FileSystem, cleanFs))).toBe(png);
+    expect(
+      yield* resolve.pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...cleanFs,
+          stat: (entry) => fs.stat(entry === png ? path.join(home, "missing.png") : entry),
+        }),
+      ),
+    ).toBe(path.join(source, "favicon.svg"));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect(
@@ -217,6 +284,9 @@ const startPresence = Effect.fn("test.startPresence")(function* (
   const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
   const launcher = path.join(runtimeDir, "hobotnica-open");
   yield* fs.writeFileString(launcher, "", { mode: 0o700 });
+  const icon = path.join(runtimeDir, "icons/hicolor/128x128/apps/hobotnica.png");
+  yield* fs.makeDirectory(path.dirname(icon), { recursive: true });
+  yield* fs.writeFileString(icon, "");
   yield* make(
     runNotify,
     (_file, _args, _options, complete) => complete?.(null, "{}"),
@@ -262,6 +332,7 @@ const startPresence = Effect.fn("test.startPresence")(function* (
     ),
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Environment, {
+      XDG_DATA_HOME: runtimeDir,
       XDG_RUNTIME_DIR: runtimeDir,
       HOBOTNICA_SERVICE_MANAGED: "1",
       HOBOTNICA_OPEN_BIN: launcher,
@@ -272,6 +343,7 @@ const startPresence = Effect.fn("test.startPresence")(function* (
     emit: (event: OrchestrationV2DomainEvent) =>
       Queue.offer(events, { sequence: ++sequence, commandId: null, event }),
     launcher,
+    icon,
     directory: path.join(runtimeDir, "hobotnica"),
     status: fs.readFileString(path.join(runtimeDir, "hobotnica", "status.json")),
   };
@@ -295,6 +367,11 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
     const presence = yield* startPresence(
       () => ({
         ...shell,
+        lineage: {
+          ...shell.lineage,
+          parentThreadId: ThreadId.make("parent"),
+          relationshipToParent: "subagent",
+        },
         pendingOperatorActionCount: actions.length,
         pendingOperatorActions: actions
           .slice(0, 8)
@@ -307,7 +384,7 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
         complete?.();
       },
     );
-    expect(yield* Queue.take(notifications)).toEqual([
+    expect((yield* Queue.take(notifications)).slice(3)).toEqual([
       "--",
       "Hobotnica needs attention",
       "10 new operator requests",
@@ -320,7 +397,7 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
 
     actions = [...actions, secret];
     yield* TestClock.adjust("2 seconds");
-    expect(yield* Queue.take(notifications)).toEqual([
+    expect((yield* Queue.take(notifications)).slice(3)).toEqual([
       "--",
       "Hobotnica needs a secret",
       "Test thread",
@@ -329,7 +406,7 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
     const before = actions;
     actions = [...Array.from({ length: 8 }, (_, i) => approval(`earlier-${i}`)), ...before];
     yield* TestClock.adjust("2 seconds");
-    expect(yield* Queue.take(notifications)).toEqual([
+    expect((yield* Queue.take(notifications)).slice(3)).toEqual([
       "--",
       "Hobotnica needs attention",
       "8 new operator requests",
@@ -340,26 +417,47 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
   }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("summarizes queued terminal bursts with exact run and wave counts", () =>
+it.effect("summarizes queued runs and waves while suppressing delegated run toasts", () =>
   Effect.gen(function* () {
     const notifications = yield* Queue.unbounded<{
       args: ReadonlyArray<string>;
       complete: () => void;
     }>();
+    const child = {
+      ...shell,
+      id: ThreadId.make("child"),
+      lineage: { ...shell.lineage, parentThreadId: threadId, relationshipToParent: "subagent" },
+    } as const;
+    const fork = {
+      ...shell,
+      id: ThreadId.make("fork"),
+      lineage: { ...child.lineage, relationshipToParent: "fork" },
+    } as const;
+    const sideChat = {
+      ...fork,
+      id: ThreadId.make("side-chat"),
+      lineage: { ...fork.lineage, sideChat: true },
+    };
+    const workflowStep = {
+      ...fork,
+      id: ThreadId.make("workflow-step"),
+      lineage: { ...fork.lineage, workflowStep: true },
+    };
     const { emit } = yield* startPresence(
       () => shell,
       () => Effect.succeed([]),
       (_file, args, _options, complete) =>
         void Queue.offerUnsafe(notifications, { args, complete: () => complete?.() }),
+      { active: () => [shell, child, fork, sideChat, workflowStep] },
     );
-    const wave = (index: number) => ({
+    const wave = (index: number, threadId = shell.id) => ({
       id: EventId.make(`event-wave-${index}`),
       type: "wave.settled" as const,
       threadId,
       occurredAt: now,
       payload: { waveId: `wave-${index}` },
     });
-    const run = (index: number) => {
+    const run = (index: number, threadId = shell.id) => {
       const runId = RunId.make(`run-${index}`);
       return {
         id: EventId.make(`event-run-${index}`),
@@ -389,18 +487,25 @@ it.effect("summarizes queued terminal bursts with exact run and wave counts", ()
     };
     yield* emit(wave(0));
     const first = yield* Queue.take(notifications);
-    expect(first.args).toEqual(["--", "Hobotnica wave finished", "Test thread"]);
+    expect(first.args.slice(3)).toEqual(["--", "Hobotnica wave finished", "Test thread"]);
     for (let index = 1; index <= 36; index++) {
-      yield* emit(run(index));
-      if (index <= 7) yield* emit(wave(index));
+      yield* emit(run(index, index === 1 ? sideChat.id : index === 2 ? workflowStep.id : fork.id));
+      if (index <= 7) {
+        yield* emit(run(index + 36, child.id));
+        yield* emit(wave(index, child.id));
+      }
     }
-    yield* emit(run(1));
+    yield* emit(run(1, sideChat.id));
     yield* emit(wave(1));
     yield* TestClock.adjust("150 millis");
     first.complete();
 
     const next = yield* Queue.take(notifications);
-    expect(next.args).toEqual(["--", "Hobotnica completions", "36 runs and 7 waves finished"]);
+    expect(next.args.slice(3)).toEqual([
+      "--",
+      "Hobotnica completions",
+      "36 runs and 7 waves finished",
+    ]);
     next.complete();
     yield* TestClock.adjust("150 millis");
     expect(yield* Queue.size(notifications)).toBe(0);
@@ -420,7 +525,12 @@ it.effect(
       let capabilities = "(['body'],)";
       let probes = 0;
       const first = { ...shell, id: ThreadId.make("first"), title: "First" };
-      const second = { ...shell, id: ThreadId.make("second"), title: "Second" };
+      const second = {
+        ...shell,
+        id: ThreadId.make("second"),
+        title: "Second",
+        lineage: { ...shell.lineage, parentThreadId: first.id, relationshipToParent: "subagent" },
+      } as const;
       const third = { ...shell, id: ThreadId.make("third"), title: "Third" };
       const fourth = { ...shell, id: ThreadId.make("fourth"), title: "Fourth" };
       const approve = (id: ThreadId, actionId = id as string) => ({
@@ -456,7 +566,7 @@ it.effect(
           },
         );
         const plain = yield* Queue.take(notifications);
-        expect(plain.args).toEqual(["--", "Hobotnica needs approval", "First"]);
+        expect(plain.args.slice(3)).toEqual(["--", "Hobotnica needs approval", "First"]);
         expect(JSON.parse(yield* presence.status)).toMatchObject({
           needsYouCount: 1,
           needsYouThreadId: first.id,
@@ -480,6 +590,9 @@ it.effect(
         const clickable = yield* Queue.take(notifications);
         yield* Queue.take(writes);
         expect(clickable.args).toEqual([
+          "--app-name=Hobotnica",
+          `--icon=${presence.icon}`,
+          "--hint=string:desktop-entry:hobotnica",
           "--action=open=Open Hobotnica",
           "--expire-time=15000",
           "--",

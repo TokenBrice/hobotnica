@@ -5,10 +5,11 @@ import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- directory ownership must be checked via lstat before using it.
 import * as NodeFS from "node:fs";
 
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2ThreadShell,
-  ThreadId,
+import {
+  isDelegatedAppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadShell,
+  type ThreadId,
 } from "@hobotnica/contracts";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -106,18 +107,49 @@ const runNotificationCommand = Effect.fn("WaylandPresence.runNotificationCommand
   }).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.succeed(null) }));
 });
 
+export const resolveNotificationIcon = Effect.fn("WaylandPresence.resolveNotificationIcon")(
+  function* (config: Pick<ServerConfig.ServerConfig["Service"], "staticDir" | "devUrl">) {
+    const env = yield* HostProcess.Environment;
+    const path = yield* Path.Path;
+    const fs = yield* FileSystem.FileSystem;
+    const dataHome =
+      env.XDG_DATA_HOME ||
+      path.join(env.HOME || (yield* HostProcess.HomeDirectory), ".local/share");
+    const theme = path.join(dataHome, "icons/hicolor");
+    const staticDir =
+      config.staticDir ??
+      (yield* ServerConfig.resolveStaticDir()) ??
+      (config.devUrl && path.resolve(import.meta.dirname, "../../../cockpit/public"));
+    for (const icon of [
+      path.join(theme, "128x128/apps/hobotnica.png"),
+      staticDir && path.join(staticDir, "hobotnica-128.png"),
+      path.join(theme, "scalable/apps/hobotnica.svg"),
+      staticDir && path.join(staticDir, "favicon.svg"),
+    ]) {
+      if (icon && (yield* fs.stat(icon).pipe(Effect.option)).valueOrUndefined?.type === "File") {
+        return icon;
+      }
+    }
+    return "hobotnica";
+  },
+);
+
 export const sendAttentionNotification = Effect.fn("WaylandPresence.notify")(function* (
   summary: string,
   body: string,
   runNotify: NotificationExecFile = defaultExecFile,
   runHyprctl?: HyprlandExecFile,
   actionable = false,
+  icon = "hobotnica",
 ) {
   if (yield* isHobotnicaWindowFocused(runHyprctl)) return "";
   return yield* runNotificationCommand(
     runNotify,
     "notify-send",
     [
+      "--app-name=Hobotnica",
+      `--icon=${icon}`,
+      "--hint=string:desktop-entry:hobotnica",
       ...(actionable ? ["--action=open=Open Hobotnica", "--expire-time=15000"] : []),
       "--",
       escapePango(sanitizeExternalText(summary, 120)),
@@ -290,6 +322,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
   const drain = yield* DrainService.DrainService;
 
   const present = Effect.fn("WaylandPresence.run")(function* () {
+    const icon = yield* resolveNotificationIcon(config);
     const status =
       env.XDG_RUNTIME_DIR && uid !== undefined
         ? yield* openPresenceFile({
@@ -365,6 +398,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
           runNotify,
           runHyprctl,
           launcher !== null,
+          icon,
         );
         if (result === null && !loggedNotifyFailure) {
           loggedNotifyFailure = true;
@@ -538,22 +572,25 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
           const batch = [...completions];
           completions.clear();
           for (const [key] of batch) notifiedTerminal.add(key);
-          const titles = new Map<ThreadId, string | null>();
+          const threadInfo = new Map<ThreadId, { title: string | null; isDelegated: boolean }>();
           let runs = 0;
           let waves = 0;
           let first: { readonly summary: string; readonly title: string } | undefined;
           for (const [, completion] of batch) {
-            let title = titles.get(completion.threadId);
-            if (title === undefined) {
+            let info = threadInfo.get(completion.threadId);
+            if (info === undefined) {
               const thread = (yield* projections
                 .getThreadShell(completion.threadId)
                 .pipe(Effect.option)).valueOrUndefined;
-              title =
-                thread?.archivedAt === null && thread.deletedAt === null ? thread.title : null;
-              titles.set(completion.threadId, title);
+              info = {
+                title:
+                  thread?.archivedAt === null && thread.deletedAt === null ? thread.title : null,
+                isDelegated: thread != null && isDelegatedAppThread(thread),
+              };
+              threadInfo.set(completion.threadId, info);
             }
-            if (title === null) continue;
-            first ??= { summary: completion.summary, title };
+            if (info.title === null || (completion.kind === "run" && info.isDelegated)) continue;
+            first ??= { summary: completion.summary, title: info.title };
             if (completion.kind === "run") runs++;
             else waves++;
           }

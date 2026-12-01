@@ -419,6 +419,7 @@ EXTRA_PATH="$(collect_extra_path)"
 TARGET_SERVICE="${XDG_CONFIG_DIR%/}/systemd/user/hobotnica.service"
 TARGET_DESKTOP="${XDG_DATA_DIR%/}/applications/hobotnica.desktop"
 TARGET_ICON="${XDG_DATA_DIR%/}/icons/hicolor/scalable/apps/hobotnica.svg"
+TARGET_ICON_PNG="${XDG_DATA_DIR%/}/icons/hicolor/128x128/apps/hobotnica.png"
 TARGET_CLI_BIN="${HOME}/.local/bin/hobotnica"
 TARGET_OPEN_BIN="${HOME}/.local/bin/hobotnica-open"
 TARGET_DESKTOP_BIN="${HOME}/.local/bin/hobotnica-desktop"
@@ -426,6 +427,7 @@ TARGET_FOCUS_PEER_BIN="${HOME}/.local/bin/hobotnica-focus-peer"
 reject_t3_path "TARGET_SERVICE" "$TARGET_SERVICE"
 reject_t3_path "TARGET_DESKTOP" "$TARGET_DESKTOP"
 reject_t3_path "TARGET_ICON" "$TARGET_ICON"
+reject_t3_path "TARGET_ICON_PNG" "$TARGET_ICON_PNG"
 reject_t3_path "SERVICE_BACKUP" "${TARGET_SERVICE}.bak"
 reject_t3_path "DESKTOP_BACKUP" "${TARGET_DESKTOP}.bak"
 reject_t3_path "TARGET_CLI_BIN" "$TARGET_CLI_BIN"
@@ -436,6 +438,7 @@ MIME_APPS="${XDG_CONFIG_DIR%/}/mimeapps.list"
 reject_t3_path "MIME_APPS" "$MIME_APPS"
 reject_t3_path "MIME_APPS_TEMP" "$(resolve_canonical_path "$MIME_APPS").new"
 reject_t3_path "MIME_CACHE" "${XDG_DATA_DIR%/}/applications/mimeinfo.cache"
+reject_t3_path "ICON_THEME_CACHE" "${XDG_DATA_DIR%/}/icons/hicolor/icon-theme.cache"
 
 HAS_DESKTOP_BIN=0
 if [[ -f "$HOBOTNICA_DESKTOP_BIN" && -x "$HOBOTNICA_DESKTOP_BIN" ]]; then
@@ -454,6 +457,17 @@ fi
 ICON_PATH="${REPO_ROOT}/apps/cockpit/public/favicon.svg"
 if [[ ! -f "$ICON_PATH" ]]; then
   printf 'Error: missing Hobotnica icon at %s.\n' "$ICON_PATH" >&2
+  exit 1
+fi
+ICON_PNG_PATH="${REPO_ROOT}/apps/desktop/icons/128x128.png"
+if [[ ! -f "$ICON_PNG_PATH" ]]; then
+  ICON_PNG_PATH="${HOBOTNICA_WORKDIR}/dist/client/hobotnica-128.png"
+fi
+if [[ ! -f "$ICON_PNG_PATH" ]]; then
+  ICON_PNG_PATH="${REPO_ROOT}/apps/server/dist/client/hobotnica-128.png"
+fi
+if [[ ! -f "$ICON_PNG_PATH" ]]; then
+  printf 'Error: missing Hobotnica PNG icon at %s.\n' "$ICON_PNG_PATH" >&2
   exit 1
 fi
 
@@ -525,6 +539,7 @@ if ((DRY_RUN == 1)); then
   printf 'Target service:  %s\n' "$TARGET_SERVICE"
   printf 'Target desktop:  %s\n' "$TARGET_DESKTOP"
   printf 'Target icon:     %s\n' "$TARGET_ICON"
+  printf 'Target PNG icon: %s (from %s)\n' "$TARGET_ICON_PNG" "$ICON_PNG_PATH"
   printf 'Target CLI:      %s\n' "$TARGET_CLI_BIN"
   printf 'Target launcher: %s\n' "$TARGET_OPEN_BIN"
   if [[ -f "$HOBOTNICA_FOCUS_PEER_BIN" && -x "$HOBOTNICA_FOCUS_PEER_BIN" ]]; then
@@ -543,7 +558,7 @@ if ((DRY_RUN == 1)); then
   exit 0
 fi
 
-mkdir -p "$(dirname "$TARGET_SERVICE")" "$(dirname "$TARGET_DESKTOP")" "$(dirname "$TARGET_ICON")" "$(dirname "$TARGET_OPEN_BIN")"
+mkdir -p "$(dirname "$TARGET_SERVICE")" "$(dirname "$TARGET_DESKTOP")" "$(dirname "$TARGET_ICON")" "$(dirname "$TARGET_ICON_PNG")" "$(dirname "$TARGET_OPEN_BIN")"
 
 install_atomic() (
   local target="$1" mode="$2" source="$3" temp
@@ -590,6 +605,7 @@ install_config() {
 install_config "$TARGET_SERVICE" "$RENDERED_SERVICE"
 install_config "$TARGET_DESKTOP" "$RENDERED_DESKTOP"
 install_atomic "$TARGET_ICON" 0644 "$ICON_PATH"
+install_atomic "$TARGET_ICON_PNG" 0644 "$ICON_PNG_PATH"
 install_atomic "$TARGET_CLI_BIN" 0755 <(printf '%s\n' "$RENDERED_CLI")
 install_atomic "$TARGET_OPEN_BIN" 0755 <(printf '%s\n' "$RENDERED_OPEN")
 
@@ -608,6 +624,11 @@ if [[ -f "$HOBOTNICA_FOCUS_PEER_BIN" && -x "$HOBOTNICA_FOCUS_PEER_BIN" ]] &&
   install_atomic "$TARGET_FOCUS_PEER_BIN" 0755 "$HOBOTNICA_FOCUS_PEER_BIN"
 fi
 
+if command -v gtk-update-icon-cache >/dev/null 2>&1 &&
+   [[ -f "${XDG_DATA_DIR%/}/icons/hicolor/icon-theme.cache" ]]; then
+  gtk-update-icon-cache -q -t -f "${XDG_DATA_DIR%/}/icons/hicolor" ||
+    printf 'Warning: could not refresh the Hobotnica icon cache.\n' >&2
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$(dirname "$TARGET_DESKTOP")" ||
     printf 'Warning: could not update the desktop application database.\n' >&2
@@ -621,6 +642,7 @@ printf 'Installed:\n'
 printf '  %s\n' "$TARGET_SERVICE"
 printf '  %s\n' "$TARGET_DESKTOP"
 printf '  %s\n' "$TARGET_ICON"
+printf '  %s\n' "$TARGET_ICON_PNG"
 printf '  %s\n' "$TARGET_CLI_BIN"
 printf '  %s\n' "$TARGET_OPEN_BIN"
 if [[ -x "$TARGET_FOCUS_PEER_BIN" ]]; then

@@ -13,12 +13,21 @@ it("preserves local edits during upgrades and reloads only the matching active s
     const service = NodePath.join(home, ".config/systemd/user/hobotnica.service");
     const desktop = NodePath.join(dataHome, "applications/hobotnica.desktop");
     const icon = NodePath.join(dataHome, "icons/hicolor/scalable/apps/hobotnica.svg");
+    const iconPng = NodePath.join(dataHome, "icons/hicolor/128x128/apps/hobotnica.png");
+    const iconSource = NodePath.join(repo, "apps/desktop/icons/128x128.png");
+    const iconTheme = NodePath.join(dataHome, "icons/hicolor");
+    const cacheCalls = NodePath.join(home, "icon-cache.log");
     const nodeBin = NodePath.join(home, ".volta/bin");
     const calls = NodePath.join(home, "systemctl.log");
     const serverBin = NodePath.join(home, "fixture.mjs");
     NodeFS.mkdirSync(nodeBin, { recursive: true });
     NodeFS.mkdirSync(NodePath.join(home, ".local/bin"), { recursive: true });
     NodeFS.writeFileSync(serverBin, "");
+    NodeFS.writeFileSync(
+      NodePath.join(nodeBin, "gtk-update-icon-cache"),
+      '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOME/icon-cache.log"\nexit 1\n',
+      { mode: 0o755 },
+    );
     NodeFS.writeFileSync(
       NodePath.join(nodeBin, "node"),
       "#!/bin/sh\nprintf 'v26.13.1-rc.1+fixture\\n'\n",
@@ -42,24 +51,35 @@ esac
     );
     NodeFS.mkdirSync(NodePath.dirname(desktop), { recursive: true });
     NodeFS.writeFileSync(desktop, "locally customized\n", { mode: 0o600 });
-    const install = (env: Record<string, string> = {}, ...args: string[]) =>
-      NodeChildProcess.spawnSync(
-        "bash",
-        [NodePath.join(repo, "packaging/linux/install-user-service.sh"), ...args],
-        {
-          encoding: "utf8",
-          env: {
-            HOME: home,
-            PATH: `${nodeBin}:/usr/bin:/bin`,
-            XDG_DATA_HOME: dataHome,
-            XDG_CURRENT_DESKTOP: "KDE",
-            HOBOTNICA_BIN: serverBin,
-            HOBOTNICA_DESKTOP_BIN: NodePath.join(home, "unbuilt-shell"),
-            FIXTURE_FRAGMENT_PATH: NodePath.dirname(service) + "/./hobotnica.service",
-            ...env,
+    const installFrom =
+      (source: string) =>
+      (env: Record<string, string> = {}, ...args: string[]) =>
+        NodeChildProcess.spawnSync(
+          "bash",
+          [NodePath.join(source, "packaging/linux/install-user-service.sh"), ...args],
+          {
+            encoding: "utf8",
+            env: {
+              HOME: home,
+              PATH: `${nodeBin}:/usr/bin:/bin`,
+              XDG_DATA_HOME: dataHome,
+              XDG_CURRENT_DESKTOP: "KDE",
+              HOBOTNICA_BIN: serverBin,
+              HOBOTNICA_DESKTOP_BIN: NodePath.join(home, "unbuilt-shell"),
+              FIXTURE_FRAGMENT_PATH: NodePath.dirname(service) + "/./hobotnica.service",
+              ...env,
+            },
           },
-        },
-      );
+        );
+    const install = installFrom(repo);
+
+    const preview = install({}, "--dry-run");
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain(iconPng);
+    expect(NodeFS.existsSync(NodePath.dirname(iconPng))).toBe(false);
+    expect(NodeFS.existsSync(cacheCalls)).toBe(false);
+    expect(NodeFS.readFileSync(calls, "utf8")).toBe("--user show-environment\n");
+    NodeFS.writeFileSync(calls, "");
 
     const upgrade = install();
     expect(upgrade.status, upgrade.stderr).toBe(0);
@@ -70,6 +90,10 @@ esac
     expect(NodeFS.readFileSync(icon)).toEqual(
       NodeFS.readFileSync(NodePath.join(repo, "apps/cockpit/public/favicon.svg")),
     );
+    expect(upgrade.stdout).toContain(iconPng);
+    expect(NodeFS.readFileSync(iconPng)).toEqual(NodeFS.readFileSync(iconSource));
+    expect(NodeFS.statSync(iconPng).mode & 0o777).toBe(0o644);
+    expect(NodeFS.existsSync(cacheCalls)).toBe(false);
     expect(NodeFS.readFileSync(calls, "utf8")).toBe(
       "--user is-active --quiet hobotnica.service\n--user show -p FragmentPath --value hobotnica.service\n--user daemon-reload\n--user restart hobotnica.service\n--user show-environment\n",
     );
@@ -80,6 +104,9 @@ esac
     const stagedBin = NodePath.join(releaseRoot, sha, "dist/bin.mjs");
     NodeFS.mkdirSync(NodePath.dirname(stagedBin), { recursive: true });
     NodeFS.writeFileSync(stagedBin, "");
+    const stagedIcon = NodePath.join(NodePath.dirname(stagedBin), "client/hobotnica-128.png");
+    NodeFS.mkdirSync(NodePath.dirname(stagedIcon));
+    NodeFS.copyFileSync(iconSource, stagedIcon);
     NodeFS.symlinkSync(sha, NodePath.join(releaseRoot, "current"));
     const nodePath = NodePath.join(nodeBin, "node");
     const realNodePath = NodePath.join(nodeBin, "real-node");
@@ -91,13 +118,26 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
 `,
       { mode: 0o755 },
     );
+    const stagedInstaller = NodePath.join(home, "staged-installer");
+    const stagedInstallerPublic = NodePath.join(stagedInstaller, "apps/cockpit/public");
+    NodeFS.mkdirSync(stagedInstallerPublic, { recursive: true });
+    NodeFS.copyFileSync(icon, NodePath.join(stagedInstallerPublic, "favicon.svg"));
+    NodeFS.mkdirSync(NodePath.join(stagedInstaller, "packaging"));
+    NodeFS.cpSync(
+      NodePath.join(repo, "packaging/linux"),
+      NodePath.join(stagedInstaller, "packaging/linux"),
+      { recursive: true },
+    );
     const stagedConfig = NodePath.join(stagedHome, "config");
-    const staged = install(
+    const staged = installFrom(stagedInstaller)(
       { HOBOTNICA_HOME: stagedHome, XDG_CONFIG_HOME: stagedConfig, XDG_DATA_HOME: stagedHome },
       "--staged",
       "--no-enable",
     );
     expect(staged.status, staged.stderr).toBe(0);
+    expect(
+      NodeFS.readFileSync(NodePath.join(stagedHome, "icons/hicolor/128x128/apps/hobotnica.png")),
+    ).toEqual(NodeFS.readFileSync(stagedIcon));
     const stagedUnit = NodeFS.readFileSync(
       NodePath.join(stagedConfig, "systemd/user/hobotnica.service"),
       "utf8",
@@ -119,6 +159,12 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
     expect(stagedUnit).toContain("update check-handoff");
     expect(stagedUnit).toContain("update recover-handoff");
     expect(stagedUnit).toContain("TimeoutStartSec=630s");
+    const builtIcon = NodePath.join(stagedInstaller, "apps/server/dist/client/hobotnica-128.png");
+    NodeFS.mkdirSync(NodePath.dirname(builtIcon), { recursive: true });
+    NodeFS.copyFileSync(iconSource, builtIcon);
+    const builtPreview = installFrom(stagedInstaller)({}, "--dry-run");
+    expect(builtPreview.status, builtPreview.stderr).toBe(0);
+    expect(builtPreview.stdout).toContain(`${iconPng} (from ${builtIcon})`);
 
     const sentinel = NodePath.join(home, "sentinel");
     NodeFS.linkSync(desktop + ".bak", sentinel);
@@ -126,8 +172,11 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
     NodeFS.linkSync(sentinel, service);
     const secondEdit = "second local customization\n";
     NodeFS.writeFileSync(desktop, secondEdit);
+    NodeFS.writeFileSync(NodePath.join(iconTheme, "icon-theme.cache"), "");
     const secondUpgrade = install({}, "--no-enable");
     expect(secondUpgrade.status, secondUpgrade.stderr).toBe(0);
+    expect(secondUpgrade.stderr).toContain("Warning: could not refresh the Hobotnica icon cache.");
+    expect(NodeFS.readFileSync(cacheCalls, "utf8")).toBe(`-q -t -f ${iconTheme}\n`);
     const secondBackup = NodeFS.readdirSync(NodePath.dirname(desktop)).find((name) =>
       name.startsWith("hobotnica.desktop.bak."),
     );
@@ -181,6 +230,13 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
     const rejected = install({}, "--no-enable");
     expect(rejected.status).toBe(1);
     expect(rejected.stderr).toContain("refusing TARGET_ICON");
+    expect(NodeFS.readFileSync(excludedIconTarget, "utf8")).toBe("untouched");
+    NodeFS.unlinkSync(icon);
+    NodeFS.unlinkSync(iconPng);
+    NodeFS.symlinkSync(excludedIconTarget, iconPng);
+    const rejectedPng = install({}, "--no-enable");
+    expect(rejectedPng.status).toBe(1);
+    expect(rejectedPng.stderr).toContain("refusing TARGET_ICON_PNG");
     expect(NodeFS.readFileSync(excludedIconTarget, "utf8")).toBe("untouched");
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });

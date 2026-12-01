@@ -191,10 +191,12 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
   IPv4 verification also works on hosts without `/proc/net/tcp6`. POST acknowledgements are capped at 64 KiB
   on all platforms.
 - **Wayland presence** is opt-in. The active-window check is read-only.
-  Desktop alerts use an argv-only `notify-send` call with bounded, control- and
-  bidi-stripped, Pango-escaped text. A focused Hobotnica window suppresses the
-  alert. An Open action is dispatched through the absolute local launcher after
-  checking that the request is still pending. The private status file includes
+  Desktop alerts use an argv-only `notify-send` call with a fixed Hobotnica app
+  name and desktop-entry hint. The icon is selected from local installed or
+  Cockpit assets, with a fixed theme-name fallback. Alert text is bounded,
+  control- and bidi-stripped, and Pango-escaped. A focused Hobotnica window
+  suppresses the alert. An Open action is dispatched through the absolute local
+  launcher after checking that the request is still pending. The private status file includes
   the ID of the oldest thread needing attention. Hobotnica
   requires an owner-only `0700` runtime directory, rejects symlink directories,
   and checks the presence paths against the stock `~/.t3` boundary before writing.

@@ -34,11 +34,12 @@ This installs:
 - `~/.config/systemd/user/hobotnica.service`
 - `~/.local/share/applications/hobotnica.desktop`
 - `~/.local/share/icons/hicolor/scalable/apps/hobotnica.svg`
+- `~/.local/share/icons/hicolor/128x128/apps/hobotnica.png`
 - `~/.local/bin/hobotnica`
 - `~/.local/bin/hobotnica-open`
 - `~/.local/bin/hobotnica-desktop` and `~/.local/bin/hobotnica-focus-peer` (when built)
 
-The service and desktop entries follow `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. The icon follows `XDG_DATA_HOME`. Pass `--no-enable` to install files without reloading or restarting the service.
+The service and desktop entries follow `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. Both icons follow `XDG_DATA_HOME`. If the hicolor cache already exists and `gtk-update-icon-cache` is available, the installer refreshes it. Pass `--no-enable` to install files without reloading or restarting the service.
 
 ## 4. Enable and start via `systemd --user`
 
@@ -151,9 +152,14 @@ Enable **Wayland presence** in Hobotnica's server settings, or set
 `HOBOTNICA_WAYLAND_PRESENCE=1` in a systemd user service override. The service
 inherits the graphical session's `HYPRLAND_INSTANCE_SIGNATURE` and D-Bus session
 environment. Install `notify-send` from your distribution's libnotify package and
-run a notification daemon to receive alerts. A focused Hobotnica window suppresses
-the alert. When the daemon and `notify-send` support actions, Open Hobotnica jumps
-to the thread if its request is still pending. Presence adds no global shortcut.
+run a notification daemon to receive alerts. Alerts use the Hobotnica app name and
+desktop entry. The icon preference is installed PNG, cockpit PNG, installed SVG,
+cockpit SVG, then the `hobotnica` theme icon. Clean Vite development uses the icons
+in the Cockpit public directory. A focused Hobotnica window suppresses alerts.
+Delegated child run completions are quiet. Wave completions and child operator
+requests still generate alerts. When the daemon and `notify-send` support
+actions, Open Hobotnica jumps to the thread if its request is still pending.
+Presence adds no global shortcut.
 
 Add `custom/hobotnica` to your Waybar modules. This example uses `jq` to translate
 the presence status class into Waybar's `class` field:

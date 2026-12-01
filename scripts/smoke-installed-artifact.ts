@@ -12,7 +12,10 @@ import { deriveRuntimeLockfile } from "./lib/stage-runtime-deps.ts";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
 const cockpitSrcDir = NodePath.join(repoRoot, "apps/cockpit/src");
-const iconSource = NodePath.join(repoRoot, "apps/cockpit/public/favicon.svg");
+const iconSources = {
+  "favicon.svg": "apps/cockpit/public/favicon.svg",
+  "hobotnica-128.png": "apps/desktop/icons/128x128.png",
+};
 const serverPackageJsonSource = NodePath.join(repoRoot, "apps/server/package.json");
 const serverDistSource = NodePath.join(repoRoot, "apps/server/dist");
 const serverNodeModulesSource = NodePath.join(repoRoot, "apps/server/node_modules");
@@ -871,11 +874,15 @@ async function main(): Promise<void> {
       actualVersion === `hobotnica v${version}`,
       `Expected hobotnica --version to return hobotnica v${version}, got ${actualVersion}`,
     );
-    const expectedIcon = NodeFS.readFileSync(iconSource);
-    assertCondition(
-      expectedIcon.equals(NodeFS.readFileSync(NodePath.join(stagedClientDir, "favicon.svg"))),
-      "Staged favicon.svg differs from the SVG used by the Linux desktop installer",
+    const icons = Object.entries(iconSources).map(
+      ([name, source]) => [name, NodeFS.readFileSync(NodePath.join(repoRoot, source))] as const,
     );
+    for (const [name, expected] of icons) {
+      assertCondition(
+        expected.equals(NodeFS.readFileSync(NodePath.join(stagedClientDir, name))),
+        `Staged ${name} differs from its source icon`,
+      );
+    }
 
     const sourceFileCount = verifyZeroBakedOriginsInCockpitSource(cockpitSrcDir);
     const mapCount = verifyZeroEffectInClientMaps(stagedAssetsDir);
@@ -937,18 +944,20 @@ async function main(): Promise<void> {
     const endpoints = [
       "/",
       "/threads/smoke-deep-link",
-      "/favicon.svg",
+      ...icons.map(([name]) => `/${name}`),
       ...emittedAssets.map((name) => `/assets/${name}`),
     ];
     for (const endpoint of endpoints) {
       await verifyHttpEndpoint(baseUrl, endpoint);
     }
 
-    const shippedIcon = await fetch(`${baseUrl}/favicon.svg`);
-    assertCondition(
-      expectedIcon.equals(Buffer.from(await shippedIcon.arrayBuffer())),
-      "Served favicon.svg differs from the SVG used by the Linux desktop installer",
-    );
+    for (const [name, expected] of icons) {
+      const shippedIcon = await fetch(`${baseUrl}/${name}`);
+      assertCondition(
+        expected.equals(Buffer.from(await shippedIcon.arrayBuffer())),
+        `Served ${name} differs from its source icon`,
+      );
+    }
 
     const sessionResponse = await fetch(`${baseUrl}/api/auth/session`);
     assertCondition(
