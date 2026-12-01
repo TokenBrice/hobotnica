@@ -1836,6 +1836,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rejects_missing_stale_mismatched_and_untrusted_unix_records_before_reading_a_token() {
+        use std::os::fd::AsRawFd;
         use std::os::unix::net::UnixListener;
 
         let (home, mut env, config, state) = socket_fixture("bad-ctl");
@@ -1877,6 +1878,11 @@ mod tests {
         assert!(config.socket_launch(&wrong_peer, None, no_read).is_none());
         let (mut rejected, _) = listener.accept().unwrap();
         assert_eq!(rejected.read(&mut [0u8; 1]).unwrap(), 0);
+        // A concurrent subprocess can briefly retain the listener across fork.
+        assert_eq!(
+            unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) },
+            0
+        );
         drop(listener);
         assert!(config.socket_launch(&runtime, None, no_read).is_none());
         assert!(config

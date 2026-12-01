@@ -42,8 +42,9 @@ importing Effect or duplicating server domain logic.
 
 ## Cockpit rendering and sandboxing invariants (`apps/cockpit`)
 
-- **Zero Effect runtime.** `apps/cockpit/src` never imports runtime code from `effect`, `@effect/*`,
-  or `@hobotnica/*`; wire shapes enter via type-only imports from
+- **Zero Effect runtime.** `apps/cockpit/src` permits runtime workspace imports only from the
+  pure `@hobotnica/shared/*` subpaths allowlisted in the root Vite+ lint config.
+  Wire shapes enter via type-only imports from
   [`cockpitWireTypes.ts`](../../packages/contracts/src/cockpitWireTypes.ts) (enforced by lint and
   verified against built `.map` sourcemaps by `smoke:artifact`).
 - **Markdown and iframe confinement.** [`sanitizeHtml.ts`](../../apps/cockpit/src/markdown/sanitizeHtml.ts)

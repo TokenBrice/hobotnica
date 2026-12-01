@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-01
+
+### Added
+
+- Finalized assistant messages **display local raster images, audio, and video** through `LocalMediaEmbed` and batched `assetsCreateMarkdownMediaUrls`. Screenshots use per-thread SHA-256 directories, and inherited messages use the source thread's media roots.
+- **Wave cancellation** via `task_cancel({ waveId })` checks mode authority across descendants and pending seats before cancelling. Batch, wave, and synthesis sibling `task_status` reads include live `SubagentActivityHub` telemetry without acknowledging pending completion delivery.
+- **Crash-safe delegate workspace preparation** uses migration `010_TaskFolderReservations` to record child checkout reservations so preparation can recover after a crash. Settlement waits for post-finalization workspace artifacts with `verifyGateStatus` and bounded `diffStat`. Handoffs have both token and byte budgets, with optional `sharedContext` and a frozen `parent_digest`. Pre-launch routing checks quota for standalone, wave, and synthesis seats and exposes privacy-safe headroom.
+- Agents receive turn-one `<workspace_context>`, richer `hobotnica_worktree_status` results, dirty-root handoff protection, and a read-only `hobotnica_checkpoint_diff` for their own thread. Failed verification logs can be paged by receipt through migration `009_VerificationLogs`.
+- `pull_request_read` includes more metadata and supports an intra-page `diffCursor`. `ci_logs` streams into a bounded ring buffer and surfaces annotations. Issue tools support pagination and updates.
+- **Browser diagnostics** include `pageerror`, console source locations, and redacted 4xx/5xx response snippets. Snapshots support compact, restart-safe ARIA references and scoped or incremental reads. `preview_act` can fill fields and return `newPopupTabId`. `preview_configure` and `preview_recording` consolidate browser controls.
+- MCP thread search includes `async-answer:%` messages. The messages view includes `send_to_user` and `html_render` output, and `hobotnica_thread_read` accepts a query. `hobotnica_thread_send_attachments({ localPaths })` copies and sends local files in one call.
+
+### Changed
+
+- **Wayland notifications** use the Hobotnica app name, desktop-entry hint, and shipped `hobotnica-128.png` icon. Delegated child run-completion alerts are suppressed while wave completions and operator requests can still notify.
+- **MCP context budgets** track provider prompts, the unfiltered tool list, and caller-specific discovery separately. Discovery follows live capabilities and caller roles, and eight redundant names including `hobotnica_preview_list` remain callable as unadvertised aliases for one release. Restored JSON Schema descriptions and typed `ModelSelection`, enabled a safe Claude 1M `ENABLE_TOOL_SEARCH` override, and tailored instructions to the provider and OS.
+- `request_secret` defaults to `"file"` and cleans up owned secret files on thread settlement.
+- `html_render` skips the nine-width cold Chromium measurement when its result is unused and applies 2,000 px and 4,000 px height bounds. Visual comparison supports direct **Send**, and feedback to child renders stays pinned to the owning thread.
+- Wave synthesis uses a dedicated 48 KB brief cap.
+
+### Fixed
+
+- Parents receive paused-child updates, including wave pauses and failed auto-resumes, with inline `user_input` questions and truncation tracking. `awaitTask` can upgrade a nonterminal wake across all exit paths.
+- `hobotnica_worktree_handoff` rolls back failures before binding, reports a scrubbed setup output tail, and uses canonical workspace leases.
+- Failed provider continuations back off for five minutes. Force Stop preserves a reused session when a queued follow-up has already been promoted.
+- Suppressed redundant watch notifications for self-merges and stack merges. `ci_logs` iteratively appends matching `failedStepOnly` lines.
+- **Verification gates** expose `proposedGates` before the first approval, report `mutatedFiles` and `mutationDetail`, and preserve `previousFailures` on infrastructure errors.
+- Inline style handling in HTML renders preserves CSS strings and entities.
+
+### Security
+
+- The assistant-only `markdown-media` asset scope confines raster, audio, and video files to the source thread's allowed roots. It requires a single hard link and binds the validated MIME type and file revision to the signed URL. The Markdown segment cache keys on author trust.
+- `hobotnica_checkpoint_diff` limits reads to checkpoints owned by the calling thread. Local attachment inputs and workspace HTML paths enforce nested managed-worktree isolation and single-link checks.
+- Per-thread MCP credentials fail closed when delegation status is unavailable and use `isDelegatedAppThread` to identify child threads. `interruptThread` rejects delegated child threads, which use the authority-checked `task_cancel` flow.
+- Verification logs and browser error snippets redact recognized secrets. Browser snippets also strip data payloads. The Linux installer and runtime notification icon lookup reject symlinks into stock `~/.t3`.
+
 ## [0.2.4] - 2026-11-30
 
 ### Added
@@ -189,7 +225,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/TokenBrice/hobotnica/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/TokenBrice/hobotnica/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/TokenBrice/hobotnica/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/TokenBrice/hobotnica/compare/v0.2.1...v0.2.2

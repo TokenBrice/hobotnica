@@ -229,8 +229,9 @@ the open descriptor. External clients can still prepare and discard uploads they
 - **Wayland presence** is opt-in. The active-window check is read-only.
   Desktop alerts use an argv-only `notify-send` call with a fixed Hobotnica app
   name and desktop-entry hint. The icon is selected from local installed or
-  Cockpit assets, with a fixed theme-name fallback. Alert text is bounded,
-  control- and bidi-stripped, and Pango-escaped. A focused Hobotnica window
+  Cockpit assets after rejecting paths into stock `~/.t3`, with a fixed theme-name
+  fallback. Alert text is bounded, control- and bidi-stripped, and Pango-escaped.
+  A focused Hobotnica window
   suppresses the alert. An Open action is dispatched through the absolute local
   launcher after checking that the request is still pending. The private status file includes
   the ID of the oldest thread needing attention. Hobotnica

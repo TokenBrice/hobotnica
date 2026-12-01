@@ -112,5 +112,6 @@ also serves the files that page loads (styles, scripts, images, media, fonts, an
 the page's own folder and the folders below it, excluding hidden files and symlinks escaping that
 folder. For each preview request, the server opens the canonical file and keeps its descriptor
 in the request scope through response transmission. HTML transformations, ranged dependency
-reads, and response metadata all use that descriptor. Because `filesystem:read` is checked only
-at mint time, an issued URL remains valid until it expires.
+reads, and response metadata all use that descriptor. Revoking `filesystem:read` after minting
+does not revoke an issued URL before its expiry. Signed Markdown media also pins the validated
+MIME type and file revision and rechecks the single-link requirement on serve.
