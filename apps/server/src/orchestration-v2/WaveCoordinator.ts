@@ -131,7 +131,10 @@ function launchEffect(threadId: ThreadId, waveId: string, seatIndex: number, com
 
 export function admit(
   command: Extract<OrchestrationV2ServerCommand, { type: "wave.request" }>,
-  manifest: Omit<WaveManifest, "seats"> & { readonly seats: readonly OrchestrationV2WaveSeat[] },
+  manifest: Omit<WaveManifest, "seats" | "forkLatestStable"> & {
+    readonly seats: readonly OrchestrationV2WaveSeat[];
+    readonly contextForkPin?: Exclude<OrchestrationV2WaveSeat["contextForkPin"], undefined>;
+  },
   now: DateTime.Utc,
 ) {
   const waveId = `wave:${command.commandId}`;
@@ -429,8 +432,13 @@ export const make = Effect.gen(function* () {
     threadId: ThreadId,
     key: { readonly waveId: string } | { readonly clientRequestId: string },
   ) {
-    const [row] = yield* sql<WaveRow>`
-      SELECT * FROM orchestration_v2_projection_waves
+    const [row] = yield* sql<WaveRow & { readonly empty_context_fork: number | null }>`
+      SELECT wave.*, (
+        SELECT json_type(member.resolved_target_json, '$.contextForkPin') = 'null'
+        FROM orchestration_v2_projection_wave_members AS member
+        WHERE member.wave_id = wave.wave_id AND member.seat_index = 0
+      ) AS empty_context_fork
+      FROM orchestration_v2_projection_waves AS wave
       WHERE thread_id = ${threadId} AND ${
         "waveId" in key
           ? sql`wave_id = ${key.waveId}`
@@ -496,7 +504,10 @@ export const make = Effect.gen(function* () {
           )
         `;
         const rows = yield* Effect.forEach(wave.members, ({ seatId, brief, ...seat }, index) =>
-          encodeSeatTarget(seat).pipe(
+          encodeSeatTarget({
+            ...seat,
+            ...(wave.contextForkPin === undefined ? {} : { contextForkPin: wave.contextForkPin }),
+          }).pipe(
             Effect.map((target) => ({
               wave_id: wave.waveId,
               seat_index: index,

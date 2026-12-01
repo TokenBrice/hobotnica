@@ -35,6 +35,7 @@ import * as ServerSecretStore from "../../security/ServerSecretStore.ts";
 import * as Client from "./Client.ts";
 import { adoptWorkers } from "./Adoption.ts";
 import { AdoptedWork, FencedWorkerInstances } from "./AdoptedWork.ts";
+import { protocolVersion } from "./Identity.ts";
 import { decodeRecord, WorkerJournalLimits, WorkerRegistry } from "./Registry.ts";
 import { fromWire } from "./RuntimeWire.ts";
 import { WorkerScope, WorkerScopeError } from "./Scope.ts";
@@ -357,7 +358,10 @@ const scenario = (
         const record = yield* fs.readFileString(filename).pipe(Effect.flatMap(decodeRecord));
         yield* fs.writeFileString(
           filename,
-          JSON.stringify({ ...record, identity: { ...record.identity, version: 1 } }),
+          JSON.stringify({
+            ...record,
+            identity: { ...record.identity, version: protocolVersion - 1 },
+          }),
         );
       }
       yield* provideServer(

@@ -94,6 +94,9 @@ const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =
   );
 
 export interface EventSinkV2Shape {
+  readonly withDelegatedHistoryFence: <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
   readonly consumeProviderEvents: <A extends { readonly type: string }, E, R, E2, R2>(
     source: Stream.Stream<A, E, R>,
@@ -451,6 +454,27 @@ const layerBase: Layer.Layer<
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
     const publishLane = yield* Semaphore.make(1);
+    const delegatedHistoryFence = yield* Semaphore.make(1);
+    const withDelegatedHistoryFence = delegatedHistoryFence.withPermits(1);
+    // Rewind takes the fence before opening its batch transaction.
+    const protectHistoryBoundary = <A, E, R>(
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      effect: Effect.Effect<A, E, R>,
+    ) =>
+      events.some(
+        (event) =>
+          event.type === "thread.deleted" ||
+          ((event.type === "run.created" || event.type === "run.updated") &&
+            (event.payload.status === "rolled_back" ||
+              (event.payload.freshContext === true &&
+                (event.payload.status === "preparing" ||
+                  event.payload.status === "starting" ||
+                  event.payload.status === "running")))),
+      )
+        ? Effect.flatMap(CurrentProviderBatch, (batch) =>
+            batch === undefined ? withDelegatedHistoryFence(effect) : effect,
+          )
+        : effect;
     const commitThenPublishNow = <A, E, R>(
       transaction: Effect.Effect<A, E, R>,
       publish: (committed: A) => Effect.Effect<void>,
@@ -1347,6 +1371,7 @@ const layerBase: Layer.Layer<
     );
 
     return EventSinkV2.of({
+      withDelegatedHistoryFence,
       pausedDelegatedTasks: projectionStore.listPausedDelegatedTasks,
       streamRunLedgerChanges: (threadId) =>
         Stream.unwrap(
@@ -1362,7 +1387,7 @@ const layerBase: Layer.Layer<
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>
-        writeEffect({ ...input, effects: [] }).pipe(
+        protectHistoryBoundary(input.events, writeEffect({ ...input, effects: [] })).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({
@@ -1373,7 +1398,7 @@ const layerBase: Layer.Layer<
           ),
         ),
       writeWithEffects: (input) =>
-        writeEffect(input).pipe(
+        protectHistoryBoundary(input.events, writeEffect(input)).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({
@@ -1384,7 +1409,7 @@ const layerBase: Layer.Layer<
           ),
         ),
       writeIfRunCurrent: (input) =>
-        writeIfRunCurrentEffect(input).pipe(
+        protectHistoryBoundary(input.events, writeIfRunCurrentEffect(input)).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({
@@ -1424,7 +1449,7 @@ const layerBase: Layer.Layer<
           ),
         ),
       commitCommand: (input) =>
-        commitCommandEffect(input).pipe(
+        protectHistoryBoundary(input.events, commitCommandEffect(input)).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({

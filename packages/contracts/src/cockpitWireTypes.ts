@@ -1547,6 +1547,7 @@ export interface WireOrchestrationV2ThreadShell {
   readonly issues?: ReadonlyArray<WireThreadIssueLink>;
   readonly lineage: WireOrchestrationV2AppThreadLineage;
   readonly forkedFrom: WireOrchestrationV2ForkedFrom | null;
+  readonly contextForkSource?: { readonly threadId: string; readonly runId: string } | null;
   readonly activeProviderThreadId: string | null;
   readonly historyOrigin?: WireOrchestrationV2ThreadHistoryOrigin;
   readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
@@ -1694,6 +1695,7 @@ export interface WireOrchestrationV2AppThread {
   readonly workflowRun?: WireOrchestrationV2WorkflowOrigin;
   readonly lineage: WireOrchestrationV2AppThreadLineage;
   readonly forkedFrom: WireOrchestrationV2ForkedFrom | null;
+  readonly contextForkSource?: { readonly threadId: string; readonly runId: string } | null;
   readonly createdAt: WireIsoDateTime;
   readonly updatedAt: WireIsoDateTime;
   readonly archivedAt: WireIsoDateTime | null;
@@ -2547,6 +2549,7 @@ export type WireOrchestrationV2ContextTransferResolution =
 export interface WireOrchestrationV2ContextTransfer {
   readonly id: string;
   readonly type: WireOrchestrationV2ContextTransferType;
+  readonly mode?: "delegated_portable";
   readonly sourceThreadId: string;
   readonly targetThreadId: string;
   readonly sourcePoint: WireOrchestrationV2ContextSourcePoint;
@@ -3145,6 +3148,12 @@ export type WireOrchestrationV2ThreadStateEventType =
   | "thread.provider-switched"
   | "thread.guest-share-updated";
 
+interface WireDelegatedContextPin {
+  readonly threadId: string;
+  readonly runId: string;
+  readonly runIds: ReadonlyArray<string>;
+}
+
 type WireWaveMemberOutcome = "completed" | "failed" | "cancelled" | "interrupted";
 type WireWaveSynthesisSkipReason = "primary_unsuccessful" | "parent_stopped";
 type WireWaveWakePolicy = "all_settled" | "first_failure_or_all" | "each";
@@ -3163,9 +3172,11 @@ export type WireOrchestrationV2DomainEvent =
         readonly maxParallel: number;
         readonly wakePolicy: WireWaveWakePolicy;
         readonly synthesisStartPolicy?: "all_succeeded" | "all_settled";
+        readonly contextForkPin?: WireDelegatedContextPin | null;
         readonly parentNodeId: string;
         readonly members: ReadonlyArray<{
           readonly seatId: string;
+          readonly contextForkPin?: WireDelegatedContextPin | null;
           readonly label?: string;
           readonly brief: string;
           readonly outputSchema?: WireJsonObject;

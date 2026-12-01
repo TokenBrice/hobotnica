@@ -1,6 +1,8 @@
 import {
   OrchestrationV2ProviderSession,
   ProviderDriverKind,
+  type ProviderTurnId,
+  type RunAttemptId,
   type ThreadId,
 } from "@hobotnica/contracts";
 import type * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
@@ -15,9 +17,16 @@ import * as Stream from "effect/Stream";
 import { WorkerCommand, WorkerReply } from "./Host.ts";
 import * as Identity from "./Identity.ts";
 import type { WorkerRecord, WorkerRegistry } from "./Registry.ts";
-import { fromWire, operations, toWire } from "./RuntimeWire.ts";
+import {
+  fromWire,
+  operations,
+  toWire,
+  toWireTurn,
+  WorkerAttemptInput,
+  type DelegatedRetry,
+} from "./RuntimeWire.ts";
 import type { FrameConsumer } from "./Replay.ts";
-import { connectWorker } from "./Transport.ts";
+import { connectWorker, type WorkerConnection } from "./Transport.ts";
 
 export const WorkerRandom = SecureRandom.SecureRandom;
 
@@ -26,6 +35,8 @@ const decodeIdentity = Schema.decodeUnknownEffect(Identity.WorkerIdentity);
 const isEvent = Schema.is(ProviderAdapter.ProviderAdapterV2Event);
 const isSession = Schema.is(OrchestrationV2ProviderSession);
 const isProviderError = Schema.is(ProviderAdapter.ProviderAdapterV2Error);
+const isAttempt = Schema.is(WorkerAttemptInput);
+const isTurnStartError = Schema.is(ProviderAdapter.ProviderAdapterTurnStartError);
 
 class WorkerCallError extends Schema.TaggedError<WorkerCallError>()("WorkerCallError", {
   operation: Schema.String,
@@ -43,10 +54,18 @@ export const connect = Effect.fn("ProviderWorker.Client.connect")(function* (
   const random = yield* SecureRandom.SecureRandom;
   const identity = yield* decodeIdentity(record.identity);
   const call = Effect.fn("ProviderWorker.Client.call")(
-    function* (command: typeof WorkerCommand.Type) {
+    function* (
+      command: typeof WorkerCommand.Type,
+      onRetry?: (argument: unknown, port: WorkerConnection) => Effect.Effect<void>,
+    ) {
       const port = yield* connectWorker({ endpoint: record.endpoint, identity, secret });
       yield* port.write(command);
-      return yield* port.read(WorkerReply);
+      const reply = yield* port.read(WorkerReply);
+      if (reply.type === "retry" && onRetry !== undefined) {
+        yield* onRetry(reply.argument, port);
+        return { type: "events", events: [] } as const;
+      }
+      return reply;
     },
     Effect.scoped,
     Effect.provideService(SecureRandom.SecureRandom, random),
@@ -61,12 +80,14 @@ export const connect = Effect.fn("ProviderWorker.Client.connect")(function* (
   const invoke = Effect.fn("ProviderWorker.Client.invoke")(function* (
     operation: string,
     argument?: unknown,
+    revalidateDelegatedRetry?: true,
   ) {
     const reply = yield* call({
       type: "invoke",
       lease,
       operation,
       ...(argument === undefined ? {} : { argument: toWire(argument) }),
+      ...(revalidateDelegatedRetry === undefined ? {} : { revalidateDelegatedRetry }),
     });
     if (reply.type === "result") return fromWire(reply.value);
     if (reply.type === "error") {
@@ -79,8 +100,11 @@ export const connect = Effect.fn("ProviderWorker.Client.connect")(function* (
   const verifyReply = (reply: typeof WorkerReply.Type) =>
     reply.type === "ok" ? Effect.void : Effect.fail(new WorkerCallError({ operation: "control" }));
 
-  const read = Effect.fn("ProviderWorker.Client.read")(function* (after: number) {
-    const reply = yield* call({ type: "read", lease, after });
+  const read = Effect.fn("ProviderWorker.Client.read")(function* (
+    after: number,
+    onRetry?: (argument: unknown, port: WorkerConnection) => Effect.Effect<void>,
+  ) {
+    const reply = yield* call({ type: "read", lease, after }, onRetry);
     if (reply.type === "ended") {
       if (reply.cause !== undefined)
         return yield* new WorkerCallError({ operation: "read", cause: reply.cause });
@@ -132,8 +156,12 @@ export const runtime = Effect.fn("ProviderWorker.Client.runtime")(function* (
           providerSessionId: session.id,
           cause,
         });
-  const invoke = <K extends keyof InvokeResults>(operation: K, argument: unknown) =>
-    connection.invoke(operation, argument).pipe(
+  const invoke = <K extends keyof InvokeResults>(
+    operation: K,
+    argument: unknown,
+    revalidateDelegatedRetry?: true,
+  ) =>
+    connection.invoke(operation, argument, revalidateDelegatedRetry).pipe(
       Effect.map((value) => value as InvokeResults[K]),
       Effect.mapError(transportError),
     );
@@ -149,13 +177,50 @@ export const runtime = Effect.fn("ProviderWorker.Client.runtime")(function* (
     configuredMcp.set(threadId, config.providerSessionId);
   }, Effect.mapError(transportError));
   const consumers = new Set<FrameConsumer>();
+  const retries = new Map<
+    RunAttemptId,
+    { revalidate: DelegatedRetry; providerTurnId?: ProviderTurnId }
+  >();
+  const revalidateRetry = Effect.fn("ProviderWorker.Client.revalidateRetry")(
+    function* (argument: unknown, port: WorkerConnection) {
+      const turn = fromWire(argument);
+      if (!isAttempt(turn)) return;
+      const callback = retries.get(turn.attemptId);
+      if (callback === undefined) return;
+      yield* callback.revalidate(
+        turn as ProviderAdapter.ProviderAdapterV2TurnInput,
+        (next, replayPrompt) =>
+          Effect.gen(function* () {
+            yield* port.write({ argument: toWireTurn(next), replayPrompt });
+            const reply = yield* port.read(WorkerReply);
+            if (reply.type === "result") return;
+            if (reply.type === "error" && isTurnStartError(reply.error)) return yield* reply.error;
+            return yield* new WorkerCallError({ operation: "delegated retry" });
+          }).pipe(
+            Effect.uninterruptible,
+            Effect.mapError((cause) =>
+              isTurnStartError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterTurnStartError({
+                    driver: CODEX,
+                    threadId: next.threadId,
+                    providerThreadId: next.providerThread.id,
+                    runId: next.runId,
+                    cause,
+                  }),
+            ),
+          ),
+      );
+    },
+    (effect) => Effect.ignore(effect),
+  );
   const frames = (start: number) =>
     Stream.unwrap(
       Effect.sync(() => {
         let after = start;
         return Stream.fromEffectRepeat(
           Effect.gen(function* () {
-            const frames = yield* connection.read(after);
+            const frames = yield* connection.read(after, revalidateRetry);
             if (frames === undefined) return yield* Cause.done();
             return yield* Effect.forEach(frames, (frame) =>
               Effect.gen(function* () {
@@ -163,7 +228,20 @@ export const runtime = Effect.fn("ProviderWorker.Client.runtime")(function* (
                   return yield* new WorkerCallError({ operation: "sequence" });
                 after = frame.seq;
                 const event = fromWire(frame.event);
-                if (isEvent(event)) return { seq: after, event };
+                if (isEvent(event)) {
+                  if (event.type === "provider_turn.updated") {
+                    const { id, runAttemptId, status } = event.providerTurn;
+                    if (runAttemptId !== null && (status === "pending" || status === "running")) {
+                      const retry = retries.get(runAttemptId);
+                      if (retry !== undefined) retry.providerTurnId = id;
+                    }
+                  } else if (event.type === "turn.terminal") {
+                    for (const [attemptId, retry] of retries) {
+                      if (retry.providerTurnId === event.providerTurnId) retries.delete(attemptId);
+                    }
+                  }
+                  return { seq: after, event };
+                }
                 if (
                   typeof event === "object" &&
                   event !== null &&
@@ -236,7 +314,21 @@ export const runtime = Effect.fn("ProviderWorker.Client.runtime")(function* (
           Effect.andThen(invoke("resumeThread", input)),
         ),
       injectHistory: (input) => invoke("injectHistory", input),
-      startTurn: (input) => invoke("startTurn", input),
+      startTurn: ({ retryDelegatedTurn, ...input }) =>
+        retryDelegatedTurn === undefined
+          ? invoke("startTurn", input)
+          : Effect.suspend(() => {
+              const callback = { revalidate: retryDelegatedTurn };
+              retries.set(input.attemptId, callback);
+              return invoke("startTurn", input, true).pipe(
+                Effect.uninterruptible,
+                Effect.onError(() =>
+                  Effect.sync(() => {
+                    if (retries.get(input.attemptId) === callback) retries.delete(input.attemptId);
+                  }),
+                ),
+              );
+            }),
       resumeTurn: (input) => invoke("resumeTurn", input),
       compactThread: (input) => invoke("compactThread", input),
       steerTurn: (input) => invoke("steerTurn", input),

@@ -430,6 +430,7 @@ describe("AssetAccess", () => {
         const now = screenshotItem.startedAt;
         const workspace = path.join(config.stateDir, "workspace");
         const repo = path.join(config.stateDir, "sibling-worktree");
+        const childWorkspace = path.join(config.stateDir, "child-worktree");
         const ownerDirName = browserArtifactThreadDirectoryName(ownerId);
         const forkDirName = browserArtifactThreadDirectoryName(forkId);
         expect(ownerDirName).not.toBe(forkDirName);
@@ -438,7 +439,7 @@ describe("AssetAccess", () => {
         );
         const ownerDir = path.join(config.browserArtifactsDir, ownerDirName);
         const forkDir = path.join(config.browserArtifactsDir, forkDirName);
-        for (const dir of [workspace, repo, ownerDir, forkDir]) {
+        for (const dir of [workspace, repo, childWorkspace, ownerDir, forkDir]) {
           yield* fs.makeDirectory(dir, { recursive: true });
         }
 
@@ -447,12 +448,22 @@ describe("AssetAccess", () => {
         const legacy = path.join(config.browserArtifactsDir, "legacy.png");
         const outside = path.join(config.stateDir, "outside.png");
         const clip = path.join(repo, "clip.wav");
+        const childImage = path.join(childWorkspace, "existing.png");
+        const strippedImage = path.join(workspace, "sk-abcdefghijkl.png");
         const hardlink = path.join(workspace, "hardlink.png");
         const badMagic = path.join(workspace, "misnamed.png");
         const forbidden = ["svg", "html", "pdf"].map((ext) =>
           path.join(workspace, `forbidden.${ext}`),
         );
-        for (const image of [ownScreenshot, foreignScreenshot, legacy, outside, ...forbidden]) {
+        for (const image of [
+          ownScreenshot,
+          foreignScreenshot,
+          legacy,
+          outside,
+          childImage,
+          strippedImage,
+          ...forbidden,
+        ]) {
           yield* fs.writeFile(image, screenshotPng);
         }
         yield* fs.link(outside, hardlink);
@@ -487,7 +498,7 @@ describe("AssetAccess", () => {
             deletedAt: null,
           },
         });
-        const mint = (id: MessageId, paths: ReadonlyArray<string>) =>
+        const mint = (id: MessageId, paths: ReadonlyArray<string>, delegatedText?: string) =>
           issueMarkdownMediaUrls({ threadId: forkId, messageId: id, paths }).pipe(
             Effect.provide(
               Layer.mergeAll(
@@ -500,7 +511,8 @@ describe("AssetAccess", () => {
                             threadId: ownerId,
                             type: "assistant_message",
                             messageId,
-                            text: "",
+                            text: delegatedText ?? "",
+                            ...(delegatedText === undefined ? {} : { delegatedHistory: true }),
                             streaming: false,
                           }
                         : null,
@@ -544,6 +556,13 @@ describe("AssetAccess", () => {
           clip,
         ]);
         expect(urls.map((url) => url.path)).toEqual([ownScreenshot, clip]);
+
+        const delegated = yield* mint(
+          messageId,
+          [ownScreenshot, childImage, strippedImage],
+          `![parent](<${ownScreenshot}>) ![child](<${childImage}>) ![stripped](<${workspace}/[REDACTED].png>)`,
+        );
+        expect(delegated.map(({ path }) => path)).toEqual([ownScreenshot]);
 
         const [screenshot, audio] = urls;
         if (!screenshot || !audio) throw new Error("Expected both media URLs");

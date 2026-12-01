@@ -227,7 +227,9 @@ const DelegateOutputSchema = Schema.optionalKey(
   }),
 );
 
-const DelegateContextMode = Schema.optionalKey(Schema.Literals(["none", "parent_digest"]));
+const DelegateContextMode = Schema.optionalKey(
+  Schema.Literals(["none", "parent_digest", "fork_latest_stable"]),
+).annotate({ description: "Filtered stable history." });
 const WorktreeOverrides = {
   baseRef: Schema.optionalKey(TrimmedNonEmptyString),
   branch: Schema.optionalKey(TrimmedNonEmptyString),

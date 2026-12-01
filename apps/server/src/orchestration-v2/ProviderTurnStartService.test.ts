@@ -1184,10 +1184,13 @@ function makeLocalCommandHarness(input: {
   const forkThread = vi.fn<ProviderAdapter.ProviderAdapterV2SessionRuntime["forkThread"]>(() =>
     Effect.succeed(sideChatThread),
   );
+  const ensureSideChatThread = vi.fn<
+    ProviderAdapter.ProviderAdapterV2SessionRuntime["ensureThread"]
+  >(() => Effect.succeed(sideChatThread));
   const sideChatSession = {
     driver: providerThread.driver,
     providerSession,
-    ensureThread: () => Effect.succeed(sideChatThread),
+    ensureThread: ensureSideChatThread,
     resumeThread: () => Effect.succeed(sideChatThread),
     forkThread,
     startTurn,
@@ -1304,6 +1307,16 @@ function makeLocalCommandHarness(input: {
   const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>((id) =>
     Effect.succeed(id === parentThreadId ? parentRecords : projection),
   );
+  const getDelegatedForkHistory = vi.fn<
+    ProjectionStore.ProjectionStoreV2Shape["getDelegatedForkHistory"]
+  >(() =>
+    Effect.succeed({
+      items: [],
+      sourceThreadIds: [parentThreadId],
+      revision: 0,
+      coveredRunOrdinals: { from: 1, to: 1 },
+    }),
+  );
   const prepareProviderHandoff = vi.fn<
     ContextHandoffService.ContextHandoffServiceV2["Service"]["prepareProviderHandoff"]
   >((handoff) =>
@@ -1362,6 +1375,7 @@ function makeLocalCommandHarness(input: {
           prepareProviderHandoff,
         }),
         Layer.mock(EventSink.EventSinkV2)({
+          withDelegatedHistoryFence: (effect) => effect,
           writeIfRunCurrent,
           write: ({ events: incoming }) =>
             Effect.sync(() => {
@@ -1410,6 +1424,8 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
+          getDelegatedForkHistory,
+          getDelegatedHistoryRevision: () => Effect.succeed(0),
           getThreadRecords,
           getTurnStartContext,
           getRuntimeRecoveryProjection,
@@ -1471,7 +1487,9 @@ function makeLocalCommandHarness(input: {
     startRootRun,
     startTurn,
     forkThread,
+    ensureSideChatThread,
     prepareProviderHandoff,
+    getDelegatedForkHistory,
     interruptTurn,
     tryHandlePromptCommand,
     events,
@@ -2770,6 +2788,154 @@ effectIt.effect.each(
       yield* harness.start;
       expect(harness.startTurn.mock.calls[0]?.[0].message.text).toBe("/goal all tests pass");
     }),
+);
+
+effectIt.effect.each([
+  "same instance",
+  "cross instance",
+  "cross driver",
+  "deferred",
+  "restart",
+  "ambiguous restart",
+] as const)("starts a delegated portable fork without native fork on %s", (scenario) =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: scenario === "deferred" ? "/status" : "Child task brief",
+      sideChat: { contextRun: "current", nativeForkFrom: "busy" },
+    });
+    harness.tryHandlePromptCommand.mockReturnValue(Effect.succeed(false));
+    const projection = harness.projection();
+    const planned = projection.contextTransfers[0]!;
+    const run = projection.runs.at(-1)!;
+    const stale = projection.contextHandoffs[0]!;
+    const contextForkSource = {
+      threadId: planned.sourceThreadId,
+      runId: planned.sourcePoint.runId!,
+    };
+    const sourceInstanceId =
+      scenario === "cross driver"
+        ? harness.oldInstanceId
+        : scenario === "cross instance"
+          ? ProviderInstanceId.make("codex-secondary")
+          : run.providerInstanceId;
+    const restart = scenario === "restart" || scenario === "ambiguous restart";
+    const nativeThread = {
+      ...projection.providerThreads.at(-1)!,
+      nativeThreadRef: {
+        driver: ProviderDriverKind.make("codex"),
+        nativeId: "discarded-native",
+        strength: "strong" as const,
+      },
+    };
+    const delivered =
+      scenario === "ambiguous restart"
+        ? {
+            delivery: {
+              nativeThreadId: nativeThread.nativeThreadRef.nativeId,
+              status: "pending" as const,
+              itemIds: [],
+            },
+          }
+        : {};
+    harness.setProjection({
+      ...projection,
+      ...(scenario === "ambiguous restart"
+        ? {
+            runs: [{ ...run, ordinal: 1 }],
+            providerThreads: [nativeThread],
+          }
+        : {}),
+      thread: {
+        ...projection.thread,
+        contextForkSource,
+        forkedFrom: { type: "node", nodeId: NodeId.make("task") },
+        lineage: {
+          ...projection.thread.lineage,
+          relationshipToParent: "subagent",
+          sideChat: false,
+        },
+      },
+      contextTransfers: [
+        {
+          ...planned,
+          mode: "delegated_portable",
+          sourceProviderInstanceId: sourceInstanceId,
+        },
+      ],
+      contextHandoffs: restart
+        ? [{ ...stale, ...delivered, summaryText: "ROLLED_BACK_SENTINEL" }]
+        : [],
+    });
+    if (!restart && scenario !== "deferred") {
+      harness.getDelegatedForkHistory.mockReturnValue(
+        Effect.succeed({
+          sourceThreadIds: [planned.sourceThreadId],
+          revision: 0,
+          coveredRunOrdinals: { from: 1, to: 1 },
+          items: [
+            {
+              id: TurnItemId.make("stable"),
+              threadId: planned.sourceThreadId,
+              runId: planned.sourcePoint.runId!,
+              type: "assistant_message",
+              messageId: MessageId.make("stable"),
+              text: "PARENT_HISTORY",
+              streaming: false,
+              status: "completed",
+              ordinal: 1,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              title: null,
+              startedAt: run.requestedAt,
+              completedAt: run.requestedAt,
+              updatedAt: run.requestedAt,
+            },
+          ],
+        }),
+      );
+    }
+    yield* harness.start;
+    expect(harness.forkThread).not.toHaveBeenCalled();
+    const text = harness.startTurn.mock.calls[0]?.[0].message.text;
+    const transfer = harness.projection().contextTransfers[0];
+    if (scenario === "deferred") {
+      expect(text).toBe("/status");
+      expect(harness.getDelegatedForkHistory).not.toHaveBeenCalled();
+      expect(transfer?.status).toBe("pending");
+    } else if (restart) {
+      expect(text).toBe("Child task brief");
+      if (scenario === "ambiguous restart") {
+        expect(
+          harness.ensureSideChatThread.mock.calls[0]?.[0].existingProviderThread?.nativeThreadRef,
+        ).toBeNull();
+        expect(harness.projection().providerThreads[0]?.nativeThreadRef?.nativeId).not.toBe(
+          "discarded-native",
+        );
+      }
+      expect(harness.prepareProviderHandoff).not.toHaveBeenCalled();
+      expect(transfer).toMatchObject({
+        status: "consumed",
+        error: ContextHandoffService.DELEGATED_FORK_EMPTY,
+      });
+      expect(harness.projection().contextHandoffs[0]).toMatchObject({
+        status: "superseded",
+        summaryText: "",
+      });
+    } else {
+      expect(text).toContain("PARENT_HISTORY");
+      expect(text).toContain("Child task brief");
+      expect(transfer?.resolution?.strategy).toBe("portable_context");
+      expect(transfer?.status).toBe("consumed");
+      expect(harness.prepareProviderHandoff.mock.calls[0]?.[0]).toMatchObject({
+        fromProviderInstanceId: sourceInstanceId,
+        toProviderInstanceId: run.providerInstanceId,
+        items: [{ id: "stable" }],
+      });
+    }
+  }),
 );
 
 effectIt.effect.each(["before-start", "during-fork"] as const)(

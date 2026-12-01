@@ -677,10 +677,28 @@ export const layer: Layer.Layer<
       const isSideChatHandoff = (handoff: OrchestrationV2ContextHandoff) =>
         projection.thread.lineage.sideChat === true &&
         ContextHandoffService.isSideChatContextHandoff(handoff);
+      const delegatedTransferIds = new Set(
+        projection.contextTransfers
+          .filter((transfer) => transfer.mode === "delegated_portable")
+          .map((transfer) => transfer.id),
+      );
+      const delegatedTransfer =
+        run.freshContext === true
+          ? undefined
+          : ContextHandoffService.pendingDelegatedFork(projection);
+      const previousDelegatedHandoff =
+        delegatedTransfer === undefined
+          ? undefined
+          : projection.contextHandoffs.findLast(
+              (handoff) =>
+                handoff.transferId === delegatedTransfer.id && handoff.status === "ready",
+            );
       const handoffs = projection.contextHandoffs.filter(
         (handoff) =>
           !isSideChatHandoff(handoff) &&
-          (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
+          (handoff.transferId == null ||
+            (!subagentResultTransfers.has(handoff.transferId) &&
+              !delegatedTransferIds.has(handoff.transferId))) &&
           isPendingForRun(handoff),
       );
       // Carried forward until a provider turn accepts them, also after a provider switch. A fresh
@@ -696,6 +714,7 @@ export const layer: Layer.Layer<
       const nativeForkTransfer = projection.contextTransfers.find(
         (transfer) =>
           transfer.type === "fork" &&
+          transfer.mode !== "delegated_portable" &&
           transfer.targetThreadId === input.threadId &&
           transfer.targetRunId === run.id &&
           transfer.status === "pending" &&
@@ -1570,7 +1589,7 @@ export const layer: Layer.Layer<
             strategy: "full_thread_summary",
             runs: projection.runs,
             items: [
-              ...(boundary === 0
+              ...(boundary === 0 && delegatedTransfer === undefined
                 ? yield* ContextHandoffService.readInheritedHandoffItems(
                     projectionStore,
                     projection.thread,
@@ -1826,7 +1845,8 @@ export const layer: Layer.Layer<
           (handoff) =>
             handoff.toProviderThreadId === providerThread.id &&
             handoff.delivery?.nativeThreadId === providerThread.nativeThreadRef?.nativeId &&
-            handoff.delivery?.status === "pending",
+            (handoff.delivery?.status === "pending" ||
+              (handoff === previousDelegatedHandoff && handoff.delivery !== undefined)),
         );
         const rejectedHistory = yield* Effect.gen(function* () {
           if (session.driver !== "codex") return false;
@@ -2048,6 +2068,7 @@ export const layer: Layer.Layer<
           });
           return undefined;
         }
+        if (delegatedTransfer !== undefined) return replacement;
         const { handoff, transferId, createdAt } = yield* recoveryHandoff;
         const previousRun = projection.runs.findLast(
           (candidate) =>
@@ -2166,6 +2187,7 @@ export const layer: Layer.Layer<
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
       const carriesPendingContext =
+        delegatedTransfer !== undefined ||
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
         retryHandoff.attachments.length > 0 ||
@@ -2366,6 +2388,64 @@ export const layer: Layer.Layer<
           ],
         });
       });
+      const prepareDelegatedHandoff = Effect.fn("ProviderTurnStartService.prepareDelegatedHandoff")(
+        function* () {
+          const { items, coveredRunOrdinals, sourceThreadIds, revision } =
+            yield* projectionStore.getDelegatedForkHistory(projection.thread);
+          const handoff =
+            delegatedTransfer === undefined || items.length === 0
+              ? undefined
+              : yield* contextHandoffService.prepareProviderHandoff({
+                  threadId: projection.thread.id,
+                  targetRunId: run.id,
+                  transferId: delegatedTransfer.id,
+                  fromProviderThreadIds: [],
+                  toProviderThreadId: runningProviderThread.id,
+                  fromProviderInstanceId:
+                    delegatedTransfer.sourceProviderInstanceId ?? run.providerInstanceId,
+                  toProviderInstanceId: run.providerInstanceId,
+                  coveredRunOrdinals,
+                  strategy: "full_thread_summary",
+                  items,
+                  createdAt: yield* DateTime.now,
+                });
+          return { sourceThreadIds, revision, handoff };
+        },
+      );
+      const consumeDelegatedTransfer = Effect.fn(
+        "ProviderTurnStartService.consumeDelegatedTransfer",
+      )(function* (handoff: OrchestrationV2ContextHandoff | undefined) {
+        if (delegatedTransfer === undefined) return;
+        const updatedAt = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
+              type: "context-transfer.updated",
+              threadId: run.threadId,
+              runId: run.id,
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: updatedAt,
+              payload: {
+                ...delegatedTransfer,
+                targetRunId: run.id,
+                targetProviderInstanceId: run.providerInstanceId,
+                status: "consumed",
+                resolution:
+                  handoff === undefined
+                    ? null
+                    : {
+                        strategy: "portable_context",
+                        contextHandoffId: handoff.id,
+                      },
+                error: handoff === undefined ? ContextHandoffService.DELEGATED_FORK_EMPTY : null,
+                updatedAt,
+                consumedAt: updatedAt,
+              },
+            },
+          ],
+        });
+      });
       let inlineDeliveredHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff> = [];
       let promptDroppedOnTerminal = false;
       const inlineDeliveryLock = yield* Semaphore.make(1);
@@ -2377,8 +2457,19 @@ export const layer: Layer.Layer<
         cwd: checkpointScope.cwd,
         projectId: projection.thread.projectId,
       });
-      const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
-        function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
+      const submitWithHandoffs = Effect.fn("ProviderTurnStartService.submitWithHandoffs")(
+        function* (
+          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          compact: boolean,
+          sendDelegatedContext: boolean,
+          delegatedHandoff?: OrchestrationV2ContextHandoff,
+          submit: typeof session.startTurn = compact ? session.compactThread! : session.startTurn,
+        ) {
+          const targetThread = turnInput.providerThread;
+          const contextBudget =
+            targetThread === runningProviderThread
+              ? budget
+              : handoffContextForThread(targetThread).budget;
           const missedAttachments =
             compact || slashCommand
               ? []
@@ -2386,20 +2477,26 @@ export const layer: Layer.Layer<
                   (missed) =>
                     !turnInput.message.attachments.some((current) => current.id === missed.id),
                 );
+          if (!(yield* isCurrentAttemptInStatus("running"))) return;
           // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           const delivery = yield* deliverContextHandoffs({
-            handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
+            handoffs: [
+              ...(delegatedHandoff === undefined ? [] : [delegatedHandoff]),
+              ...effectiveHandoffs,
+              ...retryHandoff.handoffs,
+            ],
             deferInline: compact || slashCommand,
             inlineContext: sideChatHandoff?.summaryText ?? "",
-            providerThread: runningProviderThread,
-            budget: budget([...turnInput.message.attachments, ...missedAttachments]),
-            alreadyDeliveredItemIds: deliveredItemIds,
+            providerThread: targetThread,
+            budget: contextBudget([...turnInput.message.attachments, ...missedAttachments]),
+            alreadyDeliveredItemIds:
+              targetThread === runningProviderThread ? deliveredItemIds : new Set(),
             ...(session.injectHistory === undefined
               ? {}
               : {
                   inject: (history: ProviderAdapter.ProviderAdapterV2HistoricalContext) =>
                     session.injectHistory!({
-                      providerThread: runningProviderThread,
+                      providerThread: targetThread,
                       ...history,
                     }),
                 }),
@@ -2407,11 +2504,10 @@ export const layer: Layer.Layer<
           });
           const sideChatContext = delivery.inlineContext;
           if (!(yield* isCurrentAttemptInStatus("running"))) return;
-          if (captureTurnBaseline !== undefined) {
+          if (!sendDelegatedContext && captureTurnBaseline !== undefined) {
             yield* captureTurnBaseline;
             if (!(yield* isCurrentAttemptInStatus("running"))) return;
           }
-          const start = compact ? session.compactThread! : session.startTurn;
           // Like history, the side chat context waits for a turn that sends a prompt.
           inlineDeliveredHandoffs = [
             ...delivery.inlineHandoffs.map((handoff) =>
@@ -2448,7 +2544,7 @@ export const layer: Layer.Layer<
                     providerThreadId: providerThread.id,
                   }),
                 ))
-              : start({
+              : submit({
                   ...(prompted ? contextInput : startInput),
                   message: {
                     ...turnInput.message,
@@ -2478,10 +2574,14 @@ export const layer: Layer.Layer<
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
-              const nativeThreadId = runningProviderThread.nativeThreadRef?.nativeId;
+              const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(
                 [
-                  delivery.delivered,
+                  sendDelegatedContext
+                    ? delivery.delivered.pipe(
+                        Effect.andThen(consumeDelegatedTransfer(delegatedHandoff)),
+                      )
+                    : delivery.delivered,
                   ...(sideChatContext === "" ||
                   sideChatHandoff === undefined ||
                   nativeThreadId == null
@@ -2489,7 +2589,7 @@ export const layer: Layer.Layer<
                     : [
                         persistHandoff({
                           ...sideChatHandoff,
-                          toProviderThreadId: runningProviderThread.id,
+                          toProviderThreadId: targetThread.id,
                           delivery: { nativeThreadId, status: "inline" as const, itemIds: [] },
                         }),
                       ]),
@@ -2514,6 +2614,141 @@ export const layer: Layer.Layer<
             : new ProviderAdapter.ProviderAdapterTurnStartError({
                 driver: session.driver,
                 threadId: projection.thread.id,
+                providerThreadId: providerThread.id,
+                runId: run.id,
+                cause,
+              }),
+        ),
+      );
+      const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
+        function* (
+          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          compact: boolean = false,
+        ) {
+          if (delegatedTransfer === undefined || compact || slashCommand)
+            return yield* submitWithHandoffs(turnInput, compact, false);
+          if (captureTurnBaseline !== undefined) yield* captureTurnBaseline;
+          if (!(yield* isCurrentAttemptInStatus("running"))) return;
+          let prepared = yield* prepareDelegatedHandoff();
+          const isCurrent = () =>
+            projectionStore
+              .getDelegatedHistoryRevision(run.threadId, prepared.sourceThreadIds)
+              .pipe(Effect.map((revision) => revision === prepared.revision));
+          const supersede = (handoff: OrchestrationV2ContextHandoff | undefined) => {
+            if (handoff === undefined) return Effect.void;
+            const { history: _history, delivery: _delivery, ...stale } = handoff;
+            return persistHandoff({ ...stale, summaryText: "", status: "superseded" });
+          };
+          const retryDelegatedTurn: NonNullable<
+            ProviderAdapter.ProviderAdapterV2TurnInput["retryDelegatedTurn"]
+          > = (retry, submit) =>
+            eventSink
+              .withDelegatedHistoryFence(
+                Effect.gen(function* () {
+                  if (!(yield* isCurrentAttemptInStatus("running")))
+                    return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: session.driver,
+                      detail: "The delegated attempt no longer owns the run.",
+                    });
+                  if (yield* isCurrent()) return yield* submit(retry, false);
+                  const replacement = yield* session.ensureThread({
+                    threadId: run.threadId,
+                    title: projection.thread.title,
+                    modelSelection: retry.modelSelection,
+                    runtimePolicy: retry.runtimePolicy,
+                    providerSessionId,
+                    existingProviderThread: { ...retry.providerThread, nativeThreadRef: null },
+                    forceNewNativeThread: true,
+                  });
+                  const nativeThreadId = replacement.nativeThreadRef?.nativeId;
+                  if (
+                    nativeThreadId == null ||
+                    nativeThreadId === retry.providerThread.nativeThreadRef?.nativeId
+                  )
+                    return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: session.driver,
+                      detail: "The provider did not replace the delegated native session.",
+                    });
+                  const updatedAt = yield* DateTime.now;
+                  const fresh = {
+                    ...retry.providerThread,
+                    nativeThreadRef: replacement.nativeThreadRef,
+                    contextUsage: null,
+                    updatedAt,
+                  };
+                  const replaced = yield* eventSink.writeIfRunCurrent({
+                    threadId: run.threadId,
+                    runId: run.id,
+                    activeAttemptId: attempt.id,
+                    expectedStatus: "running",
+                    events: [
+                      {
+                        id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
+                        type: "provider-thread.updated",
+                        threadId: run.threadId,
+                        occurredAt: updatedAt,
+                        payload: fresh,
+                      },
+                      {
+                        id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
+                        type: "run-attempt.updated",
+                        threadId: run.threadId,
+                        runId: run.id,
+                        occurredAt: updatedAt,
+                        payload: { ...runningAttempt, nativeThreadId },
+                      },
+                    ],
+                  });
+                  if (!replaced.committed)
+                    return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: session.driver,
+                      detail: "The delegated attempt lost ownership during session replacement.",
+                    });
+                  yield* supersede(prepared.handoff);
+                  prepared = yield* prepareDelegatedHandoff();
+                  const { inlineContextLength: _inlineContextLength, ...freshInput } = retry;
+                  yield* submitWithHandoffs(
+                    { ...freshInput, message: turnInput.message, providerThread: fresh },
+                    false,
+                    true,
+                    prepared.handoff,
+                    (input) => submit(input, true),
+                  );
+                }),
+              )
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: session.driver,
+                      threadId: run.threadId,
+                      providerThreadId: retry.providerThread.id,
+                      runId: run.id,
+                      cause,
+                    }),
+                ),
+              );
+          yield* eventSink.withDelegatedHistoryFence(
+            Effect.gen(function* () {
+              if (!(yield* isCurrent())) prepared = yield* prepareDelegatedHandoff();
+              yield* supersede(previousDelegatedHandoff);
+              yield* submitWithHandoffs(
+                prepared.handoff === undefined
+                  ? turnInput
+                  : { ...turnInput, delegatedCapacityRetry: true, retryDelegatedTurn },
+                false,
+                true,
+                prepared.handoff,
+              );
+            }),
+          );
+        },
+        Effect.mapError((cause) =>
+          cause._tag === "ProviderAdapterTurnStartError"
+            ? cause
+            : new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver: session.driver,
+                threadId: run.threadId,
                 providerThreadId: providerThread.id,
                 runId: run.id,
                 cause,

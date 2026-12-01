@@ -741,8 +741,10 @@ export const layer: Layer.Layer<
         };
       }) {
         const completedAt = input.completedAt ?? (yield* DateTime.now);
+        const nativeThreadId = input.providerThread.nativeThreadRef?.nativeId;
         const finalizedAttempt: OrchestrationV2RunAttempt = {
           ...input.attempt,
+          ...(nativeThreadId == null ? {} : { nativeThreadId }),
           status: input.terminal.status,
           completedAt,
         };

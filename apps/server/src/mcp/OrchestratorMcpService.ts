@@ -95,7 +95,10 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { makeParentDigest } from "../orchestration-v2/ContextHandoffService.ts";
+import {
+  DELEGATED_FORK_EMPTY,
+  makeParentDigest,
+} from "../orchestration-v2/ContextHandoffService.ts";
 import {
   capabilityQuotaHeadroom,
   providerQuotaBlockedUntil,
@@ -2179,8 +2182,15 @@ const make = Effect.gen(function* () {
         instanceId: task.providerInstanceId,
         model: task.model,
       };
+    const emptyContextFork =
+      childControls.thread.contextForkSource === null ||
+      childControls.contextTransfers.some(
+        (transfer) =>
+          transfer.mode === "delegated_portable" && transfer.error === DELEGATED_FORK_EMPTY,
+      );
     const result = {
       taskId: task.id,
+      ...(emptyContextFork ? { warnings: [DELEGATED_FORK_EMPTY] } : {}),
       childThreadId: task.childThreadId,
       link: formatThreadLink(
         { environmentId: scope.environmentId, threadId: task.childThreadId },
@@ -3477,6 +3487,7 @@ const make = Effect.gen(function* () {
       const result = yield* dispatch({
         parentRunId: parentRun.id,
         parentNodeId: parentRun.rootNodeId,
+        ...(input.contextMode === "fork_latest_stable" ? { forkLatestStable: true } : {}),
         seats,
         ...(synthesisSeat === undefined || input.synthesis === undefined
           ? {}
@@ -3488,7 +3499,9 @@ const make = Effect.gen(function* () {
       });
       if (result.wave === undefined)
         return yield* failure("orchestration_error", "Wave was not recorded.");
-      return warnings.length === 0 ? result.wave : { ...result.wave, warnings };
+      return warnings.length === 0
+        ? result.wave
+        : { ...result.wave, warnings: [...(result.wave.warnings ?? []), ...warnings] };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       if (
@@ -3619,6 +3632,7 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: digest === "" ? brief : `${brief}\n\nParent conversation digest:\n${digest}`,
+              ...(input.contextMode === "fork_latest_stable" ? { forkLatestStable: true } : {}),
               ...delegatedQuotaRouting(input.target),
               ...(input.wakeGroup === undefined ? {} : { wakeGroup: input.wakeGroup }),
               ...(input.executionTimeoutMs === undefined
@@ -3648,7 +3662,9 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(delegateFailure));
           const task = yield* readDelegation(result, restore);
-          return warnings.length === 0 ? task : { ...task, warnings };
+          return warnings.length === 0
+            ? task
+            : { ...task, warnings: [...(task.warnings ?? []), ...warnings] };
         }),
       );
     }),

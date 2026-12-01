@@ -167,6 +167,8 @@ function layerProjectionStore(
       getVerifiedTree: () => Effect.die("unused getVerifiedTree"),
       listPendingOperatorActions: () => Effect.die("unused listPendingOperatorActions"),
       getThreadShell: () => Effect.die("unused getThreadShell"),
+      getDelegatedForkHistory: () => Effect.die("unused getDelegatedForkHistory"),
+      getDelegatedHistoryRevision: () => Effect.die("unused getDelegatedHistoryRevision"),
       getForkSourceRunIds: () => Effect.die("unused getForkSourceRunIds"),
       getThreadTitles: () => Effect.die("unused getThreadTitles"),
       getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),

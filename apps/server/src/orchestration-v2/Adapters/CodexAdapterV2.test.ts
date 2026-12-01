@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - the fixture must exercise Node's write callback.
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
-import { historyResponseItems } from "@hobotnica/provider-core/server/handoffBudget";
+import { historyResponseItems, selectHistory } from "@hobotnica/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import {
   makeProviderTextDeltaCoalescer,
@@ -14,6 +14,7 @@ import {
   CheckpointId,
   CodexSettings,
   EnvironmentId,
+  EventId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -35,8 +36,9 @@ import {
   ThreadId,
   TurnItemId,
   type ServerProviderModel,
+  withMessageSenderNote,
 } from "@hobotnica/contracts";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexReplay from "effect-codex-app-server/replay";
 import * as CodexError from "effect-codex-app-server/errors";
@@ -71,6 +73,7 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as EffectWorker from "../EffectWorker.ts";
+import * as EventSink from "../EventSink.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -6540,6 +6543,437 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ),
       ),
     ),
+  );
+
+  const delegatedHistoryStages = [
+    "rollback during preparation",
+    "rollback during local backoff",
+    "rollback during worker backoff",
+    "unchanged history during worker backoff",
+    "fresh-context commit during submission",
+  ] as const;
+  it.effect.each(delegatedHistoryStages)(
+    "revalidates delegated Codex fork history at provider submission with %s",
+    (stage) =>
+      Effect.gen(function* () {
+        const retry = stage.endsWith("backoff");
+        const throughWorker = stage.endsWith("worker backoff");
+        const unchanged = stage === "unchanged history during worker backoff";
+        const clearRace = stage === "fresh-context commit during submission";
+        const prompt = "Delegated brief";
+        const parent = ThreadId.make("thread:delegated-revalidation-parent");
+        const sentPrompt = withMessageSenderNote(
+          {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: parent,
+          },
+          prompt,
+        );
+        const turnPolicy = {
+          approvalPolicy: {
+            granular: {
+              mcp_elicitations: true,
+              request_permissions: false,
+              rules: false,
+              sandbox_approval: false,
+              skill_approval: false,
+            },
+          },
+          sandboxPolicy: { type: "dangerFullAccess" },
+        } as const;
+        const inheritedText = "Stable parent history";
+        const coverage = "Pinned parent context";
+        const oldNative = "native-first-delegated";
+        const freshNative = "native-replaced-delegated";
+        const firstTurn = "turn-first-delegated";
+        const freshTurn = "turn-replaced-delegated";
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-delegated-retry-" });
+        const prepared = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const before = codexReplayPreamble({
+          nativeThreadId: oldNative,
+          nativeTurnId: firstTurn,
+          prompt,
+          sentPrompt,
+          turnPolicy,
+        });
+        const after = codexReplayPreamble({
+          nativeThreadId: unchanged ? oldNative : freshNative,
+          nativeTurnId: freshTurn,
+          prompt,
+          sentPrompt,
+          turnPolicy,
+        });
+        const request = (label: string, id: number, method: string, params: unknown) =>
+          ({ type: "expect_outbound", label, frame: { id, method, params } }) as const;
+        const response = (label: string, id: number, result: unknown) =>
+          ({ type: "emit_inbound", label, frame: { id, result } }) as const;
+        const complete = (threadId: string, id: string, failed: boolean) =>
+          ({
+            type: "emit_inbound",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId,
+                turn: {
+                  ...makeCodexReplayTurn({ id, status: failed ? "failed" : "completed" }),
+                  ...(failed
+                    ? { error: { message: "At capacity", codexErrorInfo: "serverOverloaded" } }
+                    : {}),
+                },
+              },
+            },
+          }) as const;
+        const source = {
+          threadId: ThreadId.make("parent"),
+          runId: RunId.make("parent-run"),
+          itemId: TurnItemId.make("parent-item"),
+        };
+        const entries: CodexReplay.CodexAppServerReplayEntry[] = before
+          .slice(0, 5)
+          .map((entry, index) =>
+            index === 3
+              ? request("delegated thread start", 2, "thread/start", {
+                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  threadSource: "subagent",
+                })
+              : entry,
+          );
+        if (retry || clearRace) {
+          const selected = selectHistory({
+            messages: [
+              {
+                ...source,
+                role: "user",
+                text: inheritedText,
+                providerThreadId: null,
+                kind: "user_message",
+                status: "completed",
+              },
+            ],
+            coverage: `Context handoff (full_thread_summary):\n${coverage}`,
+            budget: { tokens: 10_000, bytes: 10_000 },
+          });
+          entries.push(
+            request("inject parent history", 3, "thread/inject_items", {
+              threadId: oldNative,
+              items: historyResponseItems(selected.messages, selected.context),
+            }),
+            response("injected", 3, {}),
+            ...before
+              .slice(5)
+              .map((entry, index) => (index < 2 ? withReplayRequestId(entry, 4) : entry)),
+            complete(oldNative, firstTurn, retry),
+          );
+        } else {
+          entries.push(...before.slice(5), complete(oldNative, firstTurn, false));
+        }
+        if (unchanged) {
+          entries.push(
+            request("continue on existing thread", 5, "turn/start", {
+              threadId: oldNative,
+              cwd: "/workspace",
+              input: [],
+              model: "gpt-5.4",
+              approvalsReviewer: "user",
+              ...turnPolicy,
+              summary: "auto",
+              collaborationMode: { mode: "default", settings: { model: "gpt-5.4" } },
+            }),
+            withReplayRequestId(after[6]!, 5),
+            after[7]!,
+            complete(oldNative, freshTurn, false),
+          );
+        } else if (retry) {
+          entries.push(
+            request("replacement thread start", 5, "thread/start", {
+              config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+              threadSource: "subagent",
+            }),
+            withReplayRequestId(after[4]!, 5),
+            ...after
+              .slice(5)
+              .map((entry, index) => (index < 2 ? withReplayRequestId(entry, 6) : entry)),
+            complete(freshNative, freshTurn, false),
+          );
+        }
+        const transcript = makeCodexReplayTranscript({ scenario: `delegated-${stage}`, entries });
+        const replay = withConfigReads(
+          yield* decodeReplayTranscriptJson(
+            (yield* encodeReplayTranscriptJson(transcript)).replaceAll(
+              yield* encodeStringJson("/workspace"),
+              yield* encodeStringJson(cwd),
+            ),
+          ),
+          prompt,
+        );
+        const nativeSubmitted = yield* Deferred.make<void>();
+        const driver = yield* CodexReplay.makeReplayDriver(replay, {
+          beforeEmitInbound: (entry) =>
+            entry.label === "turn/start"
+              ? Deferred.succeed(nativeSubmitted, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const sink = yield* EventSink.EventSinkV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create-revalidation-parent"),
+            threadId: parent,
+            projectId: ProjectId.make("delegated-revalidation"),
+            title: "Parent",
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const dispatchParent = Effect.fnUntraced(function* (
+            text: string,
+            key: string,
+            status: "completed" | "running",
+          ) {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`parent-${key}`),
+              threadId: parent,
+              messageId: MessageId.make(`message:parent-${key}`),
+              text,
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+              dispatchMode: { type: "start_immediately" },
+            });
+            const { runs } = yield* orchestrator.getThreadRecords(parent, ["runs"]);
+            const run = runs.at(-1)!;
+            const now = yield* DateTime.now;
+            const updated = {
+              ...run,
+              status,
+              startedAt: now,
+              completedAt: status === "completed" ? now : null,
+            };
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make(`event:parent-${key}`),
+                  type: "run.updated",
+                  threadId: parent,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: updated,
+                },
+              ],
+            });
+            return updated;
+          });
+          const stable = yield* dispatchParent(inheritedText, "stable", "completed");
+          const requesting = yield* dispatchParent("Delegate the task", "request", "running");
+          if (clearRace) yield* worker.drain();
+          const delegated = yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            commandId: CommandId.make("test-delegated-revalidation"),
+            parentThreadId: parent,
+            parentRunId: requesting.id,
+            parentNodeId: requesting.rootNodeId!,
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "agent",
+            creationSource: "mcp",
+            task: prompt,
+            forkLatestStable: true,
+          });
+          const child = delegated.storedEvents.find(({ event }) => event.type === "thread.created")!
+            .event.threadId;
+          if (clearRace) {
+            const now = yield* DateTime.now;
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make("event:revalidation-parent-completed"),
+                  type: "run.updated",
+                  threadId: parent,
+                  runId: requesting.id,
+                  occurredAt: now,
+                  payload: { ...requesting, status: "completed", completedAt: now },
+                },
+              ],
+            });
+          }
+          const childEvents = orchestrator.streamDomainEvents.pipe(
+            Stream.filter((event) => event.threadId === child),
+          );
+          const completed = yield* childEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                (event.payload.status === "completed" || event.payload.status === "failed"),
+            ),
+            Stream.runHead,
+            Effect.forkChild({ startImmediately: true }),
+          );
+          const retrying = yield* childEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "turn-item.updated" &&
+                event.payload.type === "error" &&
+                event.payload.retry != null &&
+                event.payload.status === "running",
+            ),
+            Stream.runHead,
+            Effect.forkChild({ startImmediately: true }),
+          );
+          const drain = yield* worker
+            .drain(clearRace ? 1 : undefined)
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          if (retry)
+            yield* Effect.raceFirst(
+              Fiber.join(retrying),
+              Fiber.join(completed).pipe(Effect.flatMap((terminal) => Effect.die(terminal))),
+            );
+          else yield* Deferred.await(prepared);
+          if (clearRace) {
+            const clearCommandId = CommandId.make("revalidation-parent-clear");
+            const committing = yield* Deferred.make<void>();
+            const commit = sink.commitCommand;
+            const spy = vi.spyOn(sink, "commitCommand").mockImplementation((input) =>
+              input.commandId !== clearCommandId
+                ? commit(input)
+                : Deferred.succeed(committing, undefined).pipe(
+                    Effect.andThen(commit(input)),
+                    Effect.tap(() =>
+                      Deferred.isDone(nativeSubmitted).pipe(
+                        Effect.map((submitted) =>
+                          assert.isTrue(submitted, "clear committed before provider submission"),
+                        ),
+                      ),
+                    ),
+                  ),
+            );
+            yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+            const clear = yield* orchestrator
+              .dispatch({
+                type: "message.dispatch",
+                commandId: clearCommandId,
+                threadId: parent,
+                messageId: MessageId.make("message:after-clear"),
+                text: "Start with fresh context",
+                freshContext: true,
+                attachments: [],
+                createdBy: "user",
+                creationSource: "web",
+                dispatchMode: { type: "start_immediately" },
+              })
+              .pipe(Effect.forkScoped({ startImmediately: true }));
+            yield* Deferred.await(committing);
+            yield* TestClock.adjust(0);
+            yield* Deferred.succeed(resume, undefined);
+            const committed = yield* Fiber.join(clear);
+            assert.isTrue(
+              committed.storedEvents.some(
+                ({ event }) =>
+                  event.type === "run.created" &&
+                  event.payload.freshContext === true &&
+                  event.payload.status === "starting",
+              ),
+            );
+          } else if (!unchanged) {
+            const now = yield* DateTime.now;
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make("event:revalidation-parent-rollback"),
+                  type: "run.updated",
+                  threadId: parent,
+                  runId: stable.id,
+                  occurredAt: now,
+                  payload: { ...stable, status: "rolled_back", rolledBackAt: now },
+                },
+              ],
+            });
+          }
+          if (retry) yield* TestClock.adjust("2 seconds");
+          else if (!clearRace) yield* Deferred.succeed(resume, undefined);
+          yield* Fiber.join(drain);
+          yield* Fiber.join(completed);
+          const childProjection = yield* orchestrator.getThreadProjection(child);
+          assert.isNull((yield* Ref.get(driver.state)).failure);
+          assert.deepEqual(
+            childProjection.providerTurns.map((turn) => turn.status),
+            retry ? ["failed", "completed"] : ["completed"],
+          );
+          assert.equal(
+            childProjection.providerThreads[0]?.nativeThreadRef?.nativeId,
+            retry && !unchanged ? freshNative : oldNative,
+          );
+          assert.equal(
+            childProjection.attempts[0]?.nativeThreadId,
+            retry && !unchanged ? freshNative : oldNative,
+          );
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "delegated-revalidation", runtimePolicyOverride: { cwd } },
+              CodexAdapterV2Testkit.layer({ transcript: replay, driver, worker: throughWorker }),
+              {
+                runEffectWorker: false,
+                ...(clearRace
+                  ? {
+                      wrapProjectionStore: (store) => ({
+                        ...store,
+                        getDelegatedHistoryRevision: (threadId, sourceThreadIds) =>
+                          store
+                            .getDelegatedHistoryRevision(threadId, sourceThreadIds)
+                            .pipe(
+                              Effect.tap(() =>
+                                Deferred.succeed(prepared, undefined).pipe(
+                                  Effect.andThen(Deferred.await(resume)),
+                                ),
+                              ),
+                            ),
+                      }),
+                    }
+                  : {}),
+                wrapContextHandoff: (service) => ({
+                  ...service,
+                  prepareProviderHandoff: (input) =>
+                    service.prepareProviderHandoff(input).pipe(
+                      Effect.tap(() =>
+                        retry || clearRace
+                          ? Effect.void
+                          : Deferred.succeed(prepared, undefined).pipe(
+                              Effect.andThen(Deferred.await(resume)),
+                            ),
+                      ),
+                      Effect.map((handoff) => ({
+                        ...handoff,
+                        ...(handoff.history === undefined
+                          ? {}
+                          : {
+                              history: {
+                                ...handoff.history,
+                                coverage,
+                                messages: handoff.history.messages.map((message) => ({
+                                  ...message,
+                                  ...source,
+                                })),
+                              },
+                            }),
+                      })),
+                    ),
+                }),
+              },
+            ),
+          ),
+        );
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("reports a thread another Codex client is writing to as in use", () =>

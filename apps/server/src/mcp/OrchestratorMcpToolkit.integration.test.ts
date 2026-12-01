@@ -344,11 +344,13 @@ describe("orchestrator MCP toolkit", () => {
           },
           mode: "async",
           clientRequestId: "delegate-codex-replay-1",
+          contextMode: "fork_latest_stable",
         });
         const delegatedStart = yield* decodeDelegateTaskResult(
           delegatedCall.structuredContent,
         ).pipe(Effect.orDie);
         expect(delegatedStart.childRunId).not.toBeNull();
+        expect(delegatedStart.warnings?.[0]).toContain("task brief only");
         yield* orchestrator
           .streamStoredEventsFrom({
             threadId: parentThreadId,

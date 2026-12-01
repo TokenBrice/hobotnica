@@ -707,7 +707,7 @@ const make = Effect.gen(function* () {
     row: Row,
     journal: Journal,
   ) {
-    return yield* events.withProviderBatch(
+    const commit = events.withProviderBatch(
       Effect.gen(function* () {
         const projection = yield* projections.getThreadRecords(row.thread_id, [
           "runs",
@@ -834,6 +834,7 @@ const make = Effect.gen(function* () {
         );
       }),
     );
+    return yield* events.withDelegatedHistoryFence(commit);
   });
 
   const cleanupFork = Effect.fn("CheckpointOperations.cleanupFork")(function* (journal: Journal) {

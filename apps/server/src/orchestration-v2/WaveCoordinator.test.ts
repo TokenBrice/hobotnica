@@ -9,6 +9,7 @@ import {
   EventId,
   EnvironmentId,
   type OrchestrationV2Run,
+  isDelegatedAppThread,
   type ServerProvider,
   TeamRoster,
   MessageId,
@@ -759,10 +760,30 @@ const makeMcpLayer = (orchestrator: Orchestrator.OrchestratorV2["Service"]) =>
           getWave: orchestrator.getWave,
           delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
           dispatch: orchestrator.dispatch,
+          hasReceipt: () => Effect.succeed(false),
         }),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            {
+              instanceId,
+              driver: adapter.driver,
+              enabled: true,
+              installed: true,
+              version: "test",
+              status: "ready",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-01-01T00:00:00.000Z",
+              models: [
+                { slug: modelSelection.model, name: "GPT", isCustom: false, capabilities: null },
+              ],
+              supportedRuntimeModes: ["full-access"],
+              slashCommands: [],
+              skills: [],
+            },
+          ]),
+        }),
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
@@ -2739,6 +2760,219 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           );
         }).pipe(Effect.provide(live));
       }),
+  );
+
+  it.effect("pins filtered context once for delayed and synthesis seats", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const first = yield* seed("wave-context-pin");
+      const empty = request(first, "empty-context", "all_settled", 1);
+      const emptyCommand = {
+        ...empty,
+        manifest: { ...empty.manifest, forkLatestStable: true as const },
+      };
+      const { wave: fallback } = yield* orchestrator.dispatch(emptyCommand);
+      assert.include(fallback?.warnings?.[0], "task brief only");
+      assert.deepEqual((yield* orchestrator.dispatch(emptyCommand)).wave, fallback);
+
+      yield* finish(first.threadId);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:wave-context-pin:requester"),
+        messageId: MessageId.make("message:wave-context-pin:requester"),
+        threadId: first.threadId,
+        createdBy: "user",
+        creationSource: "web",
+        text: "Active parent prompt",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const parent = (yield* orchestrator.getThreadRecords(first.threadId, ["runs"])).runs.at(-1)!;
+      const parentScope = { ...first, runId: parent.id, rootNodeId: parent.rootNodeId! };
+      const wave = synthesisRequest(parentScope, "each", "all_settled");
+      const worktree = yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("command:wave-context-pin:worktree"),
+        parentThreadId: first.threadId,
+        parentRunId: parent.id,
+        parentNodeId: parent.rootNodeId!,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "worktree", baseRef: "main" },
+        createdBy: "agent",
+        creationSource: "mcp",
+        task: "Work on an isolated checkout",
+        forkLatestStable: true,
+      });
+      const created = worktree.storedEvents.find(
+        ({ event }) => event.type === "thread.created",
+      )?.event;
+      if (created?.type !== "thread.created") throw new Error("Expected the worktree child");
+      const worktreeChild = created.threadId;
+      const prepared = yield* orchestrator.getThreadRecords(worktreeChild, [
+        "runs",
+        "contextTransfers",
+      ]);
+      assert.equal(prepared.runs[0]?.status, "preparing");
+      const pendingFork = prepared.contextTransfers.find(
+        ({ mode }) => mode === "delegated_portable",
+      );
+      assert.include(pendingFork, { status: "pending", targetRunId: prepared.runs[0]!.id });
+      assert.isTrue(
+        worktree.storedEvents.some(
+          ({ event }) =>
+            event.type === "context-transfer.created" && event.payload.id === pendingFork?.id,
+        ),
+      );
+      yield* orchestrator.dispatch({
+        type: "prepared-run.release",
+        commandId: CommandId.make("command:wave-context-pin:release-worktree"),
+        threadId: worktreeChild,
+        runId: prepared.runs[0]!.id,
+      });
+      assert.include(
+        (yield* orchestrator.getThreadRecords(worktreeChild, [
+          "contextTransfers",
+        ])).contextTransfers.find(({ id }) => id === pendingFork?.id),
+        {
+          status: "pending",
+        },
+      );
+      const { wave: accepted } = yield* orchestrator.dispatch({
+        ...wave,
+        manifest: { ...wave.manifest, forkLatestStable: true },
+      });
+      const waveId = accepted!.waveId;
+      const primary = childId(yield* launch(first.threadId, waveId, 0));
+      const pinned = { threadId: first.threadId, runId: first.runId };
+      const primaryRecords = yield* orchestrator.getThreadRecords(primary, [
+        "contextTransfers",
+        "providerThreads",
+      ]);
+      assert.deepEqual(primaryRecords.thread.contextForkSource, pinned);
+      assert.equal(primaryRecords.thread.lineage.relationshipToParent, "subagent");
+      assert.isTrue(isDelegatedAppThread(primaryRecords.thread));
+      assert.notExists(primaryRecords.thread.delegatedFrom);
+      assert.equal(primaryRecords.thread.forkedFrom?.type, "node");
+      assert.isTrue(primaryRecords.providerThreads.every(({ forkedFrom }) => forkedFrom === null));
+      assert.sameMembers(
+        primaryRecords.contextTransfers.map(({ type }) => type),
+        ["subagent_spawn", "fork"],
+      );
+      assert.deepEqual(
+        (yield* store.getDelegatedForkHistory(primaryRecords.thread)).items.map(
+          ({ runId }) => runId,
+        ),
+        [first.runId],
+      );
+      const sink = yield* EventSink.EventSinkV2;
+      const stable = (yield* orchestrator.getThreadRecords(first.threadId, ["runs"])).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:wave-context-pin:rollback"),
+            type: "run.updated",
+            threadId: first.threadId,
+            runId: stable.id,
+            occurredAt: now,
+            payload: { ...stable, status: "rolled_back", rolledBackAt: now },
+          },
+        ],
+      });
+      yield* finish(primary);
+      for (const seat of [1, 2]) {
+        const child = childId(yield* launch(first.threadId, waveId, seat));
+        const records = yield* orchestrator.getThreadRecords(child, ["contextTransfers"]);
+        assert.deepEqual(records.thread.contextForkSource, pinned);
+        assert.deepEqual(yield* store.getForkSourceRunIds(child), [first.runId]);
+        assert.deepEqual((yield* store.getDelegatedForkHistory(records.thread)).items, []);
+        assert.include(
+          records.contextTransfers.find(({ mode }) => mode === "delegated_portable"),
+          {
+            status: "pending",
+            resolution: null,
+          },
+        );
+        yield* finish(child);
+      }
+      const settled = yield* orchestrator.getWave(first.threadId, waveId);
+      assert.equal(settled?.wave.status, "settled");
+      assert.sameMembers(settled?.members.map(({ status }) => status) ?? [], [
+        "completed",
+        "completed",
+        "completed",
+      ]);
+    }),
+  );
+
+  it.effect("gives forks and brief-only tasks their own lineage from a delegated child", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const parent = yield* seed("delegated-child-lineage");
+      yield* finish(parent.threadId);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:delegated-child-lineage:request"),
+        messageId: MessageId.make("message:delegated-child-lineage:request"),
+        threadId: parent.threadId,
+        createdBy: "user",
+        creationSource: "web",
+        text: "Delegate a task",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const { childThreadId: child } = yield* mcp.delegateTask(mcpScope(parent.threadId), {
+        clientRequestId: "child-lineage",
+        task: "Child conversation",
+        contextMode: "fork_latest_stable",
+        target: { providerInstanceId: instanceId },
+      });
+      const childProjection = yield* store.getThreadProjection(child!);
+      const childRun = childProjection.runs[0]!;
+      assert.equal(childProjection.thread.contextForkSource?.runId, parent.runId);
+      const { childThreadId: briefOnly } = yield* mcp.delegateTask(mcpScope(child!), {
+        clientRequestId: "brief-only-lineage",
+        task: "Brief-only nested task",
+        contextMode: "none",
+        target: { providerInstanceId: instanceId },
+      });
+      const briefTimeline = yield* store.getThreadProjection(briefOnly!);
+      assert.isUndefined(briefTimeline.thread.contextForkSource);
+      assert.deepEqual(
+        briefTimeline.visibleTurnItems.map(({ sourceThreadId }) => sourceThreadId),
+        [briefOnly],
+      );
+      yield* finish(briefOnly!);
+      yield* finish(child!);
+      const ordinaryFork = ThreadId.make("thread:delegated-child-lineage:ordinary-fork");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("command:delegated-child-lineage:ordinary-fork"),
+        sourceThreadId: child!,
+        targetThreadId: ordinaryFork,
+        sourcePoint: { type: "run", runId: childRun.id },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const ordinaryTimeline = yield* store.getThreadProjection(ordinaryFork);
+      assert.isUndefined(ordinaryTimeline.thread.contextForkSource);
+      assert.isTrue(
+        ordinaryTimeline.visibleTurnItems.some(
+          ({ item }) =>
+            item.type === "user_message" &&
+            item.threadId === child &&
+            item.runId === childRun.id &&
+            item.text.includes("Child conversation"),
+        ),
+      );
+    }),
   );
 
   it.effect("inspects a wave and settled synthesis siblings without claiming delivery", () =>

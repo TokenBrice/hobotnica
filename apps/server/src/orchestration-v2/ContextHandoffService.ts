@@ -24,9 +24,10 @@ import {
   renderHistory,
   selectHistory,
 } from "@hobotnica/provider-core/server/handoffBudget";
+import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { createOrchestrationV2TurnItemVisibility } from "@hobotnica/shared/orchestrationV2Timeline";
-import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
+import { contextBoundaryOrdinal, turnItemsSinceContextBoundary } from "./contextBoundary.ts";
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 
 export class ContextHandoffPrepareError extends Schema.TaggedError<ContextHandoffPrepareError>()(
@@ -149,6 +150,217 @@ export function visibleConversationItems(
 
 type ForkHistorySource = Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "attempts">;
 
+type ForkHistoryStore = Pick<ProjectionStoreV2Shape, "getThreadRecords" | "getForkSourceRunIds">;
+
+export const DELEGATED_FORK_EMPTY =
+  "No stable parent history is available. Using the task brief only.";
+
+export function pendingDelegatedFork(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "contextTransfers" | "contextHandoffs"
+  >,
+) {
+  return projection.contextTransfers.find(
+    (transfer) =>
+      transfer.mode === "delegated_portable" &&
+      transfer.targetThreadId === projection.thread.id &&
+      (transfer.status === "pending" ||
+        (transfer.status === "consumed" &&
+          transfer.resolution?.strategy === "portable_context" &&
+          projection.contextHandoffs.some(
+            (handoff) =>
+              handoff.transferId === transfer.id &&
+              handoff.status === "ready" &&
+              (handoff.delivery === undefined ||
+                projection.runs.some(
+                  (run) => run.id === handoff.targetRunId && run.status === "failed",
+                )),
+          ))),
+  );
+}
+
+const delegatedItemTypes = [
+  "user_message",
+  "assistant_message",
+  "proposed_plan",
+  "file_change",
+] as const;
+
+const redactDelegatedText = (text: string) =>
+  redactProviderFailureText(
+    text
+      .replace(/secret-ref:[0-9a-f]{32}/gi, "[redacted]")
+      .replace(
+        /(?:[^\s"'\x60<>()[\]{}]+\/)?secrets\/files\/[0-9a-f]{32}(?:\.partial)?/gi,
+        "[redacted]",
+      ),
+  );
+
+export function sanitizeDelegatedItem(
+  item: OrchestrationV2TurnItem,
+): OrchestrationV2TurnItem | null {
+  if (item.status !== "completed") return null;
+  const base = {
+    id: item.id,
+    threadId: item.threadId,
+    runId: item.runId,
+    ordinal: item.ordinal,
+    status: item.status,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    title: null,
+    startedAt: item.startedAt,
+    completedAt: item.completedAt,
+    updatedAt: item.updatedAt,
+  };
+  switch (item.type) {
+    case "user_message":
+      return {
+        ...base,
+        type: item.type,
+        messageId: item.messageId,
+        createdBy: item.createdBy,
+        creationSource: item.creationSource,
+        inputIntent: item.inputIntent,
+        text: redactDelegatedText(item.text),
+        attachments: [],
+      };
+    case "assistant_message":
+      return item.streaming || item.phase === "partial_answer"
+        ? null
+        : {
+            ...base,
+            type: item.type,
+            messageId: item.messageId,
+            text: redactDelegatedText(item.text),
+            streaming: false,
+          };
+    case "proposed_plan":
+      return item.streaming
+        ? null
+        : {
+            ...base,
+            type: item.type,
+            planId: item.planId,
+            markdown: redactDelegatedText(item.markdown),
+            streaming: false,
+          };
+    case "file_change": {
+      const paths = (item.changes?.length ? item.changes.map(({ path }) => path) : [item.fileName])
+        .map(redactDelegatedText)
+        .filter(Boolean);
+      return paths.length === 0
+        ? null
+        : {
+            ...base,
+            type: item.type,
+            fileName: paths.join(", "),
+          };
+    }
+    default:
+      return null;
+  }
+}
+
+const liveContextBoundary = Effect.fn("ContextHandoff.liveContextBoundary")(function* (
+  store: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
+  threadId: ThreadId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+) {
+  const freshRuns = runs.filter((run) => run.freshContext && run.status !== "queued");
+  if (freshRuns.length === 0) return 0;
+  const { turnItems } = yield* store.getThreadRecords(threadId, ["turnItems"], {
+    turnItemTypes: ["user_message"],
+    turnItemRunIds: freshRuns.map((run) => run.id),
+  });
+  return contextBoundaryOrdinal({ runs: freshRuns, turnItems });
+});
+
+export const pinDelegatedFork = Effect.fn("ContextHandoff.pinDelegatedFork")(function* (
+  store: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
+  threadId: ThreadId,
+  requestingOrdinal: number,
+) {
+  const { runs } = yield* store.getThreadRecords(threadId, ["runs"]);
+  const boundary = yield* liveContextBoundary(store, threadId, runs);
+  const eligible = runs.filter(
+    (run) =>
+      run.status === "completed" && run.ordinal >= boundary && run.ordinal < requestingOrdinal,
+  );
+  const last = eligible.at(-1);
+  return last === undefined
+    ? null
+    : { threadId, runId: last.id, runIds: eligible.map(({ id }) => id) };
+});
+
+export const readDelegatedForkSegments = Effect.fn("ContextHandoff.readDelegatedForkSegments")(
+  function* (
+    store: ForkHistoryStore,
+    thread: OrchestrationV2AppThread,
+    readBoundary: typeof liveContextBoundary = liveContextBoundary,
+  ) {
+    const segments: Array<{
+      threadId: ThreadId;
+      runs: ReadonlyArray<OrchestrationV2Run>;
+      direct: boolean;
+    }> = [];
+    const seen = new Set([thread.id]);
+    let current = thread;
+    for (;;) {
+      const fork =
+        current.contextForkSource ??
+        (current.forkedFrom?.type === "run" && current.lineage.sideChat !== true
+          ? current.forkedFrom
+          : null);
+      if (fork === null || seen.has(fork.threadId)) break;
+      seen.add(fork.threadId);
+      const source = yield* store
+        .getThreadRecords(fork.threadId, ["runs"])
+        .pipe(Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }));
+      const through = source?.runs.find((run) => run.id === fork.runId);
+      if (source === null || source.thread.deletedAt !== null || through === undefined) break;
+      const boundary = yield* readBoundary(store, fork.threadId, source.runs);
+      const pinned = new Set(yield* store.getForkSourceRunIds(current.id));
+      const runs = source.runs.filter(
+        (run) =>
+          pinned.has(run.id) &&
+          run.status === "completed" &&
+          run.ordinal >= boundary &&
+          run.ordinal <= through.ordinal,
+      );
+      if (runs.length > 0)
+        segments.unshift({ threadId: fork.threadId, runs, direct: current === thread });
+      if (boundary > 0) break;
+      current = source.thread;
+    }
+    seen.delete(thread.id);
+    return { segments, sourceThreadIds: [...seen] };
+  },
+);
+
+export const readDelegatedForkHistory = Effect.fn("ContextHandoff.readDelegatedForkHistory")(
+  function* (store: ForkHistoryStore, thread: OrchestrationV2AppThread) {
+    const { segments, sourceThreadIds } = yield* readDelegatedForkSegments(store, thread);
+    const items: OrchestrationV2TurnItem[] = [];
+    let coveredRunOrdinals = { from: 1, to: 1 };
+    for (const { threadId, runs, direct } of segments) {
+      const { turnItems } = yield* store.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: delegatedItemTypes,
+        turnItemStatuses: ["completed"],
+        turnItemRunIds: runs.map(({ id }) => id),
+      });
+      const sanitized = turnItems.flatMap((item) => sanitizeDelegatedItem(item) ?? []);
+      items.push(...sanitized);
+      if (direct) coveredRunOrdinals = visibleDeltaRunOrdinals({ runs }, sanitized);
+    }
+    return { items, sourceThreadIds, coveredRunOrdinals };
+  },
+);
+
 /** Visible rows of `source`'s own runs through `throughRun` since its latest `/clear` boundary. */
 const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHistoryItems")(
   function* (
@@ -223,6 +435,10 @@ export const readInheritedHandoffItems = Effect.fn(
     segments.unshift(own.items);
     if (own.cleared) break;
     current = source.thread;
+  }
+  if (current.contextForkSource != null) {
+    const { items } = yield* readDelegatedForkHistory(projectionStore, current);
+    segments.unshift(items);
   }
   return segments.flat();
 });

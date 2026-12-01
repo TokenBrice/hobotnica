@@ -494,6 +494,7 @@ const checkpointFixture = (
         Layer.mock(ProjectStore.ProjectStoreV2)({ get: () => Effect.succeedNone }),
         Layer.mock(EventSink.EventSinkV2)({
           withProviderBatch: (effect) => effect,
+          withDelegatedHistoryFence: (effect) => effect,
           writeWithEffects: ({ events }) =>
             Effect.sync(() => {
               for (const event of events) {

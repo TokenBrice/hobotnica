@@ -76,7 +76,7 @@ describe("runMigrations", () => {
         ) VALUES ('task', 'parent', 'run', 'node', 'codex', 'child', 'app_owned',
           'running', '2026-01-01', '{}')
       `;
-      assert.deepEqual(yield* runMigrations(), [[12, "WakeGroupsAndTimeouts"]]);
+      assert.deepEqual(yield* runMigrations(), migrationManifest.slice(11));
       assert.deepEqual(yield* sql`SELECT subagent_id FROM orchestration_v2_projection_subagents`, [
         { subagent_id: "task" },
       ]);
@@ -106,10 +106,7 @@ describe("runMigrations", () => {
           (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
         VALUES ('historic', 'thread', 'user', 0, '2026-01-01', '2026-01-01', '{"text":"legacy"}')
       `;
-      assert.deepEqual(yield* runMigrations(), [
-        [11, "ExtendedSearchIndex"],
-        [12, "WakeGroupsAndTimeouts"],
-      ]);
+      assert.deepEqual(yield* runMigrations(), migrationManifest.slice(10));
       assert.deepEqual(
         yield* sql`
         SELECT cursor_rowid, high_water_rowid, needs_reset
@@ -153,13 +150,7 @@ describe("runMigrations", () => {
         VALUES ('historical', 'thread', 1, 'codex', 'codex', 'completed', '2026-01-01', '2026-01-02', '{}'),
           ('rewound', 'thread', 2, 'codex', 'codex', 'rolled_back', '2026-01-01', '2026-01-03T00:00:00.000Z', '{}')
       `;
-      assert.deepEqual(yield* runMigrations(), [
-        [8, "TurnCheckpoints"],
-        [9, "VerificationLogs"],
-        [10, "TaskFolderReservations"],
-        [11, "ExtendedSearchIndex"],
-        [12, "WakeGroupsAndTimeouts"],
-      ]);
+      assert.deepEqual(yield* runMigrations(), migrationManifest.slice(7));
       assert.deepEqual(
         yield* sql`
         SELECT rolled_back_at, json_extract(payload_json, '$.rolledBackAt') AS payload
@@ -212,14 +203,7 @@ describe("runMigrations", () => {
           wave_id, seat_index, seat_id, parent_thread_id, resolved_target_json, status
         ) VALUES ('legacy-wave', 0, 'legacy-wave:0', 'parent', '{}', 'scheduled')
       `;
-      assert.deepEqual(yield* runMigrations(), [
-        [7, "WaveSynthesis"],
-        [8, "TurnCheckpoints"],
-        [9, "VerificationLogs"],
-        [10, "TaskFolderReservations"],
-        [11, "ExtendedSearchIndex"],
-        [12, "WakeGroupsAndTimeouts"],
-      ]);
+      assert.deepEqual(yield* runMigrations(), migrationManifest.slice(6));
       assert.deepEqual(
         yield* sql`
         SELECT wave.status, wave.synthesis_start_policy, wave.synthesis_skip_reason, member.status AS member_status
@@ -258,16 +242,7 @@ describe("runMigrations", () => {
           ('queued', 'child', 2, 'codex', 'codex-dev', 'queued',
           '2026-01-01T00:00:00.000Z', NULL, '{}')
       `;
-      assert.deepEqual(yield* runMigrations(), [
-        [5, "RunLedger"],
-        [6, "DrainState"],
-        [7, "WaveSynthesis"],
-        [8, "TurnCheckpoints"],
-        [9, "VerificationLogs"],
-        [10, "TaskFolderReservations"],
-        [11, "ExtendedSearchIndex"],
-        [12, "WakeGroupsAndTimeouts"],
-      ]);
+      assert.deepEqual(yield* runMigrations(), migrationManifest.slice(4));
       assert.deepEqual(
         yield* sql`
         SELECT run_id, parent_thread_id, provider_instance_id, model, duration_ms, usage_status,

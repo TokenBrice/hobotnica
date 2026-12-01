@@ -614,6 +614,15 @@ export interface ProviderAdapterV2TurnInput {
   readonly message: ProviderAdapterV2TurnMessage;
   /** Leading characters of `message.text` that are inline handoff context, not the user's words. */
   readonly inlineContextLength?: number;
+  /** Portable delegated history may be invalidated while the provider is backing off. */
+  readonly delegatedCapacityRetry?: true;
+  readonly retryDelegatedTurn?: (
+    retryInput: ProviderAdapterV2TurnInput,
+    submit: (
+      input: ProviderAdapterV2TurnInput,
+      replayPrompt: boolean,
+    ) => Effect.Effect<void, ProviderAdapterTurnStartError>,
+  ) => Effect.Effect<void, ProviderAdapterTurnStartError>;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
   readonly appContext?: ReadonlyArray<{

@@ -276,6 +276,7 @@ export type OrchestrationV2ProviderTurnTokenUsage =
 export const OrchestrationV2ContextTransfer = Schema.Struct({
   id: ContextTransferId,
   type: OrchestrationV2ContextTransferType,
+  mode: Schema.optionalKey(Schema.Literal("delegated_portable")),
   sourceThreadId: ThreadId,
   targetThreadId: ThreadId,
   sourcePoint: OrchestrationV2ContextSourcePoint,
@@ -553,6 +554,12 @@ const ThreadCheckpointOperationUpdated = Schema.Struct({
   checkpointOperation: Schema.NullOr(CheckpointOperation),
 });
 
+const ContextForkSource = Schema.Struct({ threadId: ThreadId, runId: RunId });
+const DelegatedContextPin = Schema.Struct({
+  ...ContextForkSource.fields,
+  runIds: Schema.Array(RunId),
+});
+
 export const OrchestrationV2AppThread = Schema.Struct({
   checkpointOperation: Schema.optional(Schema.NullOr(CheckpointOperation)),
   ...OrchestrationV2CreationFields,
@@ -576,6 +583,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   lineage: OrchestrationV2AppThreadLineage,
+  contextForkSource: Schema.optionalKey(Schema.NullOr(ContextForkSource)),
   forkedFrom: Schema.NullOr(
     Schema.Union([
       Schema.Struct({ type: Schema.Literal("run"), threadId: ThreadId, runId: RunId }),
@@ -2296,6 +2304,7 @@ const DelegatedQuotaPoolRouting = Schema.Struct({
 });
 
 export const OrchestrationV2WaveSeat = Schema.Struct({
+  contextForkPin: Schema.optionalKey(Schema.NullOr(DelegatedContextPin)),
   executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs),
   outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
@@ -2343,6 +2352,7 @@ const WaveCreatedPayload = Schema.Struct({
   wakePolicy: WaveWakePolicy,
   parentNodeId: NodeId,
   synthesisStartPolicy: Schema.optionalKey(WaveSynthesisStartPolicy),
+  contextForkPin: Schema.optionalKey(Schema.NullOr(DelegatedContextPin)),
   members: Schema.Array(
     Schema.Struct({ ...OrchestrationV2WaveSeat.fields, seatId: Schema.String }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(21)),
@@ -2701,6 +2711,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Issues linked to this thread; optional so pre-linking servers still decode. */
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
   lineage: OrchestrationV2AppThreadLineage,
+  contextForkSource: Schema.optionalKey(Schema.NullOr(ContextForkSource)),
   forkedFrom: Schema.NullOr(OrchestrationV2AppThread.fields.forkedFrom),
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
@@ -4275,6 +4286,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    forkLatestStable: Schema.optionalKey(Schema.Literal(true)),
     wakeGroup: Schema.optionalKey(DelegatedWakeGroup),
     executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs),
     outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
@@ -4382,6 +4394,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
       Schema.Struct({
         parentRunId: RunId,
         parentNodeId: NodeId,
+        forkLatestStable: Schema.optionalKey(Schema.Literal(true)),
         rosterId: Schema.optional(Schema.String),
         rosterName: Schema.optional(Schema.String),
         title: Schema.optional(TrimmedNonEmptyString),

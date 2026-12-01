@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
+import { sanitizeDelegatedItem } from "./ContextHandoffService.ts";
 import {
   ProjectionStoreReadError,
   ProjectionStoreThreadNotFoundError,
@@ -40,9 +41,11 @@ interface FindRow {
   readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
   readonly sourceThreadId: ThreadId;
   readonly sourceItemId: TurnItemId;
+  readonly hydrated?: OrchestrationV2TurnItem;
+  readonly delegated?: true;
 }
 interface FindPayload extends FindRow {
-  readonly payload: string;
+  readonly payload: string | null;
   readonly entryId: string;
   readonly runId: OrchestrationV2TurnItem["runId"];
   readonly type: OrchestrationV2TurnItem["type"];
@@ -243,7 +246,9 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
   ) {
     if (rows.length === 0) return [];
     const sources = yield* encodeSources(
-      rows.map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId })),
+      rows
+        .filter((row) => row.hydrated === undefined)
+        .map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId })),
     ).pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));
     const payloads = yield* sql<{
       thread_id: string;
@@ -270,19 +275,32 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       if (!items) byThread.set(row.thread_id, (items = new Map()));
       items.set(row.turn_item_id, row);
     }
-    return yield* Effect.forEach(rows, (row) => {
-      const payload = byThread.get(row.sourceThreadId)?.get(row.sourceItemId);
-      return payload === undefined
-        ? Effect.fail(new ProjectionStoreReadError({ threadId }))
-        : Effect.succeed({
+    return yield* Effect.forEach(
+      rows,
+      (row): Effect.Effect<FindPayload, ProjectionStoreReadError> => {
+        const item = row.hydrated;
+        if (item !== undefined)
+          return Effect.succeed({
             ...row,
-            payload: payload.payload_json,
-            entryId: payload.entry_id,
-            runId: payload.run_id,
-            type: payload.item_type,
-            emptyText: payload.empty_text === 1,
+            payload: null,
+            entryId: "messageId" in item ? item.messageId : item.id,
+            runId: item.runId,
+            type: item.type,
+            emptyText: item.type === "assistant_message" && item.text === "",
           });
-    });
+        const payload = byThread.get(row.sourceThreadId)?.get(row.sourceItemId);
+        return payload === undefined
+          ? Effect.fail(new ProjectionStoreReadError({ threadId }))
+          : Effect.succeed({
+              ...row,
+              payload: payload.payload_json,
+              entryId: payload.entry_id,
+              runId: payload.run_id,
+              type: payload.item_type,
+              emptyText: payload.empty_text === 1,
+            });
+      },
+    );
   });
   const makeTextCache = (capacity: number) =>
     Cache.make({ capacity, lookup: (key: TextKey) => Effect.sync(() => parseText(key)) });
@@ -308,10 +326,13 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       WITH RECURSIVE source_threads(thread_id) AS (
         SELECT value FROM json_each(${sources})
         UNION
-        SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
+        SELECT COALESCE(json_extract(t.payload_json, '$.contextForkSource.threadId'),
+          json_extract(t.payload_json, '$.forkedFrom.threadId'))
         FROM orchestration_v2_projection_threads t
         JOIN source_threads s ON s.thread_id = t.thread_id
-        WHERE json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+        WHERE json_extract(t.payload_json, '$.contextForkSource.threadId') IS NOT NULL
+          OR (json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+            AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1)
       )
       SELECT COALESCE(MAX(sequence), 0) AS sequence FROM orchestration_events
       -- The planner otherwise walks every V2 event backwards from the newest,
@@ -429,8 +450,16 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         const payloads = data.payloads ?? [];
         const toolPayloads = data.toolPayloads ?? [];
         const decode = (row: FindPayload) =>
-          decodeItem(row.payload).pipe(
-            Effect.map((item) => ({ ...row, item })),
+          (row.hydrated === undefined
+            ? decodeItem(row.payload)
+            : Effect.succeed(row.hydrated)
+          ).pipe(
+            Effect.flatMap((item) => {
+              const visible = row.delegated ? sanitizeDelegatedItem(item) : item;
+              return visible === null
+                ? Effect.fail(new ProjectionStoreReadError({ threadId: input.threadId }))
+                : Effect.succeed({ ...row, item: visible });
+            }),
             Effect.mapError(
               (cause) => new ProjectionStoreReadError({ threadId: input.threadId, cause }),
             ),
@@ -440,7 +469,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         for (const payload of payloads) {
           if (payload.type !== "user_input_request") continue;
           const { item } = yield* decode(payload);
-          if (item.type === "user_input_request" && item.questionAnswer)
+          if (item?.type === "user_input_request" && item.questionAnswer)
             foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
         }
         // The timeline hides an empty reply's fallback when its run shows an HTML render or MCP app.
@@ -448,7 +477,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         for (const payload of toolPayloads) {
           const { item } = yield* decode(payload);
           if (
-            item.type === "dynamic_tool" &&
+            item?.type === "dynamic_tool" &&
             ((item.status === "completed" && htmlRenderFromToolItem(item)) ||
               mcpAppFromToolItem(item))
           )

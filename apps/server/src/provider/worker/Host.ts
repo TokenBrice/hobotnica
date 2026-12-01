@@ -1,4 +1,5 @@
 import { RuntimeRequestId } from "@hobotnica/contracts";
+import { ProviderAdapterTurnStartError } from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -12,7 +13,14 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Identity from "./Identity.ts";
 import { journalJson, makeJournal, WorkerJournalError } from "./Journal.ts";
-import { listenWorker, MAX_FRAME_BYTES } from "./Transport.ts";
+import {
+  fromWire,
+  toWireTurn,
+  WorkerAttemptInput,
+  WorkerRetrySubmit,
+  type DelegatedRetry,
+} from "./RuntimeWire.ts";
+import { listenWorker, MAX_FRAME_BYTES, type WorkerConnection } from "./Transport.ts";
 
 const Seq = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const Event = Schema.Struct({ seq: Seq, event: Schema.Unknown });
@@ -31,6 +39,7 @@ const Invoke = Schema.Struct({
   type: Schema.Literal("invoke"),
   operation: Schema.String,
   argument: Schema.optional(Schema.Unknown),
+  revalidateDelegatedRetry: Schema.optionalKey(Schema.Literal(true)),
 });
 export const WorkerCommand = Schema.Union([
   Schema.Struct({ type: Schema.Literal("attach") }),
@@ -54,6 +63,7 @@ export const WorkerReply = Schema.Union([
     description: Schema.optional(Schema.Unknown),
   }),
   Schema.Struct({ type: Schema.Literal("events"), events: Schema.Array(Event) }),
+  Schema.Struct({ type: Schema.Literal("retry"), argument: Schema.Unknown }),
   Ended,
   Schema.Struct({ type: Schema.Literal("ok") }),
   Schema.Struct({ type: Schema.Literal("result"), value: Schema.optional(Schema.Unknown) }),
@@ -65,6 +75,7 @@ export const WorkerReply = Schema.Union([
 ]);
 
 const encodeReply = Schema.encodeOption(Schema.fromJsonString(WorkerReply));
+const isAttempt = Schema.is(WorkerAttemptInput);
 
 export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(function* <
   E,
@@ -119,12 +130,87 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
   const runtime = yield* input.open;
   const written = new Set<RuntimeRequestId>();
   let activeLease: string | undefined;
+  let leaseEnded = yield* Deferred.make<void>();
   let ended: typeof Ended.Type | undefined;
   let failed = false;
+  const wakeReader = SubscriptionRef.update(tail, (current) => current + 1);
   const append = (event: unknown, keep = false) =>
-    journal
-      .append(event, keep)
-      .pipe(Effect.tap((seq) => SubscriptionRef.update(tail, (current) => Math.max(current, seq))));
+    journal.append(event, keep).pipe(Effect.tap(() => wakeReader));
+  const retries = new Set<{
+    readonly lease: string;
+    readonly claimed: Deferred.Deferred<WorkerConnection>;
+    readonly finished: Deferred.Deferred<void>;
+  }>();
+  const retryThroughController = (lease: string, revoked: Deferred.Deferred<void>) => {
+    const retry: DelegatedRetry = Effect.fn("ProviderWorkerHost.delegatedRetry")(function* (
+      turn: Parameters<DelegatedRetry>[0],
+      submit: Parameters<DelegatedRetry>[1],
+    ) {
+      const failure = (cause: unknown) =>
+        new ProviderAdapterTurnStartError({
+          driver: turn.providerThread.driver,
+          threadId: turn.threadId,
+          providerThreadId: turn.providerThread.id,
+          runId: turn.runId,
+          cause,
+        });
+      const unavailable = failure("The delegated retry controller is unavailable.");
+      if (lease !== activeLease || ended !== undefined) return yield* unavailable;
+      const claimed = yield* Deferred.make<WorkerConnection>();
+      const finished = yield* Deferred.make<void>();
+      const pending = { lease, claimed, finished };
+      const whileAttached = <A, E>(effect: Effect.Effect<A, E>) =>
+        Effect.raceFirst(
+          effect,
+          Deferred.await(revoked).pipe(Effect.andThen(Effect.fail(unavailable))),
+        );
+      // Keep turn input off the journal and leave the operation lane open for revalidation RPCs.
+      retries.add(pending);
+      yield* Effect.gen(function* () {
+        yield* wakeReader;
+        const port = yield* whileAttached(Deferred.await(claimed));
+        yield* port.write({ type: "retry", argument: toWireTurn(turn) });
+        const { argument, replayPrompt } = yield* whileAttached(port.read(WorkerRetrySubmit));
+        const next = fromWire(argument);
+        if (
+          !isAttempt(next) ||
+          next.attemptId !== turn.attemptId ||
+          next.runId !== turn.runId ||
+          next.threadId !== turn.threadId ||
+          next.providerTurnOrdinal !== turn.providerTurnOrdinal ||
+          next.providerThread.id !== turn.providerThread.id
+        )
+          return yield* failure("The controller submitted a different delegated attempt.");
+        const result = yield* operations
+          .withPermit(
+            Effect.suspend(() =>
+              lease === activeLease
+                ? submit({ ...next, retryDelegatedTurn: retry } as typeof turn, replayPrompt)
+                : Effect.fail(unavailable),
+            ),
+          )
+          .pipe(Effect.result);
+        yield* port
+          .write(
+            result._tag === "Success"
+              ? { type: "result" }
+              : { type: "error", error: result.failure },
+          )
+          .pipe(Effect.ignore);
+        if (result._tag === "Failure") return yield* result.failure;
+      }).pipe(
+        Effect.mapError((cause) =>
+          cause._tag === "ProviderAdapterTurnStartError" ? cause : failure(cause),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => retries.delete(pending)).pipe(
+            Effect.andThen(Deferred.succeed(finished, undefined)),
+          ),
+        ),
+      );
+    });
+    return retry;
+  };
   yield* Stream.runForEach(runtime.events, (event) =>
     append(event).pipe(Effect.tap((seq) => Effect.sync(() => runtime.journaled?.(event, seq)))),
   ).pipe(
@@ -144,7 +230,10 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
                   : "Provider event stream failed with oversized diagnostics.",
             };
           }
-        }).pipe(Effect.andThen(SubscriptionRef.set(tail, Number.MAX_SAFE_INTEGER))),
+        }).pipe(
+          Effect.andThen(Deferred.succeed(leaseEnded, undefined)),
+          Effect.andThen(wakeReader),
+        ),
       ),
     ),
     Effect.ignoreCause,
@@ -159,6 +248,7 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
     }
     if (command.type === "disconnect" || command.type === "stop") {
       activeLease = undefined;
+      yield* Deferred.succeed(leaseEnded, undefined);
       return { type: "ok" };
     }
     const status = yield* journal.status;
@@ -169,6 +259,8 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
     )
       return { type: "refused", reason: "journal" };
     if (command.type === "attach") {
+      yield* Deferred.succeed(leaseEnded, undefined);
+      leaseEnded = yield* Deferred.make<void>();
       activeLease = Buffer.from(yield* random.randomBytes(32).pipe(Effect.orDie)).toString("hex");
       const reply = {
         type: "attached",
@@ -222,7 +314,17 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
       }
       case "invoke": {
         if (runtime.invoke === undefined) return { type: "refused", reason: "fenced" };
-        const result = yield* Effect.result(runtime.invoke(command.operation, command.argument));
+        const argument =
+          command.operation === "startTurn" &&
+          command.revalidateDelegatedRetry &&
+          typeof command.argument === "object" &&
+          command.argument !== null
+            ? {
+                ...command.argument,
+                retryDelegatedTurn: retryThroughController(command.lease, leaseEnded),
+              }
+            : command.argument;
+        const result = yield* Effect.result(runtime.invoke(command.operation, argument));
         return result._tag === "Success"
           ? { type: "result", ...(result.success === undefined ? {} : { value: result.success }) }
           : { type: "error", error: result.failure };
@@ -237,15 +339,17 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
     serve: Effect.fn("ProviderWorkerHost.serve")(function* (port) {
       const command = yield* port.read(WorkerCommand);
       if (command.type === "read" && activeLease === command.lease) {
+        const version = yield* SubscriptionRef.get(tail);
         const status = yield* journal.status;
         if (
           status.available &&
           !failed &&
           ended === undefined &&
-          command.after === status.lastSeq
+          command.after === status.lastSeq &&
+          ![...retries].some((retry) => retry.lease === command.lease)
         ) {
           yield* SubscriptionRef.changes(tail).pipe(
-            Stream.filter((seq) => seq > command.after),
+            Stream.filter((next) => next > version),
             Stream.runHead,
             Effect.timeoutOption("2 seconds"),
           );
@@ -268,6 +372,16 @@ export const runProviderWorkerHost = Effect.fn("ProviderWorkerHost.run")(functio
             } as const),
         }),
       );
+      if (reply.type === "events" && reply.events.length === 0 && command.type === "read") {
+        const pending = [...retries].find(
+          (retry) => retry.lease === command.lease && retry.lease === activeLease,
+        );
+        if (pending !== undefined) {
+          retries.delete(pending);
+          yield* Deferred.succeed(pending.claimed, port);
+          return yield* Deferred.await(pending.finished);
+        }
+      }
       yield* port
         .write(reply)
         .pipe(

@@ -8,7 +8,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-export const protocolVersion = 2;
+export const protocolVersion = 3;
 const MAX_SOCKET_BYTES = 100;
 const hex = (length: number) =>
   Schema.String.check(Schema.isPattern(new RegExp(`^[a-f0-9]{${length}}$`, "u")));

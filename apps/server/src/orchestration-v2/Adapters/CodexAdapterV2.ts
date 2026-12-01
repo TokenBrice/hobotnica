@@ -7621,6 +7621,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             terminal.status !== "failed" ||
             code !== "serverOverloaded" ||
             context.subagent !== null ||
+            (context.input.delegatedCapacityRetry &&
+              context.input.retryDelegatedTurn === undefined) ||
             (context.input.message.attachments.length === 0 &&
               context.input.message.text.trim().toLowerCase() === "/compact")
           )
@@ -7691,27 +7693,68 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     );
                     if (!claimed) return;
                     // Notifications before the RPC response also take the terminalization permit.
-                    yield* startNativeTurn(
-                      {
-                        ...context.input,
-                        // A speed changed during the failed attempt outlives the retry.
-                        ...(context.appliedServiceTier === undefined
-                          ? {}
-                          : {
-                              modelSelection: {
-                                ...context.input.modelSelection,
-                                options: [
-                                  ...(context.input.modelSelection.options ?? []).filter(
-                                    (option) =>
-                                      option.id !== "serviceTier" && option.id !== "fastMode",
-                                  ),
-                                  { id: "serviceTier", value: context.appliedServiceTier },
-                                ],
-                              },
+                    const retryInput = {
+                      ...context.input,
+                      // A speed changed during the failed attempt outlives the retry.
+                      ...(context.appliedServiceTier === undefined
+                        ? {}
+                        : {
+                            modelSelection: {
+                              ...context.input.modelSelection,
+                              options: [
+                                ...(context.input.modelSelection.options ?? []).filter(
+                                  (option) =>
+                                    option.id !== "serviceTier" && option.id !== "fastMode",
+                                ),
+                                { id: "serviceTier", value: context.appliedServiceTier },
+                              ],
+                            },
+                          }),
+                      providerTurnOrdinal: context.providerTurnOrdinal + 1,
+                    };
+                    const submit = Effect.fnUntraced(
+                      function* (
+                        next: ProviderAdapter.ProviderAdapterV2TurnInput,
+                        replayPrompt: boolean,
+                      ) {
+                        const nextNativeThreadId = yield* getNativeThreadId(next.providerThread);
+                        capacityContinuations.set(nextNativeThreadId, { context, retry: state });
+                        yield* Effect.gen(function* () {
+                          if (replayPrompt) {
+                            yield* emitProviderEvent({
+                              type: "provider_thread.updated",
+                              driver: CODEX_PROVIDER,
+                              providerThread: next.providerThread,
+                            });
+                            yield* applyThreadName(nextNativeThreadId, next.appThread.title);
+                          }
+                          const codexInput = replayPrompt ? yield* toCodexInput(next) : [];
+                          yield* startNativeTurn(next, codexInput);
+                        }).pipe(
+                          Effect.ensuring(
+                            Effect.sync(() => {
+                              if (
+                                capacityContinuations.get(nextNativeThreadId)?.context === context
+                              )
+                                capacityContinuations.delete(nextNativeThreadId);
                             }),
-                        providerTurnOrdinal: context.providerTurnOrdinal + 1,
+                          ),
+                        );
                       },
-                      [],
+                      Effect.mapError(
+                        (cause) =>
+                          new ProviderAdapter.ProviderAdapterTurnStartError({
+                            driver: CODEX_PROVIDER,
+                            threadId: retryInput.threadId,
+                            providerThreadId: retryInput.providerThread.id,
+                            runId: retryInput.runId,
+                            cause,
+                          }),
+                      ),
+                    );
+                    yield* (
+                      context.input.retryDelegatedTurn?.(retryInput, submit) ??
+                      submit(retryInput, false)
                     ).pipe(
                       Effect.catch((cause) =>
                         Effect.gen(function* () {

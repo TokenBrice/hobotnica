@@ -8,7 +8,21 @@ import {
   RunId,
   ThreadId,
 } from "@hobotnica/contracts";
-import { ProviderAdapterV2RuntimePolicy } from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  ProviderAdapterV2RuntimePolicy,
+  type ProviderAdapterV2TurnInput,
+} from "@hobotnica/provider-core/server/ProviderAdapter";
+
+export type DelegatedRetry = NonNullable<ProviderAdapterV2TurnInput["retryDelegatedTurn"]>;
+
+export const WorkerRetrySubmit = Schema.Struct({
+  argument: Schema.Unknown,
+  replayPrompt: Schema.Boolean,
+});
+
+export function toWireTurn({ retryDelegatedTurn: _retry, ...input }: ProviderAdapterV2TurnInput) {
+  return toWire(input);
+}
 
 export const WorkerStartedAttempt = Schema.Struct({
   threadId: ThreadId,

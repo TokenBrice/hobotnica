@@ -289,6 +289,9 @@ export function layerWithRegistry<Error>(
     readonly wrapProjectionStore?: (
       store: ProjectionStore.ProjectionStoreV2Shape,
     ) => ProjectionStore.ProjectionStoreV2Shape;
+    readonly wrapContextHandoff?: (
+      service: ContextHandoffService.ContextHandoffServiceV2Shape,
+    ) => ContextHandoffService.ContextHandoffServiceV2Shape;
     readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
     readonly providerRegistryLayer?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
     readonly finalizationGitLayer?: Layer.Layer<GitVcsDriver.GitVcsDriver>;
@@ -400,9 +403,15 @@ export function layerWithRegistry<Error>(
       ),
     ),
   );
-  const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
-    Layer.provide(IdAllocator.layer),
-  );
+  const handoff = ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer));
+  const wrapContextHandoff = options.wrapContextHandoff;
+  const layerContextHandoffServiceProvided =
+    wrapContextHandoff === undefined
+      ? handoff
+      : Layer.effect(
+          ContextHandoffService.ContextHandoffServiceV2,
+          Effect.map(ContextHandoffService.ContextHandoffServiceV2, wrapContextHandoff),
+        ).pipe(Layer.provide(handoff));
   const layerPersistence = Layer.mergeAll(
     layerStores,
     layerEventSinkProvided,

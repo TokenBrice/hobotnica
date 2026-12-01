@@ -773,6 +773,22 @@ describe("GoldenSchema", () => {
           true,
           "work",
         );
+        const delegatedThreadId = ThreadId.make("thread:golden-idx:delegated");
+        const parent = yield* projectionStore.getThread(threadId);
+        yield* projectionStore.apply({
+          type: "thread.created",
+          id: EventId.make("event:golden-idx:delegated"),
+          threadId: delegatedThreadId,
+          occurredAt: now,
+          forkSourceRunIds: [runCompletedId],
+          payload: {
+            ...parent,
+            id: delegatedThreadId,
+            contextForkSource: { threadId, runId: runCompletedId },
+          },
+        });
+        const delegated = yield* projectionStore.getTimelinePage(delegatedThreadId, { limit: 0 });
+        assert.equal(delegated.totalItems, 1);
 
         const timeouts = yield* projectionStore.taskTimeouts;
         yield* timeouts.apply(

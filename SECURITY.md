@@ -137,6 +137,10 @@ sensitive fields, recognized token formats, and registered secret values before 
 These controls protect against other local users. The same UID remains within the trust
 boundary.
 
+Delegated Codex overload retries revalidate history through the controller lease that
+authorized the original turn. The worker carries the retry input over the authenticated
+socket without journaling it and refuses the retry if that lease has been revoked.
+
 The server rehydrates per-thread credential hashes, run bindings, capability scope, the
 subagent flag, and revocation tombstones from a `0600` secret-store file before accepting
 pilot MCP traffic. The worker keeps a loopback MCP proxy available across a server restart.
@@ -292,3 +296,20 @@ submodules. Forge-generated reverts are refused when PR creation requires
 verification. If a branch moves around PR creation, the result preserves the
 created PR identity and reports the head discrepancy or missing confirmation.
 Protected merges require an immediate forge mutation with an atomic head comparison.
+
+## Delegated history
+
+With `contextMode: "fork_latest_stable"`, delegation pins completed history before the
+requesting run. Waves use the same pin for delayed seats and synthesis. The server
+revalidates every ancestor segment against rollback and started `/clear` boundaries
+before submitting a handoff. If the history changes during a Codex capacity retry, the
+server replaces the native session before resubmitting the brief. A child without eligible
+history starts from its brief.
+
+Delegated history uses portable handoffs. It includes finalized user and assistant text,
+settled plan Markdown, and file paths after redacting credentials, secret references, and
+materialized secret paths. Command I/O, tool payloads, runtime
+requests, attachments, and raw errors are excluded before handoff budgeting and recovery
+references are calculated. Timeline reads, search, and message lookup see the same filtered
+history. Inherited Markdown media is authorized against the redacted message and the source
+thread's roots, including when the child has its own worktree.

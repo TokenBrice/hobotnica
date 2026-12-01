@@ -153,6 +153,9 @@ import {
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import {
   ContextHandoffServiceV2,
+  DELEGATED_FORK_EMPTY,
+  pendingDelegatedFork,
+  pinDelegatedFork,
   readForkHistoryItems,
   readInheritedHandoffItems,
   visibleConversationItems,
@@ -439,7 +442,11 @@ export interface OrchestratorV2DispatchResult {
   readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
   /** The command id was already accepted; analytics skip it. */
   readonly replayed?: true;
-  readonly wave?: { readonly waveId: string; readonly memberCount: number };
+  readonly wave?: {
+    readonly waveId: string;
+    readonly memberCount: number;
+    readonly warnings?: readonly string[];
+  };
 }
 
 type OrchestratorDispatchCommand = OrchestrationV2ServerCommand & {
@@ -543,7 +550,10 @@ export interface OrchestratorV2Shape {
   readonly getAssistantMessageItem: (
     threadId: ThreadId,
     messageId: MessageId,
-  ) => Effect.Effect<OrchestrationV2TurnItem | null, OrchestratorV2Error>;
+  ) => Effect.Effect<
+    (OrchestrationV2TurnItem & { readonly delegatedHistory?: true }) | null,
+    OrchestratorV2Error
+  >;
   readonly getTurnItem: (input: {
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
@@ -3312,7 +3322,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 runs: projection.runs,
                 strategy: handoffStrategy,
                 items: [
-                  ...(needsFullContext && contextBoundary === 0
+                  ...(needsFullContext &&
+                  contextBoundary === 0 &&
+                  pendingDelegatedFork(projection) === undefined
                     ? yield* readInheritedItems(projection.thread)
                     : []),
                   ...(needsFullContext && latestCompletedRun !== undefined
@@ -9042,9 +9054,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // A scheduled fresh run is a side conversation, so it must not drop the fork's context.
     const supersedesForkTransfer = freshContext && command.scheduledTaskId === undefined;
-    const pendingForkTransfer = supersedesForkTransfer
+    const forkTransfer = supersedesForkTransfer
       ? undefined
       : pendingForkTransferForThread(projection);
+    // Delegated context is prepared at provider start so worktree prep and retries revalidate it.
+    const pendingForkTransfer =
+      forkTransfer?.mode === "delegated_portable" ? undefined : forkTransfer;
     const pendingMergeBackSourceThreadIds = new Set(
       pendingMergeBackTransfers.map((transfer) => transfer.sourceThreadId),
     );
@@ -9863,7 +9878,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       providerSwitchCoveredRuns.length === 0
         ? []
         : [
-            ...(providerSwitchNeedsFullContext && contextBoundary === 0
+            ...(providerSwitchNeedsFullContext &&
+            contextBoundary === 0 &&
+            pendingDelegatedFork(projection) === undefined
               ? yield* readInheritedItems(projection.thread)
               : []),
             ...(latestCompletedRun !== undefined && providerSwitchNeedsFullContext
@@ -10661,7 +10678,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
-      wave?: { readonly waveId: string; readonly rosterName?: string; readonly seatIndex: number },
+      wave?: {
+        readonly waveId: string;
+        readonly rosterName?: string;
+        readonly seatIndex: number;
+        readonly contextForkPin?: NonNullable<
+          Extract<OrchestrationV2DomainEvent, { type: "wave.created" }>["payload"]["contextForkPin"]
+        > | null;
+      },
     ) {
       if (command.completionWake === "group_barrier" && command.wakeGroup === undefined) {
         return yield* new OrchestratorDispatchError({
@@ -10730,6 +10754,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Parent node ${command.parentNodeId} is not part of active run ${parentRun.id}.`,
         });
       }
+
+      const contextForkPin =
+        wave !== undefined || command.forkLatestStable !== true
+          ? wave?.contextForkPin
+          : yield* pinDelegatedFork(
+              projectionStore,
+              command.parentThreadId,
+              parentRun.ordinal,
+            ).pipe(mapDispatchError(command));
+      const contextForkSource =
+        contextForkPin == null
+          ? contextForkPin
+          : { threadId: contextForkPin.threadId, runId: contextForkPin.runId };
 
       const quota = yield* CurrentDelegationQuota;
       if (wave === undefined && quota?.type === "selection") {
@@ -10821,6 +10858,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: command.createdBy,
           creationSource: command.creationSource,
         }),
+        ...(contextForkSource === undefined ? {} : { contextForkSource }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
@@ -10911,6 +10949,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         driver: targetAdapter.driver,
         providerInstanceId: command.modelSelection.instanceId,
         occurredAt: now,
+        ...(contextForkPin == null ? {} : { forkSourceRunIds: contextForkPin.runIds }),
         payload: childThread,
       });
       yield* emitEvent({
@@ -11005,6 +11044,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         consumedAt: now,
       };
+      if (contextForkSource != null) {
+        const { runs } = yield* projectionStore
+          .getThreadRecords(command.parentThreadId, ["runs"], {
+            runIds: [contextForkSource.runId],
+          })
+          .pipe(mapDispatchError(command));
+        const transferId = yield* mapDispatchError(command)(
+          idAllocator.allocate.contextTransfer({
+            sourceThreadId: command.parentThreadId,
+            targetThreadId: childThreadId,
+            type: "fork",
+          }),
+        );
+        yield* emitEvent({
+          type: "context-transfer.created",
+          threadId: childThreadId,
+          runId: childRun.id,
+          providerInstanceId: command.modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            ...spawnTransfer,
+            id: transferId,
+            type: "fork",
+            mode: "delegated_portable",
+            sourcePoint: contextForkSource,
+            sourceProviderInstanceId: runs[0]?.providerInstanceId ?? null,
+            status: "pending",
+            consumedAt: null,
+          },
+        });
+      }
       if (wave !== undefined) {
         yield* emitEvent({
           type: "wave.member.launched",
@@ -11313,10 +11383,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...seatsAndSynthesis.pop()!,
             startPolicy: manifest.synthesis.startPolicy,
           };
+    const { forkLatestStable, ...resolvedManifest } = manifest;
+    const contextForkPin =
+      forkLatestStable === true
+        ? yield* pinDelegatedFork(projectionStore, command.parentThreadId, run.ordinal).pipe(
+            mapDispatchError(command),
+          )
+        : undefined;
     const plan = WaveCoordinator.admit(
       command,
       {
-        ...manifest,
+        ...resolvedManifest,
+        ...(contextForkPin === undefined ? {} : { contextForkPin }),
         seats: seatsAndSynthesis,
         ...(synthesis === undefined ? {} : { synthesis }),
       },
@@ -11475,6 +11553,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const {
         brief,
         label,
+        contextForkPin,
         alternates: _alternates,
         quotaPoolDriver: _poolDriver,
         quotaPoolSourceSelection: _poolSourceSelection,
@@ -11516,6 +11595,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           {
             waveId: command.waveId,
             seatIndex: command.seatIndex,
+            ...(contextForkPin === undefined ? {} : { contextForkPin }),
             ...(wave.roster_name === null ? {} : { rosterName: wave.roster_name }),
           },
         ),
@@ -18365,7 +18445,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? {}
             : {
                 replayed: true as const,
-                wave: { waveId: existing.wave_id, memberCount: existing.total_members },
+                wave: {
+                  waveId: existing.wave_id,
+                  memberCount: existing.total_members,
+                  ...(existing.empty_context_fork === 1
+                    ? { warnings: [DELEGATED_FORK_EMPTY] }
+                    : {}),
+                },
               }),
         };
       }
@@ -18729,6 +18815,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             wave: {
               waveId: createdWave.payload.waveId,
               memberCount: createdWave.payload.members.length,
+              ...(createdWave.payload.contextForkPin === null
+                ? { warnings: [DELEGATED_FORK_EMPTY] }
+                : {}),
             },
           }),
       ...(committed.committed ? {} : { replayed: true as const }),

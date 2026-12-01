@@ -468,3 +468,35 @@ it.effect("portable fork history keeps history past a restarted scheduled fresh 
     ]);
   }),
 );
+
+it.effect("pins only completed runs before the requester above the latest started clear", () =>
+  Effect.gen(function* () {
+    const prior = RunId.make("run:prior");
+    const rolledBack = RunId.make("run:rolled-back");
+    const requested = RunId.make("run:requesting");
+    const queued = RunId.make("run:queued");
+    const runs = [
+      clearRun(prior, clearSourceId, 1),
+      { ...clearRun(rolledBack, clearSourceId, 2), status: "rolled_back" },
+      { ...clearRun(requested, clearSourceId, 3), status: "running" },
+      { ...clearRun(queued, clearSourceId, 4, true), status: "queued", startedAt: null },
+    ] as const;
+    const store = {
+      getThreadRecords: () => Effect.succeed({ runs, turnItems: [] } as never),
+    };
+    assert.isNull(yield* ContextHandoffService.pinDelegatedFork(store, clearSourceId, 1));
+    assert.deepEqual(yield* ContextHandoffService.pinDelegatedFork(store, clearSourceId, 3), {
+      threadId: clearSourceId,
+      runId: prior,
+      runIds: [prior],
+    });
+    const clearing = {
+      getThreadRecords: () =>
+        Effect.succeed({
+          runs: [runs[0], runs[1], { ...runs[2], freshContext: true }, runs[3]],
+          turnItems: [clearUserItem("clear", clearSourceId, requested, "Request after clear", 3)],
+        } as never),
+    };
+    assert.isNull(yield* ContextHandoffService.pinDelegatedFork(clearing, clearSourceId, 3));
+  }),
+);

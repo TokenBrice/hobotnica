@@ -1,8 +1,10 @@
 import { assert, it, describe } from "@effect/vitest";
 import { searchableMessageSegments } from "@hobotnica/shared/threadFindText";
 import {
+  ContextTransferId,
   EventId,
   MessageId,
+  NodeId,
   PlanId,
   RunId,
   RuntimeRequestId,
@@ -12,6 +14,7 @@ import {
   type OrchestrationV2ThreadHistoryPage,
   ProjectId,
   ProviderInstanceId,
+  ProviderThreadId,
   ThreadId,
   type OrchestrationV2DomainEvent,
 } from "@hobotnica/contracts";
@@ -19,11 +22,14 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { vi } from "vite-plus/test";
 
+import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -242,6 +248,340 @@ describe("V2 thread find", () => {
           .pipe(Effect.withTracer(loads.tracer));
         assert.equal(second.totalMatches, first.totalMatches);
         assert.equal(loads.batches(), initialBatches * 2);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "shares delegated visibility across nested history, Find, timeline and media lookup",
+    () =>
+      Effect.gen(function* () {
+        const projection = yield* setup;
+        const middle = ThreadId.make("thread:middle");
+        const child = ThreadId.make("thread:delegated");
+        const nested = ThreadId.make("thread:nested");
+        const middleRun = RunId.make("run:middle");
+        const childRun = RunId.make("run:delegated");
+        const secretRef = `secret-ref:${"a".repeat(32)}`;
+        const secretFile = `userdata/secrets/files/${"b".repeat(32)}`;
+        const absoluteSecretFile = `/private/state/secrets/files/${"c".repeat(32)}`;
+        const fork = (id: ThreadId) => {
+          const created = thread(id, projectId);
+          if (created.type !== "thread.created") throw new Error("Expected thread creation");
+          return created;
+        };
+        const rootAssistant = item(
+          "inherited-message",
+          2,
+          `ancestral memory ![capture](/work/sk-abcdefghijkl.png) ${secretRef}`,
+          "assistant_message",
+        );
+        const prompt = item("inherited-prompt", 1, `Remember this ${secretFile}`, "user_message");
+        if (prompt.type !== "user_message") throw new Error("Expected user prompt");
+        yield* putItems([
+          {
+            ...prompt,
+            attachments: [
+              {
+                type: "image",
+                id: "secret-artifact",
+                name: "secret.png",
+                mimeType: "image/png",
+                sizeBytes: 72,
+              },
+            ],
+          },
+          rootAssistant,
+          {
+            ...item("hidden-command", 3, ""),
+            type: "command_execution",
+            input: "command-sentinel",
+            output: "stdout-sentinel",
+          },
+          {
+            ...item("hidden-tool", 4, ""),
+            type: "dynamic_tool",
+            toolName: "tool-sentinel",
+            input: {},
+            output: { secret: "raw-tool-sentinel" },
+          },
+          {
+            ...item("hidden-request", 5, ""),
+            type: "user_input_request",
+            requestId: RuntimeRequestId.make("request-sentinel"),
+            questions: [],
+          },
+          {
+            ...item("hidden-error", 6, ""),
+            type: "error",
+            failure: {
+              message: "error-sentinel",
+              class: "provider_error",
+              code: null,
+              retryable: null,
+            },
+          },
+          {
+            ...item("hidden-partial", 7, ""),
+            text: "partial-sentinel",
+            type: "assistant_message",
+            messageId: MessageId.make("hidden-partial"),
+            streaming: true,
+          },
+          {
+            ...item("files", 8, ""),
+            type: "file_change",
+            fileName: absoluteSecretFile,
+            diffStr: "diff-sentinel".repeat(20_000),
+          },
+        ]);
+        const middleThread = fork(middle);
+        const childThread = fork(child);
+        const nestedThread = fork(nested);
+        yield* commit([
+          {
+            ...middleThread,
+            payload: { ...middleThread.payload, forkedFrom: { type: "run", threadId, runId } },
+          },
+          run(middle, middleRun),
+          {
+            ...childThread,
+            forkSourceRunIds: [middleRun],
+            payload: {
+              ...childThread.payload,
+              forkedFrom: { type: "node", nodeId: NodeId.make("delegation") },
+              contextForkSource: { threadId: middle, runId: middleRun },
+              lineage: {
+                rootThreadId: threadId,
+                parentThreadId: middle,
+                relationshipToParent: "subagent",
+              },
+            },
+          },
+          run(child, childRun),
+          {
+            ...nestedThread,
+            payload: {
+              ...nestedThread.payload,
+              forkedFrom: { type: "run", threadId: child, runId: childRun },
+            },
+          },
+        ]);
+        yield* putItems([
+          {
+            ...item(
+              "plan",
+              1,
+              `middle memory ${secretRef} ${absoluteSecretFile}`,
+              "proposed_plan",
+              middle,
+            ),
+            runId: middleRun,
+          },
+          { ...item("child", 1, "local answer", "assistant_message", child), runId: childRun },
+        ]);
+
+        const options = { limit: 50, view: "activity" } as const;
+        const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+        const observe = <A>(statement: Statement.Statement<A>) => {
+          statements.push(statement.compile());
+          return Effect.succeed(statement);
+        };
+        const bounded = yield* projection
+          .getTimelinePage(nested, { ...options, limit: 1 })
+          .pipe(Effect.provideService(Statement.CurrentTransformer, observe));
+        assert.deepEqual(
+          bounded.items.map(({ sourceItemId }) => sourceItemId),
+          ["inherited-prompt"],
+        );
+        const payloadReads = () =>
+          statements.filter(
+            ([query]) =>
+              query.includes("AS payload_json") &&
+              query.includes("FROM orchestration_v2_projection_turn_items item JOIN json_each"),
+          );
+        assert.deepEqual(
+          payloadReads().flatMap(([, params]) => params),
+          [JSON.stringify([{ threadId, id: "inherited-prompt", delegated: true }])],
+        );
+        const unboundedReads = () =>
+          statements.filter(([query]) => query.includes("SELECT turn_item_id, payload_json"));
+        assert.isEmpty(unboundedReads());
+        statements.length = 0;
+        const count = yield* projection
+          .getTimelinePage(nested, { ...options, limit: 0 })
+          .pipe(Effect.provideService(Statement.CurrentTransformer, observe));
+        assert.equal(count.totalItems, 6);
+        assert.isEmpty(payloadReads());
+        assert.isEmpty(unboundedReads());
+        statements.length = 0;
+        const window = yield* projection
+          .getThreadSnapshotWindow(child, {
+            rowLimit: 1,
+            anchorThreadId: threadId,
+            anchorItemId: TurnItemId.make("inherited-message"),
+          })
+          .pipe(Effect.provideService(Statement.CurrentTransformer, observe));
+        assert.deepEqual(
+          window.projection.visibleTurnItems.map(({ sourceItemId }) => sourceItemId),
+          ["inherited-message"],
+        );
+        assert.isEmpty(unboundedReads());
+        assert.deepEqual(
+          statements
+            .filter(([query]) => query.includes("CASE WHEN 1 AND item.type = 'file_change'"))
+            .flatMap(([, params]) => params),
+          [JSON.stringify([{ threadId, id: "inherited-message" }])],
+        );
+        const page = yield* projection.getTimelinePage(nested, options);
+        const ids = page.items.map(({ sourceItemId }) => sourceItemId);
+        assert.deepEqual(ids, [
+          "inherited-prompt",
+          "inherited-message",
+          "files",
+          "plan",
+          "child",
+          "turn-item:fork:thread:nested",
+        ]);
+        assert.equal(
+          (yield* projection.getTimelinePage(nested, { ...options, limit: 0 })).totalItems,
+          ids.length,
+        );
+        assert.deepEqual(
+          (yield* projection.getTimelinePage(nested, {
+            ...options,
+            attachmentId: "secret-artifact",
+          })).items,
+          [],
+        );
+        for (const id of [
+          "hidden-command",
+          "hidden-tool",
+          "hidden-request",
+          "hidden-error",
+          "hidden-partial",
+        ]) {
+          assert.deepEqual(
+            (yield* projection.getTimelinePage(nested, { ...options, itemId: TurnItemId.make(id) }))
+              .items,
+            [],
+          );
+        }
+        const assistant = yield* projection.getAssistantMessageItem(
+          nested,
+          MessageId.make("inherited-message"),
+        );
+        assert.include(assistant, { threadId, delegatedHistory: true });
+        assert.isNull(
+          yield* projection.getAssistantMessageItem(nested, MessageId.make("hidden-partial")),
+        );
+        assert.notInclude(JSON.stringify(page), "sentinel");
+        assert.notInclude(JSON.stringify(assistant), "sk-abcdefghijkl");
+        for (const secret of [
+          secretRef,
+          secretFile,
+          absoluteSecretFile,
+          ...["a", "b", "c"].map((char) => char.repeat(32)),
+        ]) {
+          assert.notInclude(JSON.stringify(page), secret);
+          assert.notInclude(JSON.stringify(assistant), secret);
+        }
+
+        const localRuns = Array.from({ length: THREAD_HISTORY_PAGE_POLICY.maxUserTurns }, (_, i) =>
+          run(nested, RunId.make(`run:nested:${i}`), i + 1),
+        );
+        yield* commit(localRuns);
+        yield* putItems(
+          localRuns.map(({ payload }, i) => ({
+            ...item(`nested-local:${i}`, i + 1, "new local prompt", "user_message", nested),
+            runId: payload.id,
+          })),
+        );
+        const snapshot = yield* projection.getThreadSnapshotWindow(nested, {
+          rowLimit: 20,
+          userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+        });
+        assert.equal(
+          snapshot.projection.visibleTurnItems.at(-1)?.position,
+          ids.length + localRuns.length - 1,
+        );
+        const history = yield* projection.getThreadHistoryPage(
+          nested,
+          encodeThreadHistoryCursor({
+            snapshotSequence: snapshot.snapshotSequence,
+            sourceThreadId: child,
+            sourceItemId: "child",
+            position: ids.indexOf(TurnItemId.make("child")),
+          }),
+        );
+        assert.deepEqual(
+          history.items.map(({ sourceItemId }) => sourceItemId),
+          ids.slice(0, 4),
+        );
+        assert.notInclude(JSON.stringify(history), "sk-abcdefghijkl");
+        const find = (query: string) =>
+          projection.searchThread({ threadId: nested, query, includeMessageTools: true });
+        assert.equal((yield* find("ancestral memory")).totalMatches, 1);
+        assert.equal((yield* find("sentinel")).totalMatches, 0);
+        assert.equal((yield* find("sk-abcdefghijkl")).totalMatches, 0);
+        for (const char of ["a", "b", "c"]) {
+          assert.equal((yield* find(char.repeat(32))).totalMatches, 0);
+        }
+
+        const delegatedThread = (yield* projection.getThreadRecords(child, [])).thread;
+        const { items: filteredItems } = yield* projection.getDelegatedForkHistory(delegatedThread);
+        const prepared = yield* Effect.gen(function* () {
+          const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+          return yield* service.prepareProviderHandoff({
+            threadId: child,
+            targetRunId: childRun,
+            transferId: ContextTransferId.make("transfer:delegated"),
+            fromProviderThreadIds: [],
+            toProviderThreadId: ProviderThreadId.make("provider-thread:delegated"),
+            fromProviderInstanceId: providerInstanceId,
+            toProviderInstanceId: providerInstanceId,
+            coveredRunOrdinals: { from: 1, to: 1 },
+            strategy: "full_thread_summary",
+            items: filteredItems.map((row) =>
+              row.type === "user_message" || row.type === "assistant_message"
+                ? { ...row, text: `${row.text} ${"long history ".repeat(2_000)}` }
+                : row,
+            ),
+            createdAt: at(3),
+          });
+        }).pipe(Effect.provide(ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer))));
+        assert.include(prepared.history?.coverage, `threadId:"${child}"`);
+        assert.notMatch(
+          JSON.stringify(prepared),
+          /sentinel|hidden-|secret-artifact|sk-abcdefghijkl/u,
+        );
+        assert.isAbove(prepared.history?.omittedItemIds?.length ?? 0, 0);
+        for (const char of ["a", "b", "c"]) {
+          assert.notInclude(JSON.stringify(filteredItems), char.repeat(32));
+          assert.notInclude(JSON.stringify(prepared), char.repeat(32));
+        }
+
+        const rolledBack = run(threadId, runId, 1, "rolled_back");
+        yield* commit([
+          {
+            ...rolledBack,
+            type: "run.updated",
+            payload: { ...rolledBack.payload, rolledBackAt: at(4) },
+          },
+        ]);
+        assert.equal((yield* find("ancestral memory")).totalMatches, 0);
+        assert.equal((yield* find("middle memory")).totalMatches, 1);
+        assert.isNull(
+          yield* projection.getAssistantMessageItem(nested, MessageId.make("inherited-message")),
+        );
+        const clear = run(middle, RunId.make("run:clear"), 2, "running");
+        yield* commit([{ ...clear, payload: { ...clear.payload, freshContext: true } }]);
+        assert.equal((yield* find("middle memory")).totalMatches, 0);
+        assert.deepEqual(
+          (yield* projection.getDelegatedForkHistory(
+            (yield* projection.getThreadRecords(child, [])).thread,
+          )).items,
+          [],
+        );
       }).pipe(Effect.provide(layerTest)),
   );
 

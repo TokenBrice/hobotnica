@@ -58,6 +58,8 @@ import { makeIsServerInternalPath } from "../security/serverInternalPaths.ts";
 import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
+import { chatMarkdownImageSources } from "@hobotnica/shared/markdownPipeline";
 import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -1065,6 +1067,19 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
     .pipe(Effect.mapError(resolutionError));
   if (item?.type !== "assistant_message" || item.messageId !== messageId || item.streaming)
     return [];
+  const inheritedPaths =
+    item.delegatedHistory === true
+      ? new Set(
+          chatMarkdownImageSources(item.text).flatMap((source) => {
+            try {
+              const decoded = decodeURIComponent(source.replace(/^file:\/\/(?=\/)/iu, ""));
+              return redactProviderFailureText(decoded) === decoded ? [decoded] : [];
+            } catch {
+              return [];
+            }
+          }),
+        )
+      : undefined;
   const owner = (yield* orchestrator
     .getThreadRecords(item.threadId, [])
     .pipe(Effect.mapError(resolutionError))).thread;
@@ -1107,7 +1122,12 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
 
   return yield* Effect.forEach(paths, (requested) =>
     Effect.gen(function* () {
-      if (requested.includes("\0") || isNetworkPath(requested) || !path.isAbsolute(requested))
+      if (
+        (inheritedPaths !== undefined && !inheritedPaths.has(requested)) ||
+        requested.includes("\0") ||
+        isNetworkPath(requested) ||
+        !path.isAbsolute(requested)
+      )
         return null;
       const named = path.resolve(requested);
       const extension = path.extname(named).toLowerCase();
