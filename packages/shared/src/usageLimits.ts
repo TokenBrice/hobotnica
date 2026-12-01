@@ -20,21 +20,20 @@ import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
 
-function usageWindowsForModel(provider: ServerProvider | undefined, model?: string) {
+export function applicableUsageWindows(provider: ServerProvider | undefined, model?: string) {
   const windows = provider?.usageLimits?.windows ?? [];
-  if (model === undefined) return windows;
   const hasCodexPlanWindows =
     provider?.driver === "codex" &&
     windows.some((window) => window.id === "primary" || window.id === "secondary");
   return windows.filter(
     (window) =>
-      (window.modelIds === undefined || window.modelIds.includes(model)) &&
+      (window.modelIds === undefined || (model !== undefined && window.modelIds.includes(model))) &&
       (window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
+        (model !== undefined && window.providerIds.includes(model.split("/")[0] ?? ""))) &&
       (!hasCodexPlanWindows || window.id !== "individual") &&
       (provider?.driver !== "opencode" ||
         !window.id.startsWith("go_") ||
-        model.startsWith("opencode-go/")),
+        model?.startsWith("opencode-go/")),
   );
 }
 
@@ -79,9 +78,11 @@ export function exhaustedUsageWindow(
   now: number,
   model?: string,
 ) {
-  const exhausted = usageWindowsForModel(provider, model).filter((window) =>
-    isExhausted(window, now),
-  );
+  const windows =
+    model === undefined
+      ? (provider?.usageLimits?.windows ?? [])
+      : applicableUsageWindows(provider, model);
+  const exhausted = windows.filter((window) => isExhausted(window, now));
   if (provider?.driver === "cursor" && model !== undefined) {
     return isCursorAutoModel(model)
       ? cursorExhaustedAllowances(exhausted)?.[1]
@@ -94,7 +95,7 @@ export function usageHeadroom(provider: ServerProvider, now: number, model: stri
   const limits = provider.usageLimits;
   if (!limits || limits.unavailable || limits.lastProbeFailed) return "unknown";
   if (limits.zeroSpendCap || exhaustedUsageWindow(provider, now, model)) return "exhausted";
-  const applicable = usageWindowsForModel(provider, model);
+  const applicable = applicableUsageWindows(provider, model);
   const windows =
     provider.driver === "cursor"
       ? applicable.filter(

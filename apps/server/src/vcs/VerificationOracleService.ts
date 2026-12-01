@@ -1223,8 +1223,26 @@ const make = Effect.gen(function* () {
     return { headSha: final.headSha!, gates: final.gates.map(({ gate }) => gate) };
   });
 
+  const matchesFinalWorkspace = Effect.fn("VerificationOracleService.matchesFinalWorkspace")(
+    function* (threadId: ThreadId, cwd: string, headSha: string) {
+      const receipt = yield* projection.getLatestRestorableVerification(threadId);
+      if (receipt?.result.headSha !== headSha || receipt.result.treeOid === null) return false;
+      const root = yield* fs.realPath(cwd);
+      const snapshot = yield* readSnapshot(root);
+      return (
+        sameSnapshot(snapshot, {
+          commitOid: headSha,
+          treeOid: receipt.result.treeOid,
+          submoduleOids: receipt.result.submoduleOids,
+        }) && (yield* git.matchesCommit(root, snapshot))
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   return {
     greenRestorePlan,
+    matchesFinalWorkspace,
     verifyGreenRestorePins,
     run,
     list,

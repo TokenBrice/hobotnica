@@ -146,6 +146,66 @@ it.live(
     ),
 );
 
+it.live.each([
+  "empty directory",
+  "recorded reservation",
+  "reserved branch",
+  "foreign checkout",
+] as const)("replays a reservation interrupted at %s", (scenario) =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+      const project = yield* repository("project");
+      state.workspaceRoot = project;
+      const folders = yield* TaskFolders.TaskFolders;
+      const store = yield* TaskFolderStore.TaskFolderStore;
+      const plan = (yield* folders.plan({ projectId, forceTaskFolder: true }))!;
+      const branch = "hbt/child/reserved";
+      const root = path.join(tmp, "reserved-child");
+      const projectPath = path.join(root, path.relative(plan.anchor, project));
+      const commit = yield* run(project, "rev-parse", "HEAD");
+      const input = {
+        plan,
+        branch,
+        reservationPath: root,
+        projectStart: { refName: commit, baseRefName: "main", pinnedCommit: commit },
+        startFromOrigin: false,
+        projectCommands: "permitted" as const,
+      };
+      if (scenario === "empty directory") {
+        yield* fileSystem.makeDirectory(root);
+        assert.isNull(yield* store.findContaining(root));
+      } else {
+        yield* store.put({
+          root,
+          projectId,
+          projectRoot: project,
+          anchor: plan.anchor,
+          projectPath,
+          projectIsWorktree: true,
+          repositories: [],
+          reservedBranch: branch,
+        });
+        if (scenario === "reserved branch") yield* run(project, "branch", branch, commit);
+        if (scenario === "foreign checkout") {
+          const foreign = path.join(tmp, "foreign");
+          yield* run(project, "worktree", "add", "-b", branch, foreign, commit);
+          yield* folders.create(input).pipe(Effect.flip);
+          assert.equal(yield* run(foreign, "branch", "--show-current"), branch);
+          assert.equal(yield* worktreeCount(project), 2);
+          return;
+        }
+      }
+      const result = yield* folders.create(input);
+      assert.equal(result.branch, branch);
+      assert.equal(result.taskFolder.projectPath, projectPath);
+      assert.equal(yield* run(projectPath, "rev-parse", "HEAD"), commit);
+      assert.equal(yield* run(projectPath, "branch", "--show-current"), branch);
+      assert.equal(yield* worktreeCount(project), 2);
+    }),
+  ),
+);
+
 it.live("replays a reserved checkout when the project starts inside a Git repository", () =>
   withState((state) =>
     Effect.gen(function* () {

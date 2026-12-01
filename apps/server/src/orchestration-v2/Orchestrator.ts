@@ -11288,7 +11288,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 quota?.type === "selection" && matchesDelegationQuotaWorkspace(quota, parent)
                   ? quota.selection
                   : undefined;
+              const sourceId = seat.target.quotaPoolSourceSelection?.instanceId;
               return selected === undefined ||
+                (seat.target.quotaPoolAllowCrossPoolFailover !== true &&
+                  (sourceId === undefined ||
+                    !Object.values(settings.quotaAccountPools).some(
+                      (members) =>
+                        members.includes(sourceId) && members.includes(selected.instanceId),
+                    ))) ||
                 !resolveProjectProviderInstanceEnabled(
                   settings,
                   parent.projectId,
@@ -11327,6 +11334,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         alternates: _alternates,
         quotaPoolDriver: _poolDriver,
         quotaPoolSourceSelection: _poolSourceSelection,
+        quotaPoolAllowCrossPoolFailover: _allowCrossPoolFailover,
         ...target
       } = seat.target;
       const isSynthesis = WaveCoordinator.isSynthesisSeat(wave, command.seatIndex);
@@ -18561,6 +18569,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       sourceSelection: seat.target.quotaPoolSourceSelection,
       alternates: seat.target.alternates,
       driver: seat.target.quotaPoolDriver,
+      // Older seats did not record whether cross-pool routing was allowed.
+      allowCrossPoolFailover: seat.target.quotaPoolAllowCrossPoolFailover === true,
     }).pipe(mapDispatchError(command));
     return { thread, type: "selection", selection };
   });

@@ -525,6 +525,7 @@ function makeLocalCommandHarness(input: {
    */
   readonly sideChat?: {
     readonly contextRun: "current" | "failed" | "cancelled" | "delivered";
+    readonly summaryText?: string;
     readonly unsentResume?: boolean;
     readonly repeatedResume?: boolean;
     readonly acceptedResume?: boolean;
@@ -873,7 +874,7 @@ function makeLocalCommandHarness(input: {
           strategy: "manual_context",
           status: "ready",
           summaryMessageId: null,
-          summaryText: "SIDE_CHAT_CONTEXT",
+          summaryText: input.sideChat.summaryText ?? "SIDE_CHAT_CONTEXT",
           createdByProviderInstanceId: null,
           createdAt: now,
           updatedAt: now,
@@ -2565,6 +2566,28 @@ effectIt.effect.each([
           delivery: { nativeThreadId: "side-chat-native", status: "inline" },
         },
       ]);
+    }),
+);
+
+effectIt.effect(
+  "includes only an excerpt of a large side-chat summary in the provider prompt",
+  () =>
+    Effect.gen(function* () {
+      const text = "Original request " + "q".repeat(45_000);
+      const summaryText = "SIDE_CHAT_CONTEXT\n" + '"🧪界'.repeat(40_000);
+      const harness = makeLocalCommandHarness({
+        text,
+        sideChat: { contextRun: "current", summaryText },
+      });
+      yield* harness.start;
+      const prompt = harness.startTurn.mock.calls[0]?.[0].message.text;
+      expect(prompt).toContain("SIDE_CHAT_CONTEXT");
+      expect(prompt).toContain("…\n\nUser message:\n");
+      expect(prompt).toContain(text);
+      expect(
+        Buffer.byteLength(JSON.stringify({ text: prompt, attachments: [] })),
+      ).toBeLessThanOrEqual(64_000);
+      expect(prompt?.isWellFormed()).toBe(true);
     }),
 );
 

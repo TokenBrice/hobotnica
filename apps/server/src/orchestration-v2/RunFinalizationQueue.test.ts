@@ -165,7 +165,7 @@ it.effect.each([
     const effectWorker = yield* EffectWorker.OrchestrationEffectWorkerV2;
     yield* queue.enqueue([finalizeEffect, startEffect]);
 
-    assert.equal(yield* effectWorker.drain(2), finalizeFails ? 1 : 2);
+    assert.equal(yield* effectWorker.drain(3), finalizeFails ? 1 : 3);
     const finalized = Option.getOrThrow(yield* queue.get("effect:finalization-queue:finalize"));
     const started = Option.getOrThrow(yield* queue.get("effect:finalization-queue:start"));
     assert.equal(finalized.status, finalizeFails ? "pending" : "succeeded");
@@ -191,7 +191,7 @@ it.effect("keeps a next turn started during finalization behind that finalizatio
       const queue = yield* EffectOutbox.EffectOutboxV2;
       const effectWorker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       yield* queue.enqueue([finalizeEffect]);
-      const draining = yield* Effect.forkChild(effectWorker.drain(2));
+      const draining = yield* Effect.forkChild(effectWorker.drain(3));
       yield* Deferred.await(finalizeStarted);
 
       yield* queue.enqueue([startEffect]);
@@ -199,7 +199,7 @@ it.effect("keeps a next turn started during finalization behind that finalizatio
       assert.deepEqual(calls, ["finalize"]);
 
       yield* Deferred.succeed(releaseFinalize, undefined);
-      assert.equal(yield* Fiber.join(draining), 2);
+      assert.equal(yield* Fiber.join(draining), 3);
       assert.deepEqual(calls, ["finalize", "refresh", "start"]);
     }).pipe(Effect.provide(makeWorker(calls, loadScopes)));
   });
@@ -219,7 +219,7 @@ it.effect(
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       yield* outbox.enqueue([finalizeEffect, startEffect]);
-      assert.equal(yield* worker.drain(2), 2);
+      assert.equal(yield* worker.drain(3), 3);
       assert.deepEqual(calls, ["finalize", "unavailable", "offer", "start"]);
       assert.equal(Option.getOrThrow(yield* outbox.get(finalizeEffect.id)).status, "failed");
     }).pipe(Effect.provide(makeWorker(calls, failure, true)));

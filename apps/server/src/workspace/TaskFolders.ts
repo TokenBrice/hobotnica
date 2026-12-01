@@ -1127,6 +1127,7 @@ const make = Effect.gen(function* () {
     input: VcsCreateWorktreeInput & { readonly path: string; readonly newRefName: string },
     createdBranchIn: Map<string, string>,
     progress?: GitVcsDriver.CreateWorktreeProgress,
+    resumeReservedBranch = false,
   ) {
     // Read the start before checkout hooks or another Git client can move the new branch.
     const start = yield* gitDriver
@@ -1137,6 +1138,7 @@ const make = Effect.gen(function* () {
     });
     return yield* git
       .createWorktree(input, {
+        resumeReservedBranch,
         progress: {
           ...progress,
           onWorktreeClaimed: (path) =>
@@ -1161,6 +1163,7 @@ const make = Effect.gen(function* () {
     startFromOrigin: boolean,
     baseBranch: string | undefined,
     createdBranchIn: Map<string, string>,
+    resumeReservedBranch: boolean,
   ) {
     const worktreePath = mapped(taskFolder, repository.path);
     // The project's own checkout (a post-checkout hook, say) already provided this repository.
@@ -1181,6 +1184,8 @@ const make = Effect.gen(function* () {
         path: worktreePath,
       },
       createdBranchIn,
+      undefined,
+      resumeReservedBranch,
     );
     return {
       repository: {
@@ -1213,7 +1218,6 @@ const make = Effect.gen(function* () {
           (reservation.reservedBranch !== input.branch &&
             (!reservation.reservedBranch.startsWith(`${input.branch}-`) ||
               !/^\d+$/u.test(reservation.reservedBranch.slice(input.branch.length + 1)))) ||
-          !(yield* exists(reservation.root)) ||
           Option.isSome(yield* fileSystem.readLink(reservation.root).pipe(Effect.option)))
       )
         return yield* conflict;
@@ -1240,14 +1244,14 @@ const make = Effect.gen(function* () {
           ? requested
           : yield* freeBranchName("create", requested, [...names, projectNames]));
       const root = reservationPath ?? (yield* allocateRoot(taskPlan, branch));
-      if (reservationPath !== undefined && reservation === null) {
-        yield* fileSystem
-          .makeDirectory(path.dirname(root), { recursive: true })
-          .pipe(
-            Effect.andThen(fileSystem.makeDirectory(root)),
-            Effect.mapError(fail("create", "Could not claim the reserved worktree folder")),
-          );
-      }
+      if (
+        reservationPath !== undefined &&
+        reservation === null &&
+        ((yield* occupied(root)) ||
+          Option.isSome(yield* fileSystem.readLink(root).pipe(Effect.option)) ||
+          projectNames.some((existing) => collides(existing, branch)))
+      )
+        return yield* conflict;
       const empty = {
         root,
         projectId: taskPlan.projectId,
@@ -1268,6 +1272,9 @@ const make = Effect.gen(function* () {
       let layoutStarted = false;
       const createdBranchIn = new Map<string, string>();
       return yield* Effect.gen(function* () {
+        // Record ownership before mkdir or Git can leave filesystem state behind.
+        if (reservationPath !== undefined && reservation === null) yield* store.put(empty);
+        yield* fileSystem.makeDirectory(root, { recursive: true });
         const verifyCheckout = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
           const actual = yield* canonicalWorkspacePath(fileSystem, path, checkout.worktreePath);
           const canonicalRoot = yield* fileSystem.realPath(root);
@@ -1305,10 +1312,8 @@ const make = Effect.gen(function* () {
             }
           }
         }
-        yield* fileSystem.makeDirectory(root, { recursive: true });
-        // Recorded before any checkout, so an interrupted creation is still found and removed.
         if (reservation === null) {
-          yield* store.put(empty);
+          if (reservationPath === undefined) yield* store.put(empty);
           if (input.onClaimed !== undefined) yield* input.onClaimed(empty, branch);
         }
         const layout = yield* layoutCommand(taskPlan, "create", input.projectCommands);
@@ -1424,6 +1429,7 @@ const make = Effect.gen(function* () {
               },
               createdBranchIn,
               input.projectProgress,
+              reservation !== null,
             );
         } else {
           yield* linkFolder(taskPlan.projectRoot, empty.projectPath, taskPlan.trackedRepositories);
@@ -1458,6 +1464,7 @@ const make = Effect.gen(function* () {
                   input.startFromOrigin,
                   input.baseBranch,
                   createdBranchIn,
+                  reservation !== null,
                 );
               }).pipe(
                 Effect.tap((worktree) =>

@@ -101,6 +101,27 @@ const handoff: OrchestrationV2ContextHandoff = {
   updatedAt: now,
 };
 
+it.effect.each([
+  { tokens: 1_200, bytes: 7_000 },
+  { tokens: 7_000, bytes: 1_200 },
+])("budgets a side-chat-only handoff with $tokens tokens and $bytes bytes left", (budget) =>
+  Effect.gen(function* () {
+    const context = "Summary from the parent\n" + '"🧪界'.repeat(8_000);
+    const delivery = yield* deliverContextHandoffs({
+      handoffs: [],
+      inlineContext: context,
+      providerThread,
+      budget: Effect.succeed(budget),
+      alreadyDeliveredItemIds: new Set(),
+      persist: () => Effect.void,
+    });
+    assert.include(delivery.inlineContext, "Summary from the parent");
+    assert.isBelow(delivery.inlineContext.length, context.length);
+    assert.isTrue(historyFits([], delivery.inlineContext, budget));
+    assert.isTrue(delivery.inlineContext.isWellFormed());
+  }),
+);
+
 describe("handoff budget", () => {
   it("keeps old preview handoffs readable and delivery history off the wire", () => {
     const projected = projectContextHandoffForWire({
@@ -210,23 +231,27 @@ describe("handoff budget", () => {
       "Tool verify_gate: failed",
     ]);
     assert.equal(
-      makeParentDigest([
-        { ...base, type: "command_execution", input: "shell-secret", output: "stdout-secret" },
-        {
-          ...base,
-          type: "assistant_message",
-          messageId: MessageId.make("message:stream"),
-          streaming: true,
-          text: "partial update",
-        },
-        {
-          ...base,
-          type: "assistant_message",
-          messageId: MessageId.make("message:done"),
-          streaming: false,
-          text: "Final parent context",
-        },
-      ]),
+      makeParentDigest({
+        runs: [],
+        attempts: [],
+        turnItems: [
+          { ...base, type: "command_execution", input: "shell-secret", output: "stdout-secret" },
+          {
+            ...base,
+            type: "assistant_message",
+            messageId: MessageId.make("message:stream"),
+            streaming: true,
+            text: "partial update",
+          },
+          {
+            ...base,
+            type: "assistant_message",
+            messageId: MessageId.make("message:done"),
+            streaming: false,
+            text: "Final parent context",
+          },
+        ],
+      }),
       "- Assistant: Final parent context",
     );
     assert.equal(historyResponseItems([command!], "Activity")[1]?.type, "message");

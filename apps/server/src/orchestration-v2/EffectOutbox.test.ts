@@ -209,6 +209,9 @@ it.effect("claims the checkpoint finalizer once ahead of a waiting continuation"
     assert.equal(finalizer.request.type, "run.finalize");
     assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "other" })));
     yield* outbox.succeed({ effectId: finalizer.id, workerId: "first" });
+    const recheck = Option.getOrThrow(yield* outbox.claimNext({ workerId: "other" }));
+    assert.deepEqual(recheck.request, { type: "run.finalize.recheck", runId });
+    yield* outbox.succeed({ effectId: recheck.id, workerId: "other" });
     assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "other" })));
     yield* sql`UPDATE orchestration_v2_projection_runs
       SET payload_json = json_set(payload_json, '$.checkpoint.state', 'unavailable')

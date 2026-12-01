@@ -1471,15 +1471,12 @@ export const layer: Layer.Layer<
           missedRunIds,
           budget: Effect.fn("ProviderTurnStartService.handoffBudget")(function* (
             attachments: typeof providerMessage.attachments = providerMessage.attachments,
-            sideContext = "",
           ) {
             return handoffBudget({
               tokenCap,
               modelContextWindow,
               byteCap: DEFAULT_HANDOFF_BYTE_CAP,
-              userText: [restartNote, sideContext, userText + rosterHint]
-                .filter(Boolean)
-                .join("\n\n"),
+              userText: [restartNote, userText + rosterHint].filter(Boolean).join("\n\n"),
               attachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
@@ -2389,19 +2386,13 @@ export const layer: Layer.Layer<
                   (missed) =>
                     !turnInput.message.attachments.some((current) => current.id === missed.id),
                 );
-          const sideChatContext =
-            sideChatHandoff === undefined || compact || slashCommand
-              ? ""
-              : sideChatHandoff.summaryText;
           // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           const delivery = yield* deliverContextHandoffs({
             handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
             deferInline: compact || slashCommand,
+            inlineContext: sideChatHandoff?.summaryText ?? "",
             providerThread: runningProviderThread,
-            budget: budget(
-              [...turnInput.message.attachments, ...missedAttachments],
-              sideChatContext,
-            ),
+            budget: budget([...turnInput.message.attachments, ...missedAttachments]),
             alreadyDeliveredItemIds: deliveredItemIds,
             ...(session.injectHistory === undefined
               ? {}
@@ -2414,6 +2405,7 @@ export const layer: Layer.Layer<
                 }),
             persist: persistHandoff,
           });
+          const sideChatContext = delivery.inlineContext;
           if (!(yield* isCurrentAttemptInStatus("running"))) return;
           if (captureTurnBaseline !== undefined) {
             yield* captureTurnBaseline;

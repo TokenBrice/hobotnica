@@ -1786,6 +1786,7 @@ export type WireChildWorkspaceArtifact =
       readonly commitCount: number;
       readonly dirtyFileCount: number;
       readonly diffStat: string;
+      readonly verifyGateStatus?: "green";
     }
   | { readonly status: "unavailable"; readonly reason: string };
 
@@ -3166,6 +3167,7 @@ export type WireOrchestrationV2DomainEvent =
           readonly alternates?: ReadonlyArray<WireModelSelection>;
           readonly quotaPoolDriver?: string;
           readonly quotaPoolSourceSelection?: WireModelSelection;
+          readonly quotaPoolAllowCrossPoolFailover?: boolean;
           readonly runtimeMode: WireRuntimeMode;
           readonly interactionMode: WireProviderInteractionMode;
           readonly maxAutoContinuations?: number;

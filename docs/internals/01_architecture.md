@@ -106,8 +106,9 @@ to publish a checkpoint outcome. Display refresh can continue after that barrier
 
 An isolated delegate records its checkout reservation on the preparing run before Git creates it.
 Its parent waits for the selected result run's workspace artifact while finalization is pending.
-If finalization was never scheduled or ends without an artifact, settlement records the artifact
-as unavailable and releases the parent.
+Finalization durably schedules a settlement recheck after success or exhaustion. If finalization
+was never scheduled or ends without an artifact, settlement records the artifact as unavailable
+and releases the parent.
 
 A turn diff compares two Git-visible workspace snapshots. Threads using the same checkout can
 contribute to each other's diffs. The checkpoint summary records observed overlap and whether the

@@ -18,6 +18,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ProviderTurnId,
+  RunId,
   RuntimeRequestId,
   OrchestratorMcpDelegateWaveInput,
   OrchestrationV2WaveSeat,
@@ -54,6 +55,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -251,6 +253,9 @@ it.effect.each(
   (
     [
       "ready",
+      "large diffstat",
+      "verified",
+      "different verified state",
       "git failure",
       "absent",
       "queued cancellation",
@@ -264,11 +269,15 @@ it.effect.each(
     const cwd = "/child-checkout";
     const base = "a".repeat(40);
     const head = "b".repeat(40);
-    const hasFinalizer =
-      outcome === "ready" || outcome === "git failure" || outcome === "exhausted";
+    const clean = outcome === "verified" || outcome === "different verified state";
+    const ready = clean || outcome === "ready" || outcome === "large diffstat";
+    const hasFinalizer = ready || outcome === "git failure" || outcome === "exhausted";
+    const retryRecovery = wave && (outcome === "ready" || outcome === "exhausted");
+    const diffStat =
+      outcome === "large diffstat" ? "src/界.ts | 5 +++++\n".repeat(80) : "README.md | 2 ++";
     const finalizationGitLayer = Layer.mock(GitVcsDriver.GitVcsDriver)({
       resolveCommit: () => Effect.succeed({ commitSha: head }),
-      execute: ({ args }) => {
+      execute: ({ args, maxOutputBytes, appendTruncationMarker }) => {
         if (outcome === "exhausted") return Effect.die("Finalizer failed unexpectedly");
         if (outcome === "git failure")
           return Effect.fail(
@@ -279,13 +288,18 @@ it.effect.each(
               detail: "Git checkout is unavailable",
             }),
           );
+        if (args[0] === "diff" && outcome === "large diffstat") {
+          assert.equal(maxOutputBytes, 1024);
+          assert.isTrue(appendTruncationMarker);
+          assert.isAbove(Buffer.byteLength(diffStat), 1024);
+        }
         const stdout =
           new Map([
             ["rev-parse", ""],
             ["symbolic-ref", branch],
             ["rev-list", "2"],
-            ["--no-optional-locks", "?? new.txt\0"],
-            ["diff", "README.md | 2 ++"],
+            ["--no-optional-locks", clean ? "" : "?? new.txt\0"],
+            ["diff", diffStat],
           ]).get(args[0]!) ?? "";
         return Effect.succeed({
           stdout,
@@ -300,6 +314,17 @@ it.effect.each(
       { name: `workspace-${outcome}-${wave}` },
       ProviderAdapterRegistry.layerFromAdapters([adapter]),
       { databaseLayer: database, runEffectWorker: false, finalizationGitLayer },
+    ).pipe(
+      Layer.provide(
+        Layer.mock(VerificationOracleService)({
+          matchesFinalWorkspace: (_threadId, capturedCwd, capturedHead) =>
+            Effect.sync(() => {
+              assert.equal(capturedCwd, cwd);
+              assert.equal(capturedHead, head);
+              return outcome === "verified";
+            }),
+        }),
+      ),
     );
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -454,23 +479,51 @@ it.effect.each(
           Option.getOrThrow(yield* outbox.get(finalizeId)).status,
           outcome === "exhausted" ? "failed" : "succeeded",
         );
+        const recheckId = `effect:run.finalize.recheck:${run.id}`;
+        assert.equal(Option.getOrThrow(yield* outbox.get(recheckId)).status, "pending");
+        if (retryRecovery) {
+          yield* sql`
+            CREATE TRIGGER fail_first_workspace_settlement
+            BEFORE UPDATE ON orchestration_v2_projection_subagents
+            WHEN NEW.status = 'completed'
+            BEGIN SELECT RAISE(ABORT, 'transient child settlement write failure'); END
+          `;
+          assert.isTrue(yield* worker.runOnce());
+          const retry = Option.getOrThrow(yield* outbox.get(recheckId));
+          assert.equal(retry.status, "pending");
+          assert.equal(retry.attemptCount, 1);
+          assert.include(retry.lastError ?? "", "transient child settlement write failure");
+          assert.notEqual(
+            (yield* sink.waves!.find(parent.threadId, { waveId: waveId! }))?.status,
+            "settled",
+          );
+          yield* sql`DROP TRIGGER fail_first_workspace_settlement`;
+          yield* TestClock.adjust("100 millis");
+        }
+        assert.isTrue(yield* worker.runOnce());
+        assert.equal(Option.getOrThrow(yield* outbox.get(recheckId)).status, "succeeded");
       }
       const record = yield* orchestrator.getThreadRecords(child, ["runs"]);
 
       const result = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents", "runs"]);
       const workspace = result.subagents[0]?.workspace;
       assert.deepEqual(workspace, record.runs[0]?.workspace);
-      if (outcome === "ready") {
-        assert.deepEqual(workspace, {
+      if (ready) {
+        assert.equal(workspace?.status, "ready");
+        if (workspace?.status !== "ready") return yield* Effect.die("Missing ready workspace");
+        assert.isAtMost(Buffer.byteLength(workspace.diffStat, "utf8"), 1024);
+        assert.isTrue(workspace.diffStat.isWellFormed());
+        assert.isTrue(diffStat.startsWith(workspace.diffStat));
+        assert.deepInclude(workspace, {
           status: "ready",
           branch,
           worktreePath: cwd,
           baseCommitSha: base,
           headCommitSha: head,
           commitCount: 2,
-          dirtyFileCount: 1,
-          diffStat: "README.md | 2 ++",
+          dirtyFileCount: clean ? 0 : 1,
         });
+        assert.equal(workspace.verifyGateStatus, outcome === "verified" ? "green" : undefined);
       } else {
         assert.equal(workspace?.status, "unavailable");
       }
@@ -768,6 +821,7 @@ it.effect(
                         kind: "session",
                         usedPercent: spent.includes(id) ? 100 : 50,
                       },
+                      { id: "individual", label: "Individual", kind: "other", usedPercent: 100 },
                     ],
                   },
                 }),
@@ -909,6 +963,58 @@ it.effect(
               },
             ],
           });
+        const parentRun = (yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]))
+          .runs[0]!;
+        const historical = [
+          {
+            id: RunId.make("run:digest-before-clear"),
+            ordinal: 1,
+            status: "completed" as const,
+            text: "Private pre-clear context",
+          },
+          {
+            id: RunId.make("run:digest-rolled-back"),
+            ordinal: 3,
+            status: "rolled_back" as const,
+            text: "Private rolled-back context",
+          },
+        ];
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:digest:clear"),
+              type: "run.updated",
+              threadId: parent.threadId,
+              occurredAt: recordedAt,
+              payload: { ...parentRun, ordinal: 2, freshContext: true },
+            },
+            ...historical.flatMap(({ id, ordinal, status, text }) => [
+              {
+                id: EventId.make(`event:${id}`),
+                type: "run.updated" as const,
+                threadId: parent.threadId,
+                occurredAt: recordedAt,
+                payload: { ...parentRun, id, ordinal, status, completedAt: recordedAt },
+              },
+              {
+                id: EventId.make(`event:item:${id}`),
+                type: "turn-item.updated" as const,
+                threadId: parent.threadId,
+                occurredAt: recordedAt,
+                payload: {
+                  ...digestItem,
+                  id: TurnItemId.make(`item:${id}`),
+                  runId: id,
+                  ordinal: 48 + ordinal,
+                  type: "assistant_message" as const,
+                  messageId: MessageId.make(`message:${id}`),
+                  text,
+                  streaming: false,
+                },
+              },
+            ]),
+          ],
+        });
         yield* writeActivity("first", "Frozen parent progress");
         const { waveId } = yield* mcp.delegateWave(scope, input);
         const members = sink.waves!.members(waveId);
@@ -919,6 +1025,8 @@ it.effect(
             assert.notInclude(brief, "Later parent progress");
             assert.notInclude(brief, "shell-secret");
             assert.notInclude(brief, "stdout-secret");
+            assert.notInclude(brief, "Private pre-clear context");
+            assert.notInclude(brief, "Private rolled-back context");
           }
         };
         assertBriefs((yield* members).map(({ resolved_brief }) => resolved_brief));
@@ -1086,20 +1194,53 @@ it.effect(
         });
         yield* Ref.set(restricted, false);
         yield* Ref.set(providers, yield* snapshots([instanceId]));
+        const explicitTarget = { providerInstanceId: instanceId };
         const synthesis = yield* mcp.delegateWave(scope, {
           clientRequestId: "quota-synthesis",
-          tasks: [{ task: "Primary", target: { providerInstanceId: instanceId } }],
+          maxParallel: 1,
+          tasks: [
+            { task: "Primary", target: explicitTarget },
+            { task: "Delayed primary", target: explicitTarget },
+          ],
           synthesis: {
             task: "Synthesize",
             startPolicy: "all_settled",
-            target: { providerInstanceId: instanceId },
+            target: explicitTarget,
           },
         });
         const primary = childId(yield* launch(parent.threadId, synthesis.waveId, 0));
         assert.equal((yield* readSelection(primary)).instanceId, backupId);
+        const persisted = (yield* sink.waves!.members(synthesis.waveId)).slice(1);
+        assert.deepEqual(
+          yield* Effect.forEach(persisted, ({ resolved_target_json }) =>
+            decodeSeatTarget(resolved_target_json).pipe(
+              Effect.map(({ quotaPoolAllowCrossPoolFailover, modelSelection }) => [
+                quotaPoolAllowCrossPoolFailover,
+                modelSelection.instanceId,
+              ]),
+            ),
+          ),
+          [
+            [false, backupId],
+            [false, backupId],
+          ],
+        );
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        yield* settingsService.updateSettings({
+          quotaAccountPools: { codex: [instanceId, reserveId], other: [backupId] },
+        });
+        yield* TestClock.adjust("1 minute");
+        yield* Ref.set(providers, yield* snapshots([]));
         yield* finish(primary);
-        const synthesisChild = childId(yield* launch(parent.threadId, synthesis.waveId, 1));
-        assert.equal((yield* readSelection(synthesisChild)).instanceId, backupId);
+        const delayed = childId(yield* launch(parent.threadId, synthesis.waveId, 1));
+        assert.equal((yield* readSelection(delayed)).instanceId, instanceId);
+        yield* finish(delayed);
+        const synthesisChild = childId(yield* launch(parent.threadId, synthesis.waveId, 2));
+        assert.equal((yield* readSelection(synthesisChild)).instanceId, instanceId);
+        yield* settingsService.updateSettings({
+          quotaAccountPools: { codex: [backupId, instanceId, reserveId] },
+        });
+        yield* Ref.set(providers, yield* snapshots([instanceId]));
         const standalone = {
           clientRequestId: "quota-standalone",
           task: "Standalone",
@@ -1127,6 +1268,7 @@ it.effect(
           Layer.mergeAll(
             runtime,
             database,
+            settings,
             CommandReceiptStore.layer.pipe(Layer.provide(database)),
           ),
         ),

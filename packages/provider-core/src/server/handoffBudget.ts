@@ -256,6 +256,15 @@ export const historyFits = (
   historyTokenCost(messages, context) <= budget.tokens &&
   historyCost(messages, context) <= budget.bytes;
 
+export const budgetAfterHistory = (
+  messages: ReadonlyArray<OrchestrationV2HistoricalMessage>,
+  context: string,
+  budget: HandoffBudget,
+): HandoffBudget => ({
+  tokens: Math.max(0, budget.tokens - historyTokenCost(messages, context)),
+  bytes: Math.max(0, budget.bytes - historyCost(messages, context)),
+});
+
 const MAX_LISTED_OMITTED_ITEMS = 20;
 const excerptMarker = "\n[Middle of historical item omitted.]\n";
 

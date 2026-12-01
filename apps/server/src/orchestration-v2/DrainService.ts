@@ -90,7 +90,7 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
               WHERE status IN ('preparing', 'starting', 'running', 'waiting')
             UNION
             SELECT thread_id, 'active_run' AS kind FROM orchestration_v2_effect_outbox
-              WHERE effect_type = 'run.finalize' AND status IN ('pending', 'running')
+              WHERE effect_type IN ('run.finalize', 'run.finalize.recheck') AND status IN ('pending', 'running')
             UNION
             SELECT thread_id, 'leased_start' AS kind FROM orchestration_v2_effect_outbox
               WHERE effect_type IN ('provider-turn.start', 'provider-turn.restart',

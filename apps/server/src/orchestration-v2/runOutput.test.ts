@@ -68,6 +68,52 @@ it("keeps all twenty task handles when multibyte seat labels exceed the wake bud
   for (const { taskId } of seats) assert.include(formatted, `"taskId":"${taskId}"`);
 });
 
+it("reserves every worktree seat in the first wake before spending bytes on diffs", () => {
+  const seats = Array.from({ length: 20 }, (_, index) => ({
+    taskId: `task-${index}`,
+    childThreadId: ThreadId.make(`thread-child-${index}`),
+    label: `Seat ${index}`,
+    status: "completed",
+    summary: "Implemented the change.",
+    workspace: {
+      status: "ready" as const,
+      branch: `hbt/child/seat-${index}`,
+      worktreePath: `/worktrees/seat-${index}`,
+      baseCommitSha: "a".repeat(40),
+      headCommitSha: "b".repeat(40),
+      commitCount: 1,
+      dirtyFileCount: 0,
+      diffStat: "x".repeat(1024),
+    },
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Wave settled", seats);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  assert.isTrue(summaryTruncated);
+  const lines = text
+    .split("\n")
+    .slice(1)
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    lines.map(({ taskId }) => taskId),
+    seats.map(({ taskId }) => taskId),
+  );
+  assert.deepEqual(
+    lines.map(({ label, status, workspace }) => [
+      label,
+      status,
+      workspace.status,
+      workspace.branch,
+    ]),
+    seats.map(({ label, status, workspace }) => [
+      label,
+      status,
+      workspace.status,
+      workspace.branch,
+    ]),
+  );
+  assert.isTrue(lines.some(({ workspace }) => workspace.diffStat?.length === 1024));
+});
+
 it("reports overflow when the task handles alone exceed the wake budget", () => {
   const seats = Array.from({ length: 20 }, (_, index) => ({
     taskId: `task-${index}-${"界".repeat(512)}`,

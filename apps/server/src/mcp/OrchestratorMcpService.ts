@@ -2842,9 +2842,9 @@ const make = Effect.gen(function* () {
   ) =>
     mode !== "parent_digest"
       ? Effect.succeed("")
-      : loadThreadRecords(threadId, ["turnItems"], {
+      : loadThreadRecords(threadId, ["runs", "attempts", "turnItems"], {
           turnItemTypes: ["user_message", "assistant_message", "proposed_plan", "file_change"],
-        }).pipe(Effect.map(({ turnItems }) => makeParentDigest(turnItems)));
+        }).pipe(Effect.map(makeParentDigest));
   const worktreesDirectory = Effect.suspend(() =>
     threadLaunch.worktreesDirectory.pipe(
       Effect.mapError((error) => failure("invalid_request", error.detail)),

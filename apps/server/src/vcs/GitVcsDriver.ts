@@ -168,6 +168,7 @@ export interface CreateWorktreeProgress {
 }
 
 export interface CreateWorktreeOptions {
+  readonly resumeReservedBranch?: boolean;
   readonly progress?: CreateWorktreeProgress;
   /** Null or omitted defers to the checkout's project file. */
   readonly submodules?: WorktreeSubmodules | null;

@@ -19,6 +19,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Schema from "effect/Schema";
 import { modelSelectionsEqual, withLegacyUltracodeEffort } from "@hobotnica/shared/model";
 import {
+  applicableUsageWindows,
   collectLimitAccounts,
   collectLimitPools,
   cursorProviderBlockedUntil,
@@ -100,23 +101,23 @@ export function capabilityQuotaHeadroom(
     members.includes(provider.instanceId),
   )?.[0];
   const limits = provider.usageLimits;
-  const windows =
+  const currentWindows = (model?: string) =>
     limits === undefined || limits.unavailable || limits.lastProbeFailed
       ? []
-      : limits.windows.filter(
-          (window) =>
-            window.providerIds === undefined &&
-            (window.resetsAt === undefined || Date.parse(window.resetsAt) > now),
+      : applicableUsageWindows(provider, model).filter(
+          (window) => window.resetsAt === undefined || Date.parse(window.resetsAt) > now,
         );
-  const general = windows.filter((window) => window.modelIds === undefined);
+  const general = currentWindows();
   const remainingPercent = limits?.zeroSpendCap
     ? 0
     : general.length === 0
       ? undefined
       : Math.min(...general.map(({ usedPercent }) => 100 - usedPercent));
   const modelBlocks = models.flatMap((model) => {
-    const blocks = windows.filter(
-      (window) => window.usedPercent >= 100 && window.modelIds?.includes(model),
+    const blocks = currentWindows(model).filter(
+      (window) =>
+        window.usedPercent >= 100 &&
+        (window.modelIds !== undefined || window.providerIds !== undefined),
     );
     if (blocks.length === 0) return [];
     const blockedUntil = blocks.some(({ resetsAt }) => resetsAt === undefined)
@@ -138,19 +139,9 @@ export function providerQuotaBlockedUntil(provider: ServerProvider, now: number)
   if (!limits || limits.unavailable || limits.lastProbeFailed) return undefined;
   if (limits.zeroSpendCap) return null;
   if (provider.driver === "cursor") return cursorProviderBlockedUntil(limits.windows, now);
-  const hasCodexPlanWindows =
-    provider.driver === "codex" &&
-    limits.windows.some(({ id }) => id === "primary" || id === "secondary");
   let latestReset: number | undefined;
-  for (const window of limits.windows) {
-    if (
-      window.modelIds !== undefined ||
-      window.providerIds !== undefined ||
-      window.usedPercent < 100 ||
-      (hasCodexPlanWindows && window.id === "individual") ||
-      (provider.driver === "opencode" && window.id.startsWith("go_"))
-    )
-      continue;
+  for (const window of applicableUsageWindows(provider)) {
+    if (window.usedPercent < 100) continue;
     if (window.resetsAt === undefined) return null;
     const reset = Date.parse(window.resetsAt);
     if (reset > now) latestReset = Math.max(reset, latestReset ?? reset);
@@ -357,11 +348,13 @@ export const recheckWavePoolSelection = Effect.fn("QuotaRoutingService.recheckWa
       readonly sourceSelection: ModelSelection;
       readonly alternates: readonly ModelSelection[];
       readonly driver: ProviderDriverKind | undefined;
+      readonly allowCrossPoolFailover?: boolean;
     },
   ) {
     const { primary, sourceSelection, alternates, settings, projectId, now } = input;
+    const sourceOnly = input.allowCrossPoolFailover === false;
     const pools = Object.values(settings.quotaAccountPools).filter((members) =>
-      members.includes(primary.instanceId),
+      members.includes(sourceOnly ? sourceSelection.instanceId : primary.instanceId),
     );
     const sourcePolicy = yield* input.policyFor(sourceSelection);
     if (sourcePolicy === undefined || !allowsQuotaRouting(sourcePolicy)) return;
@@ -374,14 +367,26 @@ export const recheckWavePoolSelection = Effect.fn("QuotaRoutingService.recheckWa
       !(yield* input.runtimeModeAvailable(sourceSelection.instanceId, sourcePolicy))
     )
       return;
-    const primaryPolicy = modelSelectionsEqual(primary, sourceSelection)
-      ? sourcePolicy
-      : yield* input.policyFor(primary);
+    const primaryPolicy =
+      sourceOnly || modelSelectionsEqual(primary, sourceSelection)
+        ? sourcePolicy
+        : yield* input.policyFor(primary);
     if (primaryPolicy === undefined || !samePolicy(sourcePolicy, primaryPolicy)) return;
-    for (const selection of [primary, ...alternates]) {
-      if (selection !== primary && !pools.some((members) => members.includes(selection.instanceId)))
+    for (const selection of [
+      primary,
+      ...alternates,
+      ...(sourceOnly && pools.length > 0 ? [sourceSelection] : []),
+    ]) {
+      if (
+        (sourceOnly || selection !== primary) &&
+        !pools.some((members) => members.includes(selection.instanceId))
+      )
         continue;
-      const policy = selection === primary ? primaryPolicy : yield* input.policyFor(selection);
+      const policy = modelSelectionsEqual(selection, sourceSelection)
+        ? sourcePolicy
+        : selection === primary && !sourceOnly
+          ? primaryPolicy
+          : yield* input.policyFor(selection);
       if (policy === undefined || !samePolicy(sourcePolicy, policy)) continue;
       const provider = providers.find(({ instanceId }) => instanceId === selection.instanceId);
       if (

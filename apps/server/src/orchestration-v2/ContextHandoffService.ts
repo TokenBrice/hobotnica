@@ -258,8 +258,11 @@ function summarizeDeltaItem(item: OrchestrationV2TurnItem): string | null {
   }
 }
 
-export function makeParentDigest(items: ReadonlyArray<OrchestrationV2TurnItem>): string {
-  const allowed = items.filter(
+export function makeParentDigest(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "turnItems">,
+): string {
+  const { turnItems } = turnItemsSinceContextBoundary(projection);
+  const allowed = visibleConversationItems(projection, turnItems).filter(
     (item) =>
       item.type === "user_message" ||
       (item.type === "assistant_message" && !item.streaming) ||

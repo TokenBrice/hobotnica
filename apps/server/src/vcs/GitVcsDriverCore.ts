@@ -6823,6 +6823,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const cacheGeneration = fastCheckout ? yield* checkoutCache.currentGeneration : 0;
     const checkoutBranchRef = `refs/heads/${checkoutRef}`;
     let expectedCommit: string | undefined;
+    let createdBranch = false;
     if (newRefName === undefined && lockReason !== undefined) {
       const existing = yield* resolveCommit({ cwd: input.cwd, revision: checkoutBranchRef }).pipe(
         Effect.option,
@@ -6843,7 +6844,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             : undefined;
         if (lockReason && (newRefName === undefined || expectedCommit !== undefined))
           yield* releaseWorktreeRegistration(input.cwd, lockReason, discard);
-        if (!failed || newRefName === undefined || expectedCommit === undefined) return;
+        if (!failed || !createdBranch || newRefName === undefined || expectedCommit === undefined)
+          return;
         const current = yield* executeGit(
           "GitVcsDriver.createWorktree.branchCommit",
           input.cwd,
@@ -6864,15 +6866,35 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
     );
     if (newRefName) {
-      // Kept apart from the checkout so the shared-config lock only covers the tracking write.
-      yield* createBranchAt(
-        "GitVcsDriver.createWorktree.createBranch",
-        { cwd: input.cwd, branch: newRefName, startPoint: input.refName },
-        "git branch failed",
-        (commit) => {
-          expectedCommit = commit;
-        },
-      );
+      const reserved = options?.resumeReservedBranch
+        ? yield* resolveCommit({ cwd: input.cwd, revision: checkoutBranchRef }).pipe(Effect.option)
+        : Option.none();
+      if (Option.isSome(reserved)) {
+        const start = yield* resolveCommit({
+          cwd: input.cwd,
+          revision: input.refName === "-" ? "@{-1}" : input.refName,
+        });
+        if (reserved.value.commitSha !== start.commitSha) {
+          return yield* new GitCommandError({
+            operation: "GitVcsDriver.createWorktree",
+            command: "git worktree add",
+            cwd: input.cwd,
+            detail: "The reserved branch no longer points at the checkout start commit.",
+          });
+        }
+        expectedCommit = start.commitSha;
+      } else {
+        // Kept apart from the checkout so the shared-config lock only covers the tracking write.
+        yield* createBranchAt(
+          "GitVcsDriver.createWorktree.createBranch",
+          { cwd: input.cwd, branch: newRefName, startPoint: input.refName },
+          "git branch failed",
+          (commit) => {
+            expectedCommit = commit;
+            createdBranch = true;
+          },
+        );
+      }
     }
     const stockCheckout = executeGitWithStableDiagnostics(
       "GitVcsDriver.createWorktree",

@@ -772,6 +772,21 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "run.finalize.recheck":
+            return threads
+              .recoverDelegatedTask(effect.threadId, {
+                completedRunId: effect.request.runId,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
           case "preview.cleanup":
             return resourceCleanup.cleanupPreviews(effect.threadId).pipe(
               Effect.mapError(
@@ -862,13 +877,8 @@ export const layerExecutor: Layer.Layer<
       onSettled: Effect.fn("OrchestrationEffectExecutorV2.onSettled")(
         function* (effect, _outcome, context) {
           const request = effect.request;
-          if (request.type !== "provider-turn.steer" && request.type !== "run.finalize") return;
+          if (request.type !== "provider-turn.steer") return;
           yield* Effect.gen(function* () {
-            if (request.type === "run.finalize") {
-              return yield* threads.recoverDelegatedTask(effect.threadId, {
-                completedRunId: request.runId,
-              });
-            }
             const { runs } = yield* projectionStore.getThreadRecords(effect.threadId, ["runs"]);
             if (runs.some(isActiveRun)) return;
             const latestRun = latestExecutedRun(runs);
@@ -1179,6 +1189,7 @@ export const layerWithOptions = (
                 (effect.attemptCount >= maxAttempts &&
                   effect.request.type !== "wave.member.prepare" &&
                   effect.request.type !== "run.workspace.prepare" &&
+                  effect.request.type !== "run.finalize.recheck" &&
                   (!ownsStartingRun(effect.request.type) || cannotSettleRun(exit.cause)))
               ? ("failed" as const)
               : null;
@@ -1197,7 +1208,13 @@ export const layerWithOptions = (
               : settledOutcome === "failed"
                 ? yield* outbox
                     .fail({ effectId: effect.id, workerId, error })
-                    .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
+                    .pipe(
+                      Effect.onError((cause) =>
+                        effect.request.type === "run.finalize"
+                          ? requeueClaim(effect, cause)
+                          : terminalizeClaim(effect, cause),
+                      ),
+                    )
                 : yield* outbox
                     .retry({
                       effectId: effect.id,

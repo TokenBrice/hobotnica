@@ -857,6 +857,7 @@ export const ChildWorkspaceArtifact = Schema.Union([
     commitCount: NonNegativeInt,
     dirtyFileCount: NonNegativeInt,
     diffStat: Schema.String,
+    verifyGateStatus: Schema.optionalKey(Schema.Literal("green")),
   }),
   Schema.Struct({ status: Schema.Literal("unavailable"), reason: Schema.String }),
 ]);
@@ -2285,6 +2286,7 @@ export const OrchestrationV2WaveSeat = Schema.Struct({
   ),
   quotaPoolDriver: Schema.optionalKey(ProviderDriverKind),
   quotaPoolSourceSelection: Schema.optionalKey(ModelSelection),
+  quotaPoolAllowCrossPoolFailover: Schema.optionalKey(Schema.Boolean),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),

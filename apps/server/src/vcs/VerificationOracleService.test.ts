@@ -803,7 +803,7 @@ it.live.skipIf(!posix)("exports an isolated SHA-256 repository in its source obj
 
 it.live.skipIf(!posix)("requires the latest approved receipt for the exact commit", () =>
   Effect.gen(function* () {
-    const { fs, path, root, home, run, service, setGates, projections } = yield* setup({
+    const { fs, path, root, home, run, service, setGates, projections, gitAt } = yield* setup({
       gates: [],
     });
     const failFlag = path.join(home, "fail");
@@ -814,9 +814,14 @@ it.live.skipIf(!posix)("requires the latest approved receipt for the exact commi
     });
     yield* setGates([gate]);
     const requireMerge = service.requirePolicy({ action: "pr_merge", threadId, authority: null });
+    const head = (yield* gitAt(root, "rev-parse", "HEAD")).stdout.trim();
+    assert.isFalse(yield* service.matchesFinalWorkspace(threadId, root, head));
     const green = yield* run(gate.name);
     assert.equal((yield* requireMerge)?.headSha, green.headSha);
+    assert.isTrue(yield* service.matchesFinalWorkspace(threadId, root, green.headSha!));
+    assert.isFalse(yield* service.matchesFinalWorkspace(threadId, root, "b".repeat(40)));
     yield* fs.writeFileString(path.join(root, "tracked"), "dirty");
+    assert.isFalse(yield* service.matchesFinalWorkspace(threadId, root, green.headSha!));
     assert.equal((yield* Effect.flip(requireMerge))._tag, "VerifyGateRequiredError");
     yield* fs.writeFileString(path.join(root, "tracked"), "before\n");
     yield* fs.writeFileString(failFlag, "");
