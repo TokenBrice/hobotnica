@@ -426,6 +426,10 @@ export function synthesisBrief(
   return boundedBrief + synthesisHeading + seatOutcomesBlock(lines);
 }
 
+export const isWaveClearance = (event: OrchestrationV2DomainEvent) =>
+  event.type === "wave.settled" ||
+  (event.type === "run.updated" && event.payload.delegatedCompletion !== undefined);
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const find = Effect.fn("WaveCoordinator.find")(function* (

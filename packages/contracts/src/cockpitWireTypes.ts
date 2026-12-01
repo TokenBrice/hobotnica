@@ -1872,6 +1872,7 @@ export interface WireOrchestrationV2Run {
     readonly interactionMode: WireProviderInteractionMode;
   };
   readonly workStartedAt?: WireIsoDateTime;
+  readonly maintenanceExpiresAt?: WireIsoDateTime;
   readonly restartCancelledBackgroundWork?: ReadonlyArray<WireOrchestrationV2RestartCancelledBackgroundWork>;
   readonly sourcePlanRef?: { readonly threadId: string; readonly planId: string };
   readonly delegatedCompletion?: WireOrchestrationV2DelegatedCompletionCohort;
@@ -2279,6 +2280,7 @@ export interface WireOrchestrationV2ProviderTurnTokenUsage {
   readonly promptCacheTtlMs?: number;
   readonly autoCompactThreshold?: number;
   readonly promptCacheExpiresAt?: string;
+  readonly providerSessionId?: string;
   readonly updatedAt: string;
 }
 

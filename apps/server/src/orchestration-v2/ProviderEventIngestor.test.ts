@@ -2292,12 +2292,13 @@ const ingestCompletedProviderTurn = (
     const threadEvent = yield* threadCreatedEvent(now);
     yield* eventSink.write({ events: [threadEvent] });
     const providerTurnId = ProviderTurnId.make("provider-turn:locked");
+    const providerSessionId = yield* idAllocator.allocate.providerSession({
+      providerInstanceId: modelSelection.instanceId,
+      threadId: threadEvent.threadId,
+    });
     const exit = yield* ingestor
       .ingestNormalized({
-        providerSessionId: yield* idAllocator.allocate.providerSession({
-          providerInstanceId: modelSelection.instanceId,
-          threadId: threadEvent.threadId,
-        }),
+        providerSessionId,
         providerInstanceId: modelSelection.instanceId,
         threadId: threadEvent.threadId,
         event: {
@@ -2313,13 +2314,18 @@ const ingestCompletedProviderTurn = (
             status: "completed",
             startedAt: now,
             completedAt: now,
+            tokenUsage: {
+              usedTokens: 250_000,
+              promptCacheExpiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 5 })),
+              updatedAt: DateTime.formatIso(now),
+            },
           },
         },
         ...guard,
       })
       .pipe(Effect.exit);
     const projection = yield* projectionStore.getThreadProjection(threadEvent.threadId);
-    return { exit, providerTurnId, persisted: projection.providerTurns.map((turn) => turn.id) };
+    return { exit, providerTurnId, providerSessionId, persisted: projection.providerTurns };
   });
 
 // Neither guard matches a stored run, so a guarded write correctly commits nothing.
@@ -2344,9 +2350,15 @@ it.effect.each([
   },
 ] as const)("a provider event $route outlasts a brief database lock", ({ route, guard }) =>
   Effect.gen(function* () {
-    const { exit, providerTurnId, persisted } = yield* ingestCompletedProviderTurn(guard);
+    const { exit, providerTurnId, providerSessionId, persisted } =
+      yield* ingestCompletedProviderTurn(guard);
     assert.isTrue(Exit.isSuccess(exit));
-    assert.deepEqual(persisted, route === "write" ? [providerTurnId] : []);
+    assert.deepEqual(
+      persisted.map((turn) => turn.id),
+      route === "write" ? [providerTurnId] : [],
+    );
+    if (route === "write")
+      assert.equal(persisted[0]?.tokenUsage?.providerSessionId, providerSessionId);
   }).pipe(Effect.provide(layerFailingWrites([lockTimeout, lockTimeout]))),
 );
 

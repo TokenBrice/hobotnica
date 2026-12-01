@@ -1,4 +1,10 @@
-import { isListedThreadLineage, type OrchestrationV2ThreadProjection } from "@hobotnica/contracts";
+import {
+  isListedThreadLineage,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
+  type RunId,
+} from "@hobotnica/contracts";
 import { COMPACTION_SUGGESTION_MIN_TOKENS } from "@hobotnica/shared/claudeCompaction";
 import { derivePendingBackgroundWork } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
@@ -23,12 +29,18 @@ export type IdleCompactionRecords = Pick<
   | "contextTransfers"
 >;
 
-/**
- * When an idle Claude thread should compact, or null when it should not. The
- * window ends when the prompt cache of Claude's last request expires (1h on
- * subscriptions, 5m on API keys); compacting after that pays a full uncached
- * read.
- */
+export interface IdleCompactionWindow {
+  readonly runId: RunId;
+  readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+  readonly providerSessionId: NonNullable<OrchestrationV2ProviderThread["providerSessionId"]>;
+  readonly nativeSessionId: string;
+  readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
+  readonly usageSampleUpdatedAt: string;
+  readonly promptCacheExpiresAt: string;
+  readonly quotaSelectionRevision: IdleCompactionRecords["thread"]["quotaSelectionRevision"];
+  readonly startMs: number;
+}
+
 export function idleCompactionWindow(
   {
     thread,
@@ -41,11 +53,7 @@ export function idleCompactionWindow(
     contextTransfers,
   }: IdleCompactionRecords,
   nowMs: number,
-): {
-  readonly runId: (typeof runs)[number]["id"];
-  readonly startMs: number;
-  readonly endMs: number;
-} | null {
+): IdleCompactionWindow | null {
   if (thread.deletedAt !== null || thread.archivedAt !== null) return null;
   if (thread.settledAt !== null || thread.settledOverride === "settled") return null;
   if (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
@@ -95,15 +103,38 @@ export function idleCompactionWindow(
     latestRun.providerInstanceId !== thread.providerInstanceId
   )
     return null;
-  const usages = providerTurns
+  const nativeSessionId = providerThread.nativeThreadRef?.nativeId;
+  const sample = providerTurns
     .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage !== undefined)
-    .map((turn) => turn.tokenUsage!)
-    .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
-  if ((usages[0]?.usedTokens ?? 0) < MIN_CONTEXT_TOKENS) return null;
-  // A request served fully from cache creates no cache entry and reports no
-  // TTL, but it still refreshes the cache. Treat it as unknown and skip.
-  const expiresAt = usages[0]?.promptCacheExpiresAt;
-  const endMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
+    .toSorted(
+      (left, right) =>
+        Date.parse(right.tokenUsage!.updatedAt) - Date.parse(left.tokenUsage!.updatedAt) ||
+        right.ordinal - left.ordinal,
+    )[0];
+  const usage = sample?.tokenUsage;
+  if (
+    nativeSessionId == null ||
+    nativeSessionId.trim().length === 0 ||
+    latestRun.activeAttemptId === null ||
+    sample?.runAttemptId !== latestRun.activeAttemptId ||
+    usage?.providerSessionId == null ||
+    usage.providerSessionId !== providerThread.providerSessionId
+  )
+    return null;
+  // A cache hit without creation reports no TTL, so the next expiry is unknown.
+  if (usage.usedTokens < MIN_CONTEXT_TOKENS || usage.promptCacheExpiresAt === undefined)
+    return null;
+  const endMs = Date.parse(usage.promptCacheExpiresAt);
   if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
-  return { runId: latestRun.id, startMs: endMs - LEAD_MS, endMs };
+  return {
+    runId: latestRun.id,
+    providerThreadId: providerThread.id,
+    providerSessionId: usage.providerSessionId,
+    nativeSessionId,
+    providerTurnId: sample.id,
+    usageSampleUpdatedAt: usage.updatedAt,
+    promptCacheExpiresAt: usage.promptCacheExpiresAt,
+    quotaSelectionRevision: thread.quotaSelectionRevision,
+    startMs: endMs - LEAD_MS,
+  };
 }

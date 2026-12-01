@@ -1030,8 +1030,9 @@ export const layer: Layer.Layer<
         });
         return;
       }
+      const isMaintenance = run.maintenanceExpiresAt !== undefined;
       const capCeiling =
-        run.requiredNativeSessionId === undefined
+        run.requiredNativeSessionId === undefined || isMaintenance
           ? undefined
           : (run.turnLimitContinuationModes ?? unrecordedContinuationModes);
       const resolvedRuntimePolicy =
@@ -1129,15 +1130,53 @@ export const layer: Layer.Layer<
         providerTurns = providerTurns.map((turn) => repairedTurns.get(turn.id) ?? turn);
       }
       const requiredSessionId = run.requiredNativeSessionId;
-      const failRequiredSession = (detail: string) =>
-        settleStartFailure({
-          signal: "required-native-session-unavailable",
-          title: "Delegated continuation could not reopen its session",
-          error: new ProviderAdapter.ProviderAdapterProtocolError({
-            driver: providerThread.driver,
-            detail,
-          }),
+      const skipMaintenance = Effect.fn("ProviderTurnStartService.skipMaintenance")(function* (
+        signal: string,
+        message: string,
+      ) {
+        yield* settleRunBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal,
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Idle compaction skipped",
+            failure: makeProviderFailure({
+              class: "provider_error",
+              message,
+              code: "expired_before_dispatch",
+              retryable: false,
+            }),
+          },
         });
+      });
+      const failRequiredSession = (detail: string) =>
+        isMaintenance
+          ? skipMaintenance("required-native-session-unavailable", detail)
+          : settleStartFailure({
+              signal: "required-native-session-unavailable",
+              title: "Delegated continuation could not reopen its session",
+              error: new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: providerThread.driver,
+                detail,
+              }),
+            });
+      if (
+        run.maintenanceExpiresAt !== undefined &&
+        DateTime.toEpochMillis(yield* DateTime.now) >= Date.parse(run.maintenanceExpiresAt)
+      ) {
+        yield* skipMaintenance(
+          "maintenance-expired-before-start",
+          "The prompt cache expired before idle compaction could start.",
+        );
+        return;
+      }
       if (
         requiredSessionId !== undefined &&
         providerThread.nativeThreadRef?.nativeId !== requiredSessionId
@@ -2009,6 +2048,13 @@ export const layer: Layer.Layer<
             resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
             outcomeUnknown(resumed.failure))
         ) {
+          if (isMaintenance) {
+            yield* skipMaintenance(
+              "maintenance-resume-unavailable",
+              "The original native session could not be resumed for idle compaction.",
+            );
+            return undefined;
+          }
           return yield* loadFromProvider(Effect.fail(resumed.failure));
         }
 

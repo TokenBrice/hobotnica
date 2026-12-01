@@ -3758,6 +3758,112 @@ effectIt.effect(
     }),
 );
 
+effectIt.effect("skips idle compaction instead of replacing an unresumable native session", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const harness = makeLocalCommandHarness({
+      text: "/compact",
+      goalDriver: "claudeAgent",
+      previousMessages: ["Explain this code"],
+      resumeFailure: new ProviderAdapter.ProviderAdapterProtocolError({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        detail: "Claude session native-resume-thread has no conversation to resume.",
+      }),
+    });
+    harness.tryHandlePromptCommand.mockReturnValue(Effect.succeed(false));
+    const projection = harness.projection();
+    harness.setProjection({
+      ...projection,
+      runs: projection.runs.map((run) =>
+        run.status === "starting"
+          ? {
+              ...run,
+              requiredNativeSessionId: "native-resume-thread",
+              maintenanceExpiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 5 })),
+            }
+          : run,
+      ),
+    });
+    yield* harness.start;
+    expect(harness.open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialNativeThreadId: "native-resume-thread",
+        requireInitialNativeThread: true,
+        runtimePolicy: expect.objectContaining({ runtimeMode: "full-access" }),
+      }),
+    );
+    expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
+    expect(harness.startRootRun).not.toHaveBeenCalled();
+    expect(harness.projection().runs.at(-1)).toMatchObject({
+      status: "failed",
+      requiredNativeSessionId: "native-resume-thread",
+    });
+    expect(harness.projection().turnItems.at(-1)).toMatchObject({
+      type: "error",
+      failure: {
+        code: "expired_before_dispatch",
+        retryable: false,
+      },
+    });
+    expect(harness.projection().providerThreads.at(-1)?.nativeThreadRef?.nativeId).toBe(
+      "native-resume-thread",
+    );
+  }),
+);
+
+effectIt.effect(
+  "starts a session-bound idle compaction on full-access when the original native session resumes",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const harness = makeLocalCommandHarness({
+        text: "/compact",
+        goalDriver: "claudeAgent",
+        previousMessages: ["Explain this code"],
+        resumeFailure: new ProviderAdapter.ProviderAdapterProtocolError({
+          driver: ProviderDriverKind.make("claudeAgent"),
+          detail: "unused",
+        }),
+      });
+      harness.tryHandlePromptCommand.mockReturnValue(Effect.succeed(false));
+      const baseOpen = harness.open.getMockImplementation()!;
+      harness.open.mockImplementation(() =>
+        baseOpen().pipe(
+          Effect.map(
+            (session) =>
+              ({
+                ...(session as object),
+                resumeThread: () => Effect.succeed(harness.projection().providerThreads[0]!),
+              }) as never,
+          ),
+        ),
+      );
+      const projection = harness.projection();
+      harness.setProjection({
+        ...projection,
+        runs: projection.runs.map((run) =>
+          run.status === "starting"
+            ? {
+                ...run,
+                requiredNativeSessionId: "native-resume-thread",
+                maintenanceExpiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 5 })),
+              }
+            : run,
+        ),
+      });
+      yield* harness.start;
+      expect(harness.open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          initialNativeThreadId: "native-resume-thread",
+          requireInitialNativeThread: true,
+          runtimePolicy: expect.objectContaining({ runtimeMode: "full-access" }),
+        }),
+      );
+      expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
+      expect(harness.startRootRun).toHaveBeenCalledTimes(1);
+    }),
+);
+
 effectIt.effect("refuses a capped continuation whose modes rose before provider startup", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({ text: "Continue" });

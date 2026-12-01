@@ -2369,7 +2369,12 @@ export const layer: Layer.Layer<
                 }),
               ))
             : compact
-              ? (input.session.compactThread?.(turnInput) ??
+              ? (input.session.compactThread?.({
+                  ...turnInput,
+                  ...(input.run.maintenanceExpiresAt === undefined
+                    ? {}
+                    : { maintenanceExpiresAt: input.run.maintenanceExpiresAt }),
+                }) ??
                 Effect.fail(
                   new ProviderAdapter.ProviderAdapterTurnStartError({
                     driver: input.session.driver,

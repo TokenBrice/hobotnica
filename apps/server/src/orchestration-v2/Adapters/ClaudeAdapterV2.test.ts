@@ -64,6 +64,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Clock from "effect/Clock";
+import * as Scheduler from "effect/Scheduler";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -995,19 +996,28 @@ describe("ClaudeAdapterV2 Hobotnica tool instructions", () => {
 const decodeProviderTurnTokenUsage = Schema.decodeSync(OrchestrationV2ProviderTurnTokenUsage);
 
 describe("ClaudeAdapterV2 context usage", () => {
-  it("dates cache expiry from the request start, not the response end", () => {
+  it.each([
+    { fiveMinute: 300, oneHour: 0, expiresAt: "2026-08-29T00:05:00.000Z" },
+    { fiveMinute: 0, oneHour: 300, expiresAt: "2026-08-29T01:00:00.000Z" },
+    { fiveMinute: 100, oneHour: 200, expiresAt: "2026-08-29T00:05:00.000Z" },
+    { fiveMinute: 0, oneHour: 0, expiresAt: undefined },
+  ])("dates cache expiry from request start for $fiveMinute/$oneHour tokens", (sample) => {
     const usage = ClaudeAdapterV2.claudeProviderTurnTokenUsage(
       {
         input_tokens: 1,
         output_tokens: 1,
-        cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 300 },
+        cache_read_input_tokens: 200_000,
+        cache_creation: {
+          ephemeral_1h_input_tokens: sample.oneHour,
+          ephemeral_5m_input_tokens: sample.fiveMinute,
+        },
       },
       null,
       "2026-08-29T00:03:00.000Z",
       "",
       DateTime.makeUnsafe("2026-08-29T00:00:00.000Z"),
     );
-    assert.strictEqual(usage.promptCacheExpiresAt, "2026-08-29T00:05:00.000Z");
+    assert.strictEqual(usage.promptCacheExpiresAt, sample.expiresAt);
   });
 
   it("counts missing, negative, or non-finite usage fields as zero", () => {
@@ -3863,7 +3873,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly freshQueueOnReopen?: boolean;
     readonly forkSession?: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"];
     readonly allocateSessionId?: Effect.Effect<string>;
-    readonly offer?: (message: SDKUserMessage) => Effect.Effect<void>;
+    readonly offer?: (
+      message: SDKUserMessage,
+      beforeYield: Effect.Effect<boolean> | undefined,
+    ) => Effect.Effect<void>;
     readonly promptSuggestions?: boolean;
     readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
   }) =>
@@ -4004,12 +4017,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               processQueues.push(sdkMessages);
               return {
                 messages,
-                offer: (message) =>
+                offer: (message, _onQueued, beforeYield) =>
                   Effect.sync(() => {
                     offeredMessages.push(message);
                   }).pipe(
                     Effect.andThen(changes.notify),
-                    Effect.andThen(options?.offer?.(message) ?? Effect.void),
+                    Effect.andThen(options?.offer?.(message, beforeYield) ?? Effect.void),
                   ),
                 setModel: (model) =>
                   Effect.sync(() => {
@@ -4142,6 +4155,107 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       };
     });
   const makeWakeHarness = makeWakeHarnessWithOptions();
+
+  it.effect.each([
+    { stop: "never", restart: false },
+    { stop: "queued", restart: false },
+    { stop: "queued", restart: true },
+    { stop: "expiring", restart: true },
+  ] as const)(
+    "settles an unyielded idle compact once (stop: $stop, restart: $restart)",
+    ({ stop, restart }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(0);
+        const offered = yield* Deferred.make<Effect.Effect<boolean>>();
+        const closed = yield* Deferred.make<void>();
+        const harness = yield* makeWakeHarnessWithOptions({
+          freshQueueOnReopen: true,
+          close: (messages) =>
+            Queue.shutdown(messages).pipe(Effect.andThen(Deferred.succeed(closed, undefined))),
+          offer: (_message, beforeYield) =>
+            beforeYield === undefined
+              ? Effect.void
+              : Deferred.succeed(offered, beforeYield).pipe(Effect.asVoid),
+        });
+        const turn = (ordinal: number, text: string) =>
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: DateTime.makeUnsafe(0),
+            attemptId: RunAttemptId.make(`queued-compact-${ordinal}`),
+            text,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+          });
+        yield* harness.runtime.compactThread!({
+          ...turn(1, "/compact"),
+          maintenanceExpiresAt: DateTime.formatIso(DateTime.makeUnsafe(100)),
+        });
+        yield* harness.until(() =>
+          harness.events.some((event) => event.type === "provider_turn.updated"),
+        );
+        const started = harness.events.find((event) => event.type === "provider_turn.updated")!;
+        yield* TestClock.adjust(100);
+        const interrupt = harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId: started.providerTurn.id,
+          requestRuntimeRestart: restart,
+        });
+        const beforeYield = yield* Deferred.await(offered);
+        if (stop === "queued") yield* interrupt;
+        if (stop === "expiring") {
+          const expiry = yield* beforeYield.pipe(
+            Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
+            Effect.forkChild,
+          );
+          yield* harness.until(() =>
+            harness.events.some(
+              (event) =>
+                event.type === "provider_turn.updated" && event.providerTurn.status === "failed",
+            ),
+          );
+          assert.lengthOf(harness.terminalEvents(), 0);
+          yield* interrupt;
+          assert.isFalse(yield* Fiber.join(expiry));
+        } else {
+          assert.isFalse(yield* beforeYield);
+        }
+        assert.equal(yield* Deferred.isDone(closed), restart);
+        assert.isFalse(yield* beforeYield);
+        const terminal = yield* Queue.take(harness.terminalReceipts);
+        assert.equal(terminal.providerTurnId, started.providerTurn.id);
+        assert.equal(terminal.runOrdinal, 1);
+        if (stop === "queued") {
+          assert.equal(terminal.status, "interrupted");
+        } else {
+          assert.equal(terminal.status, "failed");
+          assert.deepInclude(terminal.failure, {
+            code: "expired_before_dispatch",
+            retryable: false,
+          });
+        }
+
+        yield* harness.runtime.startTurn(turn(2, "Continue normally"));
+        assert.equal(harness.processQueues.length, restart ? 2 : 1);
+        assert.include(
+          JSON.stringify(harness.offeredMessages[1]?.message.content),
+          "Continue normally",
+        );
+        yield* harness.offerAndWait(turnOneResult);
+        assert.deepInclude(yield* Queue.take(harness.terminalReceipts), { status: "completed" });
+        assert.equal(harness.terminalEvents().length, 2);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
 
   describe("ClaudeAdapterV2 session title sync", () => {
     type TitleSyncHarness = Effect.Success<ReturnType<typeof makeWakeHarnessWithOptions>>;

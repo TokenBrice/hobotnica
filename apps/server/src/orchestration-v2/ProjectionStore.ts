@@ -4928,7 +4928,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 filter?.latestProviderTurnUsageOnly === true
                   ? sql`AND ${displayJsonField("payload_json", "$.tokenUsage")} IS NOT NULL
             ORDER BY julianday(${displayJsonField("payload_json", "$.tokenUsage.updatedAt")}) DESC,
-              provider_thread_id ASC, ordinal ASC
+              provider_thread_id ASC, ordinal DESC
             LIMIT 1`
                   : sql`ORDER BY provider_thread_id ASC, ordinal ASC`
               }

@@ -268,6 +268,7 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
   promptCacheTtlMs: Schema.optional(PositiveInt),
   autoCompactThreshold: Schema.optional(PositiveInt),
   promptCacheExpiresAt: Schema.optional(Schema.String),
+  providerSessionId: Schema.optional(ProviderSessionId),
   updatedAt: Schema.String,
 });
 export type OrchestrationV2ProviderTurnTokenUsage =
@@ -982,6 +983,7 @@ export const OrchestrationV2Run = Schema.Struct({
   requiredNativeSessionId: Schema.optionalKey(TrimmedNonEmptyString),
   turnLimitContinuationModes: Schema.optionalKey(DelegatedTaskContinuationModes),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
+  maintenanceExpiresAt: Schema.optionalKey(IsoDateTime),
   restartCancelledBackgroundWork: Schema.optional(
     Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
   ),

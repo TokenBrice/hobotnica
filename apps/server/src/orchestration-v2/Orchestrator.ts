@@ -82,6 +82,7 @@ import {
   ProviderInteractionMode,
   isRuntimeModeAbove,
   resolveProviderInstanceEnabled,
+  resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   type ProviderSessionId,
   RunId,
@@ -260,6 +261,7 @@ import {
   selectQuotaFailoverCandidates,
 } from "./QuotaRoutingService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { idleCompactionWindow, type IdleCompactionWindow } from "./IdleCompaction.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -452,6 +454,7 @@ export interface OrchestratorV2DispatchResult {
 type OrchestratorDispatchCommand = OrchestrationV2ServerCommand & {
   /** Auto-settlement's event high-water mark, read before selecting candidates. */
   readonly observedSequence?: number;
+  readonly idleCompactionSource?: IdleCompactionWindow;
   /** Wave stops discard queued turns bound to the affected tasks. */
   readonly cancelQueuedTaskIds?: ReadonlyArray<NodeId>;
 };
@@ -499,6 +502,9 @@ export interface OrchestratorV2Shape {
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
+  readonly hasOutstandingDelegationBarrier: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, OrchestratorV2Error>;
   readonly dispatch: (
     command: OrchestratorDispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
@@ -4342,6 +4348,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             nextGeneration: cohort?.nextGeneration ?? 1,
             delivery: null,
           } as const);
+    if (nextCohort.disposition !== "open") {
+      const groups = yield* wakeGroups
+        .outstanding(parentRun.threadId, parentRun.id)
+        .pipe(mapDispatchError(input.command));
+      for (const group of groups)
+        yield* emitEvent(
+          wakeGroupUpdate(
+            parentRun.threadId,
+            parentRun.id,
+            group.wake_group,
+            "disposed",
+            input.now,
+          ),
+        );
+    }
     yield* emitEvent({
       type: "run.updated",
       threadId: parentRun.threadId,
@@ -7663,8 +7684,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return { run, now, requiredPolicy, eligible };
   });
 
+  const hasOutstandingDelegationBarrier = Effect.fn("Orchestrator.hasOutstandingDelegationBarrier")(
+    function* (threadId: ThreadId) {
+      const group = yield* wakeGroups.hasOutstandingWakeGroup(threadId);
+      const wave = yield* eventSink.waves?.hasOutstanding(threadId) ?? Effect.succeed(false);
+      return group || wave;
+    },
+    (effect, threadId) =>
+      effect.pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+  );
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
+    command: Extract<OrchestratorDispatchCommand, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     initialTaskId?: NodeId,
@@ -7685,6 +7716,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             turnLimitContinuationOfRunId: capContinuation.sourceRunId,
             requiredNativeSessionId: capContinuation.requiredNativeSessionId,
             turnLimitContinuationModes: capContinuation.startedModes,
+          };
+    const source = command.idleCompactionSource;
+    const maintenance =
+      source === undefined
+        ? {}
+        : {
+            maintenanceExpiresAt: source.promptCacheExpiresAt,
+            requiredNativeSessionId: source.nativeSessionId,
           };
     // A compacted thread reads every run, but attempts, nodes, messages, provider turns and prompts
     // only for its recent runs and the runs this command names. An idle compaction reads in full:
@@ -7867,6 +7906,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    if (source !== undefined) {
+      if (yield* hasOutstandingDelegationBarrier(command.threadId)) return;
+      const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
+      const { projectId, providerInstanceId } = projection.thread;
+      if (
+        resolveIdleCompaction(settings, providerInstanceId) !== "beforeCacheExpires" ||
+        !resolveProjectProviderInstanceEnabled(settings, projectId, providerInstanceId)
+      )
+        return;
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const current = idleCompactionWindow(projection, nowMs);
+      if (
+        current === null ||
+        nowMs < current.startMs ||
+        current.runId !== source.runId ||
+        current.providerThreadId !== source.providerThreadId ||
+        current.providerSessionId !== source.providerSessionId ||
+        current.nativeSessionId !== source.nativeSessionId ||
+        current.providerTurnId !== source.providerTurnId ||
+        current.usageSampleUpdatedAt !== source.usageSampleUpdatedAt ||
+        current.promptCacheExpiresAt !== source.promptCacheExpiresAt ||
+        current.quotaSelectionRevision !== source.quotaSelectionRevision
+      )
+        return;
+    }
+
     // The service checked idleness before this command; a run or a delegated result that landed
     // since makes the thread busy, and that turn refreshes the cache anyway.
     if (
@@ -7882,6 +7947,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             )),
       )
     ) {
+      if (source !== undefined) return;
       yield* emit(
         events,
         command,
@@ -8874,6 +8940,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...quotaRunFields,
         ...capRunFields,
+        ...maintenance,
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
       };
@@ -9319,6 +9386,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...quotaRunFields,
         ...capRunFields,
+        ...maintenance,
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
@@ -10149,6 +10217,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...quotaRunFields,
       ...capRunFields,
+      ...maintenance,
       ...wakeWorkStartedAt(projection, command),
       ...output,
     };
@@ -11660,12 +11729,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     const coordinator = eventSink.waves;
     if (coordinator === undefined) return;
-    const waves = yield* mapDispatchError(command)(coordinator.active(command.threadId));
+    const target =
+      command.type === "wave.stop"
+        ? yield* coordinator
+            .find(command.threadId, { waveId: command.waveId })
+            .pipe(mapDispatchError(command))
+        : undefined;
+    const waves =
+      command.type === "wave.stop"
+        ? target === undefined
+          ? []
+          : [target]
+        : yield* coordinator.active(command.threadId).pipe(mapDispatchError(command));
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     for (const wave of waves) {
       if (command.type === "run.interrupt" && wave.parent_run_id !== command.runId) continue;
-      if (command.type === "wave.stop" && wave.wave_id !== command.waveId) continue;
+      if (command.type === "wave.stop" && wave.status === "settled") {
+        yield* discardWaveNotices(command, events, wave.parent_run_id, now);
+        continue;
+      }
       const members = yield* mapDispatchError(command)(coordinator.members(wave.wave_id));
       const limit = narrowToCeiling(yield* DispatchModeLimit, runtimeModeCeiling);
       if (limit !== undefined) yield* assertQueuedWaveSeatModes(command, command.threadId, members);
@@ -15302,7 +15385,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const groups = yield* wakeGroups.outstanding(thread.id).pipe(mapDispatchError(input.command));
     for (const group of groups) cohortRunIds.add(group.parent_run_id);
     for (const run of runs) {
-      if (run.delegatedCompletion?.delivery != null) cohortRunIds.add(run.id);
+      if (
+        run.delegatedCompletion?.delivery != null ||
+        (run.delegatedCompletion?.pendingWaveNotices?.length ?? 0) > 0
+      )
+        cohortRunIds.add(run.id);
     }
     for (const task of subagents) {
       const delivery = task.completionDelivery?.state;
@@ -16748,17 +16835,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.logWarning("Failed to release a finished delegate's provider session", { cause }),
     ),
   );
-
-  const hasOutstandingDelegationBarrier = (threadId: ThreadId) =>
-    wakeGroups
-      .hasOutstandingWakeGroup(threadId)
-      .pipe(
-        Effect.flatMap((group) =>
-          group
-            ? Effect.succeed(true)
-            : (eventSink.waves?.hasOutstanding(threadId) ?? Effect.succeed(false)),
-        ),
-      );
 
   const readAllDelegatedChildControls = (childThreadId: ThreadId) =>
     projectionStore.getThreadRecords(
@@ -18544,6 +18620,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.filterOrFail(
         (planned) =>
           planned.events.length > 0 ||
+          command.idleCompactionSource !== undefined ||
           isUnobservedAcknowledgement(command) ||
           command.type === "delegated_task.wake-policy" ||
           command.type === "thread.quota.switch" ||
@@ -18569,6 +18646,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
+          // Maintenance can retry the same receipt after a transient planning failure.
+          if (command.idleCompactionSource !== undefined) return yield* cause;
           // Refusals depend on modes the user can change; a recorded rejection would block the retry.
           if (
             command.type === "thread.quota.switch" ||
@@ -18635,8 +18714,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
     if (plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined) {
-      if (command.type === "thread.quota.switch" || command.type === "wave.member.launch") {
-        // A launch that arrived before its release must not consume the seat's command ID.
+      if (
+        command.type === "thread.quota.switch" ||
+        command.type === "wave.member.launch" ||
+        command.idleCompactionSource !== undefined
+      ) {
+        // A deferred dispatch must leave its command ID available for the next event.
         return {
           sequence: yield* mapDispatchError(command)(
             eventSink.latestSequence({ threadId: commandThreadId(command) }),
@@ -19873,6 +19956,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchWithReceipt,
+    hasOutstandingDelegationBarrier,
     latestThreadEventSequence: eventSink
       .latestSequence()
       .pipe(Effect.mapError(shellProjectionError)),

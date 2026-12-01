@@ -18,6 +18,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { isWakeGroupClearance } from "./WakeGroups.ts";
+import { isWaveClearance } from "./WaveCoordinator.ts";
 
 /**
  * Beta: when a run completes on a Claude instance set to compact before the
@@ -31,9 +33,9 @@ export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
 
   const compactWhenDue = Effect.fn("IdleCompactionService.compactWhenDue")(
-    function* (threadId: ThreadId, completedRunId: RunId) {
+    function* (threadId: ThreadId, completedRunId: RunId | undefined) {
       let runId = completedRunId;
-      // Loops after the wait or a retarget: the thread may have moved on.
+      // A late event can point to an earlier run, so find the latest one before scheduling.
       while (true) {
         const current = yield* settings.getSettings;
         const thread = yield* projections.getThread(threadId);
@@ -64,7 +66,7 @@ export const make = Effect.gen(function* () {
             "contextTransfers",
           ],
           {
-            messageRunIds: [runId],
+            messageRunIds: runId === undefined ? [] : [runId],
             turnItemStatuses: ["pending", "running", "waiting"],
             // The latest run, active runs that hold background work, and rolled-back runs whose
             // items it ignores.
@@ -101,11 +103,9 @@ export const make = Effect.gen(function* () {
         }
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const window = idleCompactionWindow(records, nowMs);
-        if (window?.runId !== runId) return;
-        if (nowMs < window.startMs) {
-          yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
-          continue;
-        }
+        if (window === null || window.runId !== runId) return;
+        if (nowMs < window.startMs) yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
+        if (yield* orchestrator.hasOutstandingDelegationBarrier(threadId)) return;
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           // One compaction per completed run, even across duplicate events.
@@ -117,6 +117,7 @@ export const make = Effect.gen(function* () {
           createdBy: "agent",
           creationSource: "server",
           idleCompaction: "beforeCacheExpires",
+          idleCompactionSource: window,
           dispatchMode: { type: "start_immediately" },
         });
         return;
@@ -132,11 +133,19 @@ export const make = Effect.gen(function* () {
     // Keyed by thread: a newer completed run replaces the waiting timer.
     const timers = yield* FiberMap.make<ThreadId>();
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-        event.type === "run.updated" && event.payload.status === "completed"
-          ? FiberMap.run(timers, event.threadId, compactWhenDue(event.threadId, event.payload.id))
-          : Effect.void,
-      ),
+      Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+        if (event.type === "run.updated" && event.payload.status === "completed") {
+          return FiberMap.run(
+            timers,
+            event.threadId,
+            compactWhenDue(event.threadId, event.payload.id),
+          );
+        }
+        if (isWakeGroupClearance(event) || isWaveClearance(event)) {
+          return FiberMap.run(timers, event.threadId, compactWhenDue(event.threadId, event.runId));
+        }
+        return Effect.void;
+      }),
     );
   });
   return { start };

@@ -10,6 +10,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, ThreadId } from "@hobotnica/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -230,6 +231,50 @@ const resumedMcpQueryInput = {
     },
   },
 } satisfies ClaudeAgentSdkQueryOpenInput;
+
+it.effect(
+  "checks each prompt as the SDK pulls it and skips expired offers on the same iterator",
+  () =>
+    Effect.gen(function* () {
+      const promptReady = yield* Deferred.make<AsyncIterable<ClaudeSdk.SDKUserMessage>>();
+      const querySpy = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ prompt }) => {
+        if (typeof prompt === "string") throw new Error("Expected streaming input");
+        Deferred.doneUnsafe(promptReady, Effect.succeed(prompt));
+        return { close: vi.fn() } as unknown as ClaudeSdk.Query;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+      const runner = yield* ClaudeAgentSdkQueryRunner;
+      const session = yield* runner.open({
+        threadId: resumedMcpQueryInput.threadId,
+        providerSessionId: resumedMcpQueryInput.providerSessionId,
+        options: {
+          sessionId: FORK_SESSION_ID,
+          model: "claude-sonnet-4-6",
+          tools: [],
+          permissionMode: "default",
+        },
+      });
+      yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+      const iterator = (yield* Deferred.await(promptReady))[Symbol.asyncIterator]();
+      const prompt = (content: string): ClaudeSdk.SDKUserMessage => ({
+        type: "user",
+        message: { role: "user", content },
+        parent_tool_use_id: null,
+        session_id: FORK_SESSION_ID,
+      });
+      yield* TestClock.setTime(0);
+      yield* session.offer(prompt("First"));
+      yield* session.offer(
+        prompt("/compact"),
+        undefined,
+        Effect.map(DateTime.now, (now) => DateTime.toEpochMillis(now) < 100),
+      );
+      assert.deepEqual((yield* Effect.promise(() => iterator.next())).value, prompt("First"));
+      yield* TestClock.adjust(100);
+      yield* session.offer(prompt("Next"));
+      assert.deepEqual((yield* Effect.promise(() => iterator.next())).value, prompt("Next"));
+    }).pipe(Effect.provide(realQueryRunner)),
+);
 
 it.effect("resumes a session whose history exceeds the status-probe output limit", () =>
   Effect.gen(function* () {
@@ -1022,7 +1067,27 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       });
       yield* Deferred.await(turnEnded);
       const listingsAtTurnEnd = listings;
-      yield* TestClock.adjust("1 minute");
+      for (const stop of ["expire", "interrupt"] as const) {
+        const checked = yield* Deferred.make<void>();
+        const drop = yield* Deferred.make<void>();
+        yield* session.offer(
+          {
+            type: "user",
+            message: { role: "user", content: "/compact" },
+            parent_tool_use_id: null,
+            session_id: "native-session-fake-cli",
+          },
+          undefined,
+          Deferred.succeed(checked, undefined).pipe(
+            Effect.andThen(stop === "interrupt" ? Deferred.await(drop) : Effect.void),
+            Effect.as(false),
+          ),
+        );
+        yield* Deferred.await(checked);
+        yield* TestClock.adjust("1 minute");
+        assert.equal(listings, listingsAtTurnEnd);
+        yield* Deferred.succeed(drop, undefined);
+      }
       // The CLI exits on its own, so only the turn-end read can have recorded the job.
       yield* Effect.promise(() => NodeFS.promises.writeFile(NodePath.join(dir, "exit"), "\n"));
       yield* Effect.promise(() => leftoverStopped);

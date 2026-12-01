@@ -16,6 +16,10 @@ type WakeGroupRow = {
 export const MAX_WAKE_GROUP_MEMBERS = 20;
 export const wakeGroupAdmissionError = "Wake group is closed or already has 20 members.";
 
+export const isWakeGroupClearance = (event: OrchestrationV2DomainEvent) =>
+  event.type === "wake-group.updated" &&
+  (event.payload.state === "disposed" || event.payload.state === "settled_delivered");
+
 export const make = (sql: SqlClient.SqlClient) => {
   const select = sql`
     SELECT parent_thread_id, parent_run_id, wake_group, state, settled_notice_id,
@@ -41,11 +45,12 @@ export const make = (sql: SqlClient.SqlClient) => {
         NodeSqliteClient.readOnly,
         Effect.map((rows) => rows.map((row) => row.task_id)),
       ),
-    outstanding: (threadId?: ThreadId) =>
+    outstanding: (threadId?: ThreadId, runId?: RunId) =>
       sql<WakeGroupRow>`
         ${select}
         WHERE state IN ('open', 'settled_notice_owed')
         ${threadId === undefined ? sql`` : sql`AND parent_thread_id = ${threadId}`}
+        ${runId === undefined ? sql`` : sql`AND parent_run_id = ${runId}`}
         ORDER BY parent_thread_id, parent_run_id, wake_group
       `.pipe(NodeSqliteClient.readOnly),
     hasOutstandingWakeGroup: (threadId: ThreadId) =>

@@ -280,8 +280,8 @@ function claudePromptCacheTtlMs(
   cacheCreation: ClaudeCacheCreation | null | undefined,
 ): number | undefined {
   if (!cacheCreation) return undefined;
-  if (cacheCreation.ephemeral_1h_input_tokens > 0) return 60 * 60_000;
   if (cacheCreation.ephemeral_5m_input_tokens > 0) return 5 * 60_000;
+  if (cacheCreation.ephemeral_1h_input_tokens > 0) return 60 * 60_000;
   return undefined;
 }
 
@@ -634,6 +634,7 @@ export function makeClaudeDescendantPoll(
         work: () => {
           if (!exited) live.add(tracker);
         },
+        idle: () => live.delete(tracker),
         settle: Effect.suspend(() => {
           live.delete(tracker);
           return exited ? Effect.void : refresh;
@@ -816,6 +817,7 @@ export interface ClaudeAgentSdkQuerySession {
   readonly offer: (
     message: SDKUserMessage,
     onQueued?: () => void,
+    beforeYield?: Effect.Effect<boolean>,
   ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly setModel: (model: string) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly applyFlagSettings: (
@@ -1693,7 +1695,7 @@ export const layerQueryRunner: Layer.Layer<
           for (const row of rows) killClaudeDescendant(row);
         }),
       );
-      return { refresh: tracker.refresh, work, settle: tracker.settle, stop };
+      return { refresh: tracker.refresh, work, idle: tracker.idle, settle: tracker.settle, stop };
     };
 
     // The open span below is the tracing boundary for both attempts.
@@ -1706,12 +1708,29 @@ export const layerQueryRunner: Layer.Layer<
       const logProtocolEvent = (event: ClaudeAgentSdkProtocolLogEvent) =>
         protocolLogger === undefined ? Effect.void : protocolLogger(event);
       // A failed open shuts down its queue before retrying, so the old CLI cannot take the prompt.
-      const promptQueue = yield* Queue.unbounded<SDKUserMessage>();
-      const prompt = Stream.fromQueue(promptQueue).pipe(
+      const promptQueue = yield* Queue.unbounded<{
+        readonly message: SDKUserMessage;
+        readonly beforeYield: Effect.Effect<boolean> | undefined;
+      }>();
+      let descendants: ReturnType<typeof trackDescendants> | undefined;
+      // Pull one prompt at a time so a check never runs ahead of the SDK's next request.
+      const prompt = yield* Stream.fromEffectRepeat(Queue.take(promptQueue)).pipe(
+        Stream.filterEffect(({ beforeYield }) =>
+          beforeYield === undefined
+            ? Effect.succeed(true)
+            : beforeYield.pipe(
+                Effect.tap((accepted) =>
+                  Effect.sync(() => {
+                    if (accepted) descendants?.work();
+                  }),
+                ),
+              ),
+        ),
+        Stream.map(({ message }) => message),
         Stream.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Stream.empty : Stream.failCause(cause),
         ),
-        Stream.toAsyncIterable,
+        Stream.toAsyncIterableEffect,
       );
       // Send MCP credentials over stdin to keep them out of SDK argv and inherited command environments.
       const { mcpServers, ...sdkOptions } = input.options;
@@ -1785,7 +1804,6 @@ export const layerQueryRunner: Layer.Layer<
         if (answered) return;
         stderrTail = (stderrTail + text).slice(-CLAUDE_STDERR_TAIL_LENGTH);
       };
-      let descendants: ReturnType<typeof trackDescendants> | undefined;
       const spawnProcess =
         options.spawnClaudeCodeProcess ??
         ((spawnOptions: ClaudeSpawnOptions) => {
@@ -2010,16 +2028,15 @@ export const layerQueryRunner: Layer.Layer<
             }),
           ),
         ),
-        offer: (message, onQueued) =>
+        offer: (message, onQueued, beforeYield) =>
           Effect.uninterruptibleMask((restore) =>
-            restore(Queue.offer(promptQueue, message)).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  descendants?.work();
-                  onQueued?.();
-                }),
-              ),
-            ),
+            Effect.gen(function* () {
+              // A guarded maintenance offer may be dropped before the SDK pulls it.
+              if (beforeYield !== undefined) descendants?.idle();
+              yield* restore(Queue.offer(promptQueue, { message, beforeYield }));
+              if (beforeYield === undefined) descendants?.work();
+              onQueued?.();
+            }),
           ).pipe(
             Effect.asVoid,
             Effect.tap(() =>
@@ -5574,6 +5591,8 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
 }
 
 interface ActiveClaudeTurnContext {
+  maintenancePromptPending?: boolean;
+  finalizing?: true;
   retryBudgetFailure?: OrchestrationV2ProviderFailure;
   // Set when the prompt starts or a request goes out; cleared by the turn's next frame.
   unansweredRequestSince?: DateTime.Utc | undefined;
@@ -10193,6 +10212,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
         }) {
+          if (requested.context.maintenancePromptPending !== undefined) {
+            if (requested.context.finalizing) return;
+            requested.context.finalizing = true;
+          }
           // A turn stopped by the retry budget settles as failed with the retry's error.
           const retryBudgetFailure = requested.context.retryBudgetFailure;
           const input =
@@ -14577,7 +14600,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               turnInput.modelSelection,
               querySession.launchArgSettings,
             );
+            const maintenanceExpiresAt = turnInput.maintenanceExpiresAt;
             const context: ActiveClaudeTurnContext = {
+              ...(maintenanceExpiresAt === undefined ? {} : { maintenancePromptPending: true }),
               input: turnInput,
               autoCompactWindow,
               queryPolicy: querySession.queryPolicy,
@@ -14730,15 +14755,42 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 context.appContextOffered = claudeAppContextDigests(appContext);
               }
             };
+            const beforeYield =
+              maintenanceExpiresAt === undefined
+                ? undefined
+                : Effect.gen(function* () {
+                    const completedAt = yield* DateTime.now;
+                    if (
+                      (yield* Ref.get(activeTurn)) !== context ||
+                      context.finalizing ||
+                      context.maintenancePromptPending !== true
+                    )
+                      return false;
+                    context.maintenancePromptPending = false;
+                    if (DateTime.toEpochMillis(completedAt) < Date.parse(maintenanceExpiresAt))
+                      return true;
+                    yield* finalizeActiveTurn({
+                      context,
+                      status: "failed",
+                      completedAt,
+                      failure: makeProviderFailure({
+                        class: "provider_error",
+                        message: "The prompt cache expired before idle compaction could start.",
+                        code: "expired_before_dispatch",
+                        retryable: false,
+                      }),
+                    });
+                    return false;
+                  }).pipe(Effect.uninterruptible);
             const offerUserMessage =
               userMessage === null
                 ? Effect.void
                 : startUserTurnForWakeReports(nativeThreadId).pipe(
                     Effect.andThen(
                       Effect.uninterruptibleMask((restore) =>
-                        restore(querySession.query.offer(userMessage, commitOffer)).pipe(
-                          Effect.tap(() => Effect.sync(commitOffer)),
-                        ),
+                        restore(
+                          querySession.query.offer(userMessage, commitOffer, beforeYield),
+                        ).pipe(Effect.tap(() => Effect.sync(commitOffer))),
                       ),
                     ),
                   );
@@ -14932,21 +14984,45 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 detail: `Claude provider turn ${turnInput.providerTurnId} is not the active turn.`,
               });
             }
+            const queuedOrFinalizingMaintenance =
+              currentTurn.maintenancePromptPending === true ||
+              (currentTurn.maintenancePromptPending !== undefined && currentTurn.finalizing);
+            if (queuedOrFinalizingMaintenance) {
+              currentTurn.maintenancePromptPending = false;
+              if (turnInput.requestRuntimeRestart !== true) {
+                if (currentTurn.finalizing) return;
+                return yield* DateTime.now.pipe(
+                  Effect.flatMap((completedAt) =>
+                    finalizeActiveTurn({
+                      context: currentTurn,
+                      status: "interrupted",
+                      completedAt,
+                    }),
+                  ),
+                  Effect.uninterruptible,
+                );
+              }
+              // Query exit settles a queued compact. A finalization already in progress
+              // owns its terminal outcome.
+              existing.stopping = true;
+            }
             yield* Ref.update(interruptedTurns, (current) => {
               const next = new Set(current);
               next.add(turnInput.providerTurnId);
               return next;
             });
             if (!(yield* Deferred.isDone(existing.closed))) {
-              yield* existing.query.interrupt.pipe(
-                Effect.timeoutOption("10 seconds"),
-                // Teardown can close the CLI between the check and the write.
-                Effect.catch((error) =>
-                  Deferred.isDone(existing.closed).pipe(
-                    Effect.flatMap((closed) => (closed ? Effect.void : Effect.fail(error))),
+              if (!queuedOrFinalizingMaintenance) {
+                yield* existing.query.interrupt.pipe(
+                  Effect.timeoutOption("10 seconds"),
+                  // Teardown can close the CLI between the check and the write.
+                  Effect.catch((error) =>
+                    Deferred.isDone(existing.closed).pipe(
+                      Effect.flatMap((closed) => (closed ? Effect.void : Effect.fail(error))),
+                    ),
                   ),
-                ),
-              );
+                );
+              }
               yield* existing.query.close.pipe(Effect.ignore);
             }
             const closed = yield* Deferred.await(existing.closed).pipe(
