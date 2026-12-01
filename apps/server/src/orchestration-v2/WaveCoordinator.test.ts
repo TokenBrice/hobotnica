@@ -72,6 +72,7 @@ import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { rootTurnRunning } from "./ProviderTurnStartService.testkit.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import { effectiveQuotaPolicy } from "./QuotaRoutingService.ts";
 import { matchedRosterContext } from "./MatchedRosterContext.ts";
@@ -2455,13 +2456,61 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           const overridden = yield* mcp.delegateWave(scope, {
             clientRequestId: "override-schema",
             roster: "review",
-            tasks: [{ task: "Inspect", outputSchema: { type: "null" } }, { task: "Inspect" }],
+            tasks: [
+              { task: "Inspect", outputSchema: { type: "null" }, executionTimeoutMs: 1_000 },
+              { task: "Inspect" },
+            ],
           });
-          const overrideChild = childId(yield* launch(parent.threadId, overridden.waveId, 0));
-          const { runs: overrideRuns } = yield* orchestrator.getThreadRecords(overrideChild, [
-            "runs",
-          ]);
-          assert.deepEqual(overrideRuns[0]?.outputSchema, { type: "null" });
+          const overrideLaunch = yield* launch(parent.threadId, overridden.waveId, 0);
+          const overrideChild = childId(overrideLaunch);
+          const timedSeat = overrideLaunch.storedEvents.flatMap(({ event }) =>
+            event.type === "subagent.updated" ? [event.payload] : [],
+          )[0]!;
+          assert.equal(timedSeat.executionTimeoutMs, 1_000);
+          const {
+            runs: [overrideRun],
+            attempts: [overrideAttempt],
+          } = yield* orchestrator.getThreadRecords(overrideChild, ["runs", "attempts"]);
+          assert.deepEqual(overrideRun?.outputSchema, { type: "null" });
+
+          const projection = yield* ProjectionStore.ProjectionStoreV2;
+          const timeouts = yield* projection.taskTimeouts;
+          const startedAt = yield* DateTime.now;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`event:roster-timeout:run:${overrideRun!.id}`),
+                type: "run.updated",
+                threadId: overrideChild,
+                occurredAt: startedAt,
+                payload: { ...overrideRun!, status: "running", startedAt },
+              },
+              {
+                id: EventId.make(`event:roster-timeout:attempt:${overrideAttempt!.id}`),
+                type: "run-attempt.updated",
+                threadId: overrideChild,
+                occurredAt: startedAt,
+                payload: { ...overrideAttempt!, status: "running", startedAt },
+              },
+              rootTurnRunning(overrideChild, overrideAttempt!, 1, startedAt),
+            ],
+          });
+          yield* orchestrator.startTaskTimeouts;
+          yield* TestClock.adjust(999);
+          assert.lengthOf(yield* timeouts.deadlines, 1);
+          assert.deepEqual(yield* timeouts.claimed, []);
+          yield* TestClock.adjust(1);
+          const { subagents } = yield* orchestrator.getThreadRecords(
+            parent.threadId,
+            ["subagents"],
+            {
+              subagentIds: [timedSeat.id],
+            },
+          );
+          assert.deepInclude(subagents[0], {
+            status: "cancelled",
+            cancellationReason: "execution_timeout",
+          });
 
           yield* finish(sharedChild);
           const individualMembers = yield* sink.waves!.members(individual.waveId);

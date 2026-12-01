@@ -90,192 +90,199 @@ const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
 );
 
 describe("OrchestratorMcpService", () => {
-  it.effect("retries terminal acknowledgement with a fresh command id", () =>
-    Effect.gen(function* () {
-      const parentThreadId = ThreadId.make("thread:mcp-ack-parent");
-      const childThreadId = ThreadId.make("thread:mcp-ack-child");
-      const childRunId = RunId.make("run:mcp-ack-child");
-      const taskId = NodeId.make("node:mcp-ack-task");
-      const resultTransferId = ContextTransferId.make("transfer:mcp-ack-result");
-      const acknowledgementCommandIds = yield* Ref.make<ReadonlyArray<string>>([]);
-      const acknowledgementAttempts = yield* Ref.make(0);
-      const parentProjection = {
-        thread: { id: parentThreadId },
-        runs: [],
-        subagents: [
-          {
-            id: taskId,
-            threadId: parentThreadId,
-            origin: "app_owned",
-            childThreadId,
-            title: "Merge",
-            driver: "codex",
-            model: "gpt-5.6-terra",
-            result: "terminal result",
-            structuredResult: { status: "accepted", sourceRunId: childRunId, value: null },
-            completionDelivery: { state: "pending" },
-          },
-        ],
-      } as unknown as OrchestrationV2ThreadProjection;
-      const childProjection = {
-        thread: { id: childThreadId, title: "Child" },
-        runs: [
-          {
-            id: childRunId,
-            ordinal: 1,
-            status: "completed",
-            startedAt: DateTime.makeUnsafe("2026-10-03T10:00:00Z"),
-            completedAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
-          },
-          {
-            id: RunId.make("run:mcp-ack-continuation"),
-            ordinal: 2,
-            status: "failed",
-            outputSchema: { type: "object" },
-            output: { value: { verdict: "block" }, submittedAt: "2026-10-03T10:04:00Z" },
-            startedAt: DateTime.makeUnsafe("2026-10-03T10:02:00Z"),
-            completedAt: DateTime.makeUnsafe("2026-10-03T10:05:00Z"),
-          },
-        ],
-        contextTransfers: [
-          {
-            id: resultTransferId,
-            type: "subagent_result",
-            sourceThreadId: childThreadId,
-            targetThreadId: parentThreadId,
-            sourcePoint: { runId: childRunId },
-          },
-        ],
-        messages: [
-          {
-            id: MessageId.make("message:mcp-ack-result"),
-            runId: childRunId,
-            role: "assistant",
-            text: "terminal result",
-            createdAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
-            updatedAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
-          },
-        ],
-        turnItems: [],
-        subagents: [],
-        providerThreads: [],
-        providerTurns: [],
-        runtimeRequests: [],
-      } as unknown as OrchestrationV2ThreadProjection;
-      let hasNestedWork = true;
-      let settleAfterTaskRead = false;
-      const layerDependencies = Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadRecords: (threadId) =>
-            Effect.sync(() => {
-              if (threadId !== parentThreadId) {
-                return hasNestedWork
+  it.effect.each(["individual", "group"] as const)(
+    "handles terminal reads for %s wakes",
+    (policy) =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-ack-parent");
+        const childThreadId = ThreadId.make("thread:mcp-ack-child");
+        const childRunId = RunId.make("run:mcp-ack-child");
+        const taskId = NodeId.make("node:mcp-ack-task");
+        const resultTransferId = ContextTransferId.make("transfer:mcp-ack-result");
+        const acknowledgementCommandIds = yield* Ref.make<ReadonlyArray<string>>([]);
+        const acknowledgementAttempts = yield* Ref.make(0);
+        const parentProjection = {
+          thread: { id: parentThreadId },
+          runs: [],
+          subagents: [
+            {
+              id: taskId,
+              threadId: parentThreadId,
+              origin: "app_owned",
+              childThreadId,
+              title: "Merge",
+              driver: "codex",
+              model: "gpt-5.6-terra",
+              result: "terminal result",
+              structuredResult: { status: "accepted", sourceRunId: childRunId, value: null },
+              completionDelivery: { state: "pending" },
+              ...(policy === "group"
+                ? { wakeGroup: "review", completionWake: "group_barrier" }
+                : {}),
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const childProjection = {
+          thread: { id: childThreadId, title: "Child" },
+          runs: [
+            {
+              id: childRunId,
+              ordinal: 1,
+              status: "completed",
+              startedAt: DateTime.makeUnsafe("2026-10-03T10:00:00Z"),
+              completedAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
+            },
+            {
+              id: RunId.make("run:mcp-ack-continuation"),
+              ordinal: 2,
+              status: "failed",
+              outputSchema: { type: "object" },
+              output: { value: { verdict: "block" }, submittedAt: "2026-10-03T10:04:00Z" },
+              startedAt: DateTime.makeUnsafe("2026-10-03T10:02:00Z"),
+              completedAt: DateTime.makeUnsafe("2026-10-03T10:05:00Z"),
+            },
+          ],
+          contextTransfers: [
+            {
+              id: resultTransferId,
+              type: "subagent_result",
+              sourceThreadId: childThreadId,
+              targetThreadId: parentThreadId,
+              sourcePoint: { runId: childRunId },
+            },
+          ],
+          messages: [
+            {
+              id: MessageId.make("message:mcp-ack-result"),
+              runId: childRunId,
+              role: "assistant",
+              text: "terminal result",
+              createdAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
+              updatedAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
+            },
+          ],
+          turnItems: [],
+          subagents: [],
+          providerThreads: [],
+          providerTurns: [],
+          runtimeRequests: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+        let hasNestedWork = true;
+        let settleAfterTaskRead = false;
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: (threadId) =>
+              Effect.sync(() => {
+                if (threadId !== parentThreadId) {
+                  return hasNestedWork
+                    ? {
+                        ...childProjection,
+                        contextTransfers: [],
+                        subagents: [
+                          { ...parentProjection.subagents[0]!, status: "running" as const },
+                        ],
+                      }
+                    : childProjection;
+                }
+                const snapshot = hasNestedWork
                   ? {
-                      ...childProjection,
-                      contextTransfers: [],
-                      subagents: [
-                        { ...parentProjection.subagents[0]!, status: "running" as const },
-                      ],
+                      ...parentProjection,
+                      subagents: parentProjection.subagents.map(
+                        ({ structuredResult: _, ...task }) => ({
+                          ...task,
+                          result: null,
+                          status: "running" as const,
+                        }),
+                      ),
                     }
-                  : childProjection;
-              }
-              const snapshot = hasNestedWork
-                ? {
-                    ...parentProjection,
-                    subagents: parentProjection.subagents.map(
-                      ({ structuredResult: _, ...task }) => ({
-                        ...task,
-                        result: null,
-                        status: "running" as const,
-                      }),
-                    ),
-                  }
-                : parentProjection;
-              if (settleAfterTaskRead) {
-                settleAfterTaskRead = false;
-                hasNestedWork = false;
-              }
-              return snapshot;
-            }),
-          delegatedTaskResultPending: () => Effect.succeed(false),
-          dispatch: (command) =>
-            Ref.update(acknowledgementCommandIds, (commandIds) => [
-              ...commandIds,
-              String(command.commandId),
-            ]).pipe(
-              Effect.andThen(Ref.updateAndGet(acknowledgementAttempts, (count) => count + 1)),
-              Effect.flatMap((attempt) =>
-                attempt === 1
-                  ? Effect.fail(new Error("simulated acknowledgement failure") as never)
-                  : Effect.succeed({} as never),
+                  : parentProjection;
+                if (settleAfterTaskRead) {
+                  settleAfterTaskRead = false;
+                  hasNestedWork = false;
+                }
+                return snapshot;
+              }),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            dispatch: (command) =>
+              Ref.update(acknowledgementCommandIds, (commandIds) => [
+                ...commandIds,
+                String(command.commandId),
+              ]).pipe(
+                Effect.andThen(Ref.updateAndGet(acknowledgementAttempts, (count) => count + 1)),
+                Effect.flatMap((attempt) =>
+                  attempt === 1
+                    ? Effect.fail(new Error("simulated acknowledgement failure") as never)
+                    : Effect.succeed({} as never),
+                ),
               ),
-            ),
-        }),
-        ServerSettings.layerTest(),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-          list: () => Effect.succeed([]),
-        }),
-        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-      );
-      const scope: McpInvocationScope = {
-        environmentId: EnvironmentId.make("environment:mcp-ack"),
-        requestNamespace: "provider-session:mcp-ack",
-        thread: {
-          threadId: parentThreadId,
-          providerSessionId: "provider-session:mcp-ack",
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-        client: undefined,
-        capabilities: new Set(["orchestration"]),
-        issuedAt: 1,
-      };
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-ack"),
+          requestNamespace: "provider-session:mcp-ack",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-ack",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
 
-      yield* Effect.gen(function* () {
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const pending = yield* service.taskStatus(scope, { taskId });
-        assert.equal(pending.status, "running");
-        assert.equal(pending.workState, "waiting_for_children");
-        assert.isNull(pending.summary);
-        assert.isNull(pending.resultContextTransferId);
-        assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
-        hasNestedWork = false;
-        const batch = yield* service.taskStatus(scope, { taskIds: [taskId] });
-        assert.equal("tasks" in batch && batch.tasks[0]?.summary, "terminal result");
-        assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
-        const error = yield* service.taskStatus(scope, { taskId }).pipe(Effect.flip);
-        assert.equal(error.code, "orchestration_error");
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const pending = yield* service.taskStatus(scope, { taskId });
+          assert.equal(pending.status, "running");
+          assert.equal(pending.workState, "waiting_for_children");
+          assert.isNull(pending.summary);
+          assert.isNull(pending.resultContextTransferId);
+          assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
+          hasNestedWork = false;
+          const batch = yield* service.taskStatus(scope, { taskIds: [taskId] });
+          assert.equal("tasks" in batch && batch.tasks[0]?.summary, "terminal result");
+          assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
+          if (policy === "individual") {
+            const error = yield* service.taskStatus(scope, { taskId }).pipe(Effect.flip);
+            assert.equal(error.code, "orchestration_error");
+          }
 
-        // Completion lands after task selection, before the remaining parent/child reads.
-        hasNestedWork = true;
-        settleAfterTaskRead = true;
-        const result = yield* service.taskStatus(scope, { taskId });
-        assert.equal(result.status, "completed");
-        assert.equal(result.summary, "terminal result");
-        assert.equal(result.latestTerminalRunId, childRunId);
-        assert.equal(result.latestTerminalStatus, "completed");
-        assert.equal(result.resultContextTransferId, resultTransferId);
-        const settled = yield* service.taskStatus(scope, { taskId });
-        assert.deepEqual(settled.structuredResult, {
-          status: "accepted",
-          sourceRunId: childRunId,
-          value: null,
-        });
-        const commandIds = yield* Ref.get(acknowledgementCommandIds);
-        assert.equal(commandIds.length, 3);
-        assert.notEqual(commandIds[0], commandIds[1]);
+          // Completion lands after task selection, before the remaining parent/child reads.
+          hasNestedWork = true;
+          settleAfterTaskRead = true;
+          const result = yield* service.taskStatus(scope, { taskId });
+          assert.equal(result.status, "completed");
+          assert.equal(result.summary, "terminal result");
+          assert.equal(result.latestTerminalRunId, childRunId);
+          assert.equal(result.latestTerminalStatus, "completed");
+          assert.equal(result.resultContextTransferId, resultTransferId);
+          const settled = yield* service.taskStatus(scope, { taskId });
+          assert.deepEqual(settled.structuredResult, {
+            status: "accepted",
+            sourceRunId: childRunId,
+            value: null,
+          });
+          const commandIds = yield* Ref.get(acknowledgementCommandIds);
+          assert.lengthOf(commandIds, policy === "individual" ? 3 : 0);
+          if (policy === "individual") assert.notEqual(commandIds[0], commandIds[1]);
 
-        const missing = yield* service
-          .taskStatus(scope, { taskId: NodeId.make("node:mcp-ack-missing") })
-          .pipe(Effect.flip);
-        assert.equal(missing.code, "task_not_found");
-        assert.include(missing.message, "No delegated task with id node:mcp-ack-missing");
-        assert.include(missing.message, `${taskId} (Merge)`);
-      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
-    }),
+          const missing = yield* service
+            .taskStatus(scope, { taskId: NodeId.make("node:mcp-ack-missing") })
+            .pipe(Effect.flip);
+          assert.equal(missing.code, "task_not_found");
+          assert.include(missing.message, "No delegated task with id node:mcp-ack-missing");
+          assert.include(missing.message, `${taskId} (Merge)`);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
   );
 
   it.effect("reports a restart-cut child as working until its continuation settles", () =>
@@ -3919,9 +3926,9 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
-  it.effect(
-    "a blocking local delegation cancelled mid-wait wakes its parent like an async task",
-    () =>
+  it.effect.each(["ordinary interrupt", "group interrupt", "group timeout"] as const)(
+    "preserves the correct wake policy when a blocking delegation ends by %s",
+    (exit) =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("codex");
         const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
@@ -4006,24 +4013,27 @@ describe("OrchestratorMcpService provider resolution", () => {
             attachments: [],
             dispatchMode: { type: "start_immediately" },
           });
+          const grouped = exit !== "ordinary interrupt";
           const call = yield* service
             .delegateTask(scope, {
               task: "Review the change.",
               mode: "wait",
               clientRequestId: "delegate-wait-cancelled",
+              ...(grouped ? { wakeGroup: "review" } : {}),
+              timeoutMs: 25,
             })
             .pipe(Effect.forkChild);
           yield* Deferred.await(waiting);
-          // A steered Claude parent cancels the tools/call, which interrupts this fiber.
-          yield* Fiber.interrupt(call);
+          if (exit === "group timeout") {
+            yield* TestClock.adjust(25);
+            assert.isTrue((yield* Fiber.join(call)).waitTimedOut);
+          } else {
+            yield* Fiber.interrupt(call);
+          }
           const parent = yield* orchestrator.getThreadProjection(parentThreadId);
           const task = parent.subagents.find((subagent) => subagent.origin === "app_owned");
           assert.equal(task?.status, "running");
-          assert.equal(
-            task?.completionWake,
-            "always",
-            "a cancelled blocking delegation left the task settled_only, so its result never reaches the still-live parent run",
-          );
+          assert.equal(task?.completionWake, grouped ? "group_barrier" : "always");
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

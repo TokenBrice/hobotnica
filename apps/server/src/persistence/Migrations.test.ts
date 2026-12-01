@@ -65,6 +65,32 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("upgrades migration 011 without backfilling existing delegated tasks", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 11 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_subagents (
+          subagent_id, thread_id, run_id, parent_node_id, provider, child_thread_id,
+          origin, status, updated_at, payload_json
+        ) VALUES ('task', 'parent', 'run', 'node', 'codex', 'child', 'app_owned',
+          'running', '2026-01-01', '{}')
+      `;
+      assert.deepEqual(yield* runMigrations(), [[12, "WakeGroupsAndTimeouts"]]);
+      assert.deepEqual(yield* sql`SELECT subagent_id FROM orchestration_v2_projection_subagents`, [
+        { subagent_id: "task" },
+      ]);
+      assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_projection_wake_groups`, []);
+      assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_projection_task_timeouts`, []);
+      assert.deepEqual(
+        yield* sql`SELECT * FROM orchestration_v2_projection_task_timeout_blockers`,
+        [],
+      );
+      yield* sql`PRAGMA query_only = ON`;
+      assert.deepEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("upgrades seeded migration 010 rows without indexing them at startup", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -80,7 +106,10 @@ describe("runMigrations", () => {
           (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
         VALUES ('historic', 'thread', 'user', 0, '2026-01-01', '2026-01-01', '{"text":"legacy"}')
       `;
-      assert.deepEqual(yield* runMigrations(), [[11, "ExtendedSearchIndex"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [11, "ExtendedSearchIndex"],
+        [12, "WakeGroupsAndTimeouts"],
+      ]);
       assert.deepEqual(
         yield* sql`
         SELECT cursor_rowid, high_water_rowid, needs_reset
@@ -129,6 +158,7 @@ describe("runMigrations", () => {
         [9, "VerificationLogs"],
         [10, "TaskFolderReservations"],
         [11, "ExtendedSearchIndex"],
+        [12, "WakeGroupsAndTimeouts"],
       ]);
       assert.deepEqual(
         yield* sql`
@@ -188,6 +218,7 @@ describe("runMigrations", () => {
         [9, "VerificationLogs"],
         [10, "TaskFolderReservations"],
         [11, "ExtendedSearchIndex"],
+        [12, "WakeGroupsAndTimeouts"],
       ]);
       assert.deepEqual(
         yield* sql`
@@ -235,6 +266,7 @@ describe("runMigrations", () => {
         [9, "VerificationLogs"],
         [10, "TaskFolderReservations"],
         [11, "ExtendedSearchIndex"],
+        [12, "WakeGroupsAndTimeouts"],
       ]);
       assert.deepEqual(
         yield* sql`

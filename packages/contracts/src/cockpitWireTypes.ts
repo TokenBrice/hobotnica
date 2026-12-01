@@ -1747,6 +1747,7 @@ export interface WireOrchestrationV2DelegatedCompletionDelivery {
   readonly messageId: string;
   readonly taskIds: ReadonlyArray<string>;
   readonly waveNotice?: {
+    readonly wakeGroup?: string;
     readonly id: string;
     readonly text: string;
     readonly summaryTruncated?: boolean;
@@ -1758,6 +1759,7 @@ export interface WireOrchestrationV2DelegatedCompletionCohort {
   readonly reopenedAfterStop?: true;
   readonly nextGeneration: number;
   readonly pendingWaveNotices?: ReadonlyArray<{
+    readonly wakeGroup?: string;
     readonly id: string;
     readonly text: string;
     readonly summaryTruncated?: boolean;
@@ -2062,7 +2064,10 @@ export interface WireOrchestrationV2Subagent {
   readonly model: string | null;
   readonly modelSelection?: WireModelSelection;
   readonly executedModel?: string;
-  readonly completionWake?: "always" | "settled_only" | "wave_barrier";
+  readonly completionWake?: "always" | "settled_only" | "wave_barrier" | "group_barrier";
+  readonly wakeGroup?: string;
+  readonly executionTimeoutMs?: number;
+  readonly cancellationReason?: "execution_timeout";
   readonly waveId?: string;
   readonly rosterName?: string;
   readonly seatIndex?: number;
@@ -3172,6 +3177,7 @@ export type WireOrchestrationV2DomainEvent =
           readonly runtimeMode: WireRuntimeMode;
           readonly interactionMode: WireProviderInteractionMode;
           readonly maxAutoContinuations?: number;
+          readonly executionTimeoutMs?: number;
           readonly workspaceStrategy?: WireOrchestrationV2ThreadLaunchWorkspaceStrategy;
         }>;
       };
@@ -3273,6 +3279,15 @@ export type WireOrchestrationV2DomainEvent =
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "subagent.updated";
       readonly payload: WireOrchestrationV2Subagent;
+    })
+  | (WireOrchestrationV2DomainEventBase & {
+      readonly type: "wake-group.updated";
+      readonly payload: {
+        readonly parentRunId: string;
+        readonly wakeGroup: string;
+        readonly state: "settled_notice_owed" | "settled_delivered" | "disposed";
+        readonly settledNoticeId?: string;
+      };
     })
   | (WireOrchestrationV2DomainEventBase & {
       readonly type: "delegated_task.paused";

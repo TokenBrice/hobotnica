@@ -3,12 +3,12 @@
   "codexAdditionalContextBytes": 4621,
   "antigravityInstructionsBytes": 5104,
   "acpInstructionsBytes": 5055,
-  "mcpToolListJsonBytes": 46141,
+  "mcpToolListJsonBytes": 46363,
   "callerToolListJsonBytes": {
-    "topLevelFull": 42432,
-    "topLevelNoPreviewNoForge": 26351,
-    "topLevelNoPreviewNoForgeWithTracker": 29878,
-    "subagent": 34042,
-    "deferredFirstList": 7856
+    "topLevelFull": 42654,
+    "topLevelNoPreviewNoForge": 26573,
+    "topLevelNoPreviewNoForgeWithTracker": 30100,
+    "subagent": 34264,
+    "deferredFirstList": 8068
   }
 }

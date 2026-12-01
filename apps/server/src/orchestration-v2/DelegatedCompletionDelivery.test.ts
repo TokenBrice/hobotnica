@@ -5,7 +5,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it, vi } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EventId,
@@ -13,6 +13,7 @@ import {
   type ModelSelection,
   NodeId,
   type OrchestrationV2Run,
+  type OrchestrationV2DomainEvent,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -28,10 +29,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
@@ -48,10 +52,13 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as WakeGroups from "./WakeGroups.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -120,6 +127,7 @@ const layerTestProviderInstanceRegistry = Layer.merge(
 const layerTest = Layer.mergeAll(
   RuntimeLayer.layer,
   RuntimeLayer.layerEventSink,
+  ProjectionStore.layer,
   ThreadCommandExecutor.layer,
   EffectOutbox.layer,
 ).pipe(
@@ -153,7 +161,7 @@ const layerTest = Layer.mergeAll(
   ),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerVcsDriverRegistryTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
@@ -181,6 +189,7 @@ const seedParentWithTerminalTask = (input: {
     readonly id: NodeId;
     readonly deliveryState: "delivered" | "claimed";
   }>;
+  readonly workspaceRoot?: string;
   readonly now: DateTime.Utc;
 }) =>
   Effect.gen(function* () {
@@ -195,7 +204,7 @@ const seedParentWithTerminalTask = (input: {
       commandId: CommandId.make(`command:seed-project:${input.threadId}`),
       projectId: input.projectId,
       title: "Delegated completion delivery",
-      workspaceRoot: `/workspace/${input.projectId}`,
+      workspaceRoot: input.workspaceRoot ?? `/workspace/${input.projectId}`,
     });
 
     yield* orchestrator.dispatch({
@@ -6197,5 +6206,1323 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
         assert.equal(finished?.status, "completed");
         assert.notEqual(finished?.completionDelivery?.state, "disposed");
       }),
+  );
+});
+
+describe("ad hoc wake groups and execution timeouts", () => {
+  const setupWithWorkspace = Effect.fnUntraced(function* (workspaceRoot?: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const projection = yield* ProjectionStore.ProjectionStoreV2;
+    const groups = yield* projection.wakeGroups;
+    const timeouts = yield* projection.taskTimeouts;
+    const parentThreadId = ThreadId.make("thread:group-parent");
+    const parentRunId = RunId.make("run:group-parent");
+    const parentNodeId = NodeId.make("node:group-parent");
+    yield* seedParentWithTerminalTask({
+      threadId: parentThreadId,
+      projectId: ProjectId.make("project:group-parent"),
+      runId: parentRunId,
+      rootNodeId: parentNodeId,
+      taskId: NodeId.make("node:group-seed"),
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      deliveryState: "delivered",
+      now: yield* DateTime.now,
+    });
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:group-parent:node"),
+          type: "node.updated",
+          threadId: parentThreadId,
+          runId: parentRunId,
+          occurredAt: now,
+          payload: {
+            id: parentNodeId,
+            threadId: parentThreadId,
+            runId: parentRunId,
+            parentNodeId: null,
+            rootNodeId: parentNodeId,
+            kind: "root_turn",
+            status: "running",
+            countsForRun: true,
+            providerTurnId: null,
+            providerThreadId: null,
+            nativeItemRef: null,
+            runtimeRequestId: null,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+      ],
+    });
+    const request = (name: string, wakeGroup = "Batch", executionTimeoutMs?: number) => ({
+      type: "delegated_task.request" as const,
+      commandId: CommandId.make(`command:group:${name}`),
+      parentThreadId,
+      parentRunId,
+      parentNodeId,
+      task: name,
+      createdBy: "agent" as const,
+      creationSource: "mcp" as const,
+      modelSelection,
+      runtimeMode: "full-access" as const,
+      interactionMode: "default" as const,
+      wakeGroup,
+      ...(executionTimeoutMs === undefined ? {} : { executionTimeoutMs }),
+    });
+    const delegate = (command: ReturnType<typeof request>) =>
+      orchestrator
+        .dispatch(command)
+        .pipe(
+          Effect.map(
+            ({ storedEvents }) =>
+              storedEvents.flatMap(({ event }) =>
+                event.type === "subagent.updated" ? [event.payload] : [],
+              )[0]!,
+          ),
+        );
+    const setChildRun = Effect.fnUntraced(function* (
+      childThreadId: ThreadId,
+      status: "running" | "completed" | "interrupted" | "failed" | "rolled_back",
+      selectedRunId?: RunId,
+    ) {
+      const { runs, attempts } = yield* orchestrator.getThreadRecords(childThreadId, [
+        "runs",
+        "attempts",
+      ]);
+      const run =
+        selectedRunId === undefined ? runs[0]! : runs.find((row) => row.id === selectedRunId)!;
+      const attempt = attempts.find((row) => row.id === run.activeAttemptId)!;
+      const now = yield* DateTime.now;
+      const events: Array<OrchestrationV2DomainEvent> = [
+        {
+          ...runEvent({
+            threadId: childThreadId,
+            runId: run.id,
+            ordinal: run.ordinal,
+            status,
+            now,
+          }),
+          payload: {
+            ...run,
+            status,
+            startedAt: now,
+            completedAt: status === "running" ? null : now,
+          },
+        },
+        {
+          type: "run-attempt.updated" as const,
+          id: EventId.make(`event:${attempt.id}:${status}`),
+          threadId: childThreadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: {
+            ...attempt,
+            status: status === "rolled_back" ? "cancelled" : status,
+            startedAt: now,
+            completedAt: status === "running" ? null : now,
+          },
+        },
+      ];
+      if (status === "running")
+        events.push(
+          ProviderTurnStartServiceTestkit.rootTurnRunning(childThreadId, attempt, run.ordinal, now),
+        );
+      yield* sink.write({ commandId: reconcileCommandId(`${run.id}:${status}`), events });
+      return run.id;
+    });
+    const settle = Effect.fnUntraced(function* (childThreadId: ThreadId, sourceRunId: RunId) {
+      yield* orchestrator.recoverDelegatedTask(childThreadId, { sourceRunId });
+    });
+    const group = groups.get(parentThreadId, parentRunId, "Batch");
+    return {
+      orchestrator,
+      sink,
+      projection,
+      timeouts,
+      groups,
+      parentThreadId,
+      parentRunId,
+      parentNodeId,
+      request,
+      delegate,
+      setChildRun,
+      settle,
+      group,
+    };
+  });
+
+  const setup = setupWithWorkspace();
+
+  it.effect.each(["admission", "settlement"] as const)(
+    "serializes last settlement with %s first",
+    (first) =>
+      Effect.gen(function* () {
+        const {
+          orchestrator,
+          projection,
+          parentThreadId,
+          parentRunId,
+          request,
+          delegate,
+          setChildRun,
+          settle,
+          group,
+        } = yield* setup;
+        const member = yield* delegate(request("first"));
+        const child = member.childThreadId!;
+        const runId = yield* setChildRun(child, "completed");
+        const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const secondEntered = yield* Deferred.make<void>();
+        const withLock = executor.withLock;
+        let lockRequests = 0;
+        const observeLock: typeof withLock = (key, effect) => {
+          if (key !== parentThreadId) return withLock(key, effect);
+          return Effect.suspend(() => {
+            lockRequests += 1;
+            return lockRequests === 1
+              ? withLock(
+                  key,
+                  Deferred.succeed(entered, undefined).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                    Effect.andThen(effect),
+                  ),
+                )
+              : Deferred.succeed(secondEntered, undefined).pipe(
+                  Effect.andThen(withLock(key, effect)),
+                );
+          });
+        };
+        const spy = vi.spyOn(executor, "withLock").mockImplementation(observeLock);
+        const admit = orchestrator.dispatch(request("second")).pipe(Effect.exit);
+        const finish = settle(child, runId).pipe(Effect.exit);
+        yield* Effect.gen(function* () {
+          const winner = yield* (
+            first === "admission" ? Effect.asVoid(admit) : Effect.asVoid(finish)
+          ).pipe(Effect.forkScoped({ startImmediately: true }));
+          yield* Deferred.await(entered);
+          const loser = yield* (
+            first === "admission" ? Effect.asVoid(finish) : Effect.asVoid(admit)
+          ).pipe(Effect.forkScoped({ startImmediately: true }));
+          yield* Deferred.await(secondEntered);
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(winner);
+          yield* Fiber.join(loser);
+        }).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+        if (first === "admission") {
+          const row = yield* group;
+          assert.equal(row?.state, "open");
+          assert.equal(row?.member_count, 2);
+          const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+          const second = parent.subagents.find(
+            (task) => task.wakeGroup === "Batch" && task.id !== member.id,
+          )!;
+          yield* settle(
+            second.childThreadId!,
+            yield* setChildRun(second.childThreadId!, "completed"),
+          );
+        } else {
+          assert.equal((yield* group)?.member_count, 1);
+          const rejected = yield* orchestrator.dispatch(request("after-close")).pipe(Effect.flip);
+          assert.propertyVal(rejected, "cause", WakeGroups.wakeGroupAdmissionError);
+        }
+        const row = yield* group;
+        assert.equal(row?.state, "settled_notice_owed");
+        const reservation = (yield* projection.getRun(parentThreadId, parentRunId))
+          ?.delegatedCompletion?.delivery;
+        assert.equal(reservation?.waveNotice?.id, row?.settled_notice_id);
+        assert.include(reservation?.waveNotice?.text, member.id);
+        const replay = yield* orchestrator.replayDelegatedTaskRequest(
+          parentThreadId,
+          request("first").commandId,
+        );
+        assert.isTrue(replay?.replayed);
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.deepEqual(
+          (yield* projection.getRun(parentThreadId, parentRunId))?.delegatedCompletion?.delivery,
+          reservation,
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("caps membership and keeps stopped groups closed across recovery", () =>
+    Effect.gen(function* () {
+      const {
+        orchestrator,
+        groups,
+        group,
+        parentThreadId,
+        request,
+        setChildRun,
+        settle,
+        delegate,
+      } = yield* setup;
+      const tasks = yield* Effect.forEach(
+        Array.from({ length: 20 }, (_, index) => index),
+        (index) => delegate(request(`member-${index}`)),
+      );
+      const overflow = yield* orchestrator.dispatch(request("overflow")).pipe(Effect.flip);
+      assert.propertyVal(overflow, "cause", WakeGroups.wakeGroupAdmissionError);
+      assert.equal((yield* group)?.member_count, 20);
+      assert.isTrue(yield* groups.hasOutstandingWakeGroup(parentThreadId));
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("command:group:stop"),
+        threadId: parentThreadId,
+      });
+      const first = tasks[0]!.childThreadId!;
+      yield* settle(first, yield* setChildRun(first, "completed"));
+      yield* orchestrator.recoverDelegatedTasks;
+      assert.equal((yield* group)?.state, "disposed");
+      assert.isFalse(yield* groups.hasOutstandingWakeGroup(parentThreadId));
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["live settlement", "startup recovery"] as const)(
+    "settles a rolled-back last group member once through %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const {
+          orchestrator,
+          projection,
+          parentThreadId,
+          parentRunId,
+          group,
+          request,
+          delegate,
+          setChildRun,
+          settle,
+        } = yield* setup;
+        const first = (yield* delegate(request("finished-first"))).childThreadId!;
+        const last = yield* delegate(request("rolled-back-last"));
+        yield* settle(first, yield* setChildRun(first, "completed"));
+        assert.equal((yield* group)?.state, "open");
+        const child = last.childThreadId!;
+        const runId = yield* setChildRun(child, "rolled_back");
+        if (mode === "live settlement") yield* settle(child, runId);
+        else yield* orchestrator.recoverDelegatedTasks;
+        const owner = yield* projection.getRun(parentThreadId, parentRunId);
+        const notice = owner?.delegatedCompletion?.delivery?.waveNotice;
+        assert.equal(notice?.wakeGroup, "Batch");
+        assert.include(notice?.text, '"status":"interrupted"');
+        assert.include(notice?.text, last.id);
+        assert.equal((yield* group)?.state, "settled_notice_owed");
+        yield* orchestrator.recoverDelegatedTasks;
+        const recovered = yield* projection.getRun(parentThreadId, parentRunId);
+        assert.deepEqual(recovered?.delegatedCompletion, owner?.delegatedCompletion);
+        assert.deepEqual(recovered?.delegatedCompletion?.pendingWaveNotices, []);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["open", "settled_notice_owed"] as const)(
+    "plain run interrupt disposes a %s nested group and releases its owner",
+    (state) =>
+      Effect.gen(function* () {
+        const {
+          orchestrator,
+          projection,
+          parentThreadId,
+          groups,
+          request,
+          delegate,
+          setChildRun,
+          settle,
+        } = yield* setup;
+        const owner = yield* delegate(request("interrupted-owner", "Outer"));
+        const ownerThreadId = owner.childThreadId!;
+        const ownerRunId = yield* setChildRun(ownerThreadId, "running");
+        const ownerRun = (yield* projection.getRun(ownerThreadId, ownerRunId))!;
+        const member = yield* delegate({
+          ...request("nested-member"),
+          parentThreadId: ownerThreadId,
+          parentRunId: ownerRunId,
+          parentNodeId: ownerRun.rootNodeId!,
+        });
+        const child = member.childThreadId!;
+        if (state === "settled_notice_owed")
+          yield* settle(child, yield* setChildRun(child, "completed"));
+        const group = groups.get(ownerThreadId, ownerRunId, "Batch");
+        assert.equal((yield* group)?.state, state);
+
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("command:interrupt:nested-group-owner"),
+          threadId: ownerThreadId,
+          runId: ownerRunId,
+        });
+        assert.equal((yield* group)?.state, "disposed");
+        assert.isFalse(yield* groups.hasOutstandingWakeGroup(ownerThreadId));
+        if (state === "open") yield* settle(child, yield* setChildRun(child, "completed"));
+        yield* settle(ownerThreadId, ownerRunId);
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.equal((yield* group)?.state, "disposed");
+        const { subagents } = yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"]);
+        assert.equal(subagents.find((row) => row.id === owner.id)?.status, "interrupted");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("settles a cancelled queued aggregate wake and advances to the next group", () =>
+    Effect.gen(function* () {
+      const {
+        orchestrator,
+        projection,
+        parentThreadId,
+        parentRunId,
+        group,
+        groups,
+        request,
+        delegate,
+        setChildRun,
+        settle,
+      } = yield* setup;
+      const first = (yield* delegate(request("queued-aggregate"))).childThreadId!;
+      const second = (yield* delegate(request("next-aggregate", "Next"))).childThreadId!;
+      yield* settle(first, yield* setChildRun(first, "completed"));
+      yield* settle(second, yield* setChildRun(second, "completed"));
+      const reservation = (yield* projection.getRun(parentThreadId, parentRunId))!
+        .delegatedCompletion!.delivery!;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "agent",
+        creationSource: "server",
+        commandId: CommandId.make("command:aggregate:queue"),
+        threadId: parentThreadId,
+        messageId: reservation.messageId,
+        text: reservation.waveNotice!.text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        delegatedCompletion: { parentRunId, generation: reservation.generation, taskIds: [] },
+      });
+      const { runs } = yield* orchestrator.getThreadRecords(parentThreadId, ["runs"]);
+      const queued = runs.find((run) => run.userMessageId === reservation.messageId)!;
+      assert.equal(queued.status, "queued");
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("command:aggregate:cancel"),
+        threadId: parentThreadId,
+        runId: queued.id,
+      });
+      assert.equal((yield* group)?.state, "disposed");
+      yield* orchestrator.recoverDelegatedTask(parentThreadId, { completedRunId: queued.id });
+      yield* orchestrator.recoverDelegatedTasks;
+      const next = (yield* projection.getRun(parentThreadId, parentRunId))?.delegatedCompletion;
+      assert.equal(next?.disposition, "open");
+      assert.equal(next?.delivery?.waveNotice?.wakeGroup, "Next");
+      assert.deepEqual(next?.pendingWaveNotices, []);
+      assert.equal(
+        (yield* groups.get(parentThreadId, parentRunId, "Next"))?.state,
+        "settled_notice_owed",
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("delivers one reservation and allows the same group name on a new run", () =>
+    Effect.gen(function* () {
+      const {
+        orchestrator,
+        sink,
+        projection,
+        groups,
+        group,
+        parentThreadId,
+        parentRunId,
+        request,
+        delegate,
+        setChildRun,
+        settle,
+      } = yield* setup;
+      const member = yield* delegate(request("original"));
+      const child = member.childThreadId!;
+      yield* settle(child, yield* setChildRun(child, "completed"));
+      const run = (yield* projection.getRun(parentThreadId, parentRunId))!;
+      const reservation = run.delegatedCompletion!.delivery!;
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "agent",
+        creationSource: "server",
+        commandId: CommandId.make("command:group:deliver"),
+        threadId: parentThreadId,
+        messageId: reservation.messageId,
+        text: reservation.waveNotice!.text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        delegatedCompletion: { parentRunId, generation: reservation.generation, taskIds: [] },
+      });
+      yield* orchestrator.dispatch({
+        type: "notification.delivery.accept",
+        commandId: CommandId.make("command:group:accept"),
+        threadId: parentThreadId,
+        messageId: reservation.messageId,
+      });
+      assert.equal((yield* group)?.state, "settled_delivered");
+      assert.isFalse(yield* groups.hasOutstandingWakeGroup(parentThreadId));
+      yield* orchestrator.recoverDelegatedTasks;
+      const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+      assert.equal(
+        parent.messages.filter((message) => message.id === reservation.messageId).length,
+        1,
+      );
+      assert.isNull(parent.runs.find((row) => row.id === run.id)?.delegatedCompletion?.delivery);
+      const nextRun = parent.runs.find((row) => row.userMessageId === reservation.messageId)!;
+      yield* sink.write({
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("event:new-group-owner"),
+            threadId: parentThreadId,
+            runId: nextRun.id,
+            occurredAt: yield* DateTime.now,
+            payload: { ...nextRun, status: "running" },
+          },
+        ],
+      });
+      yield* delegate({
+        ...request("reused"),
+        parentRunId: nextRun.id,
+        parentNodeId: nextRun.rootNodeId!,
+      });
+      assert.equal((yield* groups.get(parentThreadId, nextRun.id, "Batch"))?.state, "open");
+      assert.equal((yield* group)?.state, "settled_delivered");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("counts a task cancellation in the barrier while preserving the aggregate wake", () =>
+    Effect.gen(function* () {
+      const { orchestrator, parentThreadId, request, delegate, setChildRun, settle, group } =
+        yield* setup;
+      const cancelled = yield* delegate(request("cancel"));
+      const survivor = yield* delegate(request("survivor"));
+      const child = cancelled.childThreadId!;
+      yield* orchestrator.cancelDelegatedTask({
+        parentThreadId,
+        taskId: cancelled.id,
+        command: {
+          type: "thread.stop",
+          commandId: CommandId.make("command:group:cancel-one"),
+          threadId: child,
+          stopDelegatedTasks: false,
+        },
+        stopDescendants: () => Effect.void,
+      });
+      yield* settle(child, yield* setChildRun(child, "interrupted"));
+      const first = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+        (task) => task.id === cancelled.id,
+      );
+      assert.equal(first?.completionDelivery?.state, "disposed");
+      assert.equal((yield* group)?.state, "open");
+      const next = survivor.childThreadId!;
+      yield* settle(next, yield* setChildRun(next, "completed"));
+      assert.equal((yield* group)?.state, "settled_notice_owed");
+      const notice = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]
+        ?.delegatedCompletion?.delivery?.waveNotice;
+      assert.include(notice?.text, cancelled.id);
+      assert.include(notice?.text, survivor.id);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("stops the timer during worktree finalization and waits to settle the group", () =>
+    Effect.gen(function* () {
+      const { orchestrator, sink, timeouts, request, delegate, setChildRun, settle, group } =
+        yield* setup;
+      const member = yield* delegate(request("worktree", "Batch", 1000));
+      const child = member.childThreadId!;
+      const runId = yield* setChildRun(child, "running");
+      yield* TestClock.adjust(100);
+      yield* setChildRun(child, "completed");
+      const { runs, nodes } = yield* orchestrator.getThreadRecords(child, ["runs", "nodes"]);
+      const run = runs[0]!;
+      const now = yield* DateTime.now;
+      const effectId = `effect:run.finalize:${runId}`;
+      yield* sink.writeWithEffects({
+        commandId: reconcileCommandId("worktree-finalization"),
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("event:worktree-finalization"),
+            threadId: child,
+            runId,
+            occurredAt: now,
+            payload: {
+              ...run,
+              workspacePreparation: { type: "worktree", baseRef: "main" },
+              checkpoint: { state: "pending", repositoryCount: 1, changedRepositoryCount: 0 },
+            },
+          },
+        ],
+        effects: [
+          {
+            id: effectId,
+            commandId: CommandId.make("command:worktree-finalization"),
+            threadId: child,
+            request: {
+              type: "run.finalize",
+              runId,
+              scopeId: nodes.find((node) => node.checkpointScopeId !== null)!.checkpointScopeId!,
+            },
+          },
+        ],
+      });
+      yield* settle(child, runId);
+      assert.deepEqual(yield* timeouts.deadlines, []);
+      assert.equal((yield* group)?.state, "open");
+      yield* sink.write({
+        events: [
+          {
+            type: "run.workspace-artifact.updated",
+            id: EventId.make("event:worktree-finalized"),
+            threadId: child,
+            runId,
+            occurredAt: now,
+            payload: {
+              runId,
+              workspace: { status: "unavailable", reason: "Test finalization completed." },
+            },
+          },
+        ],
+      });
+      yield* settle(child, runId);
+      assert.equal((yield* group)?.state, "open");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:worktree-checkpoint-ready"),
+            type: "run.checkpoint.updated",
+            threadId: child,
+            runId,
+            occurredAt: now,
+            payload: {
+              runId,
+              checkpoint: { state: "ready", repositoryCount: 1, changedRepositoryCount: 1 },
+            },
+          },
+        ],
+      });
+      yield* settle(child, runId);
+      assert.equal((yield* group)?.state, "settled_notice_owed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "finishes a committed timeout claim during recovery and reserves one group notice",
+    () =>
+      Effect.gen(function* () {
+        const {
+          orchestrator,
+          parentThreadId,
+          parentRunId,
+          projection,
+          timeouts,
+          group,
+          request,
+          delegate,
+          setChildRun,
+        } = yield* setup;
+        const task = yield* delegate(request("timed", "Batch", 1_000));
+        assert.deepEqual(yield* timeouts.deadlines, []);
+        const child = task.childThreadId!;
+        yield* setChildRun(child, "running");
+        const [deadline] = yield* timeouts.deadlines;
+        assert.isDefined(deadline);
+        yield* TestClock.adjust(999);
+        assert.isFalse(yield* timeouts.claim(deadline!, yield* DateTime.now));
+        yield* TestClock.adjust(1);
+        assert.isTrue(yield* timeouts.claim(deadline!, yield* DateTime.now));
+        assert.isFalse(yield* timeouts.claim(deadline!, yield* DateTime.now));
+        yield* setChildRun(child, "completed");
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.equal((yield* group)?.state, "open");
+        yield* orchestrator.startTaskTimeouts;
+        const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+        const finished = parent.subagents.find((row) => row.id === task.id);
+        assert.equal(finished?.status, "cancelled");
+        assert.equal(finished?.cancellationReason, "execution_timeout");
+        assert.deepEqual(yield* timeouts.claimed, []);
+        assert.equal((yield* group)?.state, "settled_notice_owed");
+        const notice = (yield* projection.getRun(parentThreadId, parentRunId))?.delegatedCompletion
+          ?.delivery?.waveNotice;
+        assert.include(notice?.text, '"cancellationReason":"execution_timeout"');
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("settles the claimed attempt without interrupting a replacement run", () =>
+    Effect.gen(function* () {
+      const { orchestrator, projection, timeouts, parentThreadId, request, delegate, setChildRun } =
+        yield* setup;
+      const task = yield* delegate(request("replaced", "Batch", 1_000));
+      const child = task.childThreadId!;
+      const original = yield* setChildRun(child, "running");
+      const [deadline] = yield* timeouts.deadlines;
+      const messageId = MessageId.make("message:replacement-after-timeout");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:replacement-after-timeout"),
+        threadId: child,
+        messageId,
+        text: "Follow up after the original turn",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+      const replacement = runs.find((row) => row.userMessageId === messageId)!;
+      assert.equal(replacement.status, "queued");
+      yield* TestClock.adjust(1_000);
+      assert.isTrue(yield* timeouts.claim(deadline!, yield* DateTime.now));
+
+      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const withLock = executor.withLock;
+      let pauseOnce = true;
+      const pauseChildLock: typeof withLock = (key, effect) => {
+        if (key !== child || !pauseOnce) return withLock(key, effect);
+        pauseOnce = false;
+        return Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(withLock(key, effect)),
+        );
+      };
+      const lock = vi.spyOn(executor, "withLock").mockImplementation(pauseChildLock);
+      yield* Effect.addFinalizer(() => Effect.sync(() => lock.mockRestore()));
+      const recovery = yield* orchestrator.startTaskTimeouts.pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.await(entered);
+      yield* setChildRun(child, "completed", original);
+      yield* orchestrator.resumeQueuedRun(child);
+      yield* setChildRun(child, "running", replacement.id);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(recovery);
+      assert.equal((yield* projection.getRun(child, replacement.id))?.status, "running");
+      assert.isFalse(yield* projection.hasRunInterruptRequest(child, replacement.id));
+      assert.deepEqual(yield* timeouts.claimed, []);
+      const { subagents } = yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"]);
+      assert.deepInclude(
+        subagents.find((row) => row.id === task.id),
+        {
+          status: "cancelled",
+          cancelledRunId: original,
+          cancellationReason: "execution_timeout",
+        },
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("starts the full execution budget after the checkpoint baseline", () =>
+    Effect.gen(function* () {
+      const capturing = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const providerEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const adapter = vi
+        .spyOn(orchestrationAdapter, "openSession")
+        .mockImplementation(({ providerSessionId, runtimePolicy }) =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            const unexpected = () => Effect.die("Unexpected provider operation");
+            return {
+              instanceId: modelSelection.instanceId,
+              driver,
+              providerSessionId,
+              providerSession: {
+                id: providerSessionId,
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                status: "ready",
+                cwd: runtimePolicy.cwd!,
+                model: modelSelection.model,
+                capabilities: CodexProviderCapabilitiesV2,
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+              events: Stream.fromQueue(providerEvents),
+              ensureThread: ({ existingProviderThread }) =>
+                Effect.succeed({
+                  ...existingProviderThread!,
+                  nativeThreadRef: { driver, nativeId: "baseline-test", strength: "strong" },
+                }),
+              resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+              startTurn: (input) =>
+                DateTime.now.pipe(
+                  Effect.flatMap((now) =>
+                    Queue.offer(providerEvents, {
+                      type: "provider_turn.updated",
+                      driver,
+                      threadId: input.threadId,
+                      providerTurn: {
+                        id: ProviderTurnId.make("provider-turn:baseline-test"),
+                        providerThreadId: input.providerThread.id,
+                        nodeId: input.rootNodeId,
+                        runAttemptId: input.attemptId,
+                        nativeTurnRef: null,
+                        ordinal: input.providerTurnOrdinal,
+                        status: "running",
+                        startedAt: now,
+                        completedAt: null,
+                      },
+                    }),
+                  ),
+                  Effect.asVoid,
+                ),
+              steerTurn: unexpected,
+              respondToRuntimeRequest: unexpected,
+              readThreadSnapshot: unexpected,
+              rollbackThread: unexpected,
+              forkThread: unexpected,
+              interruptTurn: () => Effect.void,
+            } satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
+          }),
+        );
+      yield* Effect.addFinalizer(() => Effect.sync(() => adapter.mockRestore()));
+      const checkpointLayer = Layer.mock(TurnCheckpointService.TurnCheckpointService)({
+        before: () =>
+          Deferred.succeed(capturing, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        providerRequested: () => Effect.void,
+      });
+      yield* Effect.gen(function* () {
+        const workspaceRoot = yield* FileSystem.FileSystem.use((fs) =>
+          fs.makeTempDirectoryScoped({ prefix: "hobotnica-timeout-baseline-" }),
+        ).pipe(Effect.provide(NodeServices.layer));
+        const { orchestrator, sink, timeouts, parentThreadId, request, delegate } =
+          yield* setupWithWorkspace(workspaceRoot);
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const task = yield* delegate(request("baseline", "Batch", 1_000));
+        const child = task.childThreadId!;
+        yield* orchestrator.startTaskTimeouts;
+        const sequence = yield* sink.latestSequence();
+        const startup = yield* worker.runOnce().pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(capturing).pipe(
+          Effect.raceFirst(
+            Fiber.join(startup).pipe(
+              Effect.andThen(Effect.die("Startup did not capture a checkpoint baseline")),
+            ),
+          ),
+        );
+        assert.equal(
+          (yield* orchestrator.getThreadRecords(child, ["runs"])).runs[0]?.status,
+          "running",
+        );
+        yield* TestClock.adjust(1_001);
+        assert.deepEqual(yield* timeouts.deadlines, []);
+        assert.deepEqual(yield* timeouts.claimed, []);
+        assert.isUndefined(
+          (yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"])).subagents.find(
+            (row) => row.id === task.id,
+          )?.cancellationReason,
+        );
+        yield* Deferred.succeed(release, undefined);
+        assert.isTrue(yield* Fiber.join(startup));
+        yield* sink
+          .stream({ afterSequence: sequence, threadId: child, eventType: "provider-turn.updated" })
+          .pipe(Stream.runHead);
+        const [deadline] = yield* timeouts.deadlines;
+        assert.equal(deadline?.timeout_at, DateTime.toEpochMillis(yield* DateTime.now) + 1_000);
+        yield* TestClock.adjust(999);
+        assert.deepEqual(yield* timeouts.claimed, []);
+        yield* TestClock.adjust(1);
+        assert.isTrue(yield* timeouts.isClaimed(task.id));
+      }).pipe(Effect.provide(layerTest.pipe(Layer.provide(checkpointLayer))));
+    }),
+  );
+
+  it.effect("retries a transient finish failure after a live SQLite timeout claim", () =>
+    Effect.gen(function* () {
+      const { orchestrator, sink, timeouts, parentThreadId, request, delegate, setChildRun } =
+        yield* setup;
+      const task = yield* delegate(request("retry", "Batch", 1_000));
+      const child = task.childThreadId!;
+      yield* orchestrator.startTaskTimeouts;
+      yield* setChildRun(child, "running");
+      const [deadline] = yield* timeouts.deadlines;
+      const commandId = `command:system:execution-timeout:${task.id}:${deadline!.attempt_id}`;
+      const attempts: Array<string> = [];
+      const commitCommand = sink.commitCommand;
+      const commit = vi.spyOn(sink, "commitCommand").mockImplementation((input) => {
+        if (input.commandId !== commandId) return commitCommand(input);
+        return Effect.gen(function* () {
+          assert.isTrue(yield* timeouts.isClaimed(task.id).pipe(Effect.orDie));
+          attempts.push(input.commandId);
+          if (attempts.length <= 8)
+            return yield* new EventSink.EventSinkWriteError({
+              eventCount: input.events.length,
+              commandId: input.commandId,
+              cause: "Transient finish failure",
+            });
+          return yield* commitCommand(input);
+        });
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => commit.mockRestore()));
+      yield* TestClock.adjust(1_000);
+      assert.deepEqual(attempts, [commandId]);
+      assert.isTrue(yield* timeouts.isClaimed(task.id));
+      yield* TestClock.adjust(99);
+      assert.deepEqual(attempts, [commandId]);
+      yield* TestClock.adjust(1);
+      assert.deepEqual(attempts, [commandId, commandId]);
+      assert.isTrue(yield* timeouts.isClaimed(task.id));
+      // 7 more exponential retries: 200 + 400 + 800 + 1600 + 3200 + 6400 + 12800 = 25,400 ms.
+      for (const delay of [200, 400, 800, 1_600, 3_200, 6_400, 12_800]) {
+        yield* TestClock.adjust(delay);
+      }
+      assert.lengthOf(attempts, 9);
+      assert.isTrue(attempts.every((id) => id === commandId));
+      assert.deepEqual(yield* timeouts.claimed, []);
+      const { subagents } = yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"]);
+      assert.deepInclude(
+        subagents.find((row) => row.id === task.id),
+        {
+          status: "cancelled",
+          cancellationReason: "execution_timeout",
+        },
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("fires the scoped timer at the exact deadline and does not reset on run activity", () =>
+    Effect.gen(function* () {
+      const {
+        orchestrator,
+        parentThreadId,
+        sink,
+        timeouts,
+        request,
+        delegate,
+        setChildRun,
+        settle,
+      } = yield* setup;
+      const task = yield* delegate(request("clock", "Batch", 1_000));
+      yield* orchestrator.startTaskTimeouts;
+      const child = task.childThreadId!;
+      const runId = yield* setChildRun(child, "running");
+      const original = yield* timeouts.deadlines;
+      yield* TestClock.adjust(800);
+      const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+      yield* sink.write({
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("event:active-child"),
+            threadId: child,
+            runId,
+            occurredAt: yield* DateTime.now,
+            payload: runs[0]!,
+          },
+        ],
+      });
+      yield* TestClock.adjust(199);
+      assert.deepEqual(yield* timeouts.deadlines, original);
+      assert.deepEqual(yield* timeouts.claimed, []);
+      const sequence = yield* sink.latestSequence({ threadId: parentThreadId });
+      yield* TestClock.adjust(1);
+      const marker = yield* sink
+        .stream({
+          afterSequence: sequence,
+          threadId: parentThreadId,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === task.id &&
+              event.payload.cancellationReason === "execution_timeout",
+          ),
+          Stream.runHead,
+        );
+      assert.equal(marker._tag, "Some");
+      yield* settle(child, yield* setChildRun(child, "interrupted"));
+      const { subagents } = yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"]);
+      assert.equal(subagents.find((row) => row.id === task.id)?.status, "cancelled");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "retains the budget across pause and explicit resume and drops it on a fresh follow-up",
+    () =>
+      Effect.gen(function* () {
+        const {
+          orchestrator,
+          sink,
+          group,
+          parentThreadId,
+          request,
+          delegate,
+          setChildRun,
+          settle,
+          timeouts,
+        } = yield* setup;
+        const task = yield* delegate(request("paused", "Batch", 1_000));
+        const child = task.childThreadId!;
+        const sourceRunId = yield* setChildRun(child, "running");
+        const [initial] = yield* timeouts.deadlines;
+        yield* TestClock.adjust(275);
+        yield* setChildRun(child, "failed");
+        const now = yield* DateTime.now;
+        const { runs, providerThreads } = yield* orchestrator.getThreadRecords(child, [
+          "runs",
+          "providerThreads",
+        ]);
+        const source = runs[0]!;
+        const session = providerThreads.find((row) => row.id === source.providerThreadId)!;
+        const nativeId = "native:paused-task";
+        yield* sink.write({
+          events: [
+            {
+              type: "provider-thread.updated",
+              id: EventId.make("event:paused-task-provider"),
+              threadId: child,
+              occurredAt: now,
+              payload: { ...session, nativeThreadRef: { driver, nativeId, strength: "strong" } },
+            },
+            {
+              type: "delegated_task.paused",
+              id: EventId.make("event:paused-task"),
+              threadId: parentThreadId,
+              occurredAt: now,
+              payload: {
+                ...task,
+                workState: "paused",
+                status: "waiting",
+                pause: {
+                  sourceRunId,
+                  reason: "turn_limit",
+                  partialSummary: "Partially done",
+                  requiredNativeSessionId: nativeId,
+                  canContinueInSession: true,
+                  remainingContinuations: 2,
+                  startedModes: { runtimeMode: "full-access", interactionMode: "default" },
+                },
+              },
+            },
+          ],
+        });
+        yield* settle(child, sourceRunId);
+        yield* settle(child, sourceRunId);
+        assert.deepEqual(yield* timeouts.deadlines, []);
+        const paused = yield* orchestrator.getThreadProjection(parentThreadId);
+        assert.equal(
+          paused.messages.filter((message) => message.text.startsWith("A delegated task paused."))
+            .length,
+          1,
+        );
+        assert.equal((yield* group)?.member_count, 1);
+        assert.equal((yield* group)?.state, "open");
+        yield* TestClock.adjust(10_000);
+        yield* orchestrator.dispatch({
+          type: "thread.delegatedTask.resume",
+          commandId: CommandId.make("command:resume-timed-task"),
+          threadId: parentThreadId,
+          taskId: task.id,
+          expectedSourceRunId: sourceRunId,
+        });
+        const resumed = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs.find(
+          (run) => run.id !== sourceRunId,
+        )!;
+        yield* setChildRun(child, "running", resumed.id);
+        const [current] = yield* timeouts.deadlines;
+        assert.equal(current?.timeout_at, DateTime.toEpochMillis(yield* DateTime.now) + 725);
+        assert.isFalse(yield* timeouts.claim(initial!, yield* DateTime.now));
+        assert.equal((yield* group)?.member_count, 1);
+        yield* settle(child, yield* setChildRun(child, "completed", resumed.id));
+        assert.equal((yield* group)?.state, "settled_notice_owed");
+        const followUp = yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:fresh-timed-task"),
+          threadId: child,
+          messageId: MessageId.make("message:fresh-timed-task"),
+          text: "Fresh request",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const newTask = followUp.storedEvents.flatMap(({ event }) =>
+          event.type === "subagent.updated" && event.payload.id !== task.id ? [event.payload] : [],
+        )[0]!;
+        assert.isDefined(newTask);
+        assert.isUndefined(newTask.wakeGroup);
+        assert.isUndefined(newTask.executionTimeoutMs);
+        assert.isUndefined(newTask.cancellationReason);
+        assert.equal(newTask.completionWake, "always");
+        assert.deepEqual(yield* timeouts.deadlines, []);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("does not claim a timeout after manual Stop commits", () =>
+    Effect.gen(function* () {
+      const { orchestrator, timeouts, request, delegate, setChildRun } = yield* setup;
+      const task = yield* delegate(request("manual-stop", "Batch", 1_000));
+      const child = task.childThreadId!;
+      yield* setChildRun(child, "running");
+      const [deadline] = yield* timeouts.deadlines;
+      yield* TestClock.adjust(999);
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("command:timed-task:manual-stop"),
+        threadId: child,
+      });
+      yield* TestClock.adjust(1);
+      assert.isFalse(yield* timeouts.claim(deadline!, yield* DateTime.now));
+      assert.deepEqual(yield* timeouts.deadlines, []);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("settles a timed wave seat once and includes the reason in the wave wake", () =>
+    Effect.gen(function* () {
+      const {
+        parentThreadId,
+        parentRunId,
+        parentNodeId,
+        orchestrator,
+        projection,
+        timeouts,
+        setChildRun,
+        settle,
+      } = yield* setup;
+      const { wave } = yield* orchestrator.dispatch({
+        type: "wave.request",
+        commandId: CommandId.make("command:timed-wave"),
+        parentThreadId,
+        clientRequestId: "timed-wave",
+        fingerprint: "timed-wave",
+        manifest: {
+          parentRunId,
+          parentNodeId,
+          maxParallel: 1,
+          wakePolicy: "all_settled",
+          seats: [
+            {
+              brief: "Timed seat",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              executionTimeoutMs: 1_000,
+            },
+          ],
+        },
+      });
+      const waveId = wave!.waveId;
+      const { storedEvents } = yield* orchestrator.dispatch({
+        type: "wave.member.launch",
+        commandId: CommandId.make("command:timed-wave:launch"),
+        parentThreadId,
+        waveId,
+        seatIndex: 0,
+        finalAttempt: true,
+      });
+      const [task] = storedEvents.flatMap(({ event }) =>
+        event.type === "subagent.updated" ? [event.payload] : [],
+      );
+      assert.equal(task?.executionTimeoutMs, 1_000);
+      const child = task!.childThreadId!;
+      const runId = yield* setChildRun(child, "running");
+      const [deadline] = yield* timeouts.deadlines;
+      yield* TestClock.adjust(1_000);
+      assert.isTrue(yield* timeouts.claim(deadline!, yield* DateTime.now));
+      yield* setChildRun(child, "completed");
+      yield* orchestrator.startTaskTimeouts;
+      yield* settle(child, runId);
+      yield* orchestrator.recoverDelegatedTasks;
+      const persisted = yield* orchestrator.getWave(parentThreadId, waveId);
+      assert.equal(persisted?.wave.status, "settled");
+      assert.equal(persisted?.wave.settled_members, 1);
+      assert.equal(persisted?.members[0]?.status, "cancelled");
+      const cohort = (yield* projection.getRun(parentThreadId, parentRunId))?.delegatedCompletion;
+      assert.include(
+        cohort?.delivery?.waveNotice?.text,
+        '"cancellationReason":"execution_timeout"',
+      );
+      assert.deepEqual(cohort?.pendingWaveNotices, []);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  const setupGrandchild = Effect.gen(function* () {
+    const harness = yield* setup;
+    const owner = yield* harness.delegate(harness.request("timed-owner", "Batch", 1_000));
+    const childThreadId = owner.childThreadId!;
+    const childRunId = yield* harness.setChildRun(childThreadId, "running");
+    const childRun = (yield* harness.projection.getRun(childThreadId, childRunId))!;
+    const grandchild = yield* harness.delegate({
+      ...harness.request("nested", "Nested"),
+      parentThreadId: childThreadId,
+      parentRunId: childRunId,
+      parentNodeId: childRun.rootNodeId!,
+    });
+    const source = grandchild.childThreadId!;
+    const grandchildRun = (yield* harness.orchestrator.getThreadRecords(source, ["runs"])).runs[0]!;
+    const now = yield* DateTime.now;
+    const approval = (
+      kind: "command" | "user_input" | "auth_refresh",
+      status: "pending" | "resolved",
+    ): OrchestrationV2DomainEvent => ({
+      type: "runtime-request.updated",
+      id: EventId.make(`event:grandchild:${kind}:${status}`),
+      threadId: source,
+      occurredAt: now,
+      payload: {
+        id: RuntimeRequestId.make(`request:grandchild:${kind}`),
+        nodeId: grandchildRun.rootNodeId!,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind,
+        status,
+        responseCapability: { type: "not_resumable", reason: "Test request" },
+        createdAt: now,
+        resolvedAt: status === "resolved" ? now : null,
+      },
+    });
+    const secret = (pending: boolean): OrchestrationV2DomainEvent => ({
+      type: "turn-item.updated",
+      id: EventId.make(`event:grandchild:secret:${pending}`),
+      threadId: source,
+      occurredAt: now,
+      payload: {
+        type: "secret_request",
+        id: TurnItemId.make("turn-item:grandchild:secret"),
+        threadId: source,
+        runId: grandchildRun.id,
+        nodeId: grandchildRun.rootNodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        parentItemId: null,
+        nativeItemRef: null,
+        ordinal: 10,
+        status: pending ? "waiting" : "completed",
+        label: "API token",
+        reason: "Connect the test application",
+        title: "API token",
+        startedAt: now,
+        completedAt: pending ? null : now,
+        updatedAt: now,
+        secretStatus: pending ? "pending" : "saved",
+      },
+    });
+    const pause = (paused: boolean): OrchestrationV2DomainEvent => ({
+      type: paused ? "delegated_task.paused" : "subagent.updated",
+      id: EventId.make(`event:grandchild:pause:${paused}`),
+      threadId: childThreadId,
+      occurredAt: now,
+      payload: paused ? { ...grandchild, workState: "paused", status: "waiting" } : grandchild,
+    });
+    return { ...harness, owner, source, approval, secret, pause };
+  });
+
+  it.effect("suspends across overlapping blockers in all five projected kinds", () =>
+    Effect.gen(function* () {
+      const { owner, source, sink, approval, secret, pause, timeouts } = yield* setupGrandchild;
+      const sql = yield* SqlClient.SqlClient;
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const [initial] = yield* timeouts.deadlines;
+      assert.equal(initial?.timeout_at, now + 1_000);
+      yield* TestClock.adjust(350);
+      yield* sink.write({
+        events: [approval("command", "pending"), approval("user_input", "pending")],
+      });
+      assert.deepEqual(yield* timeouts.deadlines, []);
+      yield* TestClock.adjust(2_000);
+      yield* sink.write({
+        events: [approval("auth_refresh", "pending"), secret(true), pause(true)],
+      });
+      const blockers = yield* sql`
+        SELECT blocker_kind, source_thread_id FROM orchestration_v2_projection_task_timeout_blockers
+        WHERE timed_task_id = ${owner.id} ORDER BY blocker_kind
+      `;
+      assert.deepEqual(
+        blockers,
+        ["approval", "auth_refresh", "paused_task", "secret_request", "user_input"].map(
+          (blocker_kind) => ({ blocker_kind, source_thread_id: source }),
+        ),
+      );
+      yield* sink.write({
+        events: [
+          approval("command", "resolved"),
+          approval("auth_refresh", "resolved"),
+          secret(false),
+          pause(false),
+        ],
+      });
+      assert.deepEqual(yield* timeouts.deadlines, []);
+      yield* sink.write({ events: [approval("user_input", "resolved")] });
+      const [resumed] = yield* timeouts.deadlines;
+      assert.equal(resumed?.timeout_at, now + 3_000);
+      yield* TestClock.adjust(649);
+      assert.isFalse(yield* timeouts.claim(resumed!, yield* DateTime.now));
+      yield* TestClock.adjust(1);
+      assert.isTrue(yield* timeouts.claim(resumed!, yield* DateTime.now));
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["blocker", "claim"] as const)(
+    "serializes the grandchild blocker race with %s first",
+    (first) =>
+      Effect.gen(function* () {
+        const { sink, approval, timeouts, owner } = yield* setupGrandchild;
+        const sql = yield* SqlClient.SqlClient;
+        const [deadline] = yield* timeouts.deadlines;
+        yield* TestClock.adjust(1_000);
+        const claim = DateTime.now.pipe(Effect.flatMap((now) => timeouts.claim(deadline!, now)));
+        const block = sink.write({ events: [approval("user_input", "pending")] });
+        const writerHeld = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const holdWriter = Deferred.succeed(writerHeld, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+        );
+        const writeFirst = Effect.gen(function* () {
+          if (first === "claim") yield* claim;
+          else yield* block;
+          yield* holdWriter;
+        });
+        const writeSecond = Effect.gen(function* () {
+          if (first === "claim") yield* block;
+          else yield* claim;
+        });
+        const winner = yield* sql
+          .withTransaction(writeFirst)
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Deferred.await(writerHeld);
+        const loser = yield* writeSecond.pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(winner);
+        yield* Fiber.join(loser);
+        assert.equal(yield* timeouts.isClaimed(owner.id), first === "claim");
+        const rows = yield* sql`
+        SELECT blocker_kind FROM orchestration_v2_projection_task_timeout_blockers WHERE timed_task_id = ${owner.id}
+      `;
+        assert.lengthOf(rows, first === "blocker" ? 1 : 0);
+        assert.deepEqual(yield* timeouts.deadlines, []);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("clears a refused claim without rescheduling its attempt", () =>
+    Effect.gen(function* () {
+      const { orchestrator, parentThreadId, timeouts, request, delegate, setChildRun } =
+        yield* setup;
+      const task = yield* delegate(request("refused", "Batch", 1_000));
+      yield* orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make("command:group:restrict-parent"),
+        threadId: parentThreadId,
+        runtimeMode: "approval-required",
+      });
+      yield* setChildRun(task.childThreadId!, "running");
+      const [deadline] = yield* timeouts.deadlines;
+      yield* TestClock.adjust(1_000);
+      assert.isTrue(yield* timeouts.claim(deadline!, yield* DateTime.now));
+      yield* orchestrator.startTaskTimeouts;
+      assert.deepEqual(yield* timeouts.claimed, []);
+      assert.deepEqual(yield* timeouts.deadlines, []);
+      assert.isFalse(yield* timeouts.claim(deadline!, yield* DateTime.now));
+      const { subagents } = yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"]);
+      assert.isUndefined(
+        subagents.find((candidate) => candidate.id === task.id)?.cancellationReason,
+      );
+    }).pipe(Effect.provide(layerTest)),
   );
 });

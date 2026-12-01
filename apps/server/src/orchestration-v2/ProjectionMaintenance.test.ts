@@ -468,7 +468,8 @@ const contentRowCount = (threadId: ThreadId) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
     Effect.forEach(ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES, (table) =>
       sql<{ readonly count: number }>`
-          SELECT COUNT(*) AS count FROM ${sql(table)} WHERE thread_id = ${threadId}
+          SELECT COUNT(*) AS count FROM ${sql(table)}
+          WHERE ${ProjectionMaintenance.deletedThreadContentPredicate(sql, table, sql`${threadId}`)}
         `.pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
     ),
   ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0)));
@@ -502,9 +503,31 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     `;
     assert.lengthOf(yield* indexed, 1);
 
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_wake_groups
+        (parent_thread_id, parent_run_id, wake_group, state, member_task_ids_json, created_at, updated_at)
+      VALUES (${deleted.id}, 'run', 'group', 'settled_delivered', '["task"]', 'now', 'now')
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_task_timeouts
+        (task_id, parent_thread_id, child_thread_id, budget_ms, remaining_ms, updated_at)
+      VALUES ('task', ${deleted.id}, ${live.id}, 1000, 1000, 'now')
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_task_timeout_blockers
+        (timed_task_id, source_thread_id, blocker_kind, blocker_id)
+      VALUES ('task', ${live.id}, 'auth_refresh', 'auth')
+    `;
+
     yield* deleteThread(deleted, now);
     assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
 
+    assert.deepEqual(
+      yield* sql`
+      SELECT 1 FROM orchestration_v2_projection_task_timeout_blockers WHERE timed_task_id = 'task'
+    `,
+      [],
+    );
     assert.equal(yield* contentRowCount(deleted.id), 0);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 0);
     assert.deepEqual(yield* indexed, []);

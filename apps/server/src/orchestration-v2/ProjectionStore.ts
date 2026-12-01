@@ -1,3 +1,6 @@
+import * as TaskTimeouts from "./TaskTimeouts.ts";
+import * as Queue from "effect/Queue";
+import * as WakeGroups from "./WakeGroups.ts";
 import { conversationToolContent } from "@hobotnica/shared/toolOutput";
 import type { ProjectThreadAwarenessV2Input } from "@hobotnica/shared/agentAwareness";
 import {
@@ -681,6 +684,13 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<RunId>, ProjectionStoreV2Error>;
 
+  readonly taskTimeouts: Effect.Effect<
+    ReturnType<typeof TaskTimeouts.make> & {
+      readonly changed: Effect.Effect<void>;
+      readonly notify: Effect.Effect<void>;
+    }
+  >;
+  readonly wakeGroups: Effect.Effect<ReturnType<typeof WakeGroups.make>>;
   readonly apply: (
     event: OrchestrationV2DomainEvent,
   ) => Effect.Effect<void, ProjectionStoreV2Error>;
@@ -1144,6 +1154,7 @@ export function applyToProjection(
   };
 
   switch (event.type) {
+    case "wake-group.updated":
     case "wave.created":
     case "wave.synthesis.updated":
     case "wave.member.launched":
@@ -2666,6 +2677,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
   ProjectionStoreV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const wakeGroups = WakeGroups.make(sql);
+    const timeoutChanges = yield* Queue.sliding<void>(1);
+    const taskTimeouts = {
+      ...TaskTimeouts.make(sql),
+      changed: Queue.take(timeoutChanges),
+      notify: Queue.offer(timeoutChanges, undefined).pipe(Effect.asVoid),
+    };
     const displayJsonField = (column: string, path: string) =>
       sql.literal(`CASE WHEN json_valid(${column}) THEN json_extract(${column}, '${path}') END`);
 
@@ -2836,6 +2854,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             batch.threadTouches.delete(rewrittenThreadId);
             yield* writeThreadTouches(sql, new Map([[rewrittenThreadId, deferredUpdatedAt]]));
           }
+          yield* wakeGroups.apply(event);
           switch (event.type) {
             case "thread.checkpoint-operation.updated": {
               const operation = yield* encodeCheckpointOperation(event.payload.checkpointOperation);
@@ -11678,6 +11697,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
 
     return {
       apply,
+      wakeGroups: Effect.succeed(wakeGroups),
+      taskTimeouts: Effect.succeed(taskTimeouts),
       getAgentAwarenessSnapshot: readOnReader(getAgentAwarenessSnapshot),
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),

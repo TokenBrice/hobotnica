@@ -143,6 +143,8 @@ function layerProjectionStore(
     ProjectionStore.ProjectionStoreV2,
     ProjectionStore.ProjectionStoreV2.of({
       apply: () => Effect.void,
+      wakeGroups: Effect.die("unused wakeGroups"),
+      taskTimeouts: Effect.die("unused taskTimeouts"),
       listPausedDelegatedTasks: Effect.succeed([]),
       getLimitRecoveryCandidates: () => Effect.die("unused getLimitRecoveryCandidates"),
       getLimitRecoveryWakeAt: () => Effect.die("unused getLimitRecoveryWakeAt"),

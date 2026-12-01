@@ -465,6 +465,7 @@ export interface ThreadManagementServiceShape {
     readonly instanceId: ProviderInstanceId;
   }) => Effect.Effect<boolean>;
   /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
+  readonly replayDelegatedTaskRequest: Orchestrator.OrchestratorV2Shape["replayDelegatedTaskRequest"];
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
@@ -1904,6 +1905,7 @@ const make = Effect.gen(function* () {
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,
     hasReceipt,
+    replayDelegatedTaskRequest: orchestrator.replayDelegatedTaskRequest,
     waitForThread,
     settleAfterRun,
     settleThread,

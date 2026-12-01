@@ -804,7 +804,23 @@ export const OrchestrationV2DelegatedCompletionTaskDelivery = Schema.Struct({
 export type OrchestrationV2DelegatedCompletionTaskDelivery =
   typeof OrchestrationV2DelegatedCompletionTaskDelivery.Type;
 
+export const DelegatedExecutionTimeoutMs = Schema.Int.check(
+  Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 }),
+);
+export const DelegatedWakeGroup = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u),
+);
+export const DelegatedTaskCancellationReason = Schema.Literal("execution_timeout");
+
+const WakeGroupUpdate = Schema.Struct({
+  parentRunId: RunId,
+  wakeGroup: DelegatedWakeGroup,
+  state: Schema.Literals(["settled_notice_owed", "settled_delivered", "disposed"]),
+  settledNoticeId: Schema.optionalKey(Schema.String),
+});
+
 const WaveNotice = Schema.Struct({
+  wakeGroup: Schema.optionalKey(DelegatedWakeGroup),
   id: Schema.String,
   text: Schema.String,
   summaryTruncated: Schema.optionalKey(Schema.Boolean),
@@ -1209,7 +1225,12 @@ export const OrchestrationV2Subagent = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
   executedModel: Schema.optional(Schema.String),
-  completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "wave_barrier"])),
+  wakeGroup: Schema.optionalKey(DelegatedWakeGroup),
+  executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs),
+  cancellationReason: Schema.optionalKey(DelegatedTaskCancellationReason),
+  completionWake: Schema.optional(
+    Schema.Literals(["always", "settled_only", "wave_barrier", "group_barrier"]),
+  ),
   waveId: Schema.optional(Schema.String),
   rosterName: Schema.optional(Schema.String),
   seatIndex: Schema.optional(NonNegativeInt),
@@ -2275,6 +2296,7 @@ const DelegatedQuotaPoolRouting = Schema.Struct({
 });
 
 export const OrchestrationV2WaveSeat = Schema.Struct({
+  executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs),
   outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   label: Schema.optional(TrimmedNonEmptyString),
@@ -2498,6 +2520,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
     ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("subagent.updated"),
     payload: OrchestrationV2Subagent,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("wake-group.updated"),
+    payload: WakeGroupUpdate,
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
@@ -3533,6 +3560,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("wake-group.updated"),
+    payload: WakeGroupUpdate,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("delegated_task.paused"),
     payload: OrchestrationV2SubagentJson,
   }),
@@ -4243,6 +4275,8 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    wakeGroup: Schema.optionalKey(DelegatedWakeGroup),
+    executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs),
     outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
     maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
     ...OrchestrationV2CreationFields,
@@ -4258,8 +4292,7 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
-    // Defaults to settled_only; fire-and-forget wakes require always.
-    completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
+    completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "group_barrier"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({

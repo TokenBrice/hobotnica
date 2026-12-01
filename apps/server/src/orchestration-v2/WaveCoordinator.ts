@@ -234,6 +234,9 @@ export function settledMembers(
         member.label ??
         (isSynthesisSeat(wave, member.seat_index) ? "Synthesis" : `Seat ${member.seat_index + 1}`),
       status: statuses.get(member.seat_index) ?? member.status,
+      ...(task?.cancellationReason === undefined
+        ? {}
+        : { cancellationReason: task.cancellationReason }),
       summary: task?.result?.trim() ?? null,
       ...(task?.workspace === undefined ? {} : { workspace: task.workspace }),
       ...(task?.structuredResult === undefined ? {} : { structuredResult: task.structuredResult }),

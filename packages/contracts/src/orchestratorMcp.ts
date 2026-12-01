@@ -40,6 +40,9 @@ import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
   DelegatedStructuredResult,
+  DelegatedExecutionTimeoutMs,
+  DelegatedTaskCancellationReason,
+  DelegatedWakeGroup,
   MaxAutoContinuations,
   RunLedgerRollup,
   OrchestrationV2Actor,
@@ -230,7 +233,15 @@ const WorktreeOverrides = {
   branch: Schema.optionalKey(TrimmedNonEmptyString),
 };
 
+const ExecutionTimeout = Schema.optionalKey(DelegatedExecutionTimeoutMs).annotate({
+  description: "Provider execution budget in ms.",
+});
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  wakeGroup: Schema.optionalKey(DelegatedWakeGroup).annotate({
+    description: "Wake after this group settles.",
+  }),
+  executionTimeoutMs: ExecutionTimeout,
   ...WorktreeOverrides,
   contextMode: DelegateContextMode,
   outputSchema: DelegateOutputSchema,
@@ -279,6 +290,7 @@ const WaveTaskTarget = Schema.Struct({
 }).annotate({ identifier: "WaveTaskTarget" });
 
 const WaveTask = Schema.Struct({
+  executionTimeoutMs: ExecutionTimeout,
   ...WorktreeOverrides,
   outputSchema: DelegateOutputSchema,
   task: OrchestratorMcpPrompt,
@@ -310,6 +322,7 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
       title: Schema.optional(OrchestratorMcpTitle),
       target: Schema.optional(WaveTaskTarget),
       startPolicy: WaveSynthesisStartPolicy,
+      executionTimeoutMs: ExecutionTimeout,
       outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
     }).annotate({ description: "One synthesis task after the primary seats settle." }),
   ),
@@ -374,6 +387,7 @@ const TaskTelemetry = Schema.Struct({
 });
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  cancellationReason: Schema.optionalKey(DelegatedTaskCancellationReason),
   workspace: Schema.optionalKey(ChildWorkspaceArtifact),
   structuredResult: Schema.optionalKey(DelegatedStructuredResult),
   warnings: Schema.optional(Schema.Array(Schema.String)),

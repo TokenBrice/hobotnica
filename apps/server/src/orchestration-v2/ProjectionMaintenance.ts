@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 import type * as SqlError from "effect/sql/SqlError";
 
 import {
@@ -82,7 +83,7 @@ export const DELETED_THREAD_TITLE = "Deleted thread";
 // Every thread_id table that holds conversation text. The thread row stays as the tombstone, and
 // the metadata that storage cleanup and usage history still read (provider sessions,
 // provider turns, run attempts, context transfers) stays with it.
-export const DELETED_THREAD_CONTENT_TABLES = [
+const BASE_DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_turn_item_positions",
   "orchestration_v2_projection_turn_items",
   "orchestration_v2_projection_messages",
@@ -96,6 +97,35 @@ export const DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_projection_waves",
   "orchestration_v2_projection_wave_members",
 ] as const;
+
+export const DELETED_THREAD_CONTENT_TABLES = [
+  ...BASE_DELETED_THREAD_CONTENT_TABLES,
+  "orchestration_v2_projection_wake_groups",
+  "orchestration_v2_projection_task_timeout_blockers",
+  "orchestration_v2_projection_task_timeouts",
+] as const;
+
+export function deletedThreadContentPredicate(
+  sql: SqlClient.SqlClient,
+  table: (typeof DELETED_THREAD_CONTENT_TABLES)[number],
+  thread: Statement.Fragment,
+) {
+  switch (table) {
+    case "orchestration_v2_projection_wave_members":
+      return sql`thread_id = ${thread} OR parent_thread_id = ${thread}`;
+    case "orchestration_v2_projection_wake_groups":
+      return sql`parent_thread_id = ${thread}`;
+    case "orchestration_v2_projection_task_timeouts":
+      return sql`parent_thread_id = ${thread} OR child_thread_id = ${thread}`;
+    case "orchestration_v2_projection_task_timeout_blockers":
+      return sql`source_thread_id = ${thread} OR timed_task_id IN (
+        SELECT task_id FROM orchestration_v2_projection_task_timeouts
+        WHERE parent_thread_id = ${thread} OR child_thread_id = ${thread}
+      )`;
+    default:
+      return sql`thread_id = ${thread}`;
+  }
+}
 
 type MetadataRow = {
   readonly projection_name: string;
@@ -616,7 +646,12 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     // A run fork shows its source's history without copying it, through any chain of forks, and a
     // pending merge-back still reads its source. Such a deleted thread keeps its content until
     // every live thread that shows it is deleted too.
-    const purgeableThreads = (deletedThreadId: ThreadId | undefined) =>
+    const purgeableThreads = (
+      deletedThreadId: ThreadId | undefined,
+      contentTables:
+        | typeof DELETED_THREAD_CONTENT_TABLES
+        | typeof BASE_DELETED_THREAD_CONTENT_TABLES,
+    ) =>
       sql<{
         readonly thread_id: string;
       }>`
@@ -710,15 +745,11 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                       OR (effect.status = 'failed' AND effect.last_error IS NOT NULL)
                     )
                 )`,
-                ...DELETED_THREAD_CONTENT_TABLES.map(
+                ...contentTables.map(
                   (table) =>
                     sql`EXISTS (
-                      SELECT 1 FROM ${sql(table)} WHERE thread_id = thread.thread_id
-                      ${
-                        table === "orchestration_v2_projection_wave_members"
-                          ? sql`OR parent_thread_id = thread.thread_id`
-                          : sql``
-                      }
+                      SELECT 1 FROM ${sql(table)}
+                      WHERE ${deletedThreadContentPredicate(sql, table, sql`thread.thread_id`)}
                     )`,
                 ),
               ])
@@ -729,7 +760,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       deletedThreadId: ThreadId | undefined,
       betweenPages: Effect.Effect<void>,
     ) {
-      const threads = yield* purgeableThreads(deletedThreadId);
+      const tables = yield* sql`
+        SELECT 1 FROM sqlite_master WHERE type = 'table'
+          AND name = 'orchestration_v2_projection_wake_groups'
+      `.pipe(NodeSqliteClient.readOnly);
+      const contentTables =
+        tables.length === 0 ? BASE_DELETED_THREAD_CONTENT_TABLES : DELETED_THREAD_CONTENT_TABLES;
+      const threads = yield* purgeableThreads(deletedThreadId, contentTables);
       let purged = 0;
       // Each statement commits on its own, so a huge thread never holds the writer for long.
       const drain = Effect.fnUntraced(function* (
@@ -775,16 +812,12 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
             )
         `;
-        for (const table of DELETED_THREAD_CONTENT_TABLES) {
+        for (const table of contentTables) {
           yield* drain(sql`
             DELETE FROM ${sql(table)}
             WHERE rowid IN (
-              SELECT rowid FROM ${sql(table)} WHERE thread_id = ${threadId}
-              ${
-                table === "orchestration_v2_projection_wave_members"
-                  ? sql`OR parent_thread_id = ${threadId}`
-                  : sql``
-              }
+              SELECT rowid FROM ${sql(table)}
+              WHERE ${deletedThreadContentPredicate(sql, table, sql`${threadId}`)}
               LIMIT ${PURGE_BATCH_SIZE}
             )
             RETURNING 1 AS purged

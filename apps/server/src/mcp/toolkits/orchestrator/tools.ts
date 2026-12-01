@@ -104,7 +104,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Inspect by taskId, taskIds (1–20), or waveId. Single own-task reads acknowledge final delivery. Other reads preserve wakes. Do not poll.",
+    "Inspect by taskId, taskIds (1–20), or waveId. Single own-task reads acknowledge individual results. Do not poll.",
   parameters: OrchestratorMcpTaskStatusInput,
   success: OrchestratorMcpTaskStatusResult,
   failure: OrchestratorMcpFailure,

@@ -1,4 +1,12 @@
-import { SourceControlProviderError, SourceControlProviderKind } from "@hobotnica/contracts";
+import {
+  EventId,
+  ProviderTurnId,
+  SourceControlProviderError,
+  SourceControlProviderKind,
+  type OrchestrationV2RunAttempt,
+  type ThreadId,
+} from "@hobotnica/contracts";
+import type * as DateTime from "effect/DateTime";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ServerConfig from "../config.ts";
@@ -75,3 +83,27 @@ export const layerRealGit = GitWorkflow.layer.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-recreate-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
+
+export const rootTurnRunning = (
+  threadId: ThreadId,
+  attempt: OrchestrationV2RunAttempt,
+  ordinal: number,
+  now: DateTime.Utc,
+) => ({
+  type: "provider-turn.updated" as const,
+  id: EventId.make(`event:provider-turn-running:${attempt.id}`),
+  threadId,
+  runId: attempt.runId,
+  occurredAt: now,
+  payload: {
+    id: attempt.providerTurnId ?? ProviderTurnId.make(`provider-turn:${attempt.id}`),
+    providerThreadId: attempt.providerThreadId,
+    nodeId: attempt.rootNodeId,
+    runAttemptId: attempt.id,
+    nativeTurnRef: null,
+    ordinal,
+    status: "running" as const,
+    startedAt: now,
+    completedAt: null,
+  },
+});

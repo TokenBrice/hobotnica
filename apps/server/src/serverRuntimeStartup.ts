@@ -573,6 +573,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
             Effect.logWarning("Could not repair pending turn checkpoints", { cause }),
           ),
           Effect.andThen(orchestrator.recoverDelegatedTasks),
+          Effect.andThen(orchestrator.startTaskTimeouts),
         ),
       ),
       startEffectWorker: runStartupPhase(

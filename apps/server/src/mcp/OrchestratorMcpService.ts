@@ -1,3 +1,4 @@
+import { wakeGroupAdmissionError } from "../orchestration-v2/WakeGroups.ts";
 import { conversationToolContent } from "@hobotnica/shared/toolOutput";
 import {
   advertisedModel,
@@ -2188,6 +2189,9 @@ const make = Effect.gen(function* () {
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
       status,
+      ...(task.cancellationReason === undefined || status !== "cancelled"
+        ? {}
+        : { cancellationReason: task.cancellationReason }),
       workState,
       ...(task.workState !== "paused" || task.pause === undefined ? {} : { pause: task.pause }),
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
@@ -2211,7 +2215,11 @@ const make = Effect.gen(function* () {
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
-        terminalStatus !== null && isTerminalTaskStatus(terminalStatus) ? terminalStatus : null,
+        task.cancellationReason === "execution_timeout" && status === "cancelled"
+          ? "cancelled"
+          : terminalStatus !== null && isTerminalTaskStatus(terminalStatus)
+            ? terminalStatus
+            : null,
       latestTerminalSummary: latestTerminalSummary === derivedResult ? null : latestTerminalSummary,
       latestTerminalResultContextTransferId:
         latestTerminalResultContextTransferId === resultContextTransferId
@@ -2244,6 +2252,7 @@ const make = Effect.gen(function* () {
     status: OrchestratorMcpDelegateTaskResult["status"],
   ) =>
     !isTerminalTaskStatus(status) ||
+    task.completionWake === "group_barrier" ||
     task.completionDelivery?.state === "acknowledged" ||
     task.completionDelivery?.state === "disposed"
       ? () => Effect.void
@@ -2428,6 +2437,9 @@ const make = Effect.gen(function* () {
       childRunId: null,
       childNodeId: task.id,
       status: task.status,
+      ...(task.cancellationReason === undefined
+        ? {}
+        : { cancellationReason: task.cancellationReason }),
       workState: "result_available",
       hasPendingChildRuns: false,
       providerInstanceId: task.providerInstanceId,
@@ -2580,6 +2592,7 @@ const make = Effect.gen(function* () {
     taskId: NodeId,
     wakePolicyRequestKey: string,
     requestedTimeoutMs: number | undefined,
+    groupBarrier: boolean,
     restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> = (effect) =>
       effect,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
@@ -2588,63 +2601,66 @@ const make = Effect.gen(function* () {
       Math.max(1, requestedTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
     );
     const upgradeWake = (observedPauseRunId?: RunId, releasePauseObservation = false) =>
-      threadManagement
-        .dispatch({
-          type: "delegated_task.wake-policy",
-          commandId: stableCommandId({
-            scope,
-            requestKey:
-              observedPauseRunId === undefined
-                ? wakePolicyRequestKey
-                : `${wakePolicyRequestKey}:${observedPauseRunId}`,
-            operation: releasePauseObservation
-              ? "release-task-pause-observation"
-              : "delegate-task-wake-policy",
-          }),
-          parentThreadId: scope.thread.threadId,
-          taskId,
-          completionWake: "always",
-          ...(observedPauseRunId === undefined ? {} : { observedPauseRunId }),
-          ...(releasePauseObservation ? { releasePauseObservation } : {}),
-        })
-        .pipe(
-          Effect.as(true),
-          Effect.catch((error) =>
-            Effect.gen(function* () {
-              if (error._tag === "OrchestratorCommandPreviouslyRejectedError") {
-                const [task] = yield* loadTasks(scope.thread.threadId, [taskId]).pipe(
-                  Effect.orElseSucceed(() => []),
-                );
-                if (
-                  task?.id === taskId &&
-                  task.origin === "app_owned" &&
-                  task.threadId === scope.thread.threadId &&
-                  (task.childThreadId !== null || task.remoteChild !== undefined) &&
-                  task.completionWake === "always" &&
-                  (observedPauseRunId === undefined ||
-                    (task.observedPauseRunId === observedPauseRunId) !== releasePauseObservation)
-                )
-                  return true;
-              }
-              yield* Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
-                taskId,
-                outcome:
-                  error._tag === "OrchestratorCommandPreviouslyRejectedError"
-                    ? "previously_rejected"
-                    : "dispatch_failed",
-                error,
-              });
-              return false;
-            }),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
+      groupBarrier
+        ? Effect.succeed(true)
+        : threadManagement
+            .dispatch({
+              type: "delegated_task.wake-policy",
+              commandId: stableCommandId({
+                scope,
+                requestKey:
+                  observedPauseRunId === undefined
+                    ? wakePolicyRequestKey
+                    : `${wakePolicyRequestKey}:${observedPauseRunId}`,
+                operation: releasePauseObservation
+                  ? "release-task-pause-observation"
+                  : "delegate-task-wake-policy",
+              }),
+              parentThreadId: scope.thread.threadId,
               taskId,
-              outcome: "defect",
-              cause,
-            }).pipe(Effect.as(false)),
-          ),
-        );
+              completionWake: "always",
+              ...(observedPauseRunId === undefined ? {} : { observedPauseRunId }),
+              ...(releasePauseObservation ? { releasePauseObservation } : {}),
+            })
+            .pipe(
+              Effect.as(true),
+              Effect.catch((error) =>
+                Effect.gen(function* () {
+                  if (error._tag === "OrchestratorCommandPreviouslyRejectedError") {
+                    const [task] = yield* loadTasks(scope.thread.threadId, [taskId]).pipe(
+                      Effect.orElseSucceed(() => []),
+                    );
+                    if (
+                      task?.id === taskId &&
+                      task.origin === "app_owned" &&
+                      task.threadId === scope.thread.threadId &&
+                      (task.childThreadId !== null || task.remoteChild !== undefined) &&
+                      task.completionWake === "always" &&
+                      (observedPauseRunId === undefined ||
+                        (task.observedPauseRunId === observedPauseRunId) !==
+                          releasePauseObservation)
+                    )
+                      return true;
+                  }
+                  yield* Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
+                    taskId,
+                    outcome:
+                      error._tag === "OrchestratorCommandPreviouslyRejectedError"
+                        ? "previously_rejected"
+                        : "dispatch_failed",
+                    error,
+                  });
+                  return false;
+                }),
+              ),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("orchestrator-mcp.delegate-task.wake-policy-failed", {
+                  taskId,
+                  outcome: "defect",
+                  cause,
+                }).pipe(Effect.as(false)),
+              ),
+            );
     let observedPauseRunId: RunId | undefined;
     return yield* Effect.gen(function* () {
       const waited = yield* restore(waitForTask(scope, taskId, timeoutMs));
@@ -3327,6 +3343,9 @@ const make = Effect.gen(function* () {
                 ...(outputSchema === undefined ? {} : { outputSchema }),
                 ...(title === undefined ? {} : { title }),
                 ...(override?.role === undefined ? {} : { role: override.role }),
+                ...(override?.executionTimeoutMs === undefined
+                  ? {}
+                  : { executionTimeoutMs: override.executionTimeoutMs }),
                 ...(target === undefined ? {} : { target }),
                 ...(inheritParentOptions ? {} : { inheritParentOptions: false }),
                 ...(isolation === undefined ? {} : { isolation }),
@@ -3418,6 +3437,9 @@ const make = Effect.gen(function* () {
           return {
             brief: briefs[seatIndex]!,
             ...(task.outputSchema === undefined ? {} : { outputSchema: task.outputSchema }),
+            ...(task.executionTimeoutMs === undefined
+              ? {}
+              : { executionTimeoutMs: task.executionTimeoutMs }),
             ...(input.maxAutoContinuations === undefined
               ? {}
               : { maxAutoContinuations: input.maxAutoContinuations }),
@@ -3485,27 +3507,70 @@ const make = Effect.gen(function* () {
           "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
         );
       }
+      const key = yield* requestKey(input.clientRequestId);
+      const commandId = stableCommandId({ scope, requestKey: key, operation: "delegate-task" });
+      const isRetryOfAcceptedDelegation =
+        input.clientRequestId !== undefined && (yield* threadManagement.hasReceipt(commandId));
       const parentRun =
         ThreadManagementService.latestActiveRun(parent) ??
         (yield* backgroundSubagentRun(scope, parent.thread.id));
-      if (
-        parentRun === undefined ||
-        parentRun.rootNodeId === null ||
-        parentRun.providerInstanceId !== scope.thread.providerInstanceId
+      const sessionOwnsRun =
+        parentRun !== undefined &&
+        parentRun.rootNodeId !== null &&
+        parentRun.providerInstanceId === scope.thread.providerInstanceId;
+      const delegateFailure = (
+        error: Effect.Error<ReturnType<typeof threadManagement.dispatch>>,
+      ) => {
+        if (error._tag === "ThreadManagementProviderInstanceDisabledError")
+          return threadManagementFailure(error);
+        const detail =
+          error._tag === "OrchestratorCommandPreviouslyRejectedError"
+            ? error.detail
+            : userFacingDispatchErrorMessage(error);
+        return failure(
+          detail === wakeGroupAdmissionError ? "invalid_request" : "orchestration_error",
+          `Unable to create delegated task: ${detail ?? errorMessage(error)}`,
+        );
+      };
+      const readDelegation = Effect.fnUntraced(function* (
+        result: Effect.Success<ReturnType<typeof threadManagement.dispatch>>,
+        restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
       ) {
+        const taskEvent = result.storedEvents.find(
+          ({ event }) => event.type === "subagent.updated" && event.payload.origin === "app_owned",
+        );
+        if (taskEvent?.event.type !== "subagent.updated") {
+          return yield* failure(
+            "orchestration_error",
+            "Delegated task command did not produce a task projection.",
+          );
+        }
+        const task = taskEvent.event.payload;
+        return yield* input.mode === "wait"
+          ? awaitTask(
+              scope,
+              task.id,
+              key,
+              input.timeoutMs,
+              task.completionWake === "group_barrier",
+              restore,
+            )
+          : restore(readTask(scope, task.id, false, true));
+      });
+      if (isRetryOfAcceptedDelegation && (input.wakeGroup !== undefined || !sessionOwnsRun)) {
+        const replay = yield* threadManagement
+          .replayDelegatedTaskRequest(scope.thread.threadId, commandId)
+          .pipe(Effect.mapError(delegateFailure));
+        if (replay !== undefined)
+          return yield* Effect.uninterruptibleMask((restore) => readDelegation(replay, restore));
+      }
+      if (!sessionOwnsRun) {
         return yield* failure(
           "parent_not_active",
           "Delegated tasks require an active run owned by this MCP provider session.",
         );
       }
       const providers = yield* loadProviders;
-      const key = yield* requestKey(input.clientRequestId);
-      const commandId = stableCommandId({
-        scope,
-        requestKey: key,
-        operation: "delegate-task",
-      });
-      const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const digest = isRetryOfAcceptedDelegation
         ? ""
         : yield* parentDigest(parent.thread.id, input.contextMode);
@@ -3555,6 +3620,10 @@ const make = Effect.gen(function* () {
               parentNodeId,
               task: digest === "" ? brief : `${brief}\n\nParent conversation digest:\n${digest}`,
               ...delegatedQuotaRouting(input.target),
+              ...(input.wakeGroup === undefined ? {} : { wakeGroup: input.wakeGroup }),
+              ...(input.executionTimeoutMs === undefined
+                ? {}
+                : { executionTimeoutMs: input.executionTimeoutMs }),
               ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               ...(input.maxAutoContinuations === undefined
                 ? {}
@@ -3570,33 +3639,15 @@ const make = Effect.gen(function* () {
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
+              completionWake:
+                input.wakeGroup !== undefined
+                  ? "group_barrier"
+                  : input.mode === "wait"
+                    ? "settled_only"
+                    : "always",
             })
-            .pipe(
-              Effect.mapError((error) =>
-                error._tag === "ThreadManagementProviderInstanceDisabledError"
-                  ? threadManagementFailure(error)
-                  : failure(
-                      "orchestration_error",
-                      `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                    ),
-              ),
-            );
-          const taskEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "subagent.updated" &&
-              stored.event.payload.origin === "app_owned",
-          );
-          if (taskEvent?.event.type !== "subagent.updated") {
-            return yield* failure(
-              "orchestration_error",
-              "Delegated task command did not produce a task projection.",
-            );
-          }
-          const taskId = taskEvent.event.payload.id;
-          const task = yield* input.mode === "wait"
-            ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
-            : restore(readTask(scope, taskId, false, true));
+            .pipe(Effect.mapError(delegateFailure));
+          const task = yield* readDelegation(result, restore);
           return warnings.length === 0 ? task : { ...task, warnings };
         }),
       );

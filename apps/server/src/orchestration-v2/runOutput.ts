@@ -170,6 +170,7 @@ export function delegatedVerdict(result: DelegatedStructuredResult) {
 }
 
 interface DelegatedWakeResult {
+  readonly cancellationReason?: OrchestrationV2Subagent["cancellationReason"];
   readonly taskId: string | null;
   readonly childThreadId: ThreadId | null;
   readonly status: string;
@@ -207,6 +208,7 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
       const core = {
         taskId: result.taskId,
         status: result.status,
+        cancellationReason: result.cancellationReason,
         workspace: workspace === undefined ? undefined : { status: workspace.status },
       };
       const base = {
@@ -214,6 +216,7 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
         childThreadId: result.childThreadId,
         label: boundedLabel,
         status: core.status,
+        cancellationReason: core.cancellationReason,
         structuredResult: structuredHandle,
         workspace:
           workspace?.status === "ready"

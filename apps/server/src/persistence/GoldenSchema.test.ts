@@ -774,6 +774,18 @@ describe("GoldenSchema", () => {
           "work",
         );
 
+        const timeouts = yield* projectionStore.taskTimeouts;
+        yield* timeouts.apply(
+          {
+            type: "thread.deleted",
+            id: EventId.make("event:golden-idx:deleted"),
+            threadId: deletedThreadId,
+            occurredAt: now,
+            payload: yield* projectionStore.getThread(deletedThreadId),
+          },
+          now,
+        );
+
         const uncovered = [...discovered].filter((name) => !executedHints.has(name)).toSorted();
         assert.deepStrictEqual(
           uncovered,
