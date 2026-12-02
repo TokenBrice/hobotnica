@@ -4,14 +4,19 @@
     {
       "name": "Dev",
       "command": "vp run dev",
-      "icon": "play",
       "stopOnSettle": true
     },
     {
       "name": "Setup Worktree",
       "command": "node scripts/setup-worktree.ts",
-      "icon": "configure",
       "runOnWorktreeCreate": true
+    }
+  ],
+  "verifyGates": [
+    {
+      "name": "check-changed",
+      "command": "PATH=\"$PWD/node_modules/.bin:$PATH\" node scripts/check-changed.ts --timeout 180 --total-timeout 540",
+      "timeoutMs": 600000
     }
   ]
 }

@@ -1,7 +1,8 @@
 # Dependencies and package caches
 node_modules/
 .pnpm-store/
-.repos/
+# A worktree may link .repos instead of holding the directory.
+/.repos
 .bun
 .turbo
 .vite-plus
@@ -36,3 +37,8 @@ scripts/.e2e/
 /audits/
 .idea/
 .DS_Store
+
+# Agent scratch output and local agent config; repo skills are shared.
+/agents/
+/.claude/*
+!/.claude/skills

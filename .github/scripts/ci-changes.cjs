@@ -32,6 +32,8 @@ const EXTRA_OWNERS = [
   // LinuxPackaging.test.ts asserts on the packaging README too.
   [/^packaging\/linux\//, ["hobotnica"]],
   [/^apps\/desktop\/icons\/128x128\.png$/, ["@hobotnica/cockpit", "hobotnica"]],
+  // scripts/pre-push-hook.test.ts runs the git hooks.
+  [/^\.vite-hooks\//, ["@hobotnica/scripts"]],
 ];
 
 // A test file nothing imports affects only its own package. Shared test helpers,

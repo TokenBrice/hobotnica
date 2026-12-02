@@ -1,0 +1,41 @@
+#!/usr/bin/env sh
+# Certifies pushes to main: check:changed tests the checkout, so the pushed commit
+# must be HEAD with nothing uncommitted. Other branches and tags get PR CI instead.
+# Skip with git push --no-verify or VP_GIT_HOOKS=0.
+
+# Read every ref line before running anything that could consume stdin.
+refs=$(cat)
+
+main_sha=
+main_base=
+while read -r local_ref local_sha remote_ref remote_sha; do
+  # A deletion pushes the all-zero object name.
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+  [ "$remote_ref" = refs/heads/main ] || continue
+  main_sha=$local_sha
+  main_base=$remote_sha
+done <<EOF_REFS
+$refs
+EOF_REFS
+
+[ -n "$main_sha" ] || exit 0
+
+head=$(git rev-parse HEAD)
+if [ "$main_sha" != "$head" ]; then
+  echo "pre-push: refusing to push $main_sha to main because HEAD is $head." >&2
+  echo "pre-push: check:changed can only certify the checked-out commit; push main from a clean checkout or worktree at that commit." >&2
+  exit 1
+fi
+dirty=$(git status --porcelain --untracked-files=normal)
+if [ -n "$dirty" ]; then
+  echo "pre-push: refusing to push to main with uncommitted or untracked files:" >&2
+  echo "$dirty" >&2
+  echo "pre-push: check:changed would test them instead of the pushed commit; commit or remove them, or push from a clean worktree." >&2
+  exit 1
+fi
+
+# Compare against what the remote has; on a first push, check:changed finds the base itself.
+case "$main_base" in
+  *[!0]*) exec vp run check:changed "$main_base" </dev/null ;;
+  *) exec vp run check:changed </dev/null ;;
+esac
