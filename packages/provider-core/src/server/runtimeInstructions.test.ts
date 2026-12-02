@@ -147,6 +147,26 @@ describe("buildRuntimeInstructions", () => {
     assert.notProperty(contextFields(starved), "projectId");
     assert.include(starved, " omitted=projectId (read them with hobotnica_worktree_status)");
   });
+
+  it("keeps every field when the whole context line is exactly 4,000 bytes", () => {
+    const render = (branch: string) =>
+      buildWorkspaceInstructions({
+        cwd: "/work/app",
+        workspaceContext: { ...workspaceContext, branch, scripts: ["setup", "serve"] },
+      });
+    const bytes = (value: string) => new TextEncoder().encode(value).length;
+    const branch = "b".repeat(4000 - bytes(render("")));
+    const exact = render(branch);
+    assert.equal(bytes(exact), 4000);
+    assert.notInclude(exact, "omitted=");
+    assert.equal(contextFields(exact).branch, branch);
+    assert.deepEqual(contextFields(exact).scripts, ["setup", "serve"]);
+
+    const over = render(`${branch}b`);
+    assert.isAtMost(bytes(over), 4000);
+    assert.include(over, " omitted=");
+  });
+
   it("keeps runtime identity when PR tools are unavailable", () => {
     const instructions = buildRuntimeInstructions({
       harness: "Antigravity",

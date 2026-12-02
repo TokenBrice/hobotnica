@@ -131,6 +131,10 @@ function workspaceContextLine(context: WorkspaceContext, maxBytes: number): stri
     const field = context[key];
     return field === null ? "-" : serializeField(field);
   };
+  const entries = new Map<string, string>([["worktree", worktree]]);
+  for (const key of CONTEXT_FIELD_PRIORITY) entries.set(key, `${key}=${value(key)}`);
+  const full = `${open}${CONTEXT_FIELD_DISPLAY.flatMap((key) => entries.get(key) ?? []).join(" ")}${close}`;
+  if (byteLength(full) <= maxBytes) return full;
   let remaining =
     maxBytes -
     byteLength(open + worktree + close) -
@@ -139,7 +143,7 @@ function workspaceContextLine(context: WorkspaceContext, maxBytes: number): stri
   const admitted = new Map<string, string>([["worktree", worktree]]);
   const omitted: Array<string> = [];
   for (const key of CONTEXT_FIELD_PRIORITY) {
-    const entry = `${key}=${value(key)}`;
+    const entry = entries.get(key) ?? "";
     const cost = byteLength(entry) + 1;
     if (cost <= remaining) {
       admitted.set(key, entry);

@@ -180,30 +180,34 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("setup-worktree
     expect(NodeFS.lstatSync(parentLink).ino).toBe(parentLinkBefore.ino);
   });
 
-  it.each(["linked", "absent", "kept"])("handles the project root's .repos when %s", (mode) => {
-    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
-    const { parent, worktree, run } = fixture(temp.path);
-    const parentRepos = NodePath.join(parent, ".repos");
-    const worktreeRepos = NodePath.join(worktree, ".repos");
-    if (mode !== "absent") write(NodePath.join(parentRepos, "effect/LLMS.md"), "parent\n");
-    if (mode === "kept") write(NodePath.join(worktreeRepos, "effect/LLMS.md"), "private\n");
+  it.each(["linked", "absent", "kept", "looped"])(
+    "handles the project root's .repos when %s",
+    (mode) => {
+      using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+      const { parent, worktree, run } = fixture(temp.path);
+      const parentRepos = NodePath.join(parent, ".repos");
+      const worktreeRepos = NodePath.join(worktree, ".repos");
+      if (mode === "looped") NodeFS.symlinkSync(parentRepos, parentRepos);
+      else if (mode !== "absent") write(NodePath.join(parentRepos, "effect/LLMS.md"), "parent\n");
+      if (mode === "kept") write(NodePath.join(worktreeRepos, "effect/LLMS.md"), "private\n");
 
-    const result = run("matching lockfile");
+      const result = run("matching lockfile");
 
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.done).toBe(true);
-    const link = NodeFS.lstatSync(worktreeRepos, { throwIfNoEntry: false });
-    if (mode === "absent") {
-      expect(link).toBeUndefined();
-      return;
-    }
-    expect(link?.isSymbolicLink()).toBe(mode === "linked");
-    expect(NodeFS.readFileSync(NodePath.join(worktreeRepos, "effect/LLMS.md"), "utf8")).toBe(
-      mode === "linked" ? "parent\n" : "private\n",
-    );
-    if (mode === "linked")
-      expect(NodeFS.realpathSync(worktreeRepos)).toBe(NodeFS.realpathSync(parentRepos));
-  });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.done).toBe(true);
+      const link = NodeFS.lstatSync(worktreeRepos, { throwIfNoEntry: false });
+      if (mode === "absent" || mode === "looped") {
+        expect(link).toBeUndefined();
+        return;
+      }
+      expect(link?.isSymbolicLink()).toBe(mode === "linked");
+      expect(NodeFS.readFileSync(NodePath.join(worktreeRepos, "effect/LLMS.md"), "utf8")).toBe(
+        mode === "linked" ? "parent\n" : "private\n",
+      );
+      if (mode === "linked")
+        expect(NodeFS.realpathSync(worktreeRepos)).toBe(NodeFS.realpathSync(parentRepos));
+    },
+  );
 
   it.each(["cancelled", "signaled"])("aborts a %s offline attempt without falling back", (mode) => {
     using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));

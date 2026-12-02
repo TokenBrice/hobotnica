@@ -168,13 +168,19 @@ for (const file of ENV_FILES) {
 
 // `.repos` is ignored reference material, so share the project root's copy instead of a per-worktree
 // clone. `sync:repos` refuses to write through this link. Keep any `.repos` entry the worktree has.
+// The install already succeeded, so an unreadable source or a concurrent `sync:repos` only skips the link.
 if (hobotnicaProjectRoot) {
   const source = NodePath.join(hobotnicaProjectRoot, ".repos");
   const target = NodePath.join(worktree, ".repos");
-  if (
-    NodeFS.statSync(source, { throwIfNoEntry: false })?.isDirectory() &&
-    !NodeFS.lstatSync(target, { throwIfNoEntry: false })
-  ) {
-    NodeFS.symlinkSync(source, target, "dir");
+  try {
+    if (
+      NodeFS.statSync(source, { throwIfNoEntry: false })?.isDirectory() &&
+      !NodeFS.lstatSync(target, { throwIfNoEntry: false })
+    ) {
+      // oxlint-disable-next-line hobotnica/no-global-process-runtime -- Runs before workspace dependencies exist.
+      NodeFS.symlinkSync(source, target, process.platform === "win32" ? "junction" : "dir");
+    }
+  } catch (error) {
+    process.stderr.write(`Skipping the shared .repos link: ${String(error)}\n`);
   }
 }

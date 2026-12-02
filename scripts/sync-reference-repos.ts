@@ -20,7 +20,7 @@ export interface ReferenceRepoSyncOptions {
   readonly repoId?: string | undefined;
   readonly latest?: boolean | undefined;
   readonly dryRun?: boolean | undefined;
-  /** Replace a `.repos` symlink to another checkout with a private directory before syncing. */
+  /** Replace a `.repos` symlink with a private directory before syncing. */
   readonly unlink?: boolean | undefined;
 }
 
@@ -105,13 +105,12 @@ export class ReferenceRepoFileSystemError extends Schema.TaggedError<ReferenceRe
 export class ReferenceRepoSharedCheckoutError extends Schema.TaggedError<ReferenceRepoSharedCheckoutError>()(
   "ReferenceRepoSharedCheckoutError",
   {
-    repoId: Schema.String,
     reposDir: Schema.String,
     linkTarget: Schema.String,
   },
 ) {
   override get message(): string {
-    return `Refusing to sync reference repo "${this.repoId}": ${this.reposDir} is a symlink to ${this.linkTarget}, which belongs to another checkout. Run sync:repos in the checkout that owns it, or pass --unlink to replace the symlink with a private directory for this checkout.`;
+    return `Refusing to sync reference repos: ${this.reposDir} is a symlink to ${this.linkTarget}, and syncing through it would change the files every checkout sharing that link sees. Sync in the checkout whose .repos is a real directory, or pass --unlink to replace the symlink with a private directory for this checkout.`;
   }
 }
 
@@ -293,6 +292,48 @@ const runGit = Effect.fn("runGit")(function* (
   return stdout;
 });
 
+const readReposLink = Effect.fn("readReposLink")(function* (reposDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const info = yield* fs.lstat(reposDir).pipe(
+    Effect.asSome,
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
+  );
+  return Option.isSome(info) && info.value.type === "SymbolicLink"
+    ? Option.some(yield* fs.readLink(reposDir))
+    : Option.none<string>();
+});
+
+/**
+ * Worktree setup may link `.repos` to the project root's copy at any time, and writing through the
+ * link would replace that checkout's files. A non-recursive create fails rather than following a
+ * link that appeared since the last check.
+ */
+const claimPrivateReposDir = Effect.fn("claimPrivateReposDir")(function* (reposDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs
+    .makeDirectory(reposDir)
+    .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
+  return yield* readReposLink(reposDir);
+});
+
+const toFileSystemError = (repo: ReferenceRepo) => (cause: unknown) =>
+  new ReferenceRepoFileSystemError({ repoId: repo.id, prefix: repo.prefix, cause });
+
+const cloneInto = Effect.fn("cloneInto")(function* (
+  rootDir: string,
+  plan: ReferenceRepoSyncPlan,
+  checkout: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* runGit(plan, rootDir, [...plan.cloneArgs, checkout]);
+  const commit = (yield* runGit(plan, checkout, ["rev-parse", "HEAD"])).trim();
+  yield* fs
+    .remove(path.join(checkout, ".git"), { recursive: true })
+    .pipe(Effect.mapError(toFileSystemError(plan.repo)));
+  return commit;
+});
+
 const applyReferenceRepoSync = Effect.fn("applyReferenceRepoSync")(function* (
   rootDir: string,
   plan: ReferenceRepoSyncPlan,
@@ -303,41 +344,41 @@ const applyReferenceRepoSync = Effect.fn("applyReferenceRepoSync")(function* (
   const { repo } = plan;
   const target = path.join(rootDir, repo.prefix);
   const reposDir = path.dirname(target);
-  const mapFsError = Effect.mapError(
-    (cause: unknown) =>
-      new ReferenceRepoFileSystemError({ repoId: repo.id, prefix: repo.prefix, cause }),
-  );
+  const mapFsError = Effect.mapError(toFileSystemError(repo));
 
-  // Worktrees link `.repos` from the checkout that owns it; writing through the link would
-  // replace that checkout's files.
-  const reposInfo = yield* fs.lstat(reposDir).pipe(
-    Effect.asSome,
-    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
-    mapFsError,
-  );
-  if (Option.isSome(reposInfo) && reposInfo.value.type === "SymbolicLink") {
-    const linkTarget = yield* fs.readLink(reposDir).pipe(mapFsError);
+  const link = yield* claimPrivateReposDir(reposDir).pipe(mapFsError);
+  if (Option.isSome(link)) {
     if (!unlink) {
-      return yield* new ReferenceRepoSharedCheckoutError({ repoId: repo.id, reposDir, linkTarget });
+      return yield* new ReferenceRepoSharedCheckoutError({ reposDir, linkTarget: link.value });
     }
-    yield* fs.remove(reposDir).pipe(mapFsError);
+    // Stage the whole private `.repos` next to the link first, so a failed clone leaves the link intact.
+    const stagingDir = yield* fs
+      .makeTempDirectoryScoped({ directory: path.dirname(reposDir), prefix: ".repos-unlink-" })
+      .pipe(mapFsError);
+    const staged = path.join(stagingDir, path.basename(reposDir));
+    const checkout = path.join(staged, path.relative(reposDir, target));
+    yield* fs.makeDirectory(path.dirname(checkout), { recursive: true }).pipe(mapFsError);
+    const commit = yield* cloneInto(rootDir, plan, checkout);
+    yield* Effect.gen(function* () {
+      yield* fs.remove(reposDir);
+      yield* fs.rename(staged, reposDir);
+    }).pipe(mapFsError);
     yield* Console.log(
-      `Replaced the ${reposDir} symlink to ${linkTarget} with a private directory.`,
+      `Replaced the ${reposDir} symlink to ${link.value} with a private directory.`,
     );
+    yield* Console.log(`Synced ${repo.prefix} to ${plan.ref} (${commit.slice(0, 12)}).`);
+    return;
   }
 
   // Clone next to the target so a rename moves it into place: same filesystem, and
   // relative symlinks stay relative (`fs.copy` rewrites them to absolute temp paths).
-  yield* fs.makeDirectory(reposDir, { recursive: true }).pipe(mapFsError);
   const tempDir = yield* fs
     .makeTempDirectoryScoped({ directory: reposDir, prefix: `.sync-${repo.id}-` })
     .pipe(mapFsError);
   const checkout = path.join(tempDir, "checkout");
-  yield* runGit(plan, rootDir, [...plan.cloneArgs, checkout]);
-  const commit = (yield* runGit(plan, checkout, ["rev-parse", "HEAD"])).trim();
-
+  const commit = yield* cloneInto(rootDir, plan, checkout);
   yield* Effect.gen(function* () {
-    yield* fs.remove(path.join(checkout, ".git"), { recursive: true });
+    yield* fs.makeDirectory(path.dirname(target), { recursive: true });
     yield* fs.remove(target, { recursive: true, force: true });
     yield* fs.rename(checkout, target);
   }).pipe(mapFsError);
@@ -351,14 +392,31 @@ export const syncReferenceRepos = Effect.fn("syncReferenceRepos")(function* (
   const path = yield* Path.Path;
   const rootDir = path.resolve(options.rootDir ?? process.cwd());
   const repos = yield* getSelectedRepos(options.repoId);
-  const plans: Array<ReferenceRepoSyncPlan> = [];
+  const unlink = options.unlink ?? false;
+  const dryRun = options.dryRun ?? false;
 
+  // Refuse before planning so `--dry-run` fails exactly where the real run would.
+  for (const repo of repos) {
+    const reposDir = path.dirname(path.join(rootDir, repo.prefix));
+    const link = yield* readReposLink(reposDir).pipe(Effect.mapError(toFileSystemError(repo)));
+    if (Option.isNone(link)) continue;
+    if (!unlink) {
+      return yield* new ReferenceRepoSharedCheckoutError({ reposDir, linkTarget: link.value });
+    }
+    if (dryRun) {
+      yield* Console.log(
+        `Would replace the ${reposDir} symlink to ${link.value} with a private directory.`,
+      );
+    }
+  }
+
+  const plans: Array<ReferenceRepoSyncPlan> = [];
   for (const repo of repos) {
     const plan = yield* planReferenceRepoSync(repo, rootDir, options.latest ?? false);
     plans.push(plan);
     yield* Console.log(`Syncing ${repo.id} from ${plan.ref} (shallow clone, no history).`);
-    if (!(options.dryRun ?? false)) {
-      yield* applyReferenceRepoSync(rootDir, plan, options.unlink ?? false).pipe(Effect.scoped);
+    if (!dryRun) {
+      yield* applyReferenceRepoSync(rootDir, plan, unlink).pipe(Effect.scoped);
     }
   }
 
@@ -388,7 +446,7 @@ export const syncReferenceReposCommand = Command.make(
     ),
     unlink: Flag.Boolean("unlink").pipe(
       Flag.withDescription(
-        "Replace a .repos symlink to another checkout with a private directory instead of refusing.",
+        "Replace a .repos symlink with a private directory for this checkout instead of refusing.",
       ),
       Flag.withDefault(false),
     ),

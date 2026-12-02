@@ -110,6 +110,12 @@ describe("sync-reference-repos CLI", () => {
           env,
           encoding: "utf8",
         }),
+      syncFromMissingUpstream: (cwd: string, ...args: Array<string>) =>
+        NodeChildProcess.spawnSync(process.execPath, [script, "--root", cwd, ...args], {
+          cwd,
+          env: { ...env, GIT_CONFIG_KEY_0: `url.file://${root}/missing.insteadOf` },
+          encoding: "utf8",
+        }),
     };
   }
 
@@ -134,7 +140,7 @@ describe("sync-reference-repos CLI", () => {
 
   it("refuses to write through a .repos symlink into another checkout", () => {
     using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "sync-repos-cli-"));
-    const { checkout, sync } = fixture(temp.path);
+    const { checkout, sync, syncFromMissingUpstream } = fixture(temp.path);
     const parent = checkout("parent");
     const worktree = checkout("worktree");
     const sentinel = NodePath.join(parent, ".repos/effect/SENTINEL");
@@ -148,13 +154,32 @@ describe("sync-reference-repos CLI", () => {
     });
     const before = parentRepos();
 
-    const refused = sync(worktree);
+    const worktreeEntries = () => NodeFS.readdirSync(worktree).toSorted();
+    const entriesBefore = worktreeEntries();
 
-    const output = refused.stdout + refused.stderr;
-    assert.equal(refused.status, 1, output);
-    assert.include(output, "ReferenceRepoSharedCheckoutError");
-    assert.include(output, "Run sync:repos in the checkout that owns it, or pass --unlink");
+    for (const args of [[], ["--dry-run"]]) {
+      const refused = sync(worktree, ...args);
+
+      const output = refused.stdout + refused.stderr;
+      assert.equal(refused.status, 1, output);
+      assert.include(output, "ReferenceRepoSharedCheckoutError");
+      assert.include(output, ".repos is a symlink to");
+      assert.include(output, "pass --unlink to replace the symlink");
+      assert.notInclude(output, "Syncing effect");
+      assert.isTrue(NodeFS.lstatSync(NodePath.join(worktree, ".repos")).isSymbolicLink());
+      assert.deepEqual(parentRepos(), before);
+    }
+
+    const dryUnlink = sync(worktree, "--unlink", "--dry-run");
+    assert.equal(dryUnlink.status, 0, dryUnlink.stderr);
+    assert.include(dryUnlink.stdout, "Would replace the");
     assert.isTrue(NodeFS.lstatSync(NodePath.join(worktree, ".repos")).isSymbolicLink());
+
+    const failed = syncFromMissingUpstream(worktree, "--unlink");
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+    assert.include(failed.stdout + failed.stderr, "ReferenceRepoGitError");
+    assert.isTrue(NodeFS.lstatSync(NodePath.join(worktree, ".repos")).isSymbolicLink());
+    assert.deepEqual(worktreeEntries(), entriesBefore);
     assert.deepEqual(parentRepos(), before);
 
     const unlinked = sync(worktree, "--unlink");
