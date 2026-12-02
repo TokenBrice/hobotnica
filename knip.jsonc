@@ -2,32 +2,28 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   // Exported types are part of our contracts even before they have consumers.
   "rules": { "types": "off", "nsTypes": "off" },
-  // These executables are supplied by the OS or installed separately from npm.
-  "ignoreBinaries": ["file", "mkfifo", "pkill", "pkg-config"],
+  // Drops unused-export issues for Effect schemas, whose type shares the value's name.
+  "preprocessor": "./scripts/knip-schemas.ts",
   "workspaces": {
     ".": {
       // Keep vendored reference repositories outside the root project.
       "project": ["*.{js,mjs,cjs,ts,mts,cts}", ".github/**/*.cjs"],
     },
     "scripts": {
-      "entry": ["knip-schemas.ts", "setup-worktree.ts", "smoke-installed-artifact.ts"],
-    },
-    "apps/cockpit": {
-      "entry": ["src/main.tsx!"],
+      "entry": ["setup-worktree.ts"],
     },
     "apps/server": {
       "entry": [
         "src/bin.ts!",
         "src/claude-history-worker.ts!",
         "src/process-launcher.ts!",
-        "scripts/cli.ts",
         "scripts/probe-claude-fork-local-rollback-replay.ts",
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
         "src/provider/testFixtures/*.mjs",
         "src/provider/worker/fixtures/*.{ts,mjs}",
       ],
-      "ignoreDependencies": ["@effect/platform-node-shared", "@hobotnica/cockpit"],
+      "ignoreDependencies": ["@hobotnica/cockpit"],
     },
     "packages/*": {
       "includeEntryExports": true,

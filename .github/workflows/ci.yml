@@ -71,6 +71,9 @@ jobs:
       - name: Check unused files & dependencies
         run: vp run knip:check:files
 
+      - name: Check unused exports
+        run: vp run knip:check:exports
+
       - name: Check release versions
         run: vp run check:versions
 

@@ -48,7 +48,7 @@ All cockpit changes are audited by `scripts/smoke-installed-artifact.ts`, `apps/
 
 ## Verifying changes
 
-- Before pushing, run `vp run check:changed` (do not run repo-wide `vp run -r test` unless asked). It runs format, lint, `knip:check:files`, affected typechecks, sibling tests plus `AgentContextBudget`, `cssAudit`, `noPhoneHome`, and desktop checks; full server shards, server browser tests, and `build`/`smoke:artifact` run in CI or explicitly.
+- Before pushing, run `vp run check:changed` (do not run repo-wide `vp run -r test` unless asked). It runs format, lint, `knip:check:files` and `knip:check:exports`, affected typechecks, sibling tests plus `AgentContextBudget`, `cssAudit`, `noPhoneHome`, and desktop checks; full server shards, server browser tests, and `build`/`smoke:artifact` run in CI or explicitly.
 - Iterate on focused tests with `vp test run <files>` (add `-t "<name>"` or `--maxWorkers=4`), and run `vp run typecheck` and `vp run build` as needed.
 - After modifying server bundling, cockpit assets, CSS, or auth routes, run `vp run build && TMPDIR=/tmp vp run smoke:artifact`. Note that `vp run build` covers JS apps only; for `apps/desktop`, run `vp run desktop:build`, `vp run desktop:test`, `vp run desktop:clippy`, and `vp run desktop:fmt:check`.
 - Prove bug fixes with deterministic tests using `TestClock` (no sleeps, polling loops, or wall-clock assertions).

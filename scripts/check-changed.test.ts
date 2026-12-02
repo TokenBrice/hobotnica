@@ -857,7 +857,10 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(calls.some(({ args }) => args[0] === "run" && args.includes("typecheck"))).toBe(true);
   expect(
     calls.map(({ args }) => args).filter((args) => args.some((arg) => arg.includes("knip"))),
-  ).toEqual([["run", "knip:check:files"]]);
+  ).toEqual([
+    ["run", "knip:check:files"],
+    ["run", "knip:check:exports"],
+  ]);
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");
   expect(result.stdout).toContain("fixture stderr: lint");

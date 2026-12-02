@@ -21,7 +21,7 @@ Repository and package scripts are written in TypeScript with Effect and `effect
 - **References:** [`scripts/check-changed.ts`](../../scripts/check-changed.ts) and [`scripts/dev-runner.ts`](../../scripts/dev-runner.ts).
 
 Pre-commit formats and lints staged files. CI and `vp run check:changed` check for unused files and
-dependencies with `knip:check:files`. Run `vp run knip:check:exports` separately to audit exports.
+dependencies with `knip:check:files`, and for unused exports with `knip:check:exports`.
 Changes under `apps/desktop/` also run the desktop Cargo test, clippy, and rustfmt checks in `check:changed`.
 
 ## Exceptions

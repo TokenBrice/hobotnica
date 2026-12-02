@@ -473,7 +473,12 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
       : code.length > 0
         ? [{ name: "lint", args: ["lint", "--no-error-on-unmatched-pattern", ...code] }]
         : []),
-    ...(runKnip ? [{ name: "knip", args: ["run", "knip:check:files"] }] : []),
+    ...(runKnip
+      ? [
+          { name: "knip", args: ["run", "knip:check:files"] },
+          { name: "knip exports", args: ["run", "knip:check:exports"] },
+        ]
+      : []),
     ...graphql.map((dir) => ({
       name: `graphql (${dir})`,
       args: ["run", "--filter", `./${dir}`, "generate", "--check"],
