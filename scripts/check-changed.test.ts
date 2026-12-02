@@ -3,8 +3,9 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Option from "effect/Option";
 import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
@@ -16,6 +17,9 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
+  COCKPIT_AUDITS,
+  RELATED_TESTS,
+  SERVER_AUDITS as SELECTED_SERVER_AUDITS,
   comparisonBase,
   defaultConcurrency,
   gitLines,
@@ -23,8 +27,10 @@ import {
   planChecks,
   runSteps,
   snapshotChanges,
+  withinDeadline,
   type Step,
 } from "./check-changed.ts";
+import { EXAMPLE_SOURCE, writeCheckChangedProject } from "./testFixtures/checkChangedProject.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 const GiB = 1024 ** 3;
@@ -87,6 +93,12 @@ describe("check:changed", () => {
       assert.strictEqual(affected(files).length, dependents, files.join(", "));
     }
     assert.isAbove(affected(["packages/provider-testing/src/fake.test.ts"]).length, 1);
+    // A leaf test in scripts/lib stays in scripts; the Vite configs read only its source.
+    assert.deepStrictEqual(affected(["scripts/lib/sharded-tests.test.ts"]), ["@hobotnica/scripts"]);
+    assert.includeMembers(affected(["scripts/lib/sharded-tests.ts"]), [
+      "@hobotnica/cockpit",
+      "hobotnica",
+    ]);
   });
 
   it("maps smoke-installed-artifact and Linux packaging scripts to their owning apps", () => {
@@ -236,12 +248,53 @@ describe("check:changed", () => {
     });
     assert.deepStrictEqual(
       snapshotChanges(
-        snapshot({ "kept.ts": "1", "edited.ts": "1", "gone.ts": "1" }),
-        snapshot({ "kept.ts": "1", "edited.ts": "2", "new.ts": "1" }),
+        snapshot({
+          "kept.ts": "1",
+          "edited.ts": "1",
+          "gone.ts": "1",
+          "deleted.ts": "1",
+          "restored.ts": "missing",
+        }),
+        snapshot({
+          "kept.ts": "1",
+          "edited.ts": "2",
+          "new.ts": "1",
+          "deleted.ts": "missing",
+          "tracked.ts": "missing",
+        }),
       ),
-      { added: ["new.ts"], removed: ["gone.ts"], changed: ["edited.ts"] },
+      {
+        added: ["new.ts", "restored.ts"],
+        removed: ["deleted.ts", "gone.ts", "tracked.ts"],
+        changed: ["edited.ts"],
+      },
     );
   });
+
+  it.effect("bounds a phase by the time left before the total deadline", () =>
+    Effect.gen(function* () {
+      const slow = yield* Effect.sleep("10 seconds").pipe(
+        Effect.as("done"),
+        withinDeadline(5_000, "hashing the inputs"),
+        Effect.flip,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("5 seconds");
+      assert.strictEqual(
+        yield* Fiber.join(slow),
+        "check:changed: --total-timeout reached while hashing the inputs.",
+      );
+
+      let ran = false;
+      const late = yield* Effect.sync(() => (ran = true)).pipe(
+        withinDeadline(5_000, "listing changes"),
+        Effect.flip,
+      );
+      assert.isFalse(ran);
+      assert.strictEqual(late, "check:changed: --total-timeout reached while listing changes.");
+      assert.strictEqual(yield* Effect.succeed(1).pipe(withinDeadline(undefined, "planning")), 1);
+    }),
+  );
 
   it.effect("fails instead of returning an empty file list when git exits nonzero", () => {
     const spawner = (exitCode: number) =>
@@ -401,6 +454,16 @@ const vitestArgs = (plan: Awaited<ReturnType<typeof planFor>>) =>
   plan.commands.find(({ args }) => args[0] === "test")?.args.slice(4);
 
 describe("planChecks test selection", () => {
+  it("names only test files that exist", () => {
+    for (const file of [
+      ...SELECTED_SERVER_AUDITS,
+      ...COCKPIT_AUDITS,
+      ...RELATED_TESTS.flatMap(([, tests]) => tests),
+    ]) {
+      assert.isTrue(NodeFS.existsSync(NodePath.join(repoRoot, file)), file);
+    }
+  });
+
   it.each([
     {
       label: "the local auth HTTP routes",
@@ -609,6 +672,26 @@ it("compares against an explicit ref instead of the closest remote main", async 
   assert.strictEqual(result.ref, "origin/main");
 });
 
+it("compares against an exact base that HEAD rewound past, or the empty tree", async () => {
+  using project = fixture({});
+  const git = (...args: Array<string>) =>
+    NodeChildProcess.execFileSync("git", args, { cwd: project.root, encoding: "utf8", env }).trim();
+  const later = project.commits.C!;
+  git("reset", "--quiet", "--hard", project.commits.B!);
+  assert.strictEqual((await compare(project.root, Option.some(later))).base, project.commits.B);
+  const exact = (ref: string) => inFixture(comparisonBase(project.root, Option.some(ref), true));
+  assert.deepStrictEqual(await exact(later), {
+    ref: later,
+    base: git("rev-parse", `${later}^{tree}`),
+  });
+  const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+  assert.strictEqual((await exact(emptyTree)).base, emptyTree);
+  const missing = await inFixture(
+    Effect.flip(comparisonBase(project.root, Option.some("f".repeat(40)), true)),
+  );
+  assert.include(missing, "exited with 128");
+});
+
 it("lists ignored check inputs without entering node_modules", async () => {
   using project = fixture({});
   const git = (...args: Array<string>) =>
@@ -647,71 +730,14 @@ it("lists ignored check inputs without entering node_modules", async () => {
   assert.deepStrictEqual(await inFixture(ignoredCheckInputs(project.root)), old);
 });
 
+const isWindows = HostProcess.Platform.defaultValue() === "win32";
+
 function launcherFixture(extraCommittedFiles: ReadonlyArray<readonly [string, string]> = []) {
   const root = NodeFS.realpathSync(
     NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica checks & (fixture) ")),
   );
-  const write = (file: string, content: string) => {
-    const path = NodePath.join(root, file);
-    NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-    NodeFS.writeFileSync(path, content);
-  };
-  for (const file of [
-    "scripts/check-changed.ts",
-    "scripts/check-changed-command.ts",
-    ".github/scripts/ci-changes.cjs",
-  ]) {
-    write(file, NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8"));
-  }
-  write(".gitignore", "node_modules/\nrecords/\ncargo-records/\nstub-bin/\n");
-  write("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
-  write("package.json", JSON.stringify({ type: "module" }));
-  write("packages/example/package.json", JSON.stringify({ name: "example" }));
-  const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
-  write(source, "export const value = 1;\n");
-  write(
-    "node_modules/vite-plus/package.json",
-    JSON.stringify({ type: "module", exports: { "./bin": "./cli.js" } }),
-  );
-  write(
-    "node_modules/vite-plus/cli.js",
-    `
-    import fs from 'node:fs';
-    import path from 'node:path';
-    const args = process.argv.slice(2);
-    fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
-    const mutate = process.env.MUTATE ? JSON.parse(process.env.MUTATE) : undefined;
-    if (mutate && args[0] === mutate.step) {
-      if (mutate.action === 'create') fs.writeFileSync(mutate.path, 'created\\n');
-      if (mutate.action === 'delete') fs.rmSync(mutate.path);
-      if (mutate.action === 'rename') fs.renameSync(mutate.path, mutate.to);
-      if (mutate.action === 'edit') fs.appendFileSync(mutate.path, '// edited\\n');
-    }
-    if (args[0] === process.env.HANG_STEP) setInterval(() => {}, 1000);
-    else {
-      console.log('fixture stdout: ' + args[0]);
-      console.error('fixture stderr: ' + args[0]);
-      process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
-    }
-  `,
-  );
-  // Select the Windows launcher without changing the Effect runtime's host platform.
-  write(
-    "scripts/check-changed.ts",
-    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check-changed.ts"), "utf8").replace(
-      "vitePlusCommand(args, platform)",
-      'vitePlusCommand(args, "win32")',
-    ),
-  );
-  for (const name of ["effect", "@effect/platform-node", "@hobotnica/shared"]) {
-    const dest = NodePath.join(root, "node_modules", name);
-    NodeFS.mkdirSync(NodePath.dirname(dest), { recursive: true });
-    NodeFS.symlinkSync(
-      NodeFS.realpathSync(NodePath.join(import.meta.dirname, "node_modules", name)),
-      dest,
-      "junction",
-    );
-  }
+  const write = writeCheckChangedProject(root);
+  const source = EXAMPLE_SOURCE;
   for (const [relativePath, contents] of extraCommittedFiles) {
     write(relativePath, contents);
   }
@@ -863,13 +889,13 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
 
 it.each([
   { action: "create", path: "packages/example/created.ts", reported: ["added"] },
-  { action: "delete", path: "packages/example/other.ts", reported: ["added"] },
+  { action: "delete", path: "packages/example/other.ts", reported: ["removed"] },
   { action: "edit", path: "SOURCE", reported: ["changed"] },
   {
     action: "rename",
     path: "SOURCE",
     to: "packages/example/renamed.ts",
-    reported: ["changed", "added"],
+    reported: ["removed", "added"],
   },
 ])(
   "exits 2 without caching when a $action lands during the run",
@@ -918,11 +944,99 @@ it("caches a pass and invalidates it when a configured browser is installed", ()
   expect(project.calls().length).toBeGreaterThan(0);
 });
 
-it("kills a hanging step at --total-timeout and fails the run", () => {
+describe.skipIf(isWindows)("browser changes behind a cached pass", () => {
+  it.each([
+    {
+      label: "a configured browser",
+      executable: "stub-bin/chromium",
+      env: (root: string) => ({
+        HOBOTNICA_BROWSER_EXECUTABLE: NodePath.join(root, "stub-bin/chromium"),
+      }),
+    },
+    {
+      label: "Playwright's downloaded browser",
+      executable: "stub-bin/ms-playwright/chromium-1200/chrome-linux64/chrome",
+      env: (root: string) => ({
+        PLAYWRIGHT_BROWSERS_PATH: NodePath.join(root, "stub-bin/ms-playwright"),
+      }),
+    },
+  ])(
+    "invalidates the cache when $label loses its execute bit or is removed",
+    ({ executable, env }) => {
+      using project = launcherFixture();
+      project.write(project.source, "export const value = 2;\n");
+      const browser = NodePath.join(project.root, executable);
+      project.write(executable, "#!/bin/sh\n");
+      NodeFS.chmodSync(browser, 0o755);
+      const options = { env: env(project.root) };
+      const missesCache = () => {
+        project.clearCalls();
+        const result = project.run("", options);
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        expect(result.stdout).not.toContain("Nothing changed since the last passing run.");
+        expect(project.calls().length).toBeGreaterThan(0);
+      };
+
+      missesCache();
+      expect(project.run("", options).stdout).toContain(
+        "Nothing changed since the last passing run.",
+      );
+      NodeFS.chmodSync(browser, 0o644);
+      missesCache();
+      NodeFS.rmSync(browser);
+      missesCache();
+    },
+  );
+});
+
+it.skipIf(isWindows)("explains a rerun when only a file mode changed during the run", () => {
   using project = launcherFixture();
   project.write(project.source, "export const value = 2;\n");
-  const result = project.run("", { args: ["--total-timeout", "1"], env: { HANG_STEP: "lint" } });
-  expect(result.status, result.stdout + result.stderr).toBe(1);
-  expect(result.stdout).toMatch(/> vp lint .*TIMEOUT {2}killed at the total timeout/);
+  const result = project.run("", {
+    env: { MUTATE: JSON.stringify({ step: "lint", action: "chmod", path: project.source }) },
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(2);
+  expect(result.stdout).toContain(
+    "no file contents changed: a file mode, the diff, or a browser did",
+  );
   expect(project.cached()).toBe(false);
+});
+
+// Git quotes these paths in a line listing even with core.quotePath off.
+it.skipIf(isWindows)("checks changed and untracked paths Git would quote", () => {
+  const tracked = "packages/example/tab\there.ts";
+  const untracked = 'packages/example/say "hi".ts';
+  using project = launcherFixture([[tracked, "export const a = 1;\n"]]);
+  project.write(tracked, "export const a = 2;\n");
+  project.write(untracked, "export const b = 1;\n");
+  const result = project.run();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const lint = project.calls().find(({ args }) => args[0] === "lint");
+  expect(lint?.args).toEqual(expect.arrayContaining([tracked, untracked]));
+});
+
+it("kills a hanging step and its descendant at --total-timeout and fails the run", async () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  const pidsFile = NodePath.join(project.root, "node_modules", "hang-pids.json");
+  const result = project.run("", {
+    args: ["--total-timeout", "3"],
+    env: { HANG_STEP: "lint", HANG_PIDS: pidsFile },
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  // A busy runner may reach the deadline before lint starts, or before the run hashes its inputs.
+  expect(result.stdout + result.stderr).toMatch(/TIMEOUT|--total-timeout reached/);
+  expect(project.cached()).toBe(false);
+  if (isWindows || !NodeFS.existsSync(pidsFile)) return;
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const pids: Array<number> = JSON.parse(NodeFS.readFileSync(pidsFile, "utf8"));
+  // An orphan lingers until init reaps it, so wait for that rather than sleeping.
+  await vi.waitFor(() => expect(pids.filter(alive)).toEqual([]), { timeout: 10_000 });
 });

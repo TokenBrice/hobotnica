@@ -29,13 +29,26 @@ fi
 dirty=$(git status --porcelain --untracked-files=normal)
 if [ -n "$dirty" ]; then
   echo "pre-push: refusing to push to main with uncommitted or untracked files:" >&2
-  echo "$dirty" >&2
+  printf '%s\n' "$dirty" >&2
   echo "pre-push: check:changed would test them instead of the pushed commit; commit or remove them, or push from a clean worktree." >&2
   exit 1
 fi
 
-# Compare against what the remote has; on a first push, check:changed finds the base itself.
+# Compare against exactly what the remote has, so a rewind or force push is checked too.
+# A first push has no remote commit: compare against Git's empty tree.
 case "$main_base" in
-  *[!0]*) exec vp run check:changed "$main_base" </dev/null ;;
-  *) exec vp run check:changed </dev/null ;;
+  *[!0]*)
+    if ! git cat-file -e "$main_base^{commit}" 2>/dev/null; then
+      echo "pre-push: the remote's main ($main_base) is not in this clone; run git fetch and push again." >&2
+      exit 1
+    fi
+    ;;
+  *) main_base=4b825dc642cb6eb9a060e54bf8d69288fbee4904 ;;
 esac
+vp run check:changed --exact-base "$main_base" </dev/null || exit $?
+
+# check:changed tested the checkout as it was while it ran; it must still be the pushed commit.
+if [ "$(git rev-parse HEAD)" != "$main_sha" ] || [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+  echo "pre-push: HEAD or the working tree changed while check:changed ran, so its result does not certify $main_sha; push again from a clean checkout." >&2
+  exit 1
+fi

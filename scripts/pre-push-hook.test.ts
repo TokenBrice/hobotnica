@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pushes to a bare repository through the real hook.
+// @effect-diagnostics nodeBuiltinImport:off - Pushes to a bare repository through the real hook and check:changed.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -6,14 +6,22 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { writeCheckChangedProject } from "./testFixtures/checkChangedProject.ts";
+
 const hook = NodePath.join(import.meta.dirname, "..", ".vite-hooks", "pre-push");
 const ZERO = "0".repeat(40);
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-// A vp stand-in: records its arguments, and fails like a real check would when the
-// checked-out tree is broken, unless an untracked patch file papers over it.
+// A vp stand-in that records its arguments and runs the project's real check-changed.ts,
+// whose steps run a stub Vite+. $EDIT_BEFORE_CHECK lands after the hook's cleanliness check.
 const STUB_VP = `#!/bin/sh
 echo "$*" >> "$VP_RECORD"
-if grep -q broken state && [ ! -e patch ]; then echo "check failed" >&2; exit 1; fi
+case "$EDIT_BEFORE_CHECK" in
+  edit) echo edited >> state ;;
+  untracked) : > patch ;;
+esac
+shift 2
+exec "$NODE" scripts/check-changed.ts "$@"
 `;
 
 const projects: Array<string> = [];
@@ -31,8 +39,10 @@ function project() {
   const bin = NodePath.join(dir, "bin");
   const hooks = NodePath.join(dir, "hooks");
   const record = NodePath.join(dir, "vp-calls");
+  const records = NodePath.join(dir, "records");
   const emptyConfig = NodePath.join(dir, "empty.gitconfig");
-  for (const path of [work, bin, hooks]) NodeFS.mkdirSync(path);
+  for (const path of [work, bin, hooks, records]) NodeFS.mkdirSync(path);
+  writeCheckChangedProject(work);
   NodeFS.writeFileSync(emptyConfig, "");
   NodeFS.writeFileSync(NodePath.join(bin, "vp"), STUB_VP, { mode: 0o755 });
   NodeFS.copyFileSync(hook, NodePath.join(hooks, "pre-push"));
@@ -44,7 +54,10 @@ function project() {
       ),
     ),
     PATH: `${bin}${NodePath.delimiter}${NodeProcess.env.PATH}`,
+    NODE: NodeProcess.execPath,
     VP_RECORD: record,
+    RECORDS: records,
+    CHECK_CHANGED_CONCURRENCY: "4",
     GIT_CONFIG_GLOBAL: emptyConfig,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "Fixture",
@@ -52,8 +65,18 @@ function project() {
     GIT_COMMITTER_NAME: "Fixture",
     GIT_COMMITTER_EMAIL: "fixture@example.invalid",
   };
-  const run = (command: string, args: ReadonlyArray<string>, input?: string) =>
-    NodeChildProcess.spawnSync(command, args, { cwd: work, encoding: "utf8", env, input });
+  const run = (
+    command: string,
+    args: ReadonlyArray<string>,
+    input?: string,
+    extraEnv: Record<string, string> = {},
+  ) =>
+    NodeChildProcess.spawnSync(command, args, {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...env, ...extraEnv },
+      input,
+    });
   const git = (...args: Array<string>) => {
     const result = run("git", args);
     if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
@@ -69,7 +92,7 @@ function project() {
   git("remote", "add", "origin", remote);
   const commit = (state: string) => {
     NodeFS.writeFileSync(NodePath.join(work, "state"), `${state}\n`);
-    git("add", "state");
+    git("add", ".");
     git("commit", "-m", state);
     return git("rev-parse", "HEAD");
   };
@@ -78,6 +101,14 @@ function project() {
     git,
     commit,
     push: (...args: Array<string>) => run("git", ["push", "--porcelain", "origin", ...args]),
+    pushWith: (extraEnv: Record<string, string>, ...args: Array<string>) =>
+      run("git", ["push", "--porcelain", "origin", ...args], undefined, extraEnv),
+    // Paths the stub Vite+ was asked to format, across every check:changed run.
+    formatted: () =>
+      NodeFS.readdirSync(records).flatMap((file) => {
+        const { args } = JSON.parse(NodeFS.readFileSync(NodePath.join(records, file), "utf8"));
+        return args[0] === "fmt" ? args.slice(3) : [];
+      }),
     hook: (input: string) =>
       run("sh", ["-e", NodePath.join(hooks, "pre-push"), "origin", remote], input),
     remoteMain: () =>
@@ -96,17 +127,74 @@ function project() {
   };
 }
 
-describe(".vite-hooks/pre-push", () => {
-  it("checks a clean main push against the remote's previous commit", () => {
+// The hook needs sh.
+describe.skipIf(NodeProcess.platform === "win32")(".vite-hooks/pre-push", () => {
+  it("checks a first push against the empty tree and later ones against the remote's commit", () => {
     const repo = project();
     const first = repo.commit("one");
     const initial = repo.push("main");
     expect(initial.status, initial.stderr).toBe(0);
+    expect(initial.stdout + initial.stderr).toMatch(/check:changed: \d+ files since 4b825dc642cb/);
+    expect(repo.formatted()).toEqual(expect.arrayContaining(["scripts/check-changed.ts", "state"]));
     const second = repo.commit("two");
     const update = repo.push("main");
     expect(update.status, update.stderr).toBe(0);
-    expect(repo.calls()).toEqual(["run check:changed", `run check:changed ${first}`]);
+    expect(update.stdout + update.stderr).toContain("check:changed: 1 files since");
+    expect(repo.calls()).toEqual([
+      `run check:changed --exact-base ${EMPTY_TREE}`,
+      `run check:changed --exact-base ${first}`,
+    ]);
     expect(repo.remoteMain()).toBe(second);
+  });
+
+  it("checks what a force push rewinds instead of finding no changes", () => {
+    const repo = project();
+    const first = repo.commit("one");
+    expect(repo.push("main").status).toBe(0);
+    const second = repo.commit("two");
+    expect(repo.push("main").status).toBe(0);
+    repo.git("reset", "--quiet", "--hard", first);
+    const rewind = repo.pushWith({ FAIL_STEP: "fmt" }, "--force", "main");
+    expect(rewind.status).not.toBe(0);
+    expect(rewind.stdout + rewind.stderr).toContain("check:changed: 1 files since");
+    expect(rewind.stdout + rewind.stderr).toContain("FAIL  format");
+    expect(repo.calls().at(-1)).toBe(`run check:changed --exact-base ${second}`);
+    expect(repo.remoteMain()).toBe(second);
+  });
+
+  it("blocks a push to main when a check fails", () => {
+    const repo = project();
+    const good = repo.commit("good");
+    expect(repo.push("main").status).toBe(0);
+    repo.commit("bad");
+    const result = repo.pushWith({ FAIL_STEP: "fmt" }, "main");
+    expect(result.status).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain("FAIL  format");
+    expect(repo.remoteMain()).toBe(good);
+  });
+
+  it.each(["edit", "untracked"])(
+    "blocks a push to main when an %s lands after the hook's cleanliness check",
+    (edit) => {
+      const repo = project();
+      const good = repo.commit("good");
+      expect(repo.push("main").status).toBe(0);
+      repo.commit("next");
+      const result = repo.pushWith({ EDIT_BEFORE_CHECK: edit }, "main");
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("HEAD or the working tree changed while check:changed ran");
+      expect(repo.remoteMain()).toBe(good);
+    },
+  );
+
+  it("refuses a push to main whose remote commit is not in this clone", () => {
+    const repo = project();
+    repo.commit("one");
+    const head = repo.git("rev-parse", "HEAD");
+    const result = repo.hook(`refs/heads/main ${head} refs/heads/main ${"d".repeat(40)}\n`);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("run git fetch");
+    expect(repo.calls()).toEqual([]);
   });
 
   it.each([
@@ -127,7 +215,7 @@ describe(".vite-hooks/pre-push", () => {
     const result = repo.push("main");
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("uncommitted or untracked files");
-    expect(repo.calls()).toEqual(["run check:changed"]);
+    expect(repo.calls()).toEqual([`run check:changed --exact-base ${EMPTY_TREE}`]);
     expect(repo.remoteMain()).toBe(good);
   });
 
@@ -154,7 +242,10 @@ describe(".vite-hooks/pre-push", () => {
     const second = repo.commit("two");
     const result = repo.push("main", "feature", "v1", ":stale");
     expect(result.status, result.stderr).toBe(0);
-    expect(repo.calls()).toEqual(["run check:changed", `run check:changed ${first}`]);
+    expect(repo.calls()).toEqual([
+      `run check:changed --exact-base ${EMPTY_TREE}`,
+      `run check:changed --exact-base ${first}`,
+    ]);
     expect(repo.remoteMain()).toBe(second);
   });
 

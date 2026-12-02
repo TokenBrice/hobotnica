@@ -41,6 +41,7 @@ const EXTRA_OWNERS = [
 const LEAF_TEST = /\.test\.(ts|tsx|mts|mjs|js|cjs)$/;
 const SHARED_TEST_CODE =
   /(^|\/)(testkit|testUtils|testFixtures)\/|\.setup\.|^packages\/[^/]+-testing\//;
+const isLeafTest = (file) => LEAF_TEST.test(file) && !SHARED_TEST_CODE.test(file);
 
 // These tests read other packages without declaring runtime dependencies.
 const TEST_ONLY_DEPS = {
@@ -97,7 +98,10 @@ function readWorkspace() {
 
 // [] means inert; null means unknown and requires every job.
 function ownersOf(file, packages) {
-  const extra = EXTRA_OWNERS.flatMap(([pattern, names]) => (pattern.test(file) ? names : []));
+  // Nothing imports a leaf test, so the readers behind EXTRA_OWNERS never see it.
+  const extra = isLeafTest(file)
+    ? []
+    : EXTRA_OWNERS.flatMap(([pattern, names]) => (pattern.test(file) ? names : []));
   if (INERT.some((pattern) => pattern.test(file))) return extra;
   if (DESKTOP.test(file)) return extra;
   if (RUNS_EVERYTHING.some((pattern) => pattern.test(file))) return null;
@@ -130,8 +134,7 @@ function decide(files, packages, full) {
       failOpen = true;
       console.error(`Runs everything: ${file}`);
     } else {
-      const leaf = LEAF_TEST.test(file) && !SHARED_TEST_CODE.test(file);
-      for (const owner of owners) (leaf ? leafOwners : affected).add(owner);
+      for (const owner of owners) (isLeafTest(file) ? leafOwners : affected).add(owner);
     }
   }
 

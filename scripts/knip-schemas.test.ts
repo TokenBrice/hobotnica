@@ -14,11 +14,6 @@ const preprocessor = NodePath.join(import.meta.dirname, "knip-schemas.ts");
 it("allows types and schemas through the real Knip CLI without hiding runtime or file findings", () => {
   // Outside the checkout so check:changed never sees it; the symlink shares the scripts' Effect.
   const cwd = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "knip-test-")));
-  NodeFS.symlinkSync(
-    NodePath.join(import.meta.dirname, "node_modules"),
-    NodePath.join(cwd, "node_modules"),
-    "dir",
-  );
   const write = (file: string, content: string) =>
     NodeFS.writeFileSync(NodePath.join(cwd, file), content);
   const run = (filtered: boolean) =>
@@ -40,6 +35,12 @@ it("allows types and schemas through the real Knip CLI without hiding runtime or
       { encoding: "utf8" },
     );
   try {
+    // A junction needs no Windows privilege; other platforms ignore the type.
+    NodeFS.symlinkSync(
+      NodePath.join(import.meta.dirname, "node_modules"),
+      NodePath.join(cwd, "node_modules"),
+      "junction",
+    );
     write(
       "package.json",
       JSON.stringify({ private: true, type: "module", dependencies: { effect: "*" } }),

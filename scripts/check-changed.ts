@@ -7,6 +7,7 @@
 //
 //   vp run check:changed                  compare against the closest merge base with any remote main
 //   vp run check:changed <ref>            compare against the merge base with <ref>
+//   vp run check:changed --exact-base <ref>  compare against <ref> itself, as the pre-push hook does
 //   vp run check:changed --concurrency 1  run the steps one at a time
 //
 // Uncommitted and untracked files count. Affected packages come from
@@ -14,7 +15,7 @@
 // The steps run side by side within a budget derived from the machine's cores
 // and available memory, and each prints its output when it finishes. A step
 // running past the timeout is killed with its process group and reported as
-// TIMEOUT; --total-timeout bounds the whole run the same way. A rerun on exactly
+// TIMEOUT; --total-timeout bounds the whole run, listing and hashing included. A rerun on exactly
 // the files of the last passing run prints that run's summary. Exit codes: 0 pass,
 // 1 fail, 2 files changed during the run (not cached; rerun to check them).
 import * as NodeCrypto from "node:crypto";
@@ -154,6 +155,9 @@ export const git = Effect.fn("checkChanged.git")(function* (
 });
 export const gitLines = (cwd: string, args: ReadonlyArray<string>) =>
   git(cwd, args).pipe(Effect.map((stdout) => stdout.toString().split("\n").filter(Boolean)));
+// For `-z` listings: Git quotes a path holding a tab, quote, or newline even with quotePath off.
+const gitPaths = (cwd: string, args: ReadonlyArray<string>) =>
+  git(cwd, args).pipe(Effect.map((stdout) => stdout.toString().split("\0").filter(Boolean)));
 
 // Ignored files that checks read: generated sources, declarations, and env files.
 const checkInput = /(^|\/)\.generated\/|\.d\.ts$|(^|\/)\.env[^/]*$/;
@@ -164,10 +168,7 @@ const inNodeModules = /(^|\/)node_modules\//;
 export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(function* (
   root: string,
 ) {
-  const list = (args: ReadonlyArray<string>) =>
-    git(root, ["ls-files", "-z", ...args]).pipe(
-      Effect.map((stdout) => stdout.toString().split("\0").filter(Boolean)),
-    );
+  const list = (args: ReadonlyArray<string>) => gitPaths(root, ["ls-files", "-z", ...args]);
   const ignored = ["--others", "--ignored", "--exclude-standard"];
   // `--directory` hides a directory where the index has a file; `-k` lists those.
   const [listed, replaced] = yield* Effect.all(
@@ -199,7 +200,18 @@ export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(f
 export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function* (
   root: string,
   explicitRef: Option.Option<string>,
+  exact = false,
 ) {
+  // A merge base hides what a rewind or force push changes: it is HEAD itself.
+  // Peeling to a tree fails on an object missing locally, and accepts Git's empty tree.
+  if (exact) {
+    if (Option.isNone(explicitRef)) {
+      return yield* Effect.fail("check:changed: --exact-base needs a ref.");
+    }
+    const ref = explicitRef.value;
+    const base = yield* git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{tree}`]);
+    return { ref, base: base.toString().trim() };
+  }
   const candidates = Option.isSome(explicitRef)
     ? [{ ref: explicitRef.value, rev: explicitRef.value }]
     : (yield* gitLines(root, ["remote"])).map((name) => ({
@@ -237,6 +249,8 @@ const SYSTEM_BROWSERS = [
   "/usr/bin/chromium-browser",
   "/usr/bin/google-chrome",
 ];
+// Without either, the tests launch Playwright's own download: <dir>/chromium*-<rev>/<build>/<name>.
+const PLAYWRIGHT_EXECUTABLE = /^(?:chrome|chrome-headless-shell|headless_shell)(?:\.exe)?$|\.app$/;
 
 export interface Snapshot {
   readonly key: string;
@@ -244,14 +258,40 @@ export interface Snapshot {
   readonly digests: ReadonlyMap<string, string>;
 }
 
-export const snapshotChanges = (before: Snapshot, after: Snapshot) => ({
-  added: [...after.digests.keys()].filter((file) => !before.digests.has(file)).sort(),
-  removed: [...before.digests.keys()].filter((file) => !after.digests.has(file)).sort(),
-  changed: [...after.digests]
-    .filter(([file, digest]) => before.digests.has(file) && before.digests.get(file) !== digest)
-    .map(([file]) => file)
-    .sort(),
-});
+// A file absent from a snapshot matches the base, or is an untracked file that is gone.
+export const snapshotChanges = (before: Snapshot, after: Snapshot) => {
+  const moved = {
+    added: [] as Array<string>,
+    removed: [] as Array<string>,
+    changed: [] as Array<string>,
+  };
+  for (const file of [...new Set([...before.digests.keys(), ...after.digests.keys()])].sort()) {
+    const pre = before.digests.get(file);
+    const post = after.digests.get(file);
+    if (pre === post) continue;
+    if (post === "missing" || (post === undefined && pre !== "missing")) moved.removed.push(file);
+    else if (pre === undefined || pre === "missing") moved.added.push(file);
+    else moved.changed.push(file);
+  }
+  return moved;
+};
+
+// --total-timeout bounds the listing and hashing around the steps as well as the steps.
+export const withinDeadline =
+  (deadline: number | undefined, phase: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    deadline === undefined
+      ? effect
+      : Effect.gen(function* () {
+          const remaining = deadline - (yield* Clock.currentTimeMillis);
+          const timedOut = Effect.fail(`check:changed: --total-timeout reached while ${phase}.`);
+          return yield* remaining > 0
+            ? Effect.timeoutOrElse(effect, {
+                duration: Duration.millis(remaining),
+                orElse: () => timedOut,
+              })
+            : timedOut;
+        });
 
 // A flag wins over its environment variable; either must be a positive integer.
 const override = Effect.fn("checkChanged.override")(function* (
@@ -276,7 +316,7 @@ export interface PlannedCommand {
 }
 
 // Tests of a changed file that no test beside it covers.
-const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string>]> = [
+export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string>]> = [
   [
     /^apps\/server\/src\/security\/localAuthHttp\.ts$/,
     [
@@ -298,13 +338,13 @@ const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string>]> = [
 ];
 
 // These audit tests read files across packages, so no changed file beside them selects them.
-const SERVER_AUDITS = [
+export const SERVER_AUDITS = [
   "apps/server/src/provider/AgentContextBudget.test.ts",
   "apps/server/src/provider/AgentInstructionsSmoke.test.ts",
   "apps/server/src/mcp/mcpIdentityGate.test.ts",
   "apps/server/src/bridge/LinuxPackaging.test.ts",
 ];
-const COCKPIT_AUDITS = [
+export const COCKPIT_AUDITS = [
   "apps/cockpit/src/styles/cssAudit.test.ts",
   "apps/cockpit/src/components/ProviderIcons.test.tsx",
 ];
@@ -345,7 +385,9 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
     const dir = path.dirname(file);
     const prefix = `${path.basename(file).replace(CODE, "")}.`;
     for (const entry of yield* fs.readDirectory(inRoot(dir))) {
-      if (entry.startsWith(prefix) && TEST.test(entry)) tests.add(path.join(dir, entry));
+      if (entry.startsWith(prefix) && TEST.test(entry)) {
+        tests.add(path.join(dir, entry).replaceAll("\\", "/"));
+      }
     }
   }
   const selected: Array<string> = [];
@@ -485,6 +527,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
 
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
+  readonly exactBase: boolean;
   readonly concurrency: Option.Option<number>;
   readonly timeout: Option.Option<number>;
   readonly totalTimeout: Option.Option<number>;
@@ -514,16 +557,20 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (Option.isSome(input.totalTimeout) && input.totalTimeout.value < 1) {
     return yield* Effect.fail("check:changed: --total-timeout must be a positive integer.");
   }
+  const deadline = Option.isSome(input.totalTimeout)
+    ? startedAt + input.totalTimeout.value * 1000
+    : undefined;
+  const bounded = (phase: string) => withinDeadline(deadline, phase);
 
-  const lines = (...args: Array<string>) => gitLines(root, args);
-
-  const { ref, base } = yield* comparisonBase(root, input.ref);
+  const { ref, base } = yield* comparisonBase(root, input.ref, input.exactBase).pipe(
+    bounded("finding the comparison base"),
+  );
   // --no-renames lists a rename as its old and new path, as CI does.
   const inventory = Effect.gen(function* () {
     const [changed, untracked] = yield* Effect.all(
       [
-        lines("diff", "--name-only", "--no-renames", base, "--"),
-        lines("ls-files", "--others", "--exclude-standard"),
+        gitPaths(root, ["diff", "-z", "--name-only", "--no-renames", base, "--"]),
+        gitPaths(root, ["ls-files", "-z", "--others", "--exclude-standard"]),
       ],
       { concurrency: 2 },
     );
@@ -531,7 +578,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   });
   // Plan and key the run from one listing, so a file created between two listings is never
   // checked without being keyed, or keyed without being checked.
-  const listed = yield* inventory;
+  const listed = yield* inventory.pipe(bounded("listing changes"));
   const files = listed.files;
 
   if (files.length === 0) {
@@ -543,18 +590,64 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // Ignored generated sources, declarations, env files, and install state affect check results.
   // Include them in the key, but skip large ignored folders that no check reads.
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
+  const envValue = Effect.fnUntraced(function* (name: string) {
+    return Option.getOrElse(yield* Config.option(Config.String(name)), () => "");
+  });
   const browserEnv: Array<string> = [];
-  for (const name of BROWSER_ENV) {
-    browserEnv.push(Option.getOrElse(yield* Config.option(Config.String(name)), () => ""));
-  }
+  for (const name of BROWSER_ENV) browserEnv.push(yield* envValue(name));
+  // Playwright's default browser directory; "0" keeps browsers inside its package.
+  const home = NodeOS.homedir();
+  const browsersPath = yield* envValue("PLAYWRIGHT_BROWSERS_PATH");
+  const playwrightDir =
+    browsersPath === "0"
+      ? undefined
+      : browsersPath ||
+        (platform === "win32"
+          ? path.join(
+              (yield* envValue("LOCALAPPDATA")) || path.join(home, "AppData", "Local"),
+              "ms-playwright",
+            )
+          : platform === "darwin"
+            ? path.join(home, "Library", "Caches", "ms-playwright")
+            : path.join(
+                (yield* envValue("XDG_CACHE_HOME")) || path.join(home, ".cache"),
+                "ms-playwright",
+              ));
+  const listDirectory = (dir: string) =>
+    fs.readDirectory(dir).pipe(
+      Effect.map((entries) => [...entries].sort()),
+      Effect.orElseSucceed((): Array<string> => []),
+    );
+  const playwrightBrowsers = Effect.fnUntraced(function* (dir: string) {
+    const found: Array<string> = [];
+    for (const install of yield* listDirectory(dir)) {
+      if (!install.startsWith("chromium")) continue;
+      for (const build of yield* listDirectory(path.join(dir, install))) {
+        for (const name of yield* listDirectory(path.join(dir, install, build))) {
+          if (PLAYWRIGHT_EXECUTABLE.test(name)) found.push(path.join(dir, install, build, name));
+        }
+      }
+    }
+    return found;
+  });
+  // The mode catches a browser that lost its execute bit, which the tests then skip.
+  const browserState = Effect.fnUntraced(function* (file: string) {
+    const info = yield* Effect.option(fs.stat(file));
+    return Option.match(info, {
+      onNone: () => "missing",
+      onSome: ({ type, size, mtime, mode }) =>
+        `${type} ${size} ${Option.getOrUndefined(mtime)?.getTime()} ${(mode & 0o7777).toString(8)}`,
+    });
+  });
+  // A file deleted between stat and read is missing, so the run exits 2 instead of crashing.
   const fileDigest = Effect.fnUntraced(function* (file: string) {
     const info = yield* Effect.option(fs.stat(file));
     if (Option.isNone(info)) return "missing";
     // Untracked nested repositories are listed as directories.
     if (info.value.type !== "File") return info.value.type;
-    return NodeCrypto.createHash("sha256")
-      .update(yield* fs.readFile(file))
-      .digest("hex");
+    const bytes = yield* Effect.option(fs.readFile(file));
+    if (Option.isNone(bytes)) return "missing";
+    return NodeCrypto.createHash("sha256").update(bytes.value).digest("hex");
   });
   const snapshot = Effect.fnUntraced(function* (changes: typeof listed) {
     const hash = NodeCrypto.createHash("sha256");
@@ -563,15 +656,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     for (const [index, name] of BROWSER_ENV.entries()) {
       hash.update(`${name}=${browserEnv[index]}\0`);
     }
-    for (const browser of [...browserEnv.filter(Boolean), ...SYSTEM_BROWSERS]) {
-      const info = yield* Effect.option(fs.stat(browser));
-      hash.update(
-        `${browser}\0${Option.match(info, {
-          onNone: () => "missing",
-          onSome: ({ type, size, mtime }) =>
-            `${type} ${size} ${Option.getOrUndefined(mtime)?.getTime()}`,
-        })}\0`,
-      );
+    hash.update(`playwright=${playwrightDir ?? ""}\0`);
+    for (const browser of [
+      ...browserEnv.filter(Boolean),
+      ...SYSTEM_BROWSERS,
+      ...(playwrightDir === undefined ? [] : yield* playwrightBrowsers(playwrightDir)),
+    ]) {
+      hash.update(`${browser}\0${yield* browserState(browser)}\0`);
     }
     hash.update(
       yield* git(root, [
@@ -600,13 +691,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     return { key: hash.digest("hex"), digests } satisfies Snapshot;
   });
-  const before = yield* snapshot(listed);
+  const before = yield* snapshot(listed).pipe(bounded("hashing the inputs"));
   const key = before.key;
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
   // A missing or unreadable cache is a miss, never a failure.
   const cached = yield* fs
     .readFileString(cachePath)
-    .pipe(Effect.flatMap(decodeCacheEntry), Effect.option);
+    .pipe(Effect.flatMap(decodeCacheEntry), Effect.option, bounded("reading the cache"));
   if (Option.isSome(cached) && cached.value.key === key) {
     yield* Console.log("Nothing changed since the last passing run.\n");
     for (const line of cached.value.summary) yield* Console.log(line);
@@ -614,7 +705,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }
 
   const packages = readWorkspace();
-  const plan = yield* planChecks(root, files, packages, concurrency);
+  const plan = yield* planChecks(root, files, packages, concurrency).pipe(
+    bounded("planning the checks"),
+  );
 
   // Output is piped, so keep the colors a terminal would get.
   const env = process.stdout.isTTY ? { FORCE_COLOR: "1" } : {};
@@ -678,9 +771,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const results = yield* runSteps(steps, {
     concurrency,
     timeoutSeconds,
-    ...(Option.isSome(input.totalTimeout)
-      ? { deadline: startedAt + input.totalTimeout.value * 1000 }
-      : {}),
+    ...(deadline === undefined ? {} : { deadline }),
   });
 
   const summary = ["check:changed summary"];
@@ -700,12 +791,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   yield* Console.log(`\n${summary.join("\n")}`);
 
   // List afresh: a file created during the run is in no earlier listing.
-  const after = yield* snapshot(yield* inventory);
+  const after = yield* inventory.pipe(
+    Effect.flatMap(snapshot),
+    bounded("hashing the inputs after the steps"),
+  );
   if (after.key !== key) {
-    const moved = snapshotChanges(before, after);
+    const moved = Object.entries(snapshotChanges(before, after));
     yield* Console.log("  files changed during the run, so its result is not cached; rerun:");
-    for (const [label, paths] of Object.entries(moved)) {
+    for (const [label, paths] of moved) {
       for (const file of paths) yield* Console.log(`    ${label}  ${file}`);
+    }
+    if (moved.every(([, paths]) => paths.length === 0)) {
+      yield* Console.log("    no file contents changed: a file mode, the diff, or a browser did");
     }
     return 2;
   }
@@ -727,6 +824,12 @@ export const checkChangedCommand = Command.make(
       Argument.withDescription("Compare against the merge base with this ref."),
       Argument.optional,
     ),
+    exactBase: Flag.Boolean("exact-base").pipe(
+      Flag.withDescription(
+        "Compare against the ref itself, not its merge base with HEAD, so a rewind or force push still lists what it changes. The pre-push hook passes it.",
+      ),
+      Flag.withDefault(false),
+    ),
     concurrency: Flag.Int("concurrency").pipe(
       Flag.withDescription(
         "Budget of parallel steps and typecheck workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 6 GiB of available memory.",
@@ -741,7 +844,7 @@ export const checkChangedCommand = Command.make(
     ),
     totalTimeout: Flag.Int("total-timeout").pipe(
       Flag.withDescription(
-        "Seconds the whole run may take; steps still running then are killed and steps not yet started are skipped, both reported as TIMEOUT.",
+        "Seconds the whole run may take, listing and hashing included; steps still running then are killed and steps not yet started are skipped, both reported as TIMEOUT.",
       ),
       Flag.optional,
     ),
