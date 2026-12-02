@@ -4,7 +4,6 @@ import type {
   WireOrchestrationV2Subagent,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
-  WireProviderStatus,
   WireRunLedgerRollup,
   WireServerSettings,
   WireSubagentTelemetryEntry,
@@ -42,6 +41,7 @@ import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { SettingsModal } from "./SettingsModal.tsx";
 import { StreamHeader } from "./StreamHeader.tsx";
+import { makeProvider } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);
@@ -203,32 +203,6 @@ function makePausedTelemetry(key: string, pause: WireDelegatedTaskPause) {
     workState: "paused",
     pause,
   });
-}
-
-function makeProvider(overrides: Partial<WireProviderStatus> = {}): WireProviderStatus {
-  return {
-    instanceId: "codex",
-    driver: "codex",
-    displayName: "Codex",
-    enabled: true,
-    installed: true,
-    version: "0.42.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: T0,
-    models: [
-      {
-        slug: "gpt-6.2-astra",
-        name: "GPT 6.2 Astra",
-        isCustom: false,
-        isDefault: true,
-        capabilities: null,
-      },
-    ],
-    slashCommands: [],
-    skills: [],
-    ...overrides,
-  };
 }
 
 function setNativeInputValue(element: HTMLInputElement | HTMLTextAreaElement, value: string) {

@@ -1,15 +1,13 @@
 import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ProjectedTurnItem,
-  WireOrchestrationV2ThreadProjection,
-  WireOrchestrationV2ThreadShell,
   WireProviderStatus,
   WirePullRequestChecks,
   WirePullRequestSummary,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createRef, lazy, Suspense } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { App, PanelErrorBoundary } from "../App.tsx";
@@ -24,6 +22,12 @@ import { NavRail } from "./NavRail.tsx";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { PullRequestPill } from "./PullRequestPill.tsx";
 import { Timeline } from "./Timeline.tsx";
+import {
+  type DocumentRender,
+  makeProjection,
+  makeThreadShell,
+  renderIntoDocument,
+} from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:05:00.000Z";
@@ -37,92 +41,6 @@ function makeProject(id = "proj-1", title = "Hobotnica"): WireOrchestrationProje
     scripts: [],
     createdAt: T0,
     updatedAt: T0,
-  };
-}
-
-function makeThreadShell(
-  id: string,
-  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
-): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: "proj-1",
-    title: `Thread ${id}`,
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: "feat/cockpit",
-    worktreePath: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-    ...overrides,
-  };
-}
-
-function makeProjection(
-  threadId: string,
-  overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
-): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-1",
-      title: `Thread ${threadId}`,
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: "feat/cockpit",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-    ...overrides,
   };
 }
 
@@ -178,15 +96,14 @@ function setWindowWidth(width: number): void {
 
 describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatial presets", () => {
   const originalStoreState = useCockpitStore.getState();
+  let view: DocumentRender;
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     setWindowWidth(1440);
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
+    view = renderIntoDocument();
+    ({ container, root } = view);
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     localStorage.clear();
@@ -194,10 +111,7 @@ describe("Stage 3 Track 3C polish, PR pill, Command Palette, Mermaid, and spatia
 
   afterEach(() => {
     vi.useRealTimers();
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    view.unmount();
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();

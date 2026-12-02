@@ -6,7 +6,7 @@ import type {
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { App } from "../App.tsx";
@@ -16,9 +16,23 @@ import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
 import { FleetRail } from "./FleetRail.tsx";
 import { StreamHeader } from "./StreamHeader.tsx";
+import {
+  type DocumentRender,
+  makeProjection as makeBaseProjection,
+  makeThreadShell as makeBaseThreadShell,
+  renderIntoDocument,
+} from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);
+
+const makeThreadShell = (id: string, overrides: Partial<WireOrchestrationV2ThreadShell> = {}) =>
+  makeBaseThreadShell(id, { runtimeMode: "auto", pendingOperatorActionCount: 0, ...overrides });
+
+const makeProjection = (
+  threadId: string,
+  overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
+) => makeBaseProjection(threadId, overrides, { runtimeMode: "auto" });
 
 function makeProject(id = "proj-1", title = "Hobotnica"): WireOrchestrationProjectShell {
   return {
@@ -29,93 +43,6 @@ function makeProject(id = "proj-1", title = "Hobotnica"): WireOrchestrationProje
     scripts: [],
     createdAt: T0,
     updatedAt: T0,
-  };
-}
-
-function makeThreadShell(
-  id: string,
-  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
-): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: "proj-1",
-    title: `Thread ${id}`,
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    runtimeMode: "auto",
-    interactionMode: "default",
-    branch: "feat/cockpit",
-    worktreePath: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
-    pendingOperatorActionCount: 0,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-    ...overrides,
-  };
-}
-
-function makeProjection(
-  threadId: string,
-  overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
-): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-1",
-      title: `Thread ${threadId}`,
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-      runtimeMode: "auto",
-      interactionMode: "default",
-      branch: "feat/cockpit",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-    ...overrides,
   };
 }
 
@@ -165,25 +92,21 @@ function setWindowWidth(width: number): void {
 
 describe("v1.2 Council remediation — overlays, shared Fleet visibility, and lazy error boundaries", () => {
   const originalStoreState = useCockpitStore.getState();
+  let view: DocumentRender;
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     setWindowWidth(1440);
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
+    view = renderIntoDocument();
+    ({ container, root } = view);
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     localStorage.clear();
   });
 
   afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    view.unmount();
     useCockpitStore.setState(originalStoreState, true);
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();
