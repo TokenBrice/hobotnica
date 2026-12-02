@@ -1,3 +1,7 @@
+/// <reference types="node" />
+// @effect-diagnostics nodeBuiltinImport:off -- UPDATE_GOLDEN=1 rewrites the committed fixture file.
+import * as NodeFS from "node:fs";
+
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -6,6 +10,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Schema from "effect/Schema";
+import { format } from "vite-plus/fmt";
 
 import goldenFixture from "./__fixtures__/orchestrationV2.golden.json" with { type: "json" };
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
@@ -3046,10 +3051,24 @@ function buildCockpitWireGoldenFixtures() {
   };
 }
 
+const GOLDEN_FIXTURE_URL = new URL("./__fixtures__/orchestrationV2.golden.json", import.meta.url);
+
 describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
-  it("matches the committed orchestrationV2.golden.json byte-for-byte in structure", () => {
+  it("matches the committed orchestrationV2.golden.json byte-for-byte in structure", async () => {
     const generated = buildCockpitWireGoldenFixtures();
-    expect(goldenFixture).toEqual(generated);
+    if (process.env.UPDATE_GOLDEN === "1") {
+      const { code, errors } = await format(
+        "orchestrationV2.golden.json",
+        JSON.stringify(generated, null, 2),
+      );
+      expect(errors).toEqual([]);
+      // The other cases read the module-cached import, so rerun without UPDATE_GOLDEN to check them.
+      NodeFS.writeFileSync(GOLDEN_FIXTURE_URL, code);
+      return;
+    }
+    expect(goldenFixture, "Regenerate intentional wire changes with UPDATE_GOLDEN=1").toEqual(
+      generated,
+    );
   });
 
   it.effect("round-trips WS RPC framing envelopes through RpcSerialization.layerJson", () =>
