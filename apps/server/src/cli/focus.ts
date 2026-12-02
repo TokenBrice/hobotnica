@@ -109,66 +109,62 @@ const requestFocus = Effect.fn("Focus.request")(function* (input: {
   );
 });
 
-export const makeFocusCommand = (name: "focus" | "open") =>
-  Command.make(name, {
-    ...authLocationFlags,
-    threadId: Argument.String("threadId").pipe(Argument.withSchema(ThreadId)),
-  }).pipe(
-    Command.withDescription("Focus a thread in the local Cockpit, opening a window if needed."),
-    Command.withHandler(({ threadId, baseDir, devUrl }) =>
-      Effect.gen(function* () {
-        const logLevel = yield* GlobalFlag.LogLevel;
-        const config = yield* resolveCliAuthConfig({ baseDir, devUrl }, logLevel);
-        if ((yield* HostProcess.Platform) !== "linux") {
-          return yield* new FocusError({
-            message: "The focus command requires Linux Unix peer credentials.",
-          });
-        }
-        const runtime = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
-        if (Option.isNone(runtime))
-          return yield* new OpenServerNotRunningError({ baseDir: config.baseDir });
-        const socket = yield* requireOwnerControlSocket(
-          runtime.value,
-          config.serverRuntimeStatePath,
-        );
-        const helper = yield* findPeerHelper();
-        const body = yield* encodeFocusRequest({ threadId });
-        if (new TextEncoder().encode(body).length > 8 * 1024) {
-          return yield* new FocusError({
-            message: "The thread ID exceeds the focus request size limit.",
-          });
-        }
-        const status = yield* requestFocus({
-          helper,
-          socket,
-          pid: runtime.value.pid,
-          port: runtime.value.port,
-          body,
-        }).pipe(
-          Effect.provide(ServerSecretStore.layer.pipe(Layer.provide(ServerConfig.layer(config)))),
-        );
-        if (status === 404)
-          return yield* new FocusError({ message: `Thread ${threadId} was not found.` });
-        if (status === 200) return;
+export const focusCommand = Command.make("focus", {
+  ...authLocationFlags,
+  threadId: Argument.String("threadId").pipe(Argument.withSchema(ThreadId)),
+}).pipe(
+  Command.withDescription("Focus a thread in the local Cockpit, opening a window if needed."),
+  Command.withHandler(({ threadId, baseDir, devUrl }) =>
+    Effect.gen(function* () {
+      const logLevel = yield* GlobalFlag.LogLevel;
+      const config = yield* resolveCliAuthConfig({ baseDir, devUrl }, logLevel);
+      if ((yield* HostProcess.Platform) !== "linux") {
+        return yield* new FocusError({
+          message: "The focus command requires Linux Unix peer credentials.",
+        });
+      }
+      const runtime = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+      if (Option.isNone(runtime))
+        return yield* new OpenServerNotRunningError({ baseDir: config.baseDir });
+      const socket = yield* requireOwnerControlSocket(runtime.value, config.serverRuntimeStatePath);
+      const helper = yield* findPeerHelper();
+      const body = yield* encodeFocusRequest({ threadId });
+      if (new TextEncoder().encode(body).length > 8 * 1024) {
+        return yield* new FocusError({
+          message: "The thread ID exceeds the focus request size limit.",
+        });
+      }
+      const status = yield* requestFocus({
+        helper,
+        socket,
+        pid: runtime.value.pid,
+        port: runtime.value.port,
+        body,
+      }).pipe(
+        Effect.provide(ServerSecretStore.layer.pipe(Layer.provide(ServerConfig.layer(config)))),
+      );
+      if (status === 404)
+        return yield* new FocusError({ message: `Thread ${threadId} was not found.` });
+      if (status === 200) return;
 
-        const launcher = yield* findLocalCockpitLauncher();
-        if (launcher !== null) {
-          const runtimeDevUrl = runtime.value.devUrl ? new URL(runtime.value.devUrl) : undefined;
-          yield* launchLocalCockpitThread(
-            launcher,
-            threadId,
-            config.baseDir,
-            runtimeDevUrl ?? new URL(runtime.value.origin),
-            runtimeDevUrl,
-          );
-          return;
-        }
-        yield* Command.runWith(openCommand, { version: packageJson.version })([
-          "--thread",
+      const launcher = yield* findLocalCockpitLauncher();
+      if (launcher !== null) {
+        const runtimeDevUrl = runtime.value.devUrl ? new URL(runtime.value.devUrl) : undefined;
+        yield* launchLocalCockpitThread(
+          launcher,
           threadId,
-          ...(Option.isSome(baseDir) ? ["--base-dir", baseDir.value] : []),
-          ...(Option.isSome(devUrl) ? ["--dev-url", devUrl.value.href] : []),
-        ]);
-      }),
-    ),
-  );
+          config.baseDir,
+          runtimeDevUrl ?? new URL(runtime.value.origin),
+          runtimeDevUrl,
+        );
+        return;
+      }
+      yield* Command.runWith(openCommand, { version: packageJson.version })([
+        "--thread",
+        threadId,
+        ...(Option.isSome(baseDir) ? ["--base-dir", baseDir.value] : []),
+        ...(Option.isSome(devUrl) ? ["--dev-url", devUrl.value.href] : []),
+      ]);
+    }),
+  ),
+);

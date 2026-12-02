@@ -90,7 +90,7 @@ describe("ServerBrowserContexts", () => {
         .mockResolvedValueOnce(second as unknown as Browser);
       const pool = new ServerBrowserContexts({ ...options(), idleBrowserMs: 10 });
       const agent = await pool.contextFor("default", "agent");
-      await pool.scratchPage();
+      await pool.contextFor("default", "scratch");
       await agent.close();
       await vi.advanceTimersByTimeAsync(10);
       expect(first.close).not.toHaveBeenCalled();
@@ -108,26 +108,6 @@ describe("ServerBrowserContexts", () => {
       await pool.close();
     } finally {
       vi.useRealTimers();
-    }
-  });
-
-  it("closes a scratch context when creating its page fails", async () => {
-    const browser = makeBrowser();
-    launches.launch.mockResolvedValue(browser as unknown as Browser);
-    const pool = new ServerBrowserContexts(options());
-    const peer = await pool.contextFor("default", "peer");
-    const context = await browser.newContext();
-    const failure = new Error("newPage failed");
-    browser.created[1]!.newPage.mockRejectedValueOnce(failure);
-    browser.newContext.mockResolvedValueOnce(context);
-    try {
-      await expect(pool.scratchPage()).rejects.toBe(failure);
-      expect(context.close).toHaveBeenCalledOnce();
-      expect(browser.contexts()).toEqual([peer]);
-      expect(peer.close).not.toHaveBeenCalled();
-      expect(browser.close).not.toHaveBeenCalled();
-    } finally {
-      await pool.close();
     }
   });
 

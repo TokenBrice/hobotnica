@@ -356,19 +356,6 @@ export class ServerBrowserContexts {
     );
   }
 
-  async scratchPage() {
-    if (this.closing) throw new Error("The preview browser is closed.");
-    const context = await this.sharedContext();
-    try {
-      const page = await context.newPage();
-      page.once("close", () => void context.close().catch(constVoid));
-      return page;
-    } catch (cause) {
-      await context.close().catch(constVoid);
-      throw cause;
-    }
-  }
-
   async clearProfile(profileId: string) {
     if (profileId === INCOGNITO_BROWSER_PROFILE_ID) return;
     const key = JSON.stringify([profileId, null]);

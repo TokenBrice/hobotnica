@@ -759,33 +759,57 @@ describe("App topmost-layer Escape arbiter", () => {
     pressEscape();
     expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
   });
-  async function mountVisualCompare() {
+  async function mountHtmlBoard() {
     await Promise.all([
       import("./components/StreamColumn.tsx"),
-      import("./components/ImageLightbox.tsx"),
-      import("./components/VisualRoundCompare.tsx"),
       import("./components/HtmlRenderFrame.tsx"),
     ]);
+    const boardRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 2,
+      visibility: "local",
+      sourceThreadId: "thread-1",
+      sourceItemId: "item-html-1",
+      item: {
+        id: "item-html-1",
+        type: "dynamic_tool",
+        threadId: "thread-1",
+        runId: "run-1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: null,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        toolName: "html_render",
+        input: {},
+        output: { htmlRender: { attachmentId: "att-html-1", title: "Board", height: 300 } },
+      },
+    };
     act(() => {
-      const state = useCockpitStore.getState();
-      state.pinVisualReference("thread-1", {
-        kind: "html",
-        producingThreadId: "thread-1",
-        meta: { attachmentId: "att-html-1", title: "Board", height: 300 },
-      });
-      state.openVisualCompare();
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: {
+            ...projection,
+            turnItems: [...projection.turnItems, boardRow.item],
+            visibleTurnItems: [...projection.visibleTurnItems, boardRow],
+          },
+        },
+      }));
     });
     await act(async () => {
       root.render(<App />);
       await vi.dynamicImportSettled();
     });
-    const iframe = container.querySelector<HTMLIFrameElement>(
-      '[aria-label="Visual compare"] iframe',
-    );
+    const iframe = container.querySelector<HTMLIFrameElement>("iframe");
     expect(iframe).not.toBeNull();
     const frameWindow = { postMessage: vi.fn() } as unknown as Window;
     Object.defineProperty(iframe!, "contentWindow", { value: frameWindow, configurable: true });
-    vi.spyOn(document, "activeElement", "get").mockReturnValue(iframe);
     const post = async (method: string, params: Record<string, unknown>) => {
       await act(async () => {
         window.dispatchEvent(
@@ -797,64 +821,9 @@ describe("App topmost-layer Escape arbiter", () => {
         await vi.dynamicImportSettled();
       });
     };
-    const forwardEscape = () =>
-      post("hobotnica/notifications/keydown", {
-        key: "Escape",
-        code: "Escape",
-        altKey: false,
-        ctrlKey: false,
-        metaKey: false,
-        shiftKey: false,
-      });
-    return { post, forwardEscape };
+    return { iframe: iframe!, post };
   }
 
-  it("closes Visual Compare on Escape forwarded from a focused render frame", async () => {
-    const { forwardEscape } = await mountVisualCompare();
-    expect(container.querySelector('[data-spatial-preset="visual-compare"]')).not.toBeNull();
-
-    await forwardEscape();
-    expect(useCockpitStore.getState().visualCompareOpen).toBe(false);
-    expect(container.querySelector('[aria-label="Visual compare"]')).toBeNull();
-  });
-
-  it("closes a lightbox stacked over Visual Compare before the studio", async () => {
-    const { post, forwardEscape } = await mountVisualCompare();
-    await post("hobotnica/notifications/open-image", {
-      src: "/api/assets/tok/shot.png",
-      name: "shot.png",
-    });
-    const lightbox = () => container.querySelector('[role="dialog"][aria-label="shot.png"]');
-    expect(lightbox()).not.toBeNull();
-
-    await forwardEscape();
-    expect(lightbox()).toBeNull();
-    expect(useCockpitStore.getState().visualCompareOpen).toBe(true);
-
-    pressEscape();
-    expect(useCockpitStore.getState().visualCompareOpen).toBe(false);
-  });
-
-  it("closes Visual Compare before an inspector it is mutually exclusive with", async () => {
-    await mountVisualCompare();
-    act(() => {
-      useCockpitStore.setState((state) => ({
-        inspectedChild: {
-          ...state.inspectedChild,
-          target: {
-            key: "child-1",
-            owningThreadId: "thread-1",
-            subagentId: "sub-1",
-            childThreadId: "child-1",
-            origin: "app_owned",
-          },
-        },
-      }));
-    });
-    pressEscape();
-    expect(useCockpitStore.getState().visualCompareOpen).toBe(false);
-    expect(useCockpitStore.getState().inspectedChild.target).not.toBeNull();
-  });
   it("routes board Send through the composer's guarded submission without touching the draft", async () => {
     const dispatchCommand = vi.fn().mockResolvedValue(undefined);
     useCockpitStore.setState({
@@ -867,10 +836,7 @@ describe("App topmost-layer Escape arbiter", () => {
       ...current,
       text: "Unsent operator draft",
     }));
-    const { post } = await mountVisualCompare();
-    const iframe = container.querySelector<HTMLIFrameElement>(
-      '[aria-label="Visual compare"] iframe',
-    )!;
+    const { iframe, post } = await mountHtmlBoard();
     const port = {
       onmessage: null as ((event: MessageEvent) => void) | null,
       postMessage(data: Record<string, unknown>) {

@@ -100,7 +100,7 @@ export interface McpToolSession {
 
 /**
  * One initialized MCP session over Hobotnica's HTTP endpoint, terminated when
- * the scope closes. Used by the ACP terminal fallback and `hobotnica thread`.
+ * the scope closes. Used by the ACP terminal fallback.
  */
 export const mcpToolSession = (
   options: McpToolSessionOptions,

@@ -74,7 +74,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 
 ### Integrations & operations
 
-- [Outside agents](./outside-agents.md) — Connecting local MCP clients to `/mcp` with bearer auth, plus `hobotnica thread` host scripting.
+- [Outside agents](./outside-agents.md) — Connecting local MCP clients to `/mcp` with bearer auth, and the outside-agent thread and project tools.
 - [Secrets](./secrets.md) — Private in-thread agent secret request cards (`request_secret`).
 - [Linux background service & Hyprland](./background-service.md) — `systemd --user` service, `hobotnica-desktop` Tauri v2 shell and Wayland Chrome fallback, ClaudeVille bridge, and `hobotnica doctor`.
 - [CLI reference (`hobotnica`)](./cli.md) — Complete overview of `hobotnica` subcommands, including `focus` and `update`.

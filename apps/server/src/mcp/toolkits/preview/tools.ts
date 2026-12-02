@@ -8,8 +8,6 @@ import {
   PreviewAutomationEvaluateInput,
   PreviewAutomationNavigateInput,
   PreviewAutomationOpenInput,
-  PreviewAutomationRecordingArtifact,
-  PreviewAutomationRecordingStatus,
   PreviewAutomationResizeInput,
   PreviewAutomationResizeResult,
   PreviewAutomationSelectResult,
@@ -24,12 +22,10 @@ import {
 } from "@hobotnica/contracts";
 import * as Struct from "effect/Struct";
 import * as Schema from "effect/Schema";
-import * as FileSystem from "effect/FileSystem";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import * as ServerConfig from "../../../config.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 
 const dependencies = [
@@ -248,22 +244,6 @@ const PreviewConfigureTool = safeBrowserTool(
     .annotate(Tool.Idempotent, true),
 );
 
-const PreviewRecordingTool = safeBrowserTool(
-  Tool.make("preview_recording", {
-    description: "Start or stop recording a tab. Stop returns its local path (max 50 MiB).",
-    parameters: Schema.Struct({
-      ...PreviewAutomationTabTargetInput.fields,
-      action: Schema.Literals(["start", "stop"]),
-    }),
-    success: Schema.Union([
-      Schema.Struct({ ...PreviewAutomationRecordingStatus.fields, ...presentationFields }),
-      Schema.Struct({ ...PreviewAutomationRecordingArtifact.fields, ...presentationFields }),
-    ]),
-    failure: PreviewToolFailure,
-    dependencies: [...dependencies, FileSystem.FileSystem, ServerConfig.ServerConfig],
-  }).annotate(Tool.Title, "Record browser preview"),
-);
-
 export const PreviewToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewStatusTool,
@@ -274,7 +254,6 @@ export const PreviewToolkit = Toolkit.make(
   PreviewActTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
-  PreviewRecordingTool,
 );
 
 export const PreviewStandardToolkit = Toolkit.make(
@@ -286,7 +265,6 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewActTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
-  PreviewRecordingTool,
 );
 
 export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);

@@ -21,7 +21,7 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
   types:
   1. **Owner bearer token** (`userdata/secrets/owner-token.bin`, mode `0600`; 32 raw bytes,
      base64url-encoded when sent as a bearer token): durable per-home secret used by local CLI
-     commands (`hobotnica open`, `hobotnica focus`, `hobotnica project`, `hobotnica thread`) and local MCP clients.
+     commands (`hobotnica open`, `hobotnica focus`) and local MCP clients.
   2. **Browser session cookie** (`HttpOnly`, `SameSite=Strict`, port-scoped name, 30-day TTL):
      issued when the cockpit exchanges either a single-use 5-minute launch nonce (`#nonce=` printed
      by startup or `hobotnica open`) or the owner token via the auth endpoint. Launch nonces are

@@ -114,11 +114,6 @@ const TurnCheckpointModal = retryableLazy(() =>
     default: mod.TurnCheckpointModal,
   })),
 );
-const VisualRoundCompare = retryableLazy(() =>
-  import("./components/VisualRoundCompare.tsx").then((mod) => ({
-    default: mod.VisualRoundCompare,
-  })),
-);
 import {
   BoardFeedbackRoutingContext,
   beginDraftSubmission,
@@ -250,7 +245,6 @@ function CockpitWorkspace() {
     state.activeThreadId === null ? undefined : state.fleetOpenByThreadId[state.activeThreadId],
   );
   const compareOpen = useCockpitStore((state) => state.compareOpen);
-  const visualCompareOpen = useCockpitStore((state) => state.visualCompareOpen);
   const halfTileMode = useCockpitStore((state) => state.halfTileMode);
   const navOverlayOpen = useCockpitStore((state) => state.navOverlayOpen);
   const streamWidth = useCockpitStore((state) => state.uiPrefs.streamWidth);
@@ -391,7 +385,6 @@ function CockpitWorkspace() {
     fleetVisible,
     hasInspectedChild: inspectedChildTarget !== null,
     compareOpen,
-    visualCompareOpen,
     halfTileMode,
     navOverlayOpen,
     sidebarCollapsed,
@@ -795,10 +788,6 @@ function CockpitWorkspace() {
         return true;
       }
       if (isEditableKeyboardTarget(target)) return false;
-      if (currentState.visualCompareOpen) {
-        currentState.closeVisualCompare();
-        return true;
-      }
       if (currentState.compareOpen) {
         currentState.setCompareOpen(false);
         return true;
@@ -1144,24 +1133,6 @@ function CockpitWorkspace() {
     </>
   );
 
-  const visualCompare =
-    layout.visualCompare !== "off" && activeThreadId ? (
-      <PanelErrorBoundary
-        panelName="Visual Compare"
-        placement="rail"
-        onDismiss={() => useCockpitStore.getState().closeVisualCompare()}
-      >
-        <Suspense fallback={null}>
-          <VisualRoundCompare
-            threadId={activeThreadId}
-            stacked={layout.visualCompare === "stacked"}
-            onOpenImage={handleOpenImage}
-            onForwardedShortcut={handleForwardedShortcut}
-          />
-        </Suspense>
-      </PanelErrorBoundary>
-    ) : null;
-
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
       <div
@@ -1227,7 +1198,6 @@ function CockpitWorkspace() {
                     rightColumnVisible={layout.showRightColumn}
                     onOpenImage={handleOpenImage}
                     onForwardedShortcut={handleForwardedShortcut}
-                    aboveComposer={layout.visualCompare === "stacked" ? visualCompare : null}
                     composer={{
                       providers,
                       modelSelection: thread.modelSelection,
@@ -1326,8 +1296,6 @@ function CockpitWorkspace() {
             )}
           </main>
         ) : null}
-
-        {layout.visualCompare === "side" ? visualCompare : null}
 
         {layout.showFleet && activeThreadId && !layout.rightPanelAsOverlay ? (
           <PanelErrorBoundary

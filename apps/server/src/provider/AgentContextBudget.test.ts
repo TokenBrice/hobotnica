@@ -631,6 +631,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       "unwatch_pull_request",
       "preview_resize",
       "preview_set_appearance",
+      "preview_recording",
       "preview_recording_start",
       "preview_recording_stop",
       "hobotnica_preview_list",

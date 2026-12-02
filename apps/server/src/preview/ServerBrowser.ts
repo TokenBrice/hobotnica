@@ -7,7 +7,6 @@ import {
   BrowserProfileId,
   BUILT_IN_BROWSER_PROFILES,
   DEFAULT_BROWSER_PROFILE_ID,
-  DEFAULT_BROWSER_RECORDING_FRAME_RATE,
   FILL_PREVIEW_VIEWPORT,
   findBrowserProfile,
   INCOGNITO_BROWSER_PROFILE_ID,
@@ -17,7 +16,6 @@ import {
   type PreviewReportStatusInput,
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   PreviewViewportSetting as PreviewViewportSettingSchema,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type PreviewAutomationActionEvent,
   type PreviewAutomationClickInput,
   type PreviewAutomationDialogInput,
@@ -86,7 +84,6 @@ import type {
   Response,
 } from "playwright-core";
 
-import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -117,9 +114,6 @@ const HOST_RECONNECT_DELAY = "1 second";
 // A viewer still is best-effort; a capture Chromium never answers must not hold the capture lock.
 const VIEWER_STILL_TIMEOUT_MS = 2_000;
 const VIEWER_OUTPUT_LIMIT = 64;
-const RECORDING_SCREENCAST = { format: "jpeg", quality: 90, everyNthFrame: 1 } as const;
-const RECORDING_BINARY_EXPORT_MIN_BYTES = 8 * 1024 * 1024;
-const RECORDING_DOWNLOAD_TIMEOUT_MS = 5_000;
 const decodeViewportSetting = Schema.decodeUnknownSync(PreviewViewportSettingSchema);
 const AGENT_CURSOR_MOVE_MS = 160;
 const AGENT_CURSOR_CLICK_LEAD_MS = 40;
@@ -416,23 +410,6 @@ interface ViewerState {
   requestedSize: { width: number; height: number; order: number } | null;
 }
 
-interface EncoderWindow {
-  __t3Recorder: {
-    cursor(x: number, y: number, click: boolean): void;
-    frame(data: string, width: number): Promise<boolean>;
-    stop(): Promise<{ mimeType: string | null; count: number; bytes: number }>;
-    chunk(index: number): Promise<string>;
-    download(): void;
-  };
-}
-
-interface Recording {
-  readonly encoder: Page;
-  readonly session: CDPSession;
-  readonly startedAt: string;
-  readonly framesInFlight: Set<Promise<void>>;
-}
-
 interface ServerTab {
   readonly threadId: ThreadId;
   readonly tabId: string;
@@ -481,7 +458,6 @@ interface ServerTab {
   /** What Reload loads after a crash; the reported URL is shortened and drops data payloads. */
   crashedUrl: string | undefined;
   closing: boolean;
-  recording: Recording | null;
   initialNavigation: Promise<void> | null;
   pendingInitialRequestUrl: string | null;
   navigationGeneration: number;
@@ -496,7 +472,6 @@ interface ServerTab {
     readonly timer: ReturnType<typeof setTimeout>;
   } | null;
 
-  recordingStart: Promise<Recording> | null;
   captureLock: Promise<void>;
   capturing: number;
 }
@@ -1054,7 +1029,6 @@ const make = Effect.gen(function* () {
       .catch(() => page.close())
       .catch(constVoid);
     if (tab.isolatedContext) void closed.then(() => page.context().close()).catch(constVoid);
-    void tab.recording?.encoder.close().catch(constVoid);
     void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
     reportLiveTabs();
     if (closeSession) {
@@ -1155,8 +1129,6 @@ const make = Effect.gen(function* () {
           : undefined,
       crashedUrl,
       closing: false,
-      recording: null,
-      recordingStart: null,
       initialNavigation: null,
       pendingInitialRequestUrl: null,
       navigationGeneration: 0,
@@ -1954,9 +1926,6 @@ const make = Effect.gen(function* () {
   // Only reports change what is saved, so the order clients disconnect in at shutdown,
   // even while a save waits for the lock, cannot shrink the saved catalog.
   let catalogToSave = reportedProfiles;
-  // Agent recordings encode here, so they need the client's Browser recording frame rate. The
-  // last report outlives the client, which lets agents record while no client is connected.
-  let recordingFrameRate = DEFAULT_BROWSER_RECORDING_FRAME_RATE;
 
   // Each client reports only the profiles in its own settings, so the catalog is
   // their union while they stay connected. The last catalog stays usable after
@@ -2007,8 +1976,6 @@ const make = Effect.gen(function* () {
       (client): ProfileReporter =>
         (input) =>
           Effect.sync(() => {
-            if (input.recordingFrameRate !== undefined)
-              recordingFrameRate = input.recordingFrameRate;
             reportsByClient.delete(client);
             reportsByClient.set(client, input);
             rebuildReportedProfiles();
@@ -2094,7 +2061,6 @@ const make = Effect.gen(function* () {
           ServerBrowserPage.withoutDataPayload(candidate.page.url())),
     ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
     runtime: "server" as const,
-    recording: candidate.recording !== null,
     owner: tabOwner(candidate),
     ownedByCaller: candidate.control.agentId === agentSessionId,
     visible: isVisible(candidate),
@@ -2134,7 +2100,6 @@ const make = Effect.gen(function* () {
       url: statusUrl,
       title,
       loading: tab.loading,
-      recording: tab.recording !== null,
       ...(loadError ? { loadError } : {}),
       control: {
         owner: tabOwner(tab),
@@ -2226,200 +2191,15 @@ const make = Effect.gen(function* () {
     return run;
   };
 
-  const startRecording = (tab: ServerTab): Promise<Recording> => {
-    const started = withCaptureLock(tab, async () => {
-      if (tab.recording) return tab.recording;
-      const encoder = await contexts.scratchPage();
-      let session: CDPSession | null = null;
-      try {
-        await encoder.evaluate(ServerBrowserPage.recordingEncoderScript(recordingFrameRate));
-        // Seed idle pages before returning so an immediate stop has a frame to encode.
-        const firstFrame = await ServerBrowserPage.captureViewport(tab.cdp, {
-          format: "jpeg",
-          quality: RECORDING_SCREENCAST.quality,
-        });
-        await encoder.evaluate(
-          ([data, width]) =>
-            (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
-          [firstFrame, tab.page.viewportSize()?.width ?? UNATTACHED_FILL_VIEWPORT.width] as const,
-        );
-        const opened = await tab.page.context().newCDPSession(tab.page);
-        session = opened;
-        const framesInFlight = new Set<Promise<void>>();
-        // Chrome withholds frames while acks are outstanding, so ack on arrival and let a
-        // slow encoder skip to the newest frame instead of throttling the capture.
-        let pendingFrame: readonly [string, number] | null = null;
-        const deliverPending = async () => {
-          while (pendingFrame) {
-            const next = pendingFrame;
-            pendingFrame = null;
-            const accepted = await encoder
-              .evaluate(
-                ([data, width]) =>
-                  (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
-                next,
-              )
-              .catch(() => true);
-            if (!accepted) {
-              pendingFrame = null;
-              await opened.send("Page.stopScreencast").catch(constVoid);
-            }
-          }
-        };
-        opened.on("Page.screencastFrame", (frame) => {
-          void opened
-            .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
-            .catch(constVoid);
-          const cssWidth = tab.page.viewportSize()?.width ?? frame.metadata.deviceWidth;
-          const delivering = framesInFlight.size > 0;
-          pendingFrame = [frame.data, cssWidth];
-          if (delivering) return;
-          const delivered: Promise<void> = deliverPending().finally(() =>
-            framesInFlight.delete(delivered),
-          );
-          framesInFlight.add(delivered);
-        });
-        await opened.send("Page.startScreencast", RECORDING_SCREENCAST);
-        if (tab.closing) throw new Error("The tab closed while the recording started.");
-        const recording: Recording = {
-          encoder,
-          session: opened,
-          startedAt: new Date().toISOString(),
-          framesInFlight,
-        };
-        tab.recording = recording;
-        return recording;
-      } catch (cause) {
-        await encoder.close().catch(constVoid);
-        await session?.detach().catch(constVoid);
-        throw cause;
-      }
-    }).finally(() => {
-      if (tab.recordingStart === started) tab.recordingStart = null;
-    });
-    tab.recordingStart = started;
-    return started;
-  };
-
   const withScreencastsPaused = <A>(tab: ServerTab, capture: () => Promise<A>): Promise<A> =>
     withCaptureLock(tab, async () => {
       tab.capturing += 1;
-      const recording = tab.recording;
       try {
-        await Promise.all([
-          ...[...tab.viewers].map((viewer) => viewer.pause()),
-          recording?.session.send("Page.stopScreencast").catch(constVoid),
-        ]);
+        await Promise.all([...tab.viewers].map((viewer) => viewer.pause()));
         return await capture();
       } finally {
         tab.capturing -= 1;
-
-        await Promise.all([
-          ...[...tab.viewers].map((viewer) => viewer.resume()),
-          recording && tab.recording === recording
-            ? recording.session.send("Page.startScreencast", RECORDING_SCREENCAST).catch(constVoid)
-            : undefined,
-        ]);
-      }
-    });
-
-  const stopRecording = (tab: ServerTab) =>
-    withCaptureLock(tab, async () => {
-      const recording = tab.recording;
-      if (!recording) {
-        throw new ServerBrowserPage.ServerBrowserOperationError({
-          tag: "PreviewAutomationRecordingNotActiveError",
-          message: "No recording is active for this tab.",
-        });
-      }
-      try {
-        await recording.session.send("Page.stopScreencast").catch(constVoid);
-        await Promise.all(recording.framesInFlight);
-        await recording.session.detach().catch(constVoid);
-        // A screencast can miss the last paint when the page goes idle.
-        if (!tab.closing && !tab.dialog) {
-          const finalFrame = await ServerBrowserPage.captureFinalRecordingFrame(
-            tab.cdp,
-            RECORDING_SCREENCAST.quality,
-          );
-          if (finalFrame !== undefined) {
-            await recording.encoder
-              .evaluate(
-                ([data, width]) =>
-                  (globalThis as unknown as EncoderWindow).__t3Recorder.frame(data, width),
-                [
-                  finalFrame,
-                  tab.page.viewportSize()?.width ?? UNATTACHED_FILL_VIEWPORT.width,
-                ] as const,
-              )
-              .catch(constVoid);
-          }
-        }
-        const { mimeType, count, bytes } = await recording.encoder.evaluate(() =>
-          (globalThis as unknown as EncoderWindow).__t3Recorder.stop(),
-        );
-        // Checked before the transfer so an oversized video never lands in this process.
-        if (bytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: "PreviewAutomationRecordingTooLargeError",
-            message: "The recording is larger than the attachment limit.",
-          });
-        }
-        if (!mimeType || bytes === 0) {
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: "PreviewAutomationExecutionError",
-            message: "The recording captured no frames.",
-          });
-        }
-        const extension = mimeType.startsWith("video/mp4") ? "mp4" : "webm";
-        const pendingId = `${PENDING_ATTACHMENT_THREAD_SEGMENT}-${NodeCrypto.randomUUID()}-${extension}`;
-        const path = NodePath.join(config.attachmentsDir, `${pendingId}.${extension}`);
-        await NodeFSP.mkdir(config.attachmentsDir, { recursive: true });
-        if (bytes >= RECORDING_BINARY_EXPORT_MIN_BYTES) {
-          const stagedPath = `${path}.partial`;
-          try {
-            const [download] = await Promise.all([
-              recording.encoder.waitForEvent("download", {
-                timeout: RECORDING_DOWNLOAD_TIMEOUT_MS,
-              }),
-              recording.encoder.evaluate(() =>
-                (globalThis as unknown as EncoderWindow).__t3Recorder.download(),
-              ),
-            ]);
-            await download.saveAs(stagedPath);
-            if ((await NodeFSP.stat(stagedPath)).size !== bytes) {
-              throw new Error("The recording download is incomplete.");
-            }
-            await NodeFSP.rename(stagedPath, path);
-          } finally {
-            await NodeFSP.rm(stagedPath, { force: true }).catch(constVoid);
-          }
-        } else {
-          const chunks: Array<Buffer> = [];
-          for (let index = 0; index < count; index += 1) {
-            const chunk = await recording.encoder.evaluate(
-              (chunkIndex) =>
-                (globalThis as unknown as EncoderWindow).__t3Recorder.chunk(chunkIndex),
-              index,
-            );
-            chunks.push(Buffer.from(chunk, "base64"));
-          }
-          const data = Buffer.concat(chunks);
-          if (data.byteLength !== bytes) throw new Error("The recording transfer is incomplete.");
-          await NodeFSP.writeFile(path, data);
-        }
-        return {
-          id: pendingId,
-          tabId: tab.tabId,
-          path,
-          mimeType: mimeType.split(";")[0]!,
-          sizeBytes: bytes,
-          createdAt: new Date().toISOString(),
-          uploadedAttachmentId: pendingId,
-        };
-      } finally {
-        await recording.encoder.close().catch(constVoid);
-        tab.recording = null;
+        await Promise.all([...tab.viewers].map((viewer) => viewer.resume()));
       }
     });
 
@@ -2427,20 +2207,11 @@ const make = Effect.gen(function* () {
   const pointerFor =
     (tab: ServerTab): ServerBrowserPage.PointerReporter =>
     async ({ x, y }, phase) => {
-      const encoder = tab.recording?.encoder;
-
-      if (tab.viewers.size === 0 && !encoder) return;
+      if (tab.viewers.size === 0) return;
       const show = (next: "move" | "click") => {
         const sequence = ++pointerSequence;
         for (const viewer of tab.viewers)
           viewer.push({ _tag: "pointer", phase: next, x, y, sequence });
-        void encoder
-          ?.evaluate(
-            ([px, py, click]) =>
-              (globalThis as unknown as EncoderWindow).__t3Recorder?.cursor(px, py, click),
-            [x, y, next === "click"] as const,
-          )
-          .catch(constVoid);
       };
       show("move");
       await sleepUntil(Date.now() + AGENT_CURSOR_MOVE_MS);
@@ -2545,7 +2316,6 @@ const make = Effect.gen(function* () {
               runtime: session.runtime ?? ("desktop" as const),
               url: "url" in session.navStatus ? session.navStatus.url : null,
               visible: false,
-              recording: false,
               ownedByCaller:
                 session.automationOwner !== undefined &&
                 session.automationOwner === request.agentSessionId,
@@ -2568,7 +2338,6 @@ const make = Effect.gen(function* () {
                 loading: selected.navStatus._tag === "Loading",
               }
             : {}),
-          recording: status.recording ?? false,
           tabs: entries,
         };
       }
@@ -2701,41 +2470,6 @@ const make = Effect.gen(function* () {
           },
           deadlineMs,
         );
-      }
-      case "recordingStop": {
-        if (
-          !request.tabIdExplicit &&
-          [...tabs.values()].filter(
-            (candidate) =>
-              candidate.threadId === request.threadId &&
-              candidate.control.agentId === request.agentSessionId,
-          ).length > 1
-        )
-          throw new BrowserControlInterrupted({
-            message:
-              "Multiple tabs belong to this agent session. Pass a tabId from preview_open or preview_status tabs.",
-            reason: "tabRequired",
-          });
-        const recordings = [...tabs.values()].filter(
-          (candidate) =>
-            candidate.threadId === request.threadId &&
-            candidate.control.agentMayAct(request.agentSessionId ?? "") &&
-            (candidate.recording || candidate.recordingStart),
-        );
-        const targetTabId =
-          request.tabId ?? latestThreadTab(request.threadId, request.agentSessionId)?.tabId;
-        const tab =
-          recordings.find((candidate) => candidate.tabId === targetTabId) ??
-          (!request.tabIdExplicit && recordings.length === 1 ? recordings[0] : undefined);
-        if (!tab) {
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: "PreviewAutomationRecordingNotActiveError",
-            message: "No recording is active for this thread.",
-          });
-        }
-        // A stop cannot act twice (a retry finds no recording);
-        // dropping a late one would leave capture running.
-        return tab.control.agent(request.agentSessionId ?? "", () => stopRecording(tab));
       }
     }
     const tab = await requireTab(request);
@@ -2955,10 +2689,6 @@ const make = Effect.gen(function* () {
         );
       case "waitFor":
         return ServerBrowserPage.waitFor(tab.page, input as PreviewAutomationWaitForInput);
-      case "recordingStart": {
-        const recording = await startRecording(tab);
-        return { tabId: tab.tabId, recording: true, startedAt: recording.startedAt };
-      }
     }
   };
 

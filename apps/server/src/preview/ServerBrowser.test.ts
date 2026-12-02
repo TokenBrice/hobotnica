@@ -1,5 +1,4 @@
 import * as NodeEvents from "node:events";
-import * as NodeVM from "node:vm";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Playwright download mocks perform real file operations outside the Effect runtime.
 import * as NodeFSP from "node:fs/promises";
 
@@ -8,7 +7,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { it } from "@effect/vitest";
 import {
-  type BrowserRecordingFrameRate,
   EnvironmentId,
   PreviewTabId,
   ProviderInstanceId,
@@ -62,9 +60,6 @@ vi.mock("./ServerBrowserContexts.ts", () => ({
       }
       contexts.push(context);
       return context as unknown as BrowserContext;
-    }
-    async scratchPage() {
-      return encoderPageOverride ?? (makeEncoderPage() as unknown as Page);
     }
     async close() {
       for (const context of contexts) await context.close();
@@ -266,85 +261,7 @@ function makeContext(onClose?: (context: BrowserContext) => void) {
   return context;
 }
 
-// Runs the real encoder script against fake canvas and MediaRecorder globals.
-function makeEncoderPage() {
-  let paintedFrame = "";
-  const canvas = {
-    width: 0,
-    height: 0,
-    getContext: () => ({
-      drawImage(bitmap: { pixels: string }) {
-        paintedFrame = bitmap.pixels;
-      },
-      fillRect() {},
-    }),
-    captureStream: (frameRate?: number) => ({
-      frameRate,
-      getTracks: () => [],
-      getVideoTracks: () => [{ requestFrame() {} }],
-    }),
-  };
-  const video = {
-    play: async () => {},
-    pause() {},
-    requestVideoFrameCallback: (callback: () => void) => queueMicrotask(callback),
-  };
-  class FakeMediaRecorder {
-    static isTypeSupported = (type: string) => type === "video/webm";
-    mimeType = "video/webm";
-    state = "inactive";
-    onstart: (() => void) | null = null;
-    onstop: (() => void) | null = null;
-    ondataavailable: ((event: { data: Blob }) => void) | null = null;
-    readonly stream: { frameRate?: number };
-    constructor(stream: { frameRate?: number }, options: { videoBitsPerSecond: number }) {
-      this.stream = stream;
-      encoderStreams.push({
-        frameRate: stream.frameRate,
-        bitsPerSecond: options.videoBitsPerSecond,
-      });
-    }
-    start() {
-      this.state = "recording";
-      this.onstart?.();
-    }
-    stop() {
-      this.state = "inactive";
-      this.ondataavailable?.({ data: new Blob([paintedFrame]) });
-      this.onstop?.();
-    }
-  }
-  const sandbox: Record<string, unknown> = {
-    document: { createElement: (tag: string) => (tag === "video" ? video : canvas) },
-    Path2D: function Path2D() {},
-    MediaRecorder: FakeMediaRecorder,
-    createImageBitmap: async (blob: Blob) => {
-      await decodeGate?.promise;
-      return { width: 1280, height: 800, pixels: await blob.text(), close() {} };
-    },
-    atob,
-    btoa,
-    Blob,
-    performance,
-    setInterval,
-    clearInterval,
-  };
-  sandbox.window = sandbox;
-  const context = NodeVM.createContext(sandbox);
-  return {
-    ...makeContext().page,
-    evaluate: vi.fn(async (script: string | ((arg: unknown) => unknown), arg?: unknown) =>
-      typeof script === "string"
-        ? NodeVM.runInContext(script, context)
-        : NodeVM.runInContext(`(${script.toString()})`, context)(arg),
-    ),
-  };
-}
-
 const contexts: ReturnType<typeof makeContext>[] = [];
-let encoderPageOverride: Page | undefined;
-const encoderStreams: Array<{ frameRate: number | undefined; bitsPerSecond: number }> = [];
-let decodeGate: PromiseWithResolvers<void> | null = null;
 const contextRequests: Array<{ profileId: string; isolated: boolean }> = [];
 let contextGate: PromiseWithResolvers<void> | null = null;
 let heldStill: (() => Promise<void>) | null = null;
@@ -410,9 +327,6 @@ const viewerInput = (tabId: string, canOperate: boolean) => ({
 /** Fills a viewer's output with frames; resolves once every one of them is acknowledged. */
 beforeEach(() => {
   contexts.length = 0;
-  encoderPageOverride = undefined;
-  encoderStreams.length = 0;
-  decodeGate = null;
   contextRequests.length = 0;
   contextGate = null;
   heldStill = null;
@@ -913,152 +827,6 @@ it.effect.each([
   ).pipe(Effect.provide(layer)),
 );
 
-// The fake encoder decodes every frame at 1280x800, so 30 fps hits the bitrate floor.
-it.effect.each([
-  { reports: [], frameRate: 30, bitsPerSecond: 2.5e6 },
-  { reports: [30], frameRate: 30, bitsPerSecond: 2.5e6 },
-  { reports: [60], frameRate: 60, bitsPerSecond: 1280 * 800 * 60 * 0.05 },
-  { reports: [60, undefined], frameRate: 60, bitsPerSecond: 1280 * 800 * 60 * 0.05 },
-  { reports: [60, 30], frameRate: 30, bitsPerSecond: 2.5e6 },
-] satisfies ReadonlyArray<{
-  reports: ReadonlyArray<BrowserRecordingFrameRate | undefined>;
-  frameRate: number;
-  bitsPerSecond: number;
-}>)(
-  "agent recordings encode at the last reported frame rate ($reports)",
-  ({ reports, frameRate, bitsPerSecond }) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { browser, broker, tabId } = yield* ready;
-        const reportProfiles = yield* browser.profileReporter;
-        for (const recordingFrameRate of reports) {
-          yield* reportProfiles({
-            profiles: [],
-            defaultProfileId: "default",
-            ...(recordingFrameRate === undefined ? {} : { recordingFrameRate }),
-          });
-        }
-        yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
-        expect(encoderStreams).toEqual([{ frameRate, bitsPerSecond }]);
-      }),
-    ).pipe(Effect.provide(layer)),
-);
-
-// Chrome stops sending screencast frames while too many are unacked.
-it.effect("recordings ack screencast frames without waiting for the encoder to decode them", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { broker, tabId } = yield* ready;
-      yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
-      const session = contexts[0]!.sessions.find((candidate) =>
-        candidate.send.mock.calls.some(([method]) => method === "Page.startScreencast"),
-      )!;
-      const gate = Promise.withResolvers<void>();
-      decodeGate = gate;
-      yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()));
-      for (const sessionId of [1, 2, 3]) {
-        session.emit("Page.screencastFrame", {
-          data: Buffer.from(`frame ${sessionId}`).toString("base64"),
-          sessionId,
-          metadata: { deviceWidth: 1280 },
-        });
-      }
-      expect(
-        session.send.mock.calls.filter(([method]) => method === "Page.screencastFrameAck"),
-      ).toHaveLength(3);
-    }),
-  ).pipe(Effect.provide(layer)),
-);
-
-it.effect.each([{ truncated: false }, { truncated: true }])(
-  "saves a large recording as a binary download and removes its staged file (truncated: $truncated)",
-  ({ truncated }) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { broker, tabId } = yield* ready;
-        const fs = yield* FileSystem.FileSystem;
-        const bytes = 8 * 1024 * 1024;
-        const payload = Buffer.alloc(bytes, 0x5a);
-        let stagedPath: string | undefined;
-        const download = Promise.withResolvers<{ saveAs: (path: string) => Promise<void> }>();
-        const sandbox = NodeVM.createContext({
-          __t3Recorder: {
-            frame: async () => true,
-            stop: async () => ({ mimeType: "video/webm", count: 1, bytes }),
-            chunk: async () => {
-              throw new Error("Large recording used Base64 export");
-            },
-            download: () =>
-              download.resolve({
-                saveAs: async (path) => {
-                  stagedPath = path;
-                  await NodeFSP.writeFile(path, truncated ? payload.subarray(1) : payload);
-                },
-              }),
-          },
-        });
-        encoderPageOverride = {
-          ...makeContext().page,
-          evaluate: async (script: string | ((arg: unknown) => unknown), arg?: unknown) =>
-            typeof script === "function"
-              ? NodeVM.runInContext(`(${script.toString()})`, sandbox)(arg)
-              : undefined,
-          waitForEvent: () => download.promise,
-        } as unknown as Page;
-
-        yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
-        const stop = broker.invoke<{ path: string; sizeBytes: number }>({
-          scope,
-          tabId,
-          operation: "recordingStop",
-          input: {},
-        });
-        if (truncated) {
-          expect(yield* stop.pipe(Effect.flip)).toMatchObject({
-            _tag: "PreviewAutomationExecutionError",
-          });
-        } else {
-          const artifact = yield* stop;
-          expect(artifact.sizeBytes).toBe(bytes);
-          expect(Buffer.from(yield* fs.readFile(artifact.path)).equals(payload)).toBe(true);
-        }
-        expect(stagedPath).toBeDefined();
-        expect(yield* fs.exists(stagedPath!)).toBe(false);
-      }),
-    ).pipe(Effect.provide(layer)),
-);
-
-it.effect.each([
-  { refreshFails: false, expected: "final frame" },
-  { refreshFails: true, expected: "frame" },
-])(
-  "saves the last page state when stopping a recording ($refreshFails)",
-  ({ refreshFails, expected }) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { broker, tabId } = yield* ready;
-        const fs = yield* FileSystem.FileSystem;
-        yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
-
-        const cdp = contexts[0]!.sessions[0]!;
-        const send = cdp.send.getMockImplementation()!;
-        cdp.send.mockImplementation((method, input) => {
-          if (method !== "Page.captureScreenshot") return send(method, input);
-          return refreshFails
-            ? Promise.reject(new Error("Page cannot capture a frame"))
-            : Promise.resolve({ data: Buffer.from("final frame").toString("base64") });
-        });
-        const artifact = yield* broker.invoke<{ path: string }>({
-          scope,
-          tabId,
-          operation: "recordingStop",
-          input: {},
-        });
-        expect(yield* fs.readFileString(artifact.path)).toBe(expected);
-      }),
-    ).pipe(Effect.provide(layer)),
-);
-
 it.effect("enforces provider ownership and explicit targets when a session has multiple tabs", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1108,20 +876,6 @@ it.effect("enforces provider ownership and explicit targets when a session has m
       expect(ambiguous).toMatchObject({
         _tag: "PreviewAutomationControlInterruptedError",
         reason: "tabRequired",
-      });
-      const ambiguousStop = yield* broker
-        .invoke<void>({ scope, operation: "recordingStop", input: {} })
-        .pipe(Effect.flip);
-      expect(ambiguousStop).toMatchObject({
-        _tag: "PreviewAutomationControlInterruptedError",
-        reason: "tabRequired",
-      });
-      const explicitStop = yield* broker
-        .invoke<void>({ scope, tabId, operation: "recordingStop", input: {} })
-        .pipe(Effect.flip);
-      expect(explicitStop).toMatchObject({
-        _tag: "PreviewAutomationExecutionError",
-        cause: { _tag: "PreviewAutomationRecordingNotActiveError" },
       });
       const result = yield* broker.invoke({
         scope,
@@ -3157,8 +2911,7 @@ it.effect("lists manager-only tabs without booting a page", () =>
     expect(status).toMatchObject({
       available: true,
       tabId: desktop.tabId,
-      recording: false,
-      tabs: [{ tabId: desktop.tabId, runtime: "desktop", recording: false }],
+      tabs: [{ tabId: desktop.tabId, runtime: "desktop" }],
     });
     expect(contexts).toHaveLength(0);
   }).pipe(Effect.provide(layer)),

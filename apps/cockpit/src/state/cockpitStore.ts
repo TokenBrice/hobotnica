@@ -91,7 +91,7 @@ import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { readAttentionScroll } from "./attentionScroll.ts";
 import { readSessionStorage, recordChunkReloadAttempt } from "./chunkReloadGuard.ts";
 import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
-import { newClientId, type HtmlRenderMetadata, type LightboxImage } from "./cockpitHelpers.ts";
+import { newClientId } from "./cockpitHelpers.ts";
 import {
   appendMarkdownToDraftText,
   formatGitHobotnicaDraftMarkdown,
@@ -214,10 +214,7 @@ interface AttentionReturnPoint {
     readonly tab: InspectorTab;
     readonly scroll: ThreadScrollPosition | null;
   } | null;
-  readonly compare:
-    | { readonly kind: "fleet"; readonly seatKeys: readonly string[] }
-    | { readonly kind: "visual" }
-    | null;
+  readonly compare: { readonly kind: "fleet"; readonly seatKeys: readonly string[] } | null;
   readonly halfTileMode: CockpitStoreState["halfTileMode"];
   readonly fleetOpen: boolean | undefined;
 }
@@ -268,22 +265,6 @@ export interface PendingDraftUpload {
   readonly status: "uploading" | "failed";
   readonly error?: string | undefined;
   readonly file: File;
-}
-
-export type PinnedVisualRef =
-  | {
-      readonly kind: "html";
-      readonly producingThreadId: string;
-      readonly meta: HtmlRenderMetadata;
-    }
-  | { readonly kind: "image"; readonly image: LightboxImage };
-
-const MAX_PINNED_VISUAL_REFS = 2;
-
-export function visualRefKey(ref: PinnedVisualRef): string {
-  return ref.kind === "html"
-    ? `html:${ref.producingThreadId}::${ref.meta.attachmentId}`
-    : `image:${ref.image.src}`;
 }
 
 export interface InspectedChildTarget {
@@ -382,8 +363,6 @@ export interface CockpitStoreState {
   readonly boardSelectionsByKey: Readonly<Record<string, BoardSelectionEntry>>;
   /** Host-only operator feedback notes keyed by `${producingThreadId}::${attachmentId}`; never sent to iframes. */
   readonly boardOperatorNotesByKey: Readonly<Record<string, BoardOperatorNoteEntry>>;
-  readonly pinnedVisualRefsByThreadId: Readonly<Record<string, ReadonlyArray<PinnedVisualRef>>>;
-  readonly visualCompareOpen: boolean;
   readonly runControlBarExpandedByThreadId: Readonly<Record<string, boolean>>;
   readonly dismissedCompletedPlanKeyByThreadId: Readonly<Record<string, string>>;
   readonly waveExpandedOverrideByKey: Readonly<Record<string, boolean>>;
@@ -486,11 +465,6 @@ export interface CockpitStoreState {
   readonly setBoardOperatorNote: (key: string, note: string) => void;
   readonly clearBoardOperatorNote: (key: string, expectedNote: string) => void;
   readonly setFreshContext: (threadId: string, pending: symbol | null, expected?: symbol) => void;
-  readonly pinVisualReference: (threadId: string, ref: PinnedVisualRef) => void;
-  readonly unpinVisualReference: (threadId: string, refKey: string) => void;
-  readonly swapVisualReferences: (threadId: string) => void;
-  readonly openVisualCompare: () => void;
-  readonly closeVisualCompare: () => void;
   readonly toggleRunControlBar: (threadId: string) => void;
   readonly setRunControlBarExpanded: (threadId: string, expanded: boolean) => void;
   readonly dismissCompletedPlan: (threadId: string, planId: string) => void;
@@ -2606,7 +2580,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 attentionScrollRestores: {},
                 compareOpen: false,
                 compareSeatKeysByThreadId: {},
-                visualCompareOpen: false,
                 highlightedWaveId: null,
                 consumedFocusNeedsYouNonce: Math.max(
                   state.consumedFocusNeedsYouNonce,
@@ -2644,9 +2617,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const inspected = state.inspectedChild.target;
         const tab = state.inspectorTab;
         let compare: AttentionReturnPoint["compare"] = null;
-        if (origin !== null && state.visualCompareOpen) {
-          compare = { kind: "visual" };
-        } else if (origin !== null && state.compareOpen) {
+        if (origin !== null && state.compareOpen) {
           compare = {
             kind: "fleet",
             seatKeys:
@@ -2695,7 +2666,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       set((state) => ({
         compareOpen: false,
         compareSeatKeysByThreadId: {},
-        visualCompareOpen: false,
         navOverlayOpen: false,
         ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
       }));
@@ -2729,14 +2699,13 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         (row) => row.thread.id === link.threadId && row.focus !== undefined,
       );
       const destination = attention?.destination ?? link.threadId;
-      const { activeThreadId, inspectedChild, compareOpen, visualCompareOpen } = get();
+      const { activeThreadId, inspectedChild, compareOpen } = get();
       if (
         link.warm &&
         (destination !== activeThreadId ||
           attention ||
           inspectedChild.target !== null ||
-          compareOpen ||
-          visualCompareOpen)
+          compareOpen)
       ) {
         captureAttentionReturnPoint();
       }
@@ -2782,7 +2751,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         },
         compareOpen: false,
         compareSeatKeysByThreadId: {},
-        visualCompareOpen: false,
         navOverlayOpen: false,
       }));
       const { target, resolved } = resolveFocusTarget(
@@ -2901,8 +2869,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       compareOpen: false,
       boardSelectionsByKey: readPersistedBoardSelections(storage),
       boardOperatorNotesByKey: readPersistedBoardOperatorNotes(storage),
-      pinnedVisualRefsByThreadId: {},
-      visualCompareOpen: false,
       runControlBarExpandedByThreadId: {},
       dismissedCompletedPlanKeyByThreadId: {},
       waveExpandedOverrideByKey: {},
@@ -3112,8 +3078,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             pinnedCompareKeysByThreadId: {},
             compareSeatKeysByThreadId: {},
             compareOpen: false,
-            pinnedVisualRefsByThreadId: {},
-            visualCompareOpen: false,
             runControlBarExpandedByThreadId: {},
             dismissedCompletedPlanKeyByThreadId: {},
             waveExpandedOverrideByKey: {},
@@ -3438,7 +3402,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       inspectSubagent: (target) => {
-        if (target !== null && get().visualCompareOpen) set({ visualCompareOpen: false });
         inspectSubagentInternal(target, true);
       },
 
@@ -3709,7 +3672,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           const open = !(state.fleetOpenByThreadId[threadId] ?? false);
           return {
             fleetOpenByThreadId: { ...state.fleetOpenByThreadId, [threadId]: open },
-            ...(open ? { visualCompareOpen: false } : {}),
           };
         });
       },
@@ -3720,7 +3682,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ...state.fleetOpenByThreadId,
             [threadId]: open,
           },
-          ...(open ? { visualCompareOpen: false } : {}),
         }));
       },
 
@@ -3765,7 +3726,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         set({
           compareOpen: open,
           compareSeatKeysByThreadId: {},
-          ...(open ? { visualCompareOpen: false } : {}),
         });
       },
 
@@ -3776,7 +3736,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             [threadId]: Array.from(new Set(keys)),
           },
           compareOpen: true,
-          visualCompareOpen: false,
         }));
       },
 
@@ -3826,50 +3785,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           return { boardOperatorNotesByKey };
         });
         if (cleared) schedulePersistedBoardNotesWrite();
-      },
-
-      pinVisualReference: (threadId, ref) => {
-        set((state) => {
-          const refKey = visualRefKey(ref);
-          const current = (state.pinnedVisualRefsByThreadId[threadId] ?? []).filter(
-            (existing) => visualRefKey(existing) !== refKey,
-          );
-          return {
-            pinnedVisualRefsByThreadId: {
-              ...state.pinnedVisualRefsByThreadId,
-              [threadId]: [...current, ref].slice(-MAX_PINNED_VISUAL_REFS),
-            },
-          };
-        });
-      },
-
-      unpinVisualReference: (threadId, refKey) => {
-        set((state) => {
-          const next = (state.pinnedVisualRefsByThreadId[threadId] ?? []).filter(
-            (existing) => visualRefKey(existing) !== refKey,
-          );
-          return {
-            pinnedVisualRefsByThreadId: { ...state.pinnedVisualRefsByThreadId, [threadId]: next },
-            ...(next.length === 0 ? { visualCompareOpen: false } : {}),
-          };
-        });
-      },
-
-      swapVisualReferences: (threadId) => {
-        set((state) => ({
-          pinnedVisualRefsByThreadId: {
-            ...state.pinnedVisualRefsByThreadId,
-            [threadId]: (state.pinnedVisualRefsByThreadId[threadId] ?? []).toReversed(),
-          },
-        }));
-      },
-
-      openVisualCompare: () => {
-        set({ visualCompareOpen: true, compareOpen: false, compareSeatKeysByThreadId: {} });
-      },
-
-      closeVisualCompare: () => {
-        set({ visualCompareOpen: false });
       },
 
       toggleRunControlBar: (threadId) => {
@@ -4120,10 +4035,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           compareOpen: !awaitingSnapshot && seatKeys.length >= 2,
           compareSeatKeysByThreadId:
             seatKeys.length >= 2 && threadId !== null ? { [threadId]: seatKeys } : {},
-          visualCompareOpen:
-            compare?.kind === "visual" &&
-            threadId !== null &&
-            (state.pinnedVisualRefsByThreadId[threadId]?.length ?? 0) > 0,
           attentionScrollRestores: {
             ...(point.scroll && { timeline: { key: point.draftKey, position: point.scroll } }),
             ...(inspectorTarget &&
@@ -4184,7 +4095,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             },
             compareOpen: false,
             compareSeatKeysByThreadId: {},
-            visualCompareOpen: false,
             navOverlayOpen: false,
             ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
             ...(dismissRightOverlay && state.activeThreadId !== null
@@ -5234,8 +5144,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           compareOpen: false,
           boardSelectionsByKey: {},
           boardOperatorNotesByKey: {},
-          pinnedVisualRefsByThreadId: {},
-          visualCompareOpen: false,
           runControlBarExpandedByThreadId: {},
           dismissedCompletedPlanKeyByThreadId: {},
           waveExpandedOverrideByKey: {},

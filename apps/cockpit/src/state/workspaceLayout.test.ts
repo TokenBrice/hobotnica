@@ -7,7 +7,6 @@ import {
   MIN_MAIN_WIDTH_PX,
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
-  VISUAL_COMPARE_SIDE_BREAKPOINT_PX,
   readViewportWidth,
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,
@@ -23,7 +22,6 @@ function countInlineZones(layout: SpatialLayoutState): number {
     Number(layout.showNavInline) +
     Number(layout.showStream) +
     Number(layout.showCompare) +
-    Number(layout.visualCompare === "side") +
     inlineRightZones
   );
 }
@@ -189,7 +187,6 @@ describe("workspaceLayout", () => {
       showInspector: false,
       showRightColumn: false,
       showCompare: false,
-      visualCompare: "off",
       rightPanelAsOverlay: true,
       gridTemplateColumns: "minmax(0, 1fr)",
     });
@@ -291,7 +288,6 @@ describe("workspaceLayout", () => {
       showInspector: false,
       showRightColumn: false,
       showCompare: false,
-      visualCompare: "off",
       rightPanelAsOverlay: false,
       gridTemplateColumns: "minmax(236px, 268px) minmax(0, 1fr)",
     });
@@ -489,31 +485,5 @@ describe("workspaceLayout", () => {
     expect(resolveEffectiveFleetOpen(1280, 0, true)).toBe(true);
 
     expect(readViewportWidth()).toBeGreaterThan(0);
-  });
-  it("mounts the visual-compare studio beside the stream at >=1280px and stacks it below, exclusive of compare, inspect and fleet", () => {
-    const base: SpatialLayoutInput = {
-      viewportWidth: VISUAL_COMPARE_SIDE_BREAKPOINT_PX,
-      hasActiveThread: true,
-      fleetVisible: true,
-      hasInspectedChild: true,
-      compareOpen: true,
-      visualCompareOpen: true,
-      halfTileMode: "inspect",
-      navOverlayOpen: false,
-    };
-    for (const viewportWidth of [640, 992, 1279, 1280, 1680, 2508]) {
-      for (const sidebarCollapsed of [false, true]) {
-        const layout = resolveSpatialGridPreset({ ...base, viewportWidth, sidebarCollapsed });
-        expect(layout.preset).toBe("visual-compare");
-        expect(layout.showStream).toBe(true);
-        expect(layout.showCompare || layout.showFleet || layout.showInspector).toBe(false);
-        expect(layout.visualCompare).toBe(
-          viewportWidth >= VISUAL_COMPARE_SIDE_BREAKPOINT_PX ? "side" : "stacked",
-        );
-        expect(countCssGridTracks(layout.gridTemplateColumns)).toBe(countInlineZones(layout));
-      }
-    }
-    expect(resolveSpatialGridPreset({ ...base, hasActiveThread: false }).preset).toBe("solo");
-    expect(resolveSpatialGridPreset({ ...base, visualCompareOpen: false }).preset).toBe("compare");
   });
 });

@@ -12,11 +12,7 @@ The project folder itself does not need to be a Git repository.
 
 Hobotnica automatically discovers every Git repository inside the project folder—one level down, plus one level deeper inside non-repo folders (such as `src/` or `packages/`). Worktrees of other repos are ignored.
 
-- **Add external folders**: Pass repeatable `--track <folder>` flags when registering a project via CLI:
-  ```bash
-  hobotnica project add ~/src/shop --track ~/src/shared-libs
-  ```
-  Added folders are stored per machine (up to 128 folders per project); removing one never deletes files.
+- **Add external folders**: Pass `trackedFolders` to `hobotnica_project_create` or `hobotnica_project_update` over [`/mcp`](./outside-agents.md). Added folders are stored per machine (up to 128 folders per project); removing one never deletes files.
 - **Ignore a repository**: Add relative paths to [`hobotnica.json`](./hobotnica-json.md) (or fallback `t3.json`) in the project folder:
 
   ```json

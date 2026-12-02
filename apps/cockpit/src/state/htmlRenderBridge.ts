@@ -370,19 +370,19 @@ function quoteBoardItem(item: BoardSelectionItem): string {
   return `${JSON.stringify(item.label ?? item.id)} (id ${JSON.stringify(item.id)})`;
 }
 
-export function escapeMarkdownInline(raw: string): string {
+function escapeMarkdownInline(raw: string): string {
   return sanitizeBoardText(raw).replace(/[\\`*_[\]()<>!#|~]/gu, "\\$&");
 }
 
 // Render-authored text goes inside a fence longer than any backtick run it contains.
-export function fenceRenderAuthored(lines: ReadonlyArray<string>): string {
+function fenceRenderAuthored(lines: ReadonlyArray<string>): string {
   const body = lines.join("\n");
   const longestRun = Math.max(0, ...Array.from(body.matchAll(/`+/gu), (m) => m[0].length));
   const fence = "`".repeat(Math.max(3, longestRun + 1));
   return `${fence}text\n${body}\n${fence}`;
 }
 
-export function formatBoardSelectionLines(
+function formatBoardSelectionLines(
   items: ReadonlyArray<BoardSelectionItem>,
 ): ReadonlyArray<string> {
   const { shortlisted, rejected, notes } = summarizeBoardSelection(items);

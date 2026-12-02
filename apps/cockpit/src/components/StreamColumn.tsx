@@ -27,7 +27,6 @@ interface StreamColumnProps extends TimelineProps {
   readonly pendingComposerFocusRef: RefObject<string | null>;
   readonly header: Omit<StreamHeaderProps, "fleetVisible">;
   readonly composer: Omit<ComposerProps, "draftKey" | "threadId">;
-  readonly aboveComposer?: ReactNode;
 }
 
 export function StreamColumn({
@@ -38,7 +37,6 @@ export function StreamColumn({
   pendingComposerFocusRef,
   header,
   composer,
-  aboveComposer,
   ...timeline
 }: StreamColumnProps) {
   const worktreeSetup = useCockpitStore((state) => state.worktreeSetupByThreadId[threadId]);
@@ -111,7 +109,6 @@ export function StreamColumn({
           </Suspense>
         </PanelErrorBoundary>
       ) : null}
-      {aboveComposer}
       <Composer
         key={`composer:${threadId}`}
         draftKey={threadId}

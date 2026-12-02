@@ -61,7 +61,7 @@ Launch the Hobotnica cockpit window:
 - **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** launches Chromium with a dedicated user data dir (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica`. The portless class `chrome-127.0.0.1__-Hobotnica` can apply to app windows on any loopback port. The launcher also requests a fresh single-use `#nonce=` launch URL via `hobotnica open --print` (falling back to `http://127.0.0.1:3873` if already signed in).
 
 `hobotnica-open --thread <id>` opens a specific thread. `hobotnica focus <id>`
-(or `hobotnica thread open <id>`) first asks a visible local Cockpit to focus it.
+first asks a visible local Cockpit to focus it.
 It sends the request over the server's owner-private `<HOBOTNICA_HOME>/userdata/local-control.sock`;
 the `hobotnica-focus-peer` helper checks the socket peer's UID and PID with `SO_PEERCRED`
 against the live runtime record before the CLI hands over the owner token.

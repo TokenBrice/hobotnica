@@ -1,13 +1,4 @@
-import {
-  ChevronDown,
-  ChevronUp,
-  Code2,
-  ExternalLink,
-  Pin,
-  PinOff,
-  RefreshCw,
-  X,
-} from "lucide-react";
+import { ChevronDown, ChevronUp, Code2, ExternalLink, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useBoardFeedbackRouting } from "../state/boardFeedbackRouting.ts";
@@ -17,7 +8,7 @@ import {
   type HtmlRenderMetadata,
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
-import { useCockpitStore, visualRefKey } from "../state/cockpitStore.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   BOARD_READY_METHOD,
   BOARD_SELECTION_CHANGED_METHOD,
@@ -248,7 +239,6 @@ export interface HtmlRenderFrameProps {
   readonly meta: HtmlRenderMetadata;
   readonly producingThreadId?: string | null | undefined;
   readonly pinnedToThreadId?: string | undefined;
-  readonly showPinToggle?: boolean | undefined;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
   readonly onInspectToolCall?: (() => void) | undefined;
@@ -261,7 +251,6 @@ export function HtmlRenderFrame({
   meta,
   producingThreadId,
   pinnedToThreadId,
-  showPinToggle = true,
   onOpenImage,
   onForwardedShortcut,
   onInspectToolCall,
@@ -286,15 +275,6 @@ export function HtmlRenderFrame({
   );
   const operatorNote = useCockpitStore((state) =>
     boardKey === null ? "" : (state.boardOperatorNotesByKey[boardKey]?.note ?? ""),
-  );
-  const pinThreadId = useCockpitStore((state) => state.activeThreadId) ?? producingThreadId ?? null;
-  const pinKey = producingThreadId ? visualRefKey({ kind: "html", producingThreadId, meta }) : null;
-  const pinned = useCockpitStore((state) =>
-    pinThreadId === null || pinKey === null
-      ? false
-      : (state.pinnedVisualRefsByThreadId[pinThreadId] ?? []).some(
-          (ref) => visualRefKey(ref) === pinKey,
-        ),
   );
   const routing = useBoardFeedbackRouting(producingThreadId, pinnedToThreadId);
 
@@ -656,17 +636,6 @@ export function HtmlRenderFrame({
     mintFrameUrl(meta.attachmentId, meta.title);
   };
 
-  const handleTogglePin = () => {
-    if (pinThreadId === null || pinKey === null || !producingThreadId) return;
-    const state = useCockpitStore.getState();
-    if (pinned) {
-      state.unpinVisualReference(pinThreadId, pinKey);
-      return;
-    }
-    state.pinVisualReference(pinThreadId, { kind: "html", producingThreadId, meta });
-    state.openVisualCompare();
-  };
-
   const buildFeedback = (note: string) =>
     formatBoardFeedbackMarkdown({
       title: meta.title,
@@ -722,22 +691,6 @@ export function HtmlRenderFrame({
             >
               {collapsed ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
               {collapsed ? "Expand" : "Collapse"}
-            </button>
-          ) : null}
-          {showPinToggle && pinKey !== null ? (
-            <button
-              type="button"
-              onClick={handleTogglePin}
-              aria-pressed={pinned}
-              aria-label={pinned ? "Unpin reference" : "Pin as reference"}
-              title={pinned ? "Unpin reference" : "Pin as reference"}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
-                pinned
-                  ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
-                  : "text-[var(--ink-muted)]"
-              }`}
-            >
-              {pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
             </button>
           ) : null}
           {onInspectToolCall ? (

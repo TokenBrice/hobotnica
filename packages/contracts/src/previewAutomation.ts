@@ -33,8 +33,6 @@ export const PREVIEW_AUTOMATION_V1_OPERATIONS = [
   "scroll",
   "evaluate",
   "waitFor",
-  "recordingStart",
-  "recordingStop",
 ] as const;
 
 const PREVIEW_AUTOMATION_OPERATIONS = [
@@ -90,7 +88,6 @@ export const PreviewAutomationStatus = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   title: Schema.NullOr(Schema.String),
   loading: Schema.Boolean,
-  recording: Schema.optional(Schema.Boolean),
   loadError: Schema.optional(PreviewAutomationLoadError),
   control: Schema.optional(
     Schema.Struct({
@@ -131,7 +128,6 @@ export const PreviewAutomationStatus = Schema.Struct({
         tabId: PreviewTabId,
         url: Schema.NullOr(Schema.String),
         runtime: Schema.optional(Schema.Literals(["server", "desktop"])),
-        recording: Schema.optional(Schema.Boolean),
         openerTabId: Schema.optional(PreviewTabId),
         owner: Schema.optional(PreviewAutomationTabOwner),
         ownedByCaller: Schema.optional(Schema.Boolean),
@@ -610,25 +606,6 @@ export const PreviewAutomationSnapshotMetadata = Schema.Struct({
 });
 export type PreviewAutomationSnapshotMetadata = typeof PreviewAutomationSnapshotMetadata.Type;
 
-export const PreviewAutomationRecordingStatus = Schema.Struct({
-  tabId: PreviewTabId,
-  recording: Schema.Boolean,
-  startedAt: Schema.NullOr(Schema.String),
-});
-export type PreviewAutomationRecordingStatus = typeof PreviewAutomationRecordingStatus.Type;
-
-export const PREVIEW_RECORDING_STOP_TIMEOUT_MS = 120_000;
-
-export const PreviewAutomationRecordingArtifact = Schema.Struct({
-  id: Schema.String,
-  tabId: PreviewTabId,
-  path: Schema.String,
-  mimeType: Schema.String,
-  sizeBytes: Schema.Int,
-  createdAt: Schema.String,
-});
-export type PreviewAutomationRecordingArtifact = typeof PreviewAutomationRecordingArtifact.Type;
-
 export const PreviewAutomationClientId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 export type PreviewAutomationClientId = typeof PreviewAutomationClientId.Type;
 export const PreviewAutomationConnectionId = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
@@ -1003,50 +980,7 @@ export class PreviewAutomationMalformedResponseError extends Schema.TaggedError<
   }
 }
 
-export class PreviewAutomationRecordingTransferError extends Schema.TaggedError<PreviewAutomationRecordingTransferError>()(
-  "PreviewAutomationRecordingTransferError",
-  {
-    threadId: ThreadId,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
-  override get message(): string {
-    return "Preview recording could not be saved to the agent environment.";
-  }
-}
-
-export class PreviewAutomationRecordingDesktopUpdateRequiredError extends Schema.TaggedError<PreviewAutomationRecordingDesktopUpdateRequiredError>()(
-  "PreviewAutomationRecordingDesktopUpdateRequiredError",
-  { threadId: ThreadId, cause: Schema.optional(Schema.Defect()) },
-) {
-  override get message(): string {
-    return "Update the desktop app to transfer recordings. The recording remains on the desktop.";
-  }
-}
-
-export class PreviewAutomationRecordingTooLargeError extends Schema.TaggedError<PreviewAutomationRecordingTooLargeError>()(
-  "PreviewAutomationRecordingTooLargeError",
-  { threadId: ThreadId, cause: Schema.optional(Schema.Defect()) },
-) {
-  override get message(): string {
-    return "The recording exceeds 50 MiB. Make a shorter recording.";
-  }
-}
-
-export class PreviewAutomationRecordingDeadlineExpiredError extends Schema.TaggedError<PreviewAutomationRecordingDeadlineExpiredError>()(
-  "PreviewAutomationRecordingDeadlineExpiredError",
-  { threadId: ThreadId, cause: Schema.optional(Schema.Defect()) },
-) {
-  override get message(): string {
-    return "The recording transfer deadline expired.";
-  }
-}
-
 export const PreviewAutomationError = Schema.Union([
-  PreviewAutomationRecordingTransferError,
-  PreviewAutomationRecordingDesktopUpdateRequiredError,
-  PreviewAutomationRecordingTooLargeError,
-  PreviewAutomationRecordingDeadlineExpiredError,
   PreviewAutomationUnavailableError,
   PreviewAutomationNoAvailableHostError,
   PreviewAutomationUnsupportedClientError,

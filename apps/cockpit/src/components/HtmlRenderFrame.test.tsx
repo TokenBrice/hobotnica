@@ -588,25 +588,6 @@ describe("HtmlRenderFrame interactive boards", () => {
     expect(list.textContent).toContain("pick: item-19 (last note)");
   });
 
-  it("pins the render as a visual reference and opens the studio", async () => {
-    useCockpitStore.setState({ activeThreadId: "thread-1" });
-    await mount();
-    const pin = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Pin as reference"]',
-    )!;
-    act(() => {
-      pin.click();
-    });
-    const state = useCockpitStore.getState();
-    expect(state.visualCompareOpen).toBe(true);
-    expect(state.pinnedVisualRefsByThreadId["thread-1"]).toEqual([
-      { kind: "html", producingThreadId: "thread-1", meta: META },
-    ]);
-    expect(
-      container.querySelector('button[aria-label="Unpin reference"]')?.getAttribute("aria-pressed"),
-    ).toBe("true");
-  });
-
   it("flushes an unsaved operator note via chunkReloadGuard, restores it after remount, never sends it to the iframe, and clears it on send or explicit clear", async () => {
     const routing = {
       threadId: "thread-1",

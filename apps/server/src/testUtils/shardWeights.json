@@ -29,8 +29,6 @@
   "src/cli/doctor.test.ts": 0.56,
   "src/cli/invocation.test.ts": 0.083,
   "src/cli/open.test.ts": 0.187,
-  "src/cli/project.test.ts": 5.894,
-  "src/cli/thread.test.ts": 0.281,
   "src/cli/update.test.ts": 2.313,
   "src/cliCompileCache.test.ts": 8.142,
   "src/codexModelOptions.test.ts": 0.002,

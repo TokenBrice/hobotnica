@@ -117,7 +117,7 @@ Key engineering and security invariants enforced by tests and build gates:
 
 - **Zero-Effect cockpit with hard gzip budgets:** `apps/cockpit` never imports runtime code from `effect` or `@hobotnica/*` beyond a few pure, allowlisted `@hobotnica/shared/*` subpaths, and every build is gated against `entryJsGz <= 175 KB`, `entryCssGz <= 15 KB`, and lazy `@pierre/words <= 95 KB`.
 - **Lean rendering discipline:** Zero `backdrop-filter`, zero `@keyframes` or continuously looping animations, and untrusted HTML render iframes run sandboxed without `allow-same-origin`.
-- **Strict `/mcp` authentication boundary:** `/mcp` admits per-thread bearer credentials issued by `McpSessionRegistry` (enforcing `subagent` runtime ceilings and `hiddenFromSubagents` tool filtering) and the durable local owner token (used by `hobotnica thread` and external local MCP clients), while rejecting browser cookies and `Origin` headers.
+- **Strict `/mcp` authentication boundary:** `/mcp` admits per-thread bearer credentials issued by `McpSessionRegistry` (enforcing `subagent` runtime ceilings and `hiddenFromSubagents` tool filtering) and the durable local owner token (used by external local MCP clients), while rejecting browser cookies and `Origin` headers.
 - **Hard `~/.t3` isolation:** The server runtime, dev runner, Linux installer, desktop shell, and launcher all hard-fail if `HOBOTNICA_HOME` or any state path resolves into `~/.t3` or hardlinks to a stock `~/.t3` database.
 
 ## Configuration

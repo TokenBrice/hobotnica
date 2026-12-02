@@ -1,6 +1,6 @@
 # CLI reference (`hobotnica`)
 
-The `hobotnica` command runs the local server, mints launch URLs, focuses threads in the Cockpit, manages projects and threads, stages local releases, prepares the Linux headless preview browser, and compacts the SQLite database. Run `hobotnica --help` or `hobotnica <command> --help` for full flags.
+The `hobotnica` command runs the local server, mints launch URLs, focuses threads in the Cockpit, stages local releases, prepares the Linux headless preview browser, and compacts the SQLite database. Run `hobotnica --help` or `hobotnica <command> --help` for full flags.
 
 See [Install Hobotnica](./install.md) for building `apps/server/dist/bin.mjs` or installing the Linux user service.
 
@@ -22,19 +22,6 @@ Common server flags (also configurable via `HOBOTNICA_*` environment variables):
 - `--no-browser` / `HOBOTNICA_NO_BROWSER` — Disable automatic browser opening.
 - `--auto-bootstrap-project-from-cwd` / `HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD` — Register `cwd` as a project on startup when missing.
 - `--log-websocket-events` (`--log-ws-events`) / `HOBOTNICA_LOG_WS_EVENTS` — Log outbound WebSocket traffic.
-
-## Projects and threads
-
-| Command                                            | Description                                                                                                                                                                                                                                                                 |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hobotnica project add <path> [--title] [--track]` | Register a workspace directory as a project (unarchives if previously archived; repeat `--track <folder>` for external folders).                                                                                                                                            |
-| `hobotnica project rename <project> <title>`       | Rename an active project by ID or workspace path.                                                                                                                                                                                                                           |
-| `hobotnica project remove <project> [--force]`     | Remove a project (`--force` deletes its threads too).                                                                                                                                                                                                                       |
-| `hobotnica thread list`                            | List threads on the running server (`--json`).                                                                                                                                                                                                                              |
-| `hobotnica thread start <project> <message>`       | Launch a new thread (`--worktree <base-ref>`, `--branch`, `--title`, `--generate-title`, `--provider`, `--model`, `--option`, `--output-schema <file>`, `--wait`, `--json`; pass `-` to read stdin). See [Host scripts](./outside-agents.md#host-scripts-hobotnica-thread). |
-| `hobotnica thread send <thread-id> <message>`      | Send a follow-up message to an existing thread (`--output-schema <file>`, `--wait`, `--json`, `-` for stdin).                                                                                                                                                               |
-| `hobotnica thread show <thread-id>`                | Inspect a thread's metadata and recent messages (`--messages <n>`, default `10`; `--json`).                                                                                                                                                                                 |
-| `hobotnica thread open <thread-id>`                | Same as `hobotnica focus`: focus the thread in the local Cockpit.                                                                                                                                                                                                           |
 
 ## Maintenance and host setup
 

@@ -39,7 +39,7 @@ export const HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS = `
 ## Hobotnica browser
 
 For browser work, share \`preview_*\` with the user. Start with \`preview_status\`, then \`preview_open\` if no tab is automatable. Prefer snapshot locators to coordinates. Switch only on request, missing preview tools, unsupported \`preview_open\`, or two preview failures on one step. Quote any error before switching.
-- Use \`preview_*\` only for current requests naming a page/tab or asking for browser work, including recording edits. No unasked edit verification or demos, or repeats from earlier turns. For public pages, fetch/search unless asked for browser work, when only preview tools apply. Close tabs you opened before replying unless requested or in use by the user.
+- Use \`preview_*\` only for current requests naming a page/tab or asking for browser work. No unasked edit verification or demos, or repeats from earlier turns. For public pages, fetch/search unless asked for browser work, when only preview tools apply. Close tabs you opened before replying unless requested or in use by the user.
 `;
 
 // ACP only: some ACP agents accept the injected MCP server but never expose

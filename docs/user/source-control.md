@@ -15,7 +15,7 @@ Install Git and authenticate on the machine running your Hobotnica server:
 ## Add or clone a project
 
 - **Cockpit**: Click **Add project** (or run **Add project** from the Command Palette, `Ctrl+K`) to register an existing local folder or clone a GitHub repository.
-- **CLI**: Run `hobotnica project add <path> [--title <name>] [--track <folder>]` (see [CLI reference](./cli.md#projects-and-threads)).
+- **Outside agents**: Call `hobotnica_project_create` or `hobotnica_project_clone` over [`/mcp`](./outside-agents.md).
 
 ## Linked pull requests and PR popover
 
