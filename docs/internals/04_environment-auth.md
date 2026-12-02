@@ -47,14 +47,12 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
 
 ## MCP clients (`/mcp`)
 
-- `/mcp` rejects any request carrying a browser `Origin` header or a session cookie (`403`) before
-  evaluating bearer credentials.
-- Inside-thread agents receive per-session bearer credentials from `McpSessionRegistry`. Outside
-  host tools (such as `hobotnica thread` or a local MCP client) authenticate with the local owner
-  bearer token (`Authorization: Bearer <owner-token>`).
-- Every MCP tool statically declares its access level in
-  [`McpToolAccess.ts`](../../apps/server/src/mcp/McpToolAccess.ts), and thread-only tools still
-  refuse outside callers in handlers—hiding from tool listings is only discovery.
+`/mcp` rejects any request carrying a browser `Origin` header or a session cookie (`403`) before it
+evaluates bearer credentials. Inside-thread agents use per-session credentials from
+`McpSessionRegistry`; outside host tools use the owner bearer. Per-tool access declarations,
+visibility annotations, and exposure rules are owned by
+[Authoring MCP tools](./08_mcp-tools.md); the principals and their limits by
+[SECURITY.md](../../SECURITY.md#principals).
 
 ## Worktree layout and Git push-hook approvals
 

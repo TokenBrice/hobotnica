@@ -18,3 +18,11 @@ When a provider hits a rate or subscription limit mid-turn:
 - The thread displays a **Limited** status badge in the Navigation Rail along with the exhausted window and reset time when reported by the provider.
 - Once the limit resets, Hobotnica's usage-limit recovery worker can resume eligible waiting work automatically, or you can send a follow-up message once your allowance replenishes.
 - Token counts for active threads and subagents also appear in the **Fleet Rail** (`Alt+3`).
+
+## Quotas and failover settings
+
+**Settings → Providers & Auth → Quotas & Failover** controls what happens when a thread hits a limit:
+
+- **Automatic failover**: **Manual only** (the default), **Same provider driver**, or **Across eligible providers**. When enabled, a limited run continues on the next eligible instance from the failover chain in `settings.json` (`quotaFailoverChain`, or a per-instance `quotaFailoverChains` entry). Hobotnica only picks a candidate that supports the run's permission mode, interaction mode, and workspace, and never retries the same exhausted quota under another instance name.
+- **Resume limited threads after reset**: continues automatically when the provider reports a reset time (`autoResumeLimitedThreads`).
+- **Snooze limited threads until reset**: hides limited threads from active work until their next reset (`snoozeLimitedThreads`).

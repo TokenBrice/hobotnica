@@ -43,6 +43,6 @@ Core wire invariants:
 
 ## Cockpit rendering and bundle invariants
 
-- `apps/cockpit` stays zero-Effect (only `import type` from `@hobotnica/*`, verified against built sourcemaps by [`smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts)) and relies on narrowly selected Zustand slices so streaming deltas and subagent telemetry updates do not re-render unrelated panels.
+- `apps/cockpit` stays zero-Effect (`import type` from `@hobotnica/*`, plus runtime imports only from the pure `@hobotnica/shared/*` subpaths in [`cockpitAllowedShared.ts`](../../scripts/lib/cockpitAllowedShared.ts); built sourcemaps are checked by [`smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts); see [Cockpit](./05_cockpit.md)) and relies on narrowly selected Zustand slices so streaming deltas and subagent telemetry updates do not re-render unrelated panels.
 - Built asset budgets enforced by `scripts/smoke-installed-artifact.ts`: `entryJsGz <= 175 KB`, `entryCssGz <= 15 KB`, and lazy `@pierre/words` chunk `<= 95 KB`.
 - CSS discipline enforced by [`cssAudit.test.ts`](../../apps/cockpit/src/styles/cssAudit.test.ts): no `backdrop-filter` / `backdrop-blur*` and no continuously repainting `@keyframes` or looping animations.

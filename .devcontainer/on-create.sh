@@ -24,10 +24,10 @@ sudo ln -sf "$VP_BIN_DIR/vp" /usr/local/bin/vp
 if command -v apt-get >/dev/null 2>&1; then
   if [ "$(id -u)" -eq 0 ]; then
     apt-get update && apt-get install -y --no-install-recommends \
-      pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+      pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
   else
     sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-      pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+      pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
   fi
 fi
 

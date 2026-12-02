@@ -2,13 +2,13 @@
 
 Report security vulnerabilities privately via **GitHub Security Advisories** (the repository's **Security -> Advisories -> Report a vulnerability** flow). Please do not disclose vulnerabilities in public issues or pull requests until a fix has shipped. See [`.github/SECURITY.md`](.github/SECURITY.md) for disclosure expectations.
 
-The rest of this document defines Hobotnica's threat model, trust boundaries, enforcement locations, and audit rules for maintainers and contributors. See [`docs/internals/04_environment-auth.md`](docs/internals/04_environment-auth.md) for deeper auth background.
+The rest of this document defines Hobotnica's threat model, trust boundaries, enforcement locations, and audit rules for maintainers and contributors. See [`docs/internals/04_environment-auth.md`](docs/internals/04_environment-auth.md) for auth mechanics, [`08_mcp-tools.md`](docs/internals/08_mcp-tools.md) for MCP tool authoring, and [`10_workspaces-verification.md`](docs/internals/10_workspaces-verification.md) for worktree and verification-gate mechanics. This file owns the trust model; those docs link here instead of restating it.
 
 ## Threat model
 
 Hobotnica is a **local-first** server running as an OS user, bound strictly to loopback (`127.0.0.1`, default port `3873`) unless the operator explicitly opts in with `HOBOTNICA_ALLOW_NON_LOOPBACK=1`.
 
-It is **not a sandbox**: it intentionally launches coding agents (Claude Code, Codex, Antigravity, ACP providers) and interactive terminals with that OS user's filesystem and shell privileges. Security in Hobotnica is about:
+It is **not a sandbox**: it intentionally launches coding agents (every driver in `BUILT_IN_DRIVERS`: Codex, Claude Code, Antigravity, Grok, DeepSeek, and ACP providers) and interactive terminals with that OS user's filesystem and shell privileges. Security in Hobotnica is about:
 
 - preventing unauthenticated or cross-origin callers on the machine or browser from obtaining a session,
 - enforcing credential, scope, runtime-mode, and subagent boundaries on HTTP, WebSocket, and `/mcp` endpoints,
@@ -107,6 +107,78 @@ changing workspace files. Restore Green uses the same fence and repair journal.
 It requires an idle linked worktree and verifies the root and populated
 submodule pins against the selected verification receipt.
 
+Operator gate runs and checkout status reads require a local owner WebSocket
+session. An operator run reserves the checkout against provider startup and
+checkpoint restoration. A PR action may auto-run an approved gate from MCP
+only with the same live local full-access authority as a direct gate run.
+Protected publishes bind verification to the candidate commit and populated
+submodules. Forge-generated reverts are refused when PR creation requires
+verification. If a branch moves around PR creation, the result preserves the
+created PR identity and reports the head discrepancy or missing confirmation.
+Protected merges require an immediate forge mutation with an atomic head comparison.
+
+## Managed worktree mutations
+
+`hobotnica_worktree_cleanup` requires a live local Full access / Default caller with the
+worktree capability and an app-owned child. Cleanup requires an exclusive managed
+checkout, an idle child, and clean, unlocked Git worktrees with verified administrative
+back-pointers. A paused or active task on the parent prevents cleanup of that child.
+Cleanup checks same-UID process working directories through Linux `/proc` and keeps
+the checkout when process quiescence is unavailable or cannot be verified.
+It resolves each repository's independent integration ref and checks ancestry before
+any removal. Squash and rebase merges can leave the checkout in place.
+Cleanup skips project teardown commands. Optional branch deletion requires a recorded
+creation proof and compares the inspected commit when deleting the ref.
+
+Cleanup records a durable pending fence before touching disk. Send, provider startup,
+and launch preparation read the fence under their workspace reservation before
+recreating anything. Cleanup retains the task-folder record until removals are
+reconciled, so an interrupted cleanup can resume using the original checkout records.
+A completed request ID replays the stored result, including a refusal to remove a checkout.
+
+`hobotnica_worktree_add_repo` and the local owner `workspace.addTaskFolderRepository`
+WebSocket method use a project-scoped opaque `folderId` for an explicitly registered
+Git folder. The service resolves that ID again under the layout reservation and
+refuses an active turn or an unowned branch. MCP `localPaths` can read named, recorded
+checkouts belonging to the caller's task folder. The folder must still match its stored
+canonical root within the managed worktrees directory. Both the named and resolved
+file path must stay within an allowed checkout, and other managed worktrees remain excluded.
+
+## Secret requests
+
+Literal answers and provider reference paths stay out of orchestration events, diagnostic
+errors, traces, logs, and MCP captures. The server resolves every provider reference before
+storing any answer. Multi-field writes use distinct HMAC handles bound to a durable answer
+generation, thread, and project. Only a committed generation can be returned, and replay
+requires every field handle to remain live. Thread settlement rechecks its generation under
+the same lock used for answer storage, consumption, and expiry before revoking handles and files.
+
+## Delegated wave controls
+
+An agent can stop its own wave only after the server checks the caller's runtime and interaction
+modes against the affected descendants and the resolved modes of unlaunched seats. Deferred stop
+effects retain that authority limit and recheck a paused child's modes under its lock before
+committing cancellation. Mode-limited wave stops refuse linked-environment descendants because
+the local server cannot establish authority over their modes. A recorded synthesis seat can read its own wave's settled
+primary results. Batch, wave, and synthesis sibling inspection preserve completion delivery.
+
+## Delegated history
+
+With `contextMode: "fork_latest_stable"`, delegation pins completed history before the
+requesting run. Waves use the same pin for delayed seats and synthesis. The server
+revalidates every ancestor segment against rollback and started `/clear` boundaries
+before submitting a handoff. If the history changes during a Codex capacity retry, the
+server replaces the native session before resubmitting the brief. A child without eligible
+history starts from its brief.
+
+Delegated history uses portable handoffs. It includes finalized user and assistant text,
+settled plan Markdown, and file paths after redacting credentials, secret references, and
+materialized secret paths. Command I/O, tool payloads, runtime
+requests, attachments, and raw errors are excluded before handoff budgeting and recovery
+references are calculated. Timeline reads, search, and message lookup see the same filtered
+history. Inherited Markdown media is authorized against the redacted message and the source
+thread's roots, including when the child has its own worktree.
+
 ## Deferred ACP MCP discovery
 
 Search activation lives in the authenticated provider credential and is cleared when that
@@ -114,6 +186,27 @@ credential is revoked. A new credential starts with a fresh list, including afte
 The server checks discovery permissions on each list and checks tool permissions on each call.
 List-change notifications are sent only on the authenticated search response that grew the list.
 ACP clients default to eager discovery unless their selected transport is certified for live reload.
+
+## Full-history MCP search
+
+The extended activity index uses a default-deny field allowlist. It stores bounded settled
+plans, todo steps, file paths, recognized failure codes and classes, and generated command status
+and exit-code text. Raw command input and output, provider diagnostics, reasoning, tool payloads,
+question cards, and attachment data stay outside the index. The subagent index holds finalized
+assistant and user-authored messages from locally attributed child threads.
+
+Extended search filters authorized live threads and runs before selecting hits. A thread credential
+can search its own thread and local descendants. Project-wide extended search requires a verified
+local owner bearer. Dirty indexes are suppressed until reset after interrupted compaction.
+
+## Local MCP file inputs
+
+Below full access, HTML preview and publishing may read HTML and local images within the
+calling provider's workspace. Attachment sends may copy regular files from the calling
+thread's checkout or its own preview artifact directory. The destination's roots grant no
+source-file access. A caller's enclosing checkout grants no access to other checkouts under a
+managed worktree directory. The server checks canonical containment and rejects multiple links on
+the open descriptor. External clients can still prepare and discard uploads they own.
 
 ## DeepSeek ACP pools
 
@@ -182,71 +275,6 @@ replays across restarts. The proxy discards any incoming invocation header. A wo
 string or finite numeric request ID. Claims are removed after the run settles and its event consumer
 detaches.
 
-## Secret requests
-
-Literal answers and provider reference paths stay out of orchestration events, diagnostic
-errors, traces, logs, and MCP captures. The server resolves every provider reference before
-storing any answer. Multi-field writes use distinct HMAC handles bound to a durable answer
-generation, thread, and project. Only a committed generation can be returned, and replay
-requires every field handle to remain live. Thread settlement rechecks its generation under
-the same lock used for answer storage, consumption, and expiry before revoking handles and files.
-
-## Delegated wave controls
-
-An agent can stop its own wave only after the server checks the caller's runtime and interaction
-modes against the affected descendants and the resolved modes of unlaunched seats. Deferred stop
-effects retain that authority limit and recheck a paused child's modes under its lock before
-committing cancellation. Mode-limited wave stops refuse linked-environment descendants because
-the local server cannot establish authority over their modes. A recorded synthesis seat can read its own wave's settled
-primary results. Batch, wave, and synthesis sibling inspection preserve completion delivery.
-
-## Full-history MCP search
-
-The extended activity index uses a default-deny field allowlist. It stores bounded settled
-plans, todo steps, file paths, recognized failure codes and classes, and generated command status
-and exit-code text. Raw command input and output, provider diagnostics, reasoning, tool payloads,
-question cards, and attachment data stay outside the index. The subagent index holds finalized
-assistant and user-authored messages from locally attributed child threads.
-
-Extended search filters authorized live threads and runs before selecting hits. A thread credential
-can search its own thread and local descendants. Project-wide extended search requires a verified
-local owner bearer. Dirty indexes are suppressed until reset after interrupted compaction.
-
-## In-scope vulnerabilities
-
-A real security finding crosses one of these boundaries:
-
-1. **Authentication or launch bypass.** Reaching a protected HTTP, WebSocket, or `/mcp` route without a valid credential; replaying a single-use launch nonce; bypassing `LoopbackGuard` `Host`, `Origin`, or peer-address checks.
-2. **MCP scope, mode, or subagent escalation.** Calling an MCP tool without its declared access check in `McpToolAccess`; a browser cookie or browser `Origin` being accepted on `/mcp`; a delegated subagent invoking a `hiddenFromSubagents` tool or exceeding its parent's runtime-mode ceiling or `linkOrigin`. Resuming a capped task also enforces the runtime and interaction modes recorded when the capped attempt started.
-3. **Revocation failure.** A revoked browser session or revoked MCP thread credential continuing to authenticate. (Documented exception: short-lived signed asset URLs remain valid until expiry.) Persisted browser sessions survive server restarts and owner-token rotation for up to 30 days, unless you log out or delete `secrets/sessions.json` while the server is stopped.
-4. **Credential or secret exposure.** Owner tokens, session tokens, MCP credentials, provider secrets, or the ClaudeVille bridge token leaking into logs, traces, error responses, query strings (outside explicit single-use launch handoff), or world-readable files.
-5. **Cockpit XSS, sandbox escape, or remote Markdown image loading.** Untrusted Markdown, SVG, favicon, or HTML render content running JavaScript in the cockpit's origin or gaining `allow-same-origin` access; or rendered Markdown loading remote `http(s)://` `<img src>` URLs (`isSafeCockpitImageSrc` in `apps/cockpit/src/markdown/sanitizeHtml.ts` blocks all remote `http(s)://` image URLs, permitting only minted `/api/assets/*` URLs and safe base64 raster data URIs).
-6. **Filesystem write escape or symlink attack.** Workspace writes escaping workspace path rules, or symlink traversal bypassing `0600` secret/bridge token file validation.
-7. **`~/.t3` isolation or zero-phone-home breach.** State, SQLite, or secrets resolving into stock `~/.t3` (or hardlinking to it), or production code making unrequested outbound requests to upstream/external telemetry or manifest hosts.
-8. **Desktop shell boundary escape.** Exposing Tauri JS->Rust IPC to the cockpit origin, navigating the `hobotnica-desktop` webview outside the configured loopback scheme/port allowlist or local fallback pages, bypassing the `http`/`https`/`mailto` external URL scheme allowlist, or writing `desktop-webview` data into stock `~/.t3`.
-
-Logout invalidates the browser session in memory before rewriting the persisted session file.
-If persistence fails, the server returns an error and keeps the cookie so the browser can retry.
-Until the rewrite succeeds, a restart can reload the revoked session from the last saved file.
-
-## Out of scope / intended behavior
-
-- **Full-access agents and terminals.** An authenticated local session or full-access agent intentionally has the OS user's filesystem and shell capabilities. Prompt injection that stays within the agent's granted runtime mode is a provider/model concern; bypassing Hobotnica's runtime-mode or subagent ceiling is in scope.
-- **Same-OS-user local attacker.** An attacker already executing arbitrary code as the same OS user already owns the user's files, provider credentials, and `HOBOTNICA_HOME`. Another OS account on a multi-user machine is in scope if file permissions (`0700` state dir, `0600` secrets) fail to protect it.
-- **Operator-chosen configuration.** Explicitly setting `HOBOTNICA_ALLOW_NON_LOOPBACK=1` or configuring custom provider binaries/arguments is an operator choice.
-
-## Where enforcement lives
-
-- **Local auth & sessions:** [`apps/server/src/security/LocalAuth.ts`](apps/server/src/security/LocalAuth.ts), [`apps/server/src/security/localAuthHttp.ts`](apps/server/src/security/localAuthHttp.ts), [`apps/server/src/security/ServerSecretStore.ts`](apps/server/src/security/ServerSecretStore.ts), [`apps/server/src/security/serverInternalPaths.ts`](apps/server/src/security/serverInternalPaths.ts)
-- **Loopback, Host, & Origin guard:** [`apps/server/src/security/LoopbackGuard.ts`](apps/server/src/security/LoopbackGuard.ts)
-- **Zero phone-home gate:** [`apps/server/src/security/noPhoneHome.test.ts`](apps/server/src/security/noPhoneHome.test.ts)
-- **MCP auth, scopes, elicitation & subagent policy:** [`apps/server/src/mcp/McpHttpServer.ts`](apps/server/src/mcp/McpHttpServer.ts), [`apps/server/src/mcp/McpSessionRegistry.ts`](apps/server/src/mcp/McpSessionRegistry.ts), [`apps/server/src/mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts), [`apps/server/src/mcp/McpInvocationContext.ts`](apps/server/src/mcp/McpInvocationContext.ts), [`apps/server/src/mcp/McpClientInput.ts`](apps/server/src/mcp/McpClientInput.ts), [`apps/server/src/mcp/threadAccess.ts`](apps/server/src/mcp/threadAccess.ts), [`apps/server/src/mcp/linkOrigin.ts`](apps/server/src/mcp/linkOrigin.ts)
-- **Signed assets, workspace paths & layout approvals:** [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts), [`apps/server/src/assets/AssetSigner.ts`](apps/server/src/assets/AssetSigner.ts), [`apps/server/src/workspace/WorkspaceFileSystem.ts`](apps/server/src/workspace/WorkspaceFileSystem.ts), [`apps/server/src/workspace/WorkspacePaths.ts`](apps/server/src/workspace/WorkspacePaths.ts), [`apps/server/src/workspace/TaskFolders.ts`](apps/server/src/workspace/TaskFolders.ts)
-- **ClaudeVille loopback bridge, portrait proxy & Hyprland focus:** [`apps/server/src/bridge/ClaudeVilleBridge.ts`](apps/server/src/bridge/ClaudeVilleBridge.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts), [`apps/server/src/bridge/HyprlandFocus.ts`](apps/server/src/bridge/HyprlandFocus.ts)
-- **Cockpit sanitization, CSP & iframe discipline:** [`apps/cockpit/src/markdown/sanitizeHtml.ts`](apps/cockpit/src/markdown/sanitizeHtml.ts), [`apps/cockpit/src/components/HtmlRenderFrame.tsx`](apps/cockpit/src/components/HtmlRenderFrame.tsx), [`apps/cockpit/src/styles/cssAudit.test.ts`](apps/cockpit/src/styles/cssAudit.test.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts) (SPA and asset CSP headers)
-- **Desktop shell (`apps/desktop`):** [`apps/desktop/src/main.rs`](apps/desktop/src/main.rs), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`apps/desktop/tauri.conf.json`](apps/desktop/tauri.conf.json), [`apps/desktop/capabilities/default.json`](apps/desktop/capabilities/default.json)
-- **Stock `~/.t3` isolation:** [`packages/shared/src/devHome.ts`](packages/shared/src/devHome.ts), [`apps/server/src/config.ts`](apps/server/src/config.ts), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`packaging/linux/install-user-service.sh`](packaging/linux/install-user-service.sh), [`packaging/linux/hobotnica-open.sh`](packaging/linux/hobotnica-open.sh)
-
 ## Interactive HTML boards
 
 - Inline and A/B compare frames use the same opaque-origin `allow-scripts allow-forms` sandbox. The frame bootstraps accept host messages only when `e.source === window.parent`, keeping sibling frames from changing each other's theme or selections. HTML render theme values reject CSS `url(` functions, including case and spacing variants. They also reject CSS escapes and comments.
@@ -272,21 +300,6 @@ magic bytes for raster images, audio, and video. Signed URLs pin the exact file,
 revision, and validated MIME type. The server rechecks the link count and revision on the open
 descriptor before serving a full or ranged response. The Cockpit leaves quoted Markdown,
 user messages, plans, and tool output in the ordinary sanitizer path.
-
-## Local MCP file inputs
-
-Below full access, HTML preview and publishing may read HTML and local images within the
-calling provider's workspace. Attachment sends may copy regular files from the calling
-thread's checkout or its own preview artifact directory. The destination's roots grant no
-source-file access. A caller's enclosing checkout grants no access to other checkouts under a
-managed worktree directory. The server checks canonical containment and rejects multiple links on
-the open descriptor. External clients can still prepare and discard uploads they own.
-
-## Auditing and proving findings
-
-- State the precondition and actor first (for example, unauthenticated loopback caller vs. delegated subagent vs. untrusted Markdown).
-- Prove findings with a minimal failing test at the lowest layer (see [`AGENTS.md`](AGENTS.md#verifying-changes)). Never run proof-of-concept scripts against `~/.local/share/hobotnica` or `~/.t3`.
-- When a security boundary changes, update this file in the same pull request.
 
 ## Personal Linux workstation integrations
 
@@ -331,58 +344,49 @@ the open descriptor. External clients can still prepare and discard uploads they
   deleted, and fenced threads are excluded. PR comments are always flagged as
   untrusted external draft content for review before submission.
 
-## Managed worktree mutations
+## In-scope vulnerabilities
 
-`hobotnica_worktree_cleanup` requires a live local Full access / Default caller with the
-worktree capability and an app-owned child. Cleanup requires an exclusive managed
-checkout, an idle child, and clean, unlocked Git worktrees with verified administrative
-back-pointers. A paused or active task on the parent prevents cleanup of that child.
-Cleanup checks same-UID process working directories through Linux `/proc` and keeps
-the checkout when process quiescence is unavailable or cannot be verified.
-It resolves each repository's independent integration ref and checks ancestry before
-any removal. Squash and rebase merges can leave the checkout in place.
-Cleanup skips project teardown commands. Optional branch deletion requires a recorded
-creation proof and compares the inspected commit when deleting the ref.
+A real security finding crosses one of these boundaries:
 
-Cleanup records a durable pending fence before touching disk. Send, provider startup,
-and launch preparation read the fence under their workspace reservation before
-recreating anything. Cleanup retains the task-folder record until removals are
-reconciled, so an interrupted cleanup can resume using the original checkout records.
-A completed request ID replays the stored result, including a refusal to remove a checkout.
+1. **Authentication or launch bypass.** Reaching a protected HTTP, WebSocket, or `/mcp` route without a valid credential; replaying a single-use launch nonce; bypassing `LoopbackGuard` `Host`, `Origin`, or peer-address checks.
+2. **MCP scope, mode, or subagent escalation.** Calling an MCP tool without its declared access check in `McpToolAccess`; a browser cookie or browser `Origin` being accepted on `/mcp`; a delegated subagent invoking a `hiddenFromSubagents` tool or exceeding its parent's runtime-mode ceiling or `linkOrigin`. Resuming a capped task also enforces the runtime and interaction modes recorded when the capped attempt started.
+3. **Revocation failure.** A revoked browser session or revoked MCP thread credential continuing to authenticate. (Documented exception: short-lived signed asset URLs remain valid until expiry.) Persisted browser sessions survive server restarts and owner-token rotation for up to 30 days, unless you log out or delete `secrets/sessions.json` while the server is stopped.
+4. **Credential or secret exposure.** Owner tokens, session tokens, MCP credentials, provider secrets, or the ClaudeVille bridge token leaking into logs, traces, error responses, query strings (outside explicit single-use launch handoff), or world-readable files.
+5. **Cockpit XSS, sandbox escape, or remote Markdown image loading.** Untrusted Markdown, SVG, favicon, or HTML render content running JavaScript in the cockpit's origin or gaining `allow-same-origin` access; or rendered Markdown loading remote `http(s)://` `<img src>` URLs (`isSafeCockpitImageSrc` in `apps/cockpit/src/markdown/sanitizeHtml.ts` blocks all remote `http(s)://` image URLs, permitting only minted `/api/assets/*` URLs and safe base64 raster data URIs).
+6. **Filesystem write escape or symlink attack.** Workspace writes escaping workspace path rules, or symlink traversal bypassing `0600` secret/bridge token file validation.
+7. **`~/.t3` isolation or zero-phone-home breach.** State, SQLite, or secrets resolving into stock `~/.t3` (or hardlinking to it), or production code making unrequested outbound requests to upstream/external telemetry or manifest hosts.
+8. **Desktop shell boundary escape.** Exposing Tauri JS->Rust IPC to the cockpit origin, navigating the `hobotnica-desktop` webview outside the configured loopback scheme/port allowlist or local fallback pages, bypassing the `http`/`https`/`mailto` external URL scheme allowlist, or writing `desktop-webview` data into stock `~/.t3`.
 
-`hobotnica_worktree_add_repo` and the local owner `workspace.addTaskFolderRepository`
-WebSocket method use a project-scoped opaque `folderId` for an explicitly registered
-Git folder. The service resolves that ID again under the layout reservation and
-refuses an active turn or an unowned branch. MCP `localPaths` can read named, recorded
-checkouts belonging to the caller's task folder. The folder must still match its stored
-canonical root within the managed worktrees directory. Both the named and resolved
-file path must stay within an allowed checkout, and other managed worktrees remain excluded.
+Logout invalidates the browser session in memory before rewriting the persisted session file.
+If persistence fails, the server returns an error and keeps the cookie so the browser can retry.
+Until the rewrite succeeds, a restart can reload the revoked session from the last saved file.
 
-## Verification gates
+## Out of scope / intended behavior
 
-Operator gate runs and checkout status reads require a local owner WebSocket
-session. An operator run reserves the checkout against provider startup and
-checkpoint restoration. A PR action may auto-run an approved gate from MCP
-only with the same live local full-access authority as a direct gate run.
-Protected publishes bind verification to the candidate commit and populated
-submodules. Forge-generated reverts are refused when PR creation requires
-verification. If a branch moves around PR creation, the result preserves the
-created PR identity and reports the head discrepancy or missing confirmation.
-Protected merges require an immediate forge mutation with an atomic head comparison.
+- **Full-access agents and terminals.** An authenticated local session or full-access agent intentionally has the OS user's filesystem and shell capabilities. Prompt injection that stays within the agent's granted runtime mode is a provider/model concern; bypassing Hobotnica's runtime-mode or subagent ceiling is in scope.
+- **Same-OS-user local attacker.** An attacker already executing arbitrary code as the same OS user already owns the user's files, provider credentials, and `HOBOTNICA_HOME`. Another OS account on a multi-user machine is in scope if file permissions (`0700` state dir, `0600` secrets) fail to protect it.
+- **Operator-chosen configuration.** Explicitly setting `HOBOTNICA_ALLOW_NON_LOOPBACK=1` or configuring custom provider binaries/arguments is an operator choice.
 
-## Delegated history
+## Where enforcement lives
 
-With `contextMode: "fork_latest_stable"`, delegation pins completed history before the
-requesting run. Waves use the same pin for delayed seats and synthesis. The server
-revalidates every ancestor segment against rollback and started `/clear` boundaries
-before submitting a handoff. If the history changes during a Codex capacity retry, the
-server replaces the native session before resubmitting the brief. A child without eligible
-history starts from its brief.
+- **Local auth, sessions & owner control socket:** [`apps/server/src/security/LocalAuth.ts`](apps/server/src/security/LocalAuth.ts), [`apps/server/src/security/localAuthHttp.ts`](apps/server/src/security/localAuthHttp.ts), [`apps/server/src/security/ServerSecretStore.ts`](apps/server/src/security/ServerSecretStore.ts), [`apps/server/src/security/serverInternalPaths.ts`](apps/server/src/security/serverInternalPaths.ts), [`apps/server/src/cli/runningServer.ts`](apps/server/src/cli/runningServer.ts), [`apps/desktop/focus-peer/src/lib.rs`](apps/desktop/focus-peer/src/lib.rs)
+- **Loopback, Host, & Origin guard:** [`apps/server/src/security/LoopbackGuard.ts`](apps/server/src/security/LoopbackGuard.ts)
+- **Zero phone-home gate:** [`apps/server/src/security/noPhoneHome.test.ts`](apps/server/src/security/noPhoneHome.test.ts)
+- **MCP auth, scopes, exposure, elicitation & subagent policy:** [`apps/server/src/mcp/McpHttpServer.ts`](apps/server/src/mcp/McpHttpServer.ts), [`apps/server/src/mcp/McpSessionRegistry.ts`](apps/server/src/mcp/McpSessionRegistry.ts), [`apps/server/src/mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts), [`apps/server/src/mcp/McpInvocationContext.ts`](apps/server/src/mcp/McpInvocationContext.ts), [`apps/server/src/mcp/McpToolExposure.ts`](apps/server/src/mcp/McpToolExposure.ts), [`apps/server/src/mcp/McpClientInput.ts`](apps/server/src/mcp/McpClientInput.ts), [`apps/server/src/mcp/threadAccess.ts`](apps/server/src/mcp/threadAccess.ts), [`apps/server/src/mcp/linkOrigin.ts`](apps/server/src/mcp/linkOrigin.ts) ([authoring rules](docs/internals/08_mcp-tools.md))
+- **Verification gates & protected publishes:** [`apps/server/src/vcs/VerificationOracleService.ts`](apps/server/src/vcs/VerificationOracleService.ts), [`apps/server/src/vcs/verificationGit.ts`](apps/server/src/vcs/verificationGit.ts), [`apps/server/src/vcs/verifiedPush.ts`](apps/server/src/vcs/verifiedPush.ts) ([mechanics](docs/internals/10_workspaces-verification.md))
+- **Checkpoints, rewind & worktree mutations:** [`apps/server/src/orchestration-v2/CheckpointOperations.ts`](apps/server/src/orchestration-v2/CheckpointOperations.ts), [`apps/server/src/workspace/TaskFolders.ts`](apps/server/src/workspace/TaskFolders.ts), [`apps/server/src/mcp/toolkits/worktree/handlers.ts`](apps/server/src/mcp/toolkits/worktree/handlers.ts)
+- **Secret requests:** [`apps/server/src/secrets/SecretRequests.ts`](apps/server/src/secrets/SecretRequests.ts)
+- **Full-history search index:** [`apps/server/src/orchestration-v2/extendedSearchIndex.ts`](apps/server/src/orchestration-v2/extendedSearchIndex.ts)
+- **Signed assets, Markdown media, workspace paths & layout approvals:** [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts), [`apps/server/src/assets/AssetSigner.ts`](apps/server/src/assets/AssetSigner.ts), [`apps/server/src/assets/MarkdownMedia.ts`](apps/server/src/assets/MarkdownMedia.ts), [`apps/server/src/workspace/WorkspaceFileSystem.ts`](apps/server/src/workspace/WorkspaceFileSystem.ts), [`apps/server/src/workspace/WorkspacePaths.ts`](apps/server/src/workspace/WorkspacePaths.ts)
+- **HTML preview browser:** [`apps/server/src/preview/PreviewBrowser.ts`](apps/server/src/preview/PreviewBrowser.ts), [`apps/server/src/mcp/PreviewAutomationBroker.ts`](apps/server/src/mcp/PreviewAutomationBroker.ts)
+- **Provider isolation:** DeepSeek pools in [`packages/provider-deepseek/src/server/admission.ts`](packages/provider-deepseek/src/server/admission.ts), [`packages/provider-deepseek/src/server/overlays.ts`](packages/provider-deepseek/src/server/overlays.ts); Codex worker pilot in [`apps/server/src/provider/worker/Transport.ts`](apps/server/src/provider/worker/Transport.ts), [`apps/server/src/provider/worker/McpProxy.ts`](apps/server/src/provider/worker/McpProxy.ts)
+- **ClaudeVille bridge, portrait proxy, Hyprland focus & workstation integrations:** [`apps/server/src/bridge/ClaudeVilleBridge.ts`](apps/server/src/bridge/ClaudeVilleBridge.ts), [`apps/server/src/bridge/loopbackPeerUid.ts`](apps/server/src/bridge/loopbackPeerUid.ts), [`apps/server/src/bridge/HyprlandFocus.ts`](apps/server/src/bridge/HyprlandFocus.ts), [`apps/server/src/bridge/WaylandPresenceService.ts`](apps/server/src/bridge/WaylandPresenceService.ts), [`apps/server/src/bridge/ThemeSyncService.ts`](apps/server/src/bridge/ThemeSyncService.ts), [`apps/server/src/bridge/GitHobotnicaDraft.ts`](apps/server/src/bridge/GitHobotnicaDraft.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts)
+- **Cockpit sanitization, CSP & iframe discipline:** [`apps/cockpit/src/markdown/sanitizeHtml.ts`](apps/cockpit/src/markdown/sanitizeHtml.ts), [`apps/cockpit/src/components/HtmlRenderFrame.tsx`](apps/cockpit/src/components/HtmlRenderFrame.tsx), [`apps/cockpit/src/styles/cssAudit.test.ts`](apps/cockpit/src/styles/cssAudit.test.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts) (SPA and asset CSP headers)
+- **Desktop shell (`apps/desktop`):** [`apps/desktop/src/main.rs`](apps/desktop/src/main.rs), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`apps/desktop/tauri.conf.json`](apps/desktop/tauri.conf.json), [`apps/desktop/capabilities/default.json`](apps/desktop/capabilities/default.json)
+- **Stock `~/.t3` isolation:** [`packages/shared/src/devHome.ts`](packages/shared/src/devHome.ts), [`apps/server/src/config.ts`](apps/server/src/config.ts), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`packaging/linux/install-user-service.sh`](packaging/linux/install-user-service.sh), [`packaging/linux/hobotnica-open.sh`](packaging/linux/hobotnica-open.sh)
 
-Delegated history uses portable handoffs. It includes finalized user and assistant text,
-settled plan Markdown, and file paths after redacting credentials, secret references, and
-materialized secret paths. Command I/O, tool payloads, runtime
-requests, attachments, and raw errors are excluded before handoff budgeting and recovery
-references are calculated. Timeline reads, search, and message lookup see the same filtered
-history. Inherited Markdown media is authorized against the redacted message and the source
-thread's roots, including when the child has its own worktree.
+## Auditing and proving findings
+
+- State the precondition and actor first (for example, unauthenticated loopback caller vs. delegated subagent vs. untrusted Markdown).
+- Prove findings with a minimal failing test at the lowest layer (see [`AGENTS.md`](AGENTS.md#verifying-changes)). Never run proof-of-concept scripts against `~/.local/share/hobotnica` or `~/.t3`.
+- When a security boundary changes, update this file in the same pull request.

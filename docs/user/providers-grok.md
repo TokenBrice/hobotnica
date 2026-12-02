@@ -17,7 +17,7 @@ Additional Grok instances and instances configured with `XAI_API_KEY` get their 
 
 ## Search X in threads and delegated tasks
 
-Grok Build ACP sessions expose native X (Twitter) search tools when your account has access. Select Grok for a thread and ask it to look up posts, or ask an agent to delegate the research to Grok with `delegate_task`. You can also select Grok for a seat in a team roster in **Settings → Teams**. [Subagents and Fleet Rail](./subagents.md)
+Grok Build ACP sessions expose native X (Twitter) search tools when your account has access. Select Grok for a thread and ask it to look up posts, or ask an agent to delegate the research to Grok with `delegate_task`. You can also select Grok for a seat in a team roster in **Settings → Teams & Rosters**. [Subagents and Fleet Rail](./subagents.md)
 
 ## Capabilities and limits
 

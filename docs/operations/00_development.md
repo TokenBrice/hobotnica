@@ -20,10 +20,19 @@ Open the single-use `#nonce=` launch URL printed by the dev runner (the bare ori
 ## Running dev servers
 
 - `vp run dev` (server + cockpit), `vp run dev:server`, `vp run dev:cockpit`.
-- Pass flags directly after the task name (e.g. `vp run dev --home-dir /tmp/hobotnica-dev`, `--browser`).
-- **State and `~/.t3` isolation:** Development runs default to `<repo>/.hobotnica/dev` (and linked worktrees use `<worktree>/.hobotnica/dev`). Runtime isolation guards (`StockT3HomeForbiddenError` in `packages/shared/src/devHome.ts`) refuse any path, symlink, or SQLite hardlink resolving into stock `~/.t3`. Never point a dev server at `~/.local/share/hobotnica` or `~/.t3`.
+- Pass flags directly after the task name, for example `vp run dev --dry-run` (print the resolved ports, home, and environment without starting anything), `--home-dir <path>`, `--browser`, `--port <port>`, `--host <host>`, `--dev-url <url>`, `--log-websocket-events`, `--auto-bootstrap-project-from-cwd`, or `--memory-limit-gb <n>` (Linux: stop the dev server when it and its children exceed this much RAM plus swap; defaults to half of RAM, at most 16; `0` turns it off; also `HOBOTNICA_DEV_MEMORY_LIMIT_GB`).
+- **Ports per checkout:** The main checkout uses the default ports. A linked worktree adds an offset hashed from its path, so several worktrees can run dev at once; set `HOBOTNICA_PORT_OFFSET=<n>` or `HOBOTNICA_DEV_INSTANCE=<name>` to choose one. `vp run dev --dry-run` prints the ports it will use.
+- **State and `~/.t3` isolation:** Development runs default to `<repo>/.hobotnica/dev` (and linked worktrees use `<worktree>/.hobotnica/dev`). The dev runner ignores an ambient `HOBOTNICA_HOME`; only `--home-dir` changes it. Runtime isolation guards (`StockT3HomeForbiddenError` in `packages/shared/src/devHome.ts`) refuse any path, symlink, or SQLite hardlink resolving into stock `~/.t3`. Never point a dev server at `~/.local/share/hobotnica` or `~/.t3`.
 - **Single-origin dev proxy:** `vp run dev` runs the backend on port `13873` behind the cockpit Vite dev server on port `5833` and proxies `/api` and `/ws` single-origin. Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev.
 - **Startup profiling:** `vp run profile:startup` captures the first 20 s of Node processes under `.hobotnica/startup-profiles/<timestamp>` (configurable via `HOBOTNICA_STARTUP_PROFILE_DIR`).
+
+### Seeding a worktree dev database
+
+`vp run migrate-dev-db --source <path-to-statev2.sqlite>` rebuilds the current worktree's `.hobotnica/dev` database from a pruned copy of another Hobotnica database (recent projects and stopped thread families; tune with `--projects` and `--threads-per-project`), then runs migrations. It never writes the source and refuses `~/.t3`; outside a linked worktree pass `--base-dir`. `--drop-resumable` instead removes, in place, the thread families a server started on that copy would resume. Invariants: [Dev database copies](../internals/09_persistence-migrations.md#dev-database-copies).
+
+### Worktrees
+
+A new worktree runs `node scripts/setup-worktree.ts` (the `runOnWorktreeCreate` script in [`hobotnica.json`](../../hobotnica.json)). It links `.repos` to the main checkout's copy instead of cloning it, so run `vp run sync:repos` from the main checkout. While setup runs, `.hobotnica/setup-running` names its PID; wait for `.hobotnica/setup-done` or `.hobotnica/setup-failed` before running `vp i`.
 
 ### Replay provider
 
@@ -31,7 +40,8 @@ Open the single-use `#nonce=` launch URL printed by the dev runner (the bare ori
 
 ## Checks
 
-- `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, affected typechecks, and nearby tests).
+- `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, affected typechecks, nearby tests, audits, and docs parity). The `.vite-hooks/pre-push` hook runs it automatically when you push `main`.
+- Testing commands and conventions: [Testing](../internals/15_testing.md#running-tests).
 - Focused iteration: `vp test run <files>`, `vp lint <files>`, `vp run --filter <pkg> typecheck`, `vp run knip:check`.
 - Typechecking uses `effect-tsgo tsrs --noEmit` (`@effect/tsgo`).
 

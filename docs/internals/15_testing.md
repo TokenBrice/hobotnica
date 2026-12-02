@@ -12,16 +12,70 @@ Rules for writing tests, and for asking for them in review.
 
 ## Waiting for work
 
-- The server is event-sourced, and side effects run after the command commits. In tests, drain the effect worker (`OrchestrationEffectWorkerV2.drain`) or await the specific persisted event or `Deferred` that marks the milestone. Never wait on sleeps or polling. A test that needs a timeout to pass is wrong. Concretely:
-  - `it.effect` runs on a `TestClock`; `Effect.sleep` only advances through `TestClock.adjust`. `it.live` is wall-clock and only for subprocess or network fixtures.
-  - No `yieldNow` or `sleep` polling loops. Await the `Deferred`, take from the `Queue`, or drain the worker.
-  - No per-test timeout argument or `retry`. The project timeout is the ceiling, and flaky tests are fixed, not retried.
-  - No `performance.now()` or `Date.now()` deltas. Assert on events and counts, not elapsed time.
-  - `it.skip` and friends need a tracking issue on the line above: `// quarantine: #1234 <why>`.
-  - Custom lint rules enforce no test timeouts, unreasoned skips, wall-clock timing, real-time waits, or polling loops in tests.
+The server is event-sourced, and side effects run after the command commits. In tests, drain the
+effect worker (`OrchestrationEffectWorkerV2.drain`) or await the specific persisted event or
+`Deferred` that marks the milestone. A test that needs a timeout to pass is wrong.
+
+- `it.effect` runs on a `TestClock`; `Effect.sleep` only advances through `TestClock.adjust`.
+  `it.live` is wall-clock and only for subprocess or network fixtures.
+- Await the `Deferred`, take from the `Queue`, or drain the worker instead of polling.
+- Flaky tests are fixed, not retried; the project timeout is the only ceiling.
+- Assert on events and counts, not elapsed time.
+
+## Test lint rules
+
+Seven custom rules in [`oxlint-plugin-hobotnica/rules`](../../oxlint-plugin-hobotnica/rules/) fail
+lint on test anti-patterns. Each rule's sibling test shows what it accepts.
+
+| Rule                                           | Rejects                                                                                                  |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `hobotnica/no-dom-test-environment`            | Per-file Vitest environments and DOM emulator imports under `apps/*/src` and `packages/*/src`.           |
+| `hobotnica/no-manual-effect-runtime-in-tests`  | Creating or running Effect runtimes by hand in tests; use `@effect/vitest` `it.effect` with test layers. |
+| `hobotnica/no-polling-loop-in-tests`           | Loops that sleep or yield until a condition holds.                                                       |
+| `hobotnica/no-real-time-wait-in-tests`         | Real-time waits (`setTimeout` promises, wall-clock `Effect.sleep`) in tests.                             |
+| `hobotnica/no-test-in-loop`                    | `it` or `test` called inside a `for` loop; use `it.each(cases)`.                                         |
+| `hobotnica/no-test-timeout-or-unreasoned-skip` | Per-test timeouts, and `it.skip` without a `// quarantine: #<issue> <why>` comment on the line above.    |
+| `hobotnica/no-wall-clock-in-tests`             | Wall-clock readings in tests: `Date.now`, `new Date()`, `performance.now`, `process.hrtime`.             |
+
+## Shared harnesses
+
+Reuse these before writing a new fake:
+
+- [`@hobotnica/provider-testing`](../../packages/provider-testing/): `driverTest`, `fakeCli`,
+  `TestProviderHost`, and the replay helpers (`replayTranscript`, `replayWorkspace`, `replayGate`)
+  for adapter tests driven by recorded provider transcripts.
+- [`@hobotnica/source-control-testing`](../../packages/source-control-testing/):
+  `fakeSourceControlDriver` and `TestSourceControlHost` for GitHub flows without a network.
+- [`cockpitFixtures.ts`](../../apps/cockpit/src/testUtils/cockpitFixtures.ts): wire-shaped thread
+  shells, projections, and provider statuses, plus `renderIntoDocument` for React roots.
+- [`providerEnv.ts`](../../packages/shared/src/testing/providerEnv.ts): a setup file in every Vitest
+  config ([`vitestDefaults.ts`](../../packages/shared/src/testing/vitestDefaults.ts)) that strips
+  provider credentials and ambient Hobotnica or T3 state from the test environment. Tests that need
+  a variable set it themselves; `HOBOTNICA_TEST_KEEP_PROVIDER_ENV=1` keeps them for live runs. New
+  providers add their env prefixes here.
+- [`testBrowser.ts`](../../apps/server/src/testUtils/testBrowser.ts): resolves Chromium for browser
+  tests (`HOBOTNICA_BROWSER_EXECUTABLE`, system browsers, then Playwright's download). Locally a
+  missing browser skips with `MISSING_TEST_BROWSER`; in CI it fails.
+
+## Browser tests
+
+Server tests that launch Chromium are named `*.browser.test.ts`. CI runs them in their own
+`test_server_browser` job (`vp test run .browser.test.ts` in `apps/server`) and excludes them from
+the sharded server job. `check:changed` leaves them out when no local Chromium is found. Call
+`testBrowserExecutable` from a test or hook, never at import.
 
 ## Running tests
 
-- Focused tests: `vp test run <files>` (add `-t "<name>"` to filter inside large files).
-- Pre-push branch verification: `vp run check:changed` (runs formatting, lint, knip, affected typechecks, and nearby tests).
-- Installed-bundle smoke test: `vp run smoke:artifact` verifies the built `apps/server/dist/bin.mjs` binary and bundled `apps/cockpit` static assets.
+- From the repo root, `vp test run <files>` picks each file's package config (the root config lists
+  `apps/server` and `apps/cockpit` as projects and runs everything else under the root project).
+  Add `-t "<name>"` to filter and `--maxWorkers=4` on large runs.
+- A whole package: `vp run --filter <pkg> test`. Packages without their own config run
+  `vp test run --config ../../vite.config.ts --dir .`, so run that from the package directory, not
+  a bare `vp test run`.
+- Before pushing: `vp run check:changed` runs the changed packages' suites, sibling tests of
+  changed server files, the audit tests, and the docs parity tests.
+- Installed-bundle smoke: `vp run build && TMPDIR=/tmp vp run smoke:artifact` verifies
+  `apps/server/dist/bin.mjs` and the bundled cockpit assets.
+- Wire fixtures: regenerate `orchestrationV2.golden.json` with
+  `UPDATE_GOLDEN=1 vp test run packages/contracts/src/cockpitWireFixtures.test.ts` instead of
+  editing it.

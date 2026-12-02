@@ -26,4 +26,30 @@ Changes under `apps/desktop/` also run the desktop Cargo test, clippy, and rustf
 
 ## Exceptions
 
-Thin bootstrap and packaging shell scripts that run before dependencies exist (such as [`scripts/install.sh`](../../scripts/install.sh) and [`packaging/linux/install-user-service.sh`](../../packaging/linux/install-user-service.sh)), plain-Node verification utilities ([`scripts/smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts)), and Node startup profiling utilities ([`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)) do not use `effect/cli`.
+### Zero-dependency plain Node
+
+These scripts run where `node_modules` does not exist, so they import only `node:*` built-ins (and
+each other) and never Effect or a workspace package:
+
+- [`scripts/check-versions.ts`](../../scripts/check-versions.ts) and
+  [`scripts/release-bump.mjs`](../../scripts/release-bump.mjs): `release.yml` checks out the release
+  commit and runs `check-versions.ts` with `install: "false"`.
+- [`.github/scripts/release-gate.mjs`](../../.github/scripts/release-gate.mjs) and
+  [`.github/scripts/auto-release.mjs`](../../.github/scripts/auto-release.mjs): the release gate and
+  `auto-release.yml` also run with `install: "false"`.
+- [`scripts/setup-worktree.ts`](../../scripts/setup-worktree.ts): the `hobotnica.json`
+  `runOnWorktreeCreate` script, which runs before `vp i` in a fresh worktree.
+
+Adding an import from `node_modules` to any of them breaks a release or worktree setup without
+failing a normal CI run. Their tests (`check-versions.test.ts`, `release-gate.test.mjs`,
+`auto-release.test.mjs`, `setup-worktree.test.ts`) run in the scripts suite.
+
+### Other plain scripts
+
+Thin bootstrap and packaging shell scripts that run before dependencies exist (such as
+[`scripts/install.sh`](../../scripts/install.sh) and
+[`packaging/linux/install-user-service.sh`](../../packaging/linux/install-user-service.sh)), the
+installed-bundle verifier [`scripts/smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts)
+(plain Node, but it needs installed dependencies such as `typescript-legacy`), and Node startup
+profiling utilities ([`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)) do not use
+`effect/cli`.

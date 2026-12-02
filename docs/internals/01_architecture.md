@@ -40,22 +40,13 @@ importing Effect or duplicating server domain logic.
   publishes the environment ID atomically and retains repair state so concurrent initializers choose
   the same winner; do not sweep that recovery state as temp cleanup.
 
-## Cockpit rendering and sandboxing invariants (`apps/cockpit`)
+## Cockpit (`apps/cockpit`)
 
-- **Zero Effect runtime.** `apps/cockpit/src` permits runtime workspace imports only from the
-  pure `@hobotnica/shared/*` subpaths allowlisted in the root Vite+ lint config.
-  Wire shapes enter via type-only imports from
-  [`cockpitWireTypes.ts`](../../packages/contracts/src/cockpitWireTypes.ts) (enforced by lint and
-  verified against built `.map` sourcemaps by `smoke:artifact`).
-- **Markdown and iframe confinement.** [`sanitizeHtml.ts`](../../apps/cockpit/src/markdown/sanitizeHtml.ts)
-  blocks all remote `http(s)://` `<img src>` URLs, permitting only minted `/api/assets/*` URLs and
-  safe base64 raster data URIs. Untrusted HTML renders stay inside sandboxed iframes without
-  `allow-same-origin`, and client calls use single-origin relative paths (never baked origins).
-- **Local Markdown media.** Finalized assistant messages can embed `markdown-media` assets from
-  their owning thread's workspace, active task-folder worktrees, and per-thread screenshots.
-  Inherited fork rows retain the source thread's roots. The server signs the validated media
-  type and file revision, which are checked before range responses. Segments cache paths with
-  their author trust level. React renders the signed media separately from sanitized HTML.
+The cockpit imports no Effect runtime: wire shapes arrive as types from
+[`cockpitWireTypes.ts`](../../packages/contracts/src/cockpitWireTypes.ts) and runtime workspace
+imports are limited to allowlisted `@hobotnica/shared/*` subpaths. [Cockpit](./05_cockpit.md) owns
+the store, hydration, bundle budgets, CSS rules, and render bridge; [SECURITY.md](../../SECURITY.md)
+owns the sanitizer, iframe sandbox, and local media trust rules.
 
 ## Server HTML previews
 
@@ -70,24 +61,37 @@ The defaults are 120 seconds and 512 MiB, configurable via
 Preview measurements are cached by thread, inlined HTML, width, and appearance. Publishing
 without an explicit height uses that thread's 728 px dark measurement when available.
 
-## ClaudeVille and Hyprland bridge (`apps/server/src/bridge/`)
+## Workstation bridge (`apps/server/src/bridge/`)
 
-- **Opt-in loopback telemetry.** Disabled by default (`HOBOTNICA_CLAUDEVILLE_BRIDGE=1` to enable).
-  Outbound snapshots enforce a `240 KiB` trim target and `256 KiB` hard cap, authenticating over
-  loopback with a `0600` shared bearer token (`userdata/secrets/claudeville-bridge-token`) validated
-  with `lstat`/`open(O_NOFOLLOW)`/`fstat` so symlinks cannot bypass ownership or mode checks.
-  Upstream portrait reads are loopback-only unauthenticated GETs and never carry the bridge token.
-- **Hyprland focus dispatch.** Enabled via `HOBOTNICA_HYPRLAND_FOCUS=1`; validates window-class
-  names, targets `hobotnica-desktop` and the Chromium fallback class, and uses Lua dispatch
-  (`hl.dsp.focus`) on Hyprland `>= 0.57` with automatic fallback to legacy `focuswindow` on older
-  releases.
+Six services connect the server to the local Linux desktop. All are opt-in or loopback-only, and
+their trust rules live in [SECURITY.md](../../SECURITY.md#personal-linux-workstation-integrations).
+
+- [`ClaudeVilleBridge.ts`](../../apps/server/src/bridge/ClaudeVilleBridge.ts): opt-in
+  (`HOBOTNICA_CLAUDEVILLE_BRIDGE=1`) loopback telemetry to ClaudeVille. Snapshots trim at 240 KiB
+  with a 256 KiB hard cap and authenticate with the `0600` `userdata/secrets/claudeville-bridge-token`,
+  read with `lstat`/`open(O_NOFOLLOW)`/`fstat`. Portrait reads are unauthenticated loopback GETs
+  that never carry the token.
+- [`CockpitUiCommandHub.ts`](../../apps/server/src/bridge/CockpitUiCommandHub.ts): delivers focus
+  and draft-insert commands to connected Cockpit windows, with no replay.
+- [`HyprlandFocus.ts`](../../apps/server/src/bridge/HyprlandFocus.ts): `HOBOTNICA_HYPRLAND_FOCUS=1`
+  window focus. It validates class names and uses Lua dispatch on Hyprland `>= 0.57`, falling back
+  to `focuswindow` on older releases.
+- [`WaylandPresenceService.ts`](../../apps/server/src/bridge/WaylandPresenceService.ts): opt-in
+  Waybar status file and desktop alerts.
+- [`ThemeSyncService.ts`](../../apps/server/src/bridge/ThemeSyncService.ts): Caelestia scheme sync
+  and provider theme colors.
+- [`GitHobotnicaDraft.ts`](../../apps/server/src/bridge/GitHobotnicaDraft.ts): loopback-only draft
+  intake from GitHobotnica.
 
 ## Settings ownership
 
 Cockpit UI preferences (stream width, sidebar collapse, fleet/compare layout) live in browser
-storage; server settings (providers, worktree defaults, auto-settlement, GitHub credentials) live on
-the server in `userdata/settings.json` (with checked-in repo defaults in `hobotnica.json`, falling
-back to `t3.json`).
+storage. Server settings live in `userdata/settings.json`, which
+[`serverSettings.ts`](../../apps/server/src/serverSettings.ts) owns: it writes the file atomically,
+moves secret fields into the secret store, and watches the directory so hand edits reload. Clients
+change settings only through the settings RPCs, never by writing the file. Checked-in repository
+defaults come from `hobotnica.json` (falling back to `t3.json`); see
+[project files](./10_workspaces-verification.md#project-files).
 
 ## Durable intent and side effects
 
@@ -104,15 +108,9 @@ committed, not that provider, checkpoint, or follow-up work finished. Never put 
 command decisions or the database transaction. Effects tied to a lost provider process are retired
 on recovery rather than replayed.
 
-Every agent-driven run of a delegated child (its first turn and later continuations) carries an
-admission limit from its target driver, and its first `provider-turn.start` claim is its admission.
-The outbox claims that start only while the run's provider instance has fewer in-flight delegated
-turns (`starting` or `running`, never paused or settled) than the limit. Per instance, the oldest
-start that is otherwise claimable goes first, so a start held back by its own thread does not stall
-the instance. Waiting starts stay pending rows: they hold no worker slot, start no execution
-timeout (which arms only once the turn runs), are not admitted during a drain or counted as its
-blockers, and survive a restart. A person messaging the child clears the thread's binding; runs
-already queued or running keep theirs.
+Delegated runs wait for admission from their target driver as pending outbox rows. Admission,
+waves, quota routing, drains, and rewind barriers are owned by
+[orchestration mechanics](./06_orchestration.md).
 
 The event log retains only a bounded replay window, so projections cannot be rebuilt from scratch
 from the log. Retained events must remain decodable across upgrades: schema changes affect stored
@@ -120,15 +118,10 @@ history at startup, not just live RPC traffic.
 
 ## Full-history search
 
-MCP extended search uses separate FTS5 indexes for settled activity and subagent messages.
-A shared default-deny extractor materializes bounded search text within projection writes and
-resumable backfill transactions. A scoped server fiber backfills historical rows in pages. Offline
-compaction marks the indexes dirty before SQLite can renumber rowids and rebuilds them afterward.
-Extended reads report incomplete history during backfill and suppress dirty indexes.
-
-Thread credentials are scoped to their own thread and live locally attributed descendants.
-Only a verified owner credential can search across a project. Visibility follows the canonical
-source rows, so inherited fork history is searchable once and retained deleted sources stay hidden.
+MCP extended search uses separate FTS5 indexes for settled activity and subagent messages, filled
+inside projection writes and by a resumable backfill. Index maintenance is owned by
+[persistence](./09_persistence-migrations.md#full-text-search-indexes); what may be indexed and who
+may search it by [SECURITY.md](../../SECURITY.md#full-history-mcp-search).
 
 ## Turn completion and checkpoints
 

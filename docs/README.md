@@ -2,36 +2,15 @@
 
 ## Using Hobotnica
 
-New to Hobotnica? Start with the **[User Guide & Index](./user/README.md)** for how Hobotnica works, prerequisites, expectations, and the complete directory of feature guides.
-
-### Essentials
-
-- [Install Hobotnica](./user/install.md) · [FAQ](./user/faq.md)
-- [Working with threads](./user/thread-sidebar.md) · [Messages and context](./user/composer.md) · [Permission modes](./user/permission-modes.md)
-- [Source control (GitHub)](./user/source-control.md) · [Subagents and Fleet Rail](./user/subagents.md)
-- [Settings and project overrides](./user/project-settings.md) · [Project config (`hobotnica.json`)](./user/hobotnica-json.md) · [Multi-repo projects](./user/multi-repo-projects.md)
-
-### Cockpit & automation
-
-- [Visual replies (HTML renders)](./user/html-renders.md) · [Text generation models](./user/text-generation.md)
-- [Keybindings](./user/keybindings.md) · [Usage and quotas](./user/usage.md)
-
-### Operations & integrations
-
-- [Outside agents (MCP & `hobotnica thread`)](./user/outside-agents.md) · [Secrets](./user/secrets.md)
-- [Linux background service, desktop shell & Hyprland](./user/background-service.md) · [CLI reference (`hobotnica`)](./user/cli.md)
-
-### Providers
-
-[Codex](./user/providers-codex.md) · [Claude](./user/providers-claude.md) · [Antigravity](./user/providers-antigravity.md) · [Grok Build](./user/providers-grok.md) · [ACP providers](./user/providers-acp.md)
+Start with the **[User Guide & Index](./user/README.md)**. It explains how Hobotnica works, lists the supported providers, and indexes every feature guide, from [installing](./user/install.md) to the [CLI reference](./user/cli.md).
 
 ---
 
 ## Working on Hobotnica
 
-Start with the [development runbook](./operations/00_development.md) and [contribution guide](../CONTRIBUTING.md).
+Start with the [development runbook](./operations/00_development.md), the [contribution guide](../CONTRIBUTING.md), and the agent instructions in [AGENTS.md](../AGENTS.md). Repo-local agent skills live in [`.agents/skills`](../.agents/skills/).
 
-Internal docs preserve architectural decisions, trust boundaries, conventions, and cross-cutting traps that the source alone does not explain. Most code changes do not need an internal documentation update. Follow the [documentation rules](../AGENTS.md#documentation-hygiene) before adding anything.
+Internal docs preserve architectural decisions, trust boundaries, conventions, and cross-cutting traps that the source alone does not explain. Each invariant has one owner doc; others link to it. Most code changes do not need an internal documentation update. Follow the [documentation rules](../AGENTS.md#documentation-hygiene) before adding anything.
 
 ### Internals (in reading order)
 
@@ -40,14 +19,21 @@ Internal docs preserve architectural decisions, trust boundaries, conventions, a
 - [02 · Effect services](./internals/02_effect-services.md)
 - [03 · Providers](./internals/03_providers.md)
 - [04 · Environment auth and isolation](./internals/04_environment-auth.md)
+- [05 · Cockpit](./internals/05_cockpit.md)
+- [06 · Orchestration mechanics](./internals/06_orchestration.md)
 - [07 · Restarts and crash recovery](./internals/07_server-updates.md)
+- [08 · Authoring MCP tools](./internals/08_mcp-tools.md)
+- [09 · Persistence and migrations](./internals/09_persistence-migrations.md)
+- [10 · Workspaces and verification](./internals/10_workspaces-verification.md)
 - [15 · Testing](./internals/15_testing.md)
 - [16 · Performance regression checks](./internals/16_performance-regressions.md)
 - [17 · Scripts](./internals/17_scripts.md)
+- [Security model and threat boundaries](../SECURITY.md)
 
 ### Runbooks
 
 - [00 · Development and local builds](./operations/00_development.md)
 - [01 · Dev container](./operations/01_devcontainer.md)
 - [04 · Observability](./operations/04_observability.md)
+- [05 · Releasing Hobotnica](./operations/05_release.md)
 - [Linux user service & Hyprland packaging](../packaging/linux/README.md)

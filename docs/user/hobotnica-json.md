@@ -17,6 +17,7 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 
 ```json
 {
+  "$schema": "https://hobotnica.local/schema/hobotnica.json",
   "iconPath": "assets/logo.svg",
   "defaultThreadEnvMode": "worktree",
   "worktreeSubmodules": "top-level",
@@ -43,19 +44,23 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 }
 ```
 
-An optional `"$schema"` string may be included if you generate a local JSON Schema from `packages/contracts/src/projectFile.ts`.
+`verifyGates`, `teamRosters`, and `defaultInteractionMode` are left out of the example above; see their rows below.
 
 ### Top-level fields
 
-| Field                        | Values / Description                                                                                                                                                                          |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `iconPath`                   | Workspace-relative path to a project icon (checked before auto-detected icons).                                                                                                               |
-| `defaultThreadEnvMode`       | `"local"` or `"worktree"` — default workspace mode for new threads.                                                                                                                           |
-| `worktreeSubmodules`         | `"recursive"` (default), `"top-level"`, or `"none"`.                                                                                                                                          |
-| `worktreeSparsePatternsPath` | Repo-relative path to a Git sparse-checkout pattern file (non-cone syntax; Git 2.35+).                                                                                                        |
-| `ignoreRepositories`         | Repo-relative paths to exclude in [multi-repo projects](./multi-repo-projects.md).                                                                                                            |
-| `worktreeLayout`             | Custom `{ "create": "...", "remove": "..." }` commands for multi-repo or custom worktrees (requires approval; see [Custom worktree layout](./multi-repo-projects.md#custom-worktree-layout)). |
-| `scripts`                    | Up to 50 project actions (see below).                                                                                                                                                         |
+| Field                        | Values / Description                                                                                                                                                                                                                                                                           |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iconPath`                   | Workspace-relative path to a project icon (checked before auto-detected icons).                                                                                                                                                                                                                |
+| `defaultThreadEnvMode`       | `"local"` or `"worktree"` — default workspace mode for new threads.                                                                                                                                                                                                                            |
+| `worktreeSubmodules`         | `"recursive"` (default), `"top-level"`, or `"none"`.                                                                                                                                                                                                                                           |
+| `worktreeSparsePatternsPath` | Repo-relative path to a Git sparse-checkout pattern file (non-cone syntax; Git 2.35+).                                                                                                                                                                                                         |
+| `ignoreRepositories`         | Repo-relative paths to exclude in [multi-repo projects](./multi-repo-projects.md).                                                                                                                                                                                                             |
+| `worktreeLayout`             | Custom `{ "create": "...", "remove": "..." }` commands for multi-repo or custom worktrees (requires approval; see [Custom worktree layout](./multi-repo-projects.md#custom-worktree-layout)).                                                                                                  |
+| `scripts`                    | Up to 50 project actions (see below).                                                                                                                                                                                                                                                          |
+| `$schema`                    | Optional JSON Schema URL for editor validation, typically `https://hobotnica.local/schema/hobotnica.json`. Hobotnica does not fetch it.                                                                                                                                                        |
+| `verifyGates`                | Up to 50 verification commands that an operator must approve before they run. Only read from `hobotnica.json`, never from `t3.json`. See [Verification gates](./verify-gates.md).                                                                                                              |
+| `teamRosters`                | Shared [team rosters](./subagents.md#team-rosters): named sets of seats (provider, model, effort, isolation) that agents can delegate across when a message mentions one of the roster's `keywords`. A roster saved in **Settings → Teams & Rosters** with the same `id` overrides it locally. |
+| `defaultInteractionMode`     | `"default"` or `"plan"`: the interaction mode for new threads. A project override in `settings.json` wins; otherwise this value beats the server default.                                                                                                                                      |
 
 ## Project actions (`scripts`)
 

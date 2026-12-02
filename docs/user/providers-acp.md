@@ -1,6 +1,6 @@
 # ACP providers
 
-Hobotnica can run any coding agent from the official [ACP Registry](https://agentclientprotocol.com/get-started/registry) or any local ACP-compatible command (including **GLM / Z.AI** via `glm-acp-agent`). Built-in first-party drivers (**Claude**, **Codex**, and **Antigravity**) have dedicated cards in **Settings → Providers & Auth** (`Ctrl+,`).
+Hobotnica can run any coding agent from the official [ACP Registry](https://agentclientprotocol.com/get-started/registry) or any local ACP-compatible command (including **GLM / Z.AI** via `glm-acp-agent`). Built-in first-party drivers (**Codex**, **Claude**, **Antigravity**, **Grok**, and **DeepSeek**) have dedicated cards in **Settings → Providers & Auth** (`Ctrl+,`).
 
 Hobotnica negotiates ACP v2 preview when supported and falls back to ACP v1 automatically. For `claude-agent-acp`, set `CLAUDE_AGENT_ACP_EXPERIMENTAL_V2=0` in the instance's environment overrides if you need ACP v1.
 
@@ -39,4 +39,4 @@ File reads and searches never wait for approval.
 
 ## Checkpoints
 
-Checkpoint rollback is currently a server-side capability (not yet exposed as a rewind button in the Cockpit UI). When invoked on the server, it restores workspace files as usual; because generic ACP agents cannot rewind their own conversation state, the next turn starts a fresh session with the kept conversation history.
+Open a turn's diff to reach its checkpoint. Generic ACP agents cannot rewind their own conversation, so instead of **Rewind to here** the Cockpit offers **Fork thread at checkpoint**, which starts a new thread from that turn's workspace snapshot.

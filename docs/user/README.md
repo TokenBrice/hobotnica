@@ -9,7 +9,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 ### Core concepts
 
 - **Local server & Cockpit**: The `hobotnica` server runs on the machine holding your code and provider CLIs, binding strictly to loopback (`127.0.0.1`, default port `3873`). The browser-based cockpit connects over authenticated HTTP and WebSocket to manage threads, subagent fleets, and GitHub pull requests.
-- **Hobotnica drives your existing agents.** Use Claude Code, Codex, Google Antigravity, Grok Build, or any ACP-compatible agent, including GLM / Z.AI. You can switch providers or models mid-thread and let one agent delegate tasks to another. [Grok Build](./providers-grok.md) · [ACP providers](./providers-acp.md)
+- **Hobotnica drives your existing agents.** Built-in providers are [Codex](./providers-codex.md), [Claude Code](./providers-claude.md), [Google Antigravity](./providers-antigravity.md), [Grok Build](./providers-grok.md), [DeepSeek](./providers-deepseek.md), and any [ACP-compatible agent](./providers-acp.md), including GLM / Z.AI. You can switch providers or models mid-thread and let one agent delegate tasks to another.
 - **Projects**: A project points to a folder on your machine (a single Git repo, a [multi-repo folder](./multi-repo-projects.md), or a plain folder).
 - **Threads & Worktrees**: Each task gets its own **thread**. Run a thread in the project's main checkout, or create an isolated Git **worktree** so multiple agents can work in parallel without stepping on each other.
 - **Fleet Rail & Council Compare**: Inspect parallel delegated and provider-native subagents in the **Fleet Rail** (`Alt+3`), drill into live output in the **Live Child Inspector** (`Alt+4`), and compare outputs side-by-side in **Council Compare** (`Alt+C`).
@@ -50,18 +50,19 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 - [Working with threads](./thread-sidebar.md) — Starting threads, worktrees, sidebar reordering, context menus, and searching.
 - [Messages and context](./composer.md) — Composer, attachments, queueing/steering, slash commands, and model picker.
 - [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
-- [Subagents and Fleet Rail](./subagents.md) — Parallel delegated and provider-native subagents, Live Child Inspector, Council Compare, and ClaudeVille bridge.
+- [Subagents and Fleet Rail](./subagents.md) — Parallel delegated and provider-native subagents, waves and team rosters, Live Child Inspector, Council Compare, and ClaudeVille bridge.
+- [Verification gates](./verify-gates.md) — Operator-approved checks from `hobotnica.json` that prove a worktree is green and can be required before pull requests are created or merged.
 - [Source control (GitHub)](./source-control.md) — GitHub authentication, adding/cloning projects, PR pills, linked PRs, and PR watching.
 - [Visual replies (HTML renders)](./html-renders.md) — Sandboxed inline HTML charts, diagrams, and mockups.
 
 ### Projects & customization
 
-- [Settings and project overrides](./project-settings.md) — Cockpit settings, `settings.json`, worktree cleanup, and auto-settlement.
+- [Settings and project overrides](./project-settings.md) — Cockpit settings tabs, removing projects, `settings.json`, worktree cleanup, and auto-settlement.
 - [Project configuration (`hobotnica.json`) and actions](./hobotnica-json.md) — Checked-in repo config (`hobotnica.json`, with `t3.json` fallback), scripts, and schema reference.
 - [Projects with several repositories](./multi-repo-projects.md) — Multi-repo folders, external folders (`--track`), submodules, and custom worktree layouts.
 - [Text generation models](./text-generation.md) — Fast API models for thread titles, commit messages, and PR descriptions.
 - [Keybindings](./keybindings.md) — Physical-key (`event.code`) Cockpit shortcuts and `keybindings.json`.
-- [Usage and quotas](./usage.md) — Quota micro-bars and usage-limit recovery.
+- [Usage and quotas](./usage.md) — Quota micro-bars, usage-limit recovery, and automatic quota failover.
 
 ### Providers
 
@@ -69,6 +70,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 - [Claude](./providers-claude.md) — Multi-account `CLAUDE_CONFIG_DIR`, idle compaction, skills, MCP OAuth, and OpenRouter.
 - [Antigravity](./providers-antigravity.md) — Managed runtime, Google/Vertex sign-in and `agy` CLI import, skills, and attachments.
 - [Grok Build](./providers-grok.md) — CLI setup, permissions, and X search in direct and delegated threads.
+- [DeepSeek](./providers-deepseek.md) — `dsh` CLI setup over ACP, API key, and binary path.
 - [ACP providers](./providers-acp.md) — ACP Registry agents, local ACP commands, and GLM (Z.AI) ACP setup.
 
 ### Integrations & operations
@@ -76,4 +78,4 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 - [Outside agents](./outside-agents.md) — Connecting local MCP clients to `/mcp` with bearer auth, plus `hobotnica thread` host scripting.
 - [Secrets](./secrets.md) — Private in-thread agent secret request cards (`request_secret`).
 - [Linux background service & Hyprland](./background-service.md) — `systemd --user` service, `hobotnica-desktop` Tauri v2 shell and Wayland Chrome fallback, ClaudeVille bridge, and `hobotnica doctor`.
-- [CLI reference (`hobotnica`)](./cli.md) — Complete overview of `hobotnica` subcommands.
+- [CLI reference (`hobotnica`)](./cli.md) — Complete overview of `hobotnica` subcommands, including `focus` and `update`.

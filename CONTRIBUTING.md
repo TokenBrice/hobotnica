@@ -16,7 +16,7 @@ vp run dev
 
 `vp run dev` runs the server on `13873` and the cockpit dev server on `5833` in single-origin proxy mode, storing dev state in `.hobotnica/dev` inside the repository. See [`docs/operations/00_development.md`](./docs/operations/00_development.md) for full setup details.
 
-3. **Optional (`apps/desktop`):** If you are changing the Linux/Wayland Tauri v2 desktop shell, also install **Rust `1.90+`** and the Linux GTK/WebKit2GTK development packages (`pkg-config`, `libdbus-1-dev`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`).
+3. **Optional (`apps/desktop`):** If you are changing the Linux/Wayland Tauri v2 desktop shell, also install Rust with `rustup` (it picks up the toolchain pinned in [`rust-toolchain.toml`](./rust-toolchain.toml)) and the Linux GTK/WebKit2GTK development packages (`pkg-config`, `libdbus-1-dev`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`).
 
 ## Pull request guidelines
 
@@ -48,7 +48,7 @@ Focused tests can be run directly with `vp test run <files>` (use `--maxWorkers=
 Read [`AGENTS.md`](./AGENTS.md) for full engineering conventions. Key invariants enforced by CI and tests:
 
 - **`apps/server`**: Effect services using `Effect.fn("Service.operation")` with thin transport handlers, strict loopback-by-default networking, zero phone-home, and strict isolation from `~/.t3`.
-- **`apps/cockpit`**: Zero Effect runtime imports (type-only `@hobotnica/*` imports only), strict gzip budgets (`entryJsGz <= 175 KB`, `entryCssGz <= 15 KB`, lazy `@pierre/words <= 95 KB`), no `backdrop-filter`, no looping CSS animations, and no baked `VITE_HTTP_URL`/`VITE_WS_URL`.
+- **`apps/cockpit`**: Zero Effect runtime imports (type-only `@hobotnica/*` imports, plus the pure `@hobotnica/shared/*` subpaths allowlisted in [`cockpitAllowedShared.ts`](./scripts/lib/cockpitAllowedShared.ts)), strict gzip budgets (`entryJsGz <= 175 KB`, `entryCssGz <= 15 KB`, lazy `@pierre/words <= 95 KB`), no `backdrop-filter`, no looping CSS animations, and no baked `VITE_HTTP_URL`/`VITE_WS_URL`.
 - **Tests**: Prove bug fixes with a test at the lowest layer that reproduces the issue; use `TestClock` and deterministic async draining rather than sleeps or polling loops (see [`docs/internals/15_testing.md`](./docs/internals/15_testing.md)).
 
 ## Code of conduct

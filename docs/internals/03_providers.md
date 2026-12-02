@@ -4,11 +4,12 @@ Provider protocols, account ownership, permissions, and capabilities belong at t
 [adapter boundary](../../packages/provider-core/src/server/ProviderAdapter.ts). Orchestration and
 clients read declared capabilities, never provider names.
 
-Hobotnica ships first-party drivers for **Claude Code** (`ClaudeDriver`), **Codex** (`CodexDriver`),
-**Antigravity** (`AntigravityDriver`), **Grok** (`GrokDriver`), and **DeepSeek** (`DeepSeekDriver`).
-Grok and DeepSeek use dedicated ACP flavors. Hobotnica also supports generic ACP registry and local
-command providers
-(`packages/provider-acp`, `packages/provider-acp-registry`).
+The registered drivers are `BUILT_IN_DRIVERS` in
+[`builtInDrivers.ts`](../../apps/server/src/provider/builtInDrivers.ts): first-party Codex, Claude
+Code, Antigravity, Grok, and DeepSeek drivers, plus the generic ACP registry and local command
+driver (`packages/provider-acp`, `packages/provider-acp-registry`). Grok and DeepSeek use dedicated
+ACP flavors. To add or rename a driver, follow the
+[add-provider skill](../../.agents/skills/add-provider/SKILL.md).
 
 ## Identity and integration shape
 
@@ -80,6 +81,39 @@ the capability and permission claims match what the protocol can enforce.
   bypass a provider's sandbox or approval rules.
 - **Hobotnica MCP tools.** Inject the thread's authenticated MCP server so agents can reach
   Hobotnica tools, and keep turns working if that server is unreachable.
+
+## Shared ACP processes
+
+[`AcpSharedProcessPool.ts`](../../packages/provider-acp/src/server/AcpSharedProcessPool.ts) lets
+several logical ACP sessions share one agent process. DeepSeek is its only user today.
+
+- **The pool key is the trust boundary.** Command, arguments, neutral spawn directory, state home,
+  instance-only environment, credentials generation, permission policy, and overlay hash all form
+  the key, so sessions with different credentials or policies never share a process. Bump the
+  sideband `compatibilityKey` whenever the FD 3 protocol or admission rules change.
+- **Processes start outside any workspace.** A slot spawns in an owner-only neutral directory and
+  each session supplies its own workspace and MCP bearer; thread credentials never enter the pooled
+  environment. Trust rules: [DeepSeek ACP pools](../../SECURITY.md#deepseek-acp-pools).
+- Proven by [`AcpSharedProcessPool.test.ts`](../../packages/provider-acp/src/server/AcpSharedProcessPool.test.ts)
+  and [`AcpSharedProcessPool.integration.test.ts`](../../apps/server/src/provider/AcpSharedProcessPool.integration.test.ts).
+
+## Codex provider worker pilot
+
+With `HOBOTNICA_PROVIDER_WORKER_PILOT=codex` on Linux, the Codex adapter, its app-server stdio,
+and the managed token broker run in a worker inside a systemd user scope that outlives the server
+([`provider/worker/`](../../apps/server/src/provider/worker/)).
+
+- **Adopt or fence, never guess.** On startup [`Registry.ts`](../../apps/server/src/provider/worker/Registry.ts)
+  adopts a leftover worker only when its record matches the current wire `protocolVersion` (3, in
+  [`Identity.ts`](../../apps/server/src/provider/worker/Identity.ts)), its unit is live, its process
+  start time matches, and the launch secret authenticates. Anything else is fenced. Bump
+  `protocolVersion` for any incompatible change to the worker wire or journal.
+- **Replay commits with projections.** [`Adoption.ts`](../../apps/server/src/provider/worker/Adoption.ts)
+  rebuilds consumers before replay, and each journal cursor commits in the same SQLite transaction as
+  its projection writes. A journal overflow fences the scope and interrupts the run.
+- **Lost writes stay lost.** The worker's MCP proxy retries only idempotent reads and local
+  idempotent tools; write claims are recorded before execution so a replay across restarts is
+  denied. Trust rules: [Codex provider worker pilot safeguards](../../SECURITY.md#codex-provider-worker-pilot-safeguards).
 
 ## Model manifest
 

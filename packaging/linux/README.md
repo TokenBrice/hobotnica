@@ -62,6 +62,9 @@ Launch the Hobotnica cockpit window:
 
 `hobotnica-open --thread <id>` opens a specific thread. `hobotnica focus <id>`
 (or `hobotnica thread open <id>`) first asks a visible local Cockpit to focus it.
+It sends the request over the server's owner-private `<HOBOTNICA_HOME>/userdata/local-control.sock`;
+the `hobotnica-focus-peer` helper checks the socket peer's UID and PID with `SO_PEERCRED`
+against the live runtime record before the CLI hands over the owner token.
 If no eligible window receives the request, the CLI opens the deep link.
 
 The desktop entry offers **Open Cockpit** and **Open oldest Needs You**.
@@ -89,11 +92,27 @@ When using the Chrome fallback, `hobotnica-open` honors `HOBOTNICA_OZONE_PLATFOR
 
 ## Upgrading Hobotnica
 
+There are two ways to upgrade: rebuild the checkout the service runs from, or stage releases with `hobotnica update`.
+
 1. Check out the release you want, install its dependencies with `vp i`, and rebuild with `vp run --filter hobotnica build`. Run `vp run desktop:build` if you use the native shell.
 2. Rerun `./packaging/linux/install-user-service.sh` with the same `--port` and `HOBOTNICA_HOME` as your current install. The installer backs up modified service and desktop files as `.bak` and uses timestamped names for later backups. It runs `daemon-reload` and restarts the active service when the loaded unit path matches the installed file.
 3. Check `systemctl --user status hobotnica.service` and refresh the Cockpit. Close and reopen the native shell if you rebuilt it.
 
 Threads and unexpired browser sessions persist across restarts when the service uses the same data directory and port. Passing `--no-enable` or running from a Hobotnica thread (`HOBOTNICA_THREAD_ID` is set) skips both `daemon-reload` and restart. Run `systemctl --user daemon-reload && systemctl --user restart hobotnica.service` from a terminal when ready.
+
+### Staged releases
+
+`hobotnica update` keeps built releases under `<HOBOTNICA_HOME>/releases/<sha>` and points `releases/current` at the selected one, so the service no longer runs from a checkout you are editing:
+
+```bash
+hobotnica update stage                 # build HEAD of the current checkout
+hobotnica update stage --from <ref>    # or another ref or checkout
+./packaging/linux/install-user-service.sh --staged
+hobotnica update activate <sha>
+hobotnica update rollback              # back to the previous release and database
+```
+
+`--staged` renders the unit against `releases/current/dist/bin.mjs`; the installer also picks staged mode when `releases/current` exists and `HOBOTNICA_BIN` is not set. `activate` stops the service, backs up `statev2.sqlite` when the release adds migrations, and restores the previous release and database if the new one does not become ready. [Restarts and crash recovery](../../docs/internals/07_server-updates.md) covers the readiness and rollback rules.
 
 The unit records the absolute Node.js path in `ExecStart`. Node.js 26.13.1 or newer is required. With a version manager such as mise, nvm, or Volta, keep that path available or rerun the installer after changing Node versions. A stable system Node path avoids this dependency.
 
@@ -191,5 +210,5 @@ fall back to Obsidian.
 The Linux editor picker discovers the `githobotnica` executable on the server's PATH.
 GitHobotnica receives the selected worktree and any branch, pull request, or thread
 context. To send a draft back, use the dedicated bearer token the server creates at
-`$HOBOTNICA_STATE_DIR/secrets/githobotnica-bridge-token` (mode `0600`). Keep a
+`<HOBOTNICA_HOME>/userdata/secrets/githobotnica-bridge-token` (mode `0600`). Keep a
 Cockpit window connected to receive the draft.

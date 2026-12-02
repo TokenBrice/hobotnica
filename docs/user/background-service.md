@@ -17,9 +17,9 @@ Use `--port <port>` to override the default port (`3873`), or `--no-enable` to w
 
 - `~/.config/systemd/user/hobotnica.service`
 - `~/.local/share/applications/hobotnica.desktop`
-- `~/.local/share/icons/hicolor/scalable/apps/hobotnica.svg`
-- `~/.local/bin/hobotnica-open`
-- `~/.local/bin/hobotnica-desktop` (when `apps/desktop/target/release/hobotnica-desktop` is built)
+- `~/.local/share/icons/hicolor/scalable/apps/hobotnica.svg` and `~/.local/share/icons/hicolor/128x128/apps/hobotnica.png`
+- `~/.local/bin/hobotnica` and `~/.local/bin/hobotnica-open`
+- `~/.local/bin/hobotnica-desktop` and `~/.local/bin/hobotnica-focus-peer` (when built under `apps/desktop/target/release/`)
 
 Enable and start the service on first install, then use the standard `systemctl --user` commands.
 
@@ -38,6 +38,8 @@ The unit sets `HOBOTNICA_SERVICE_MANAGED=1`, which makes startup logs show the c
 Check out the new release, run `vp i`, and repeat the build and install steps above. Use the same `--port` and `HOBOTNICA_HOME` as the existing service. The installer backs up modified service and desktop files as `.bak` and gives later backups timestamped names. It reloads systemd and restarts the active service when the loaded unit path matches the installed file. Refresh the Cockpit to see the new version badge. Unexpired browser sessions and stored threads survive the restart.
 
 If you use `--no-enable` or run the installer from a Hobotnica thread, run `systemctl --user daemon-reload && systemctl --user restart hobotnica.service` from a terminal when ready. If your installed Node path comes from a version manager, rerun the installer whenever that path changes. See [Linux packaging](../../packaging/linux/README.md#upgrading-hobotnica) for details.
+
+To keep the service off the checkout you edit, stage builds instead: `hobotnica update stage`, install once with `./packaging/linux/install-user-service.sh --staged`, then `hobotnica update activate <sha>` (or `hobotnica update rollback`). A failed activation restores the previous release and database. See [Staged releases](../../packaging/linux/README.md#staged-releases) and the [CLI reference](./cli.md#local-releases).
 
 ## Launch the Cockpit window (`hobotnica-open`)
 
@@ -83,7 +85,7 @@ Environment="HOBOTNICA_HYPRLAND_WINDOW_CLASS=Hobotnica"
 
 ## ClaudeVille bridge and `~/.t3` isolation
 
-- **ClaudeVille loopback bridge**: Disabled by default in `hobotnica.service` (`HOBOTNICA_CLAUDEVILLE_BRIDGE=0`, `HOBOTNICA_CLAUDEVILLE_URL=http://127.0.0.1:4000`). Enable it with `Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=1"` via `systemctl --user edit hobotnica.service` if you run ClaudeVille locally; Hobotnica then creates a `0600` bearer token at `~/.local/share/hobotnica/userdata/secrets/claudeville-bridge-token`. Test focus/connectivity from **Settings → ClaudeVille Bridge**.
+- **ClaudeVille loopback bridge**: Disabled by default in `hobotnica.service` (`HOBOTNICA_CLAUDEVILLE_BRIDGE=0`, `HOBOTNICA_CLAUDEVILLE_URL=http://127.0.0.1:4000`). Enable it with `Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=1"` via `systemctl --user edit hobotnica.service` if you run ClaudeVille locally; Hobotnica then creates a `0600` bearer token at `~/.local/share/hobotnica/userdata/secrets/claudeville-bridge-token`. Test focus/connectivity from **Settings → General → Integrations**.
 - **Strict `~/.t3` isolation**: State, SQLite DB, logs, secrets, WebKitGTK profile, and Chrome profile all live under `HOBOTNICA_HOME=~/.local/share/hobotnica` with `UMask=0077` and `NoNewPrivileges=yes`. The installer, desktop shell, launcher, and server runtime reject any `HOBOTNICA_HOME` resolving into stock `~/.t3`, and exclude `~/.t3` paths from the rendered service `PATH`.
 
 ## Reclaim database space

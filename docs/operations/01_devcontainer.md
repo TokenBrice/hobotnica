@@ -1,6 +1,6 @@
 # Dev container
 
-`.devcontainer/` provides a Linux development environment matching CI, with Node 26, `vp`, the GitHub CLI (`gh`), Rust, and GTK/WebKit2GTK system dependencies installed and workspace dependencies prepared before you attach. Open the repo in VS Code ("Reopen in Container") or create a GitHub Codespace.
+`.devcontainer/` provides a Linux development environment matching CI, with Node 26, `vp`, the GitHub CLI (`gh`), Rust, and GTK/WebKit2GTK/AppIndicator system dependencies installed and workspace dependencies prepared before you attach. Open the repo in VS Code ("Reopen in Container") or create a GitHub Codespace.
 
 ## What works
 
@@ -9,7 +9,7 @@
 
 ## State and caching
 
-`HOBOTNICA_HOME` defaults to `${containerWorkspaceFolder}/.hobotnica` in the container, so direct CLI invocations write state under `.hobotnica/userdata`, while `vp run dev` isolates development state under `.hobotnica/dev/userdata` (or pass `--home-dir` / `HOBOTNICA_HOME` pointing outside `~/.t3`). Named Docker volumes hold the pnpm store and root `node_modules` so container rebuilds stay fast and off slow host bind mounts. The host sees an empty `node_modules`; run tooling inside the container.
+`devcontainer.json` sets `HOBOTNICA_HOME=${containerWorkspaceFolder}/.hobotnica`, so direct CLI invocations (`node apps/server/dist/bin.mjs`, `hobotnica thread`) write state under `.hobotnica/userdata`. `vp run dev` ignores that variable and keeps development state under `.hobotnica/dev/userdata`; pass `--home-dir` to choose another directory outside `~/.t3`. Named Docker volumes hold the pnpm store and root `node_modules` so container rebuilds stay fast and off slow host bind mounts. The host sees an empty `node_modules`; run tooling inside the container.
 
 ## Out of scope
 
