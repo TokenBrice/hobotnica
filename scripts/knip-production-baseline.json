@@ -1,0 +1,24 @@
+{
+  "files": [
+    "apps/server/src/git/refreshPushedPullRequests.ts",
+    "apps/server/src/observability/OtlpEndpointCheck.ts",
+    "apps/server/src/orchestration-v2/workflowScriptQuery.ts",
+    "apps/server/src/persistence/ProviderSessionRuntime.ts",
+    "apps/server/src/project/AgentSessionImporter.ts",
+    "apps/server/src/project/AgentSessionJson.ts",
+    "apps/server/src/project/AgentSessionScanner.ts",
+    "apps/server/src/project/ScratchThreadPromotion.ts",
+    "apps/server/src/provider/CodexChatGptHandoff.ts",
+    "apps/server/src/provider/providerMaintenanceCommandCoordinator.ts",
+    "apps/server/src/provider/providerMaintenanceRunner.ts",
+    "apps/server/src/secrets/SecretCheck.ts",
+    "apps/server/src/sourceControl/SourceControlDiscovery.ts",
+    "apps/server/src/utils/subscribeBeforeSnapshot.ts",
+    "apps/server/src/workspace/IgnorePatterns.ts",
+    "apps/server/src/workspace/LayoutCommandApprovalWrites.ts",
+    "apps/server/src/workspace/WorkspaceFileSystem.ts",
+    "apps/server/src/workspace/fileHeaderMimeType.ts"
+  ],
+  "dependencies": ["apps/server/package.json:stream-chain", "apps/server/package.json:stream-json"],
+  "binaries": []
+}

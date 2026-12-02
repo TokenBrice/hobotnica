@@ -12,13 +12,11 @@
     "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../vite.config.ts --dir ."
   },
-  "dependencies": {
-    "@effect/platform-node": "catalog:",
-    "@hobotnica/shared": "workspace:*",
-    "effect": "catalog:"
-  },
   "devDependencies": {
+    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
+    "@hobotnica/shared": "workspace:*",
+    "effect": "catalog:",
     "postject": "1.0.0-alpha.6",
     "typescript-legacy": "npm:typescript@~6.0.3",
     "vite-plus": "catalog:"

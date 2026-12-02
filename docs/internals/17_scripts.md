@@ -21,7 +21,13 @@ Repository and package scripts are written in TypeScript with Effect and `effect
 - **References:** [`scripts/check-changed.ts`](../../scripts/check-changed.ts) and [`scripts/dev-runner.ts`](../../scripts/dev-runner.ts).
 
 Pre-commit formats and lints staged files. CI and `vp run check:changed` check for unused files and
-dependencies with `knip:check:files`, and for unused exports with `knip:check:exports`.
+dependencies with `knip:check:files`, and for unused exports with `knip:check:exports`. Those count
+tests as entries, so code only tests reach passes. `knip:check:production`
+([`scripts/check-knip-production.ts`](../../scripts/check-knip-production.ts)) runs `knip --production`,
+where the `!`-suffixed `project` negations in `knip.jsonc` drop tests, testkits, and tooling, and
+ratchets its unused files, dependencies, and binaries against
+[`scripts/knip-production-baseline.json`](../../scripts/knip-production-baseline.json). A new finding
+fails, and so does a baseline entry that is gone, so delete the entry with the orphan it names.
 Changes under `apps/desktop/` also run the desktop Cargo test, clippy, and rustfmt checks in `check:changed`.
 
 ## Exceptions

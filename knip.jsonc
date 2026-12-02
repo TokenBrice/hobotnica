@@ -4,6 +4,12 @@
   "rules": { "types": "off", "nsTypes": "off" },
   // Drops unused-export issues for Effect schemas, whose type shares the value's name.
   "preprocessor": "./scripts/knip-schemas.ts",
+  // Production mode keeps the root `start` script, a dev-checkout convenience running the
+  // devDependency `vp`. Not ignoreBinaries: default mode would hint it as unused.
+  "ignoreIssues": { "package.json": ["binaries"] },
+  // `project` globs ending in `!` only apply to `--production`: the first keeps Knip's
+  // default project, and the `!pattern!` negations drop test-only code there, so tests and
+  // testkits no longer count as production entries. Default mode ignores the negations.
   "workspaces": {
     ".": {
       // Keep vendored reference repositories outside the root project.
@@ -11,6 +17,14 @@
     },
     "scripts": {
       "entry": ["setup-worktree.ts"],
+      // Repository tooling, never shipped: no `!` suffix keeps it out of production.
+      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}"],
+    },
+    "oxlint-plugin-hobotnica": {
+      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!test/**!"],
+    },
+    "apps/cockpit": {
+      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts,css}!", "!src/testUtils/**!"],
     },
     "apps/server": {
       "entry": [
@@ -23,23 +37,42 @@
         "src/provider/testFixtures/*.mjs",
         "src/provider/worker/fixtures/*.{ts,mjs}",
       ],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        // Build, dev, and replay-recording tooling plus integration measurements.
+        "!scripts/**!",
+        "!integration/**!",
+        "!src/**/*.testkit.ts!",
+        "!src/**/*.testFixtures.ts!",
+        "!src/**/{testkit,testUtils,testing,testFixtures,fixtures}/**!",
+      ],
       "ignoreDependencies": ["@hobotnica/cockpit"],
+      // systemd-run is a host binary, not a package.
+      "ignoreIssues": { "src/provider/worker/Scope.ts": ["binaries"] },
     },
     "packages/*": {
       "includeEntryExports": true,
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!{scripts,test}/**!",
+        "!src/**/{testing,testFixtures}/**!",
+      ],
     },
     "packages/effect-acp": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],
+      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!{scripts,test}/**!"],
       "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
     },
     "packages/effect-codex-app-server": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],
+      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!{scripts,test}/**!"],
       "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
     },
     "packages/source-control-github": {
       "entry": ["graphql.config.ts", "scripts/measure-pr-preview.ts"],
+      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!scripts/**!"],
       "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
     },
   },

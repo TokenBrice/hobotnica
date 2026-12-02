@@ -74,6 +74,9 @@ jobs:
       - name: Check unused exports
         run: vp run knip:check:exports
 
+      - name: Check unreachable production files
+        run: vp run knip:check:production
+
       - name: Check release versions
         run: vp run check:versions
 

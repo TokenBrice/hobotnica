@@ -883,6 +883,7 @@ it("checks changed source paths through the Windows launcher", () => {
   ).toEqual([
     ["run", "knip:check:files"],
     ["run", "knip:check:exports"],
+    ["run", "knip:check:production"],
   ]);
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");

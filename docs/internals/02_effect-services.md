@@ -158,6 +158,6 @@ runtime.
 - Does any handler you touched do more than decode, call, and map errors?
 - Could an agent (MCP) or the CLI use this capability? If not, is that deliberate?
 - Did you extend the domain's existing service before adding a new one?
-- Did you run knip? CI and `vp run check:changed` gate `vp run knip:check:files` and `vp run knip:check:exports`.
+- Did you run knip? CI and `vp run check:changed` gate `vp run knip:check:files`, `vp run knip:check:exports`, and `vp run knip:check:production`.
 - Does every directive you added that disables a lint, type-checker, or LSP diagnostic say why, in
   a `-- reason` suffix or a comment above it?
