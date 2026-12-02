@@ -38,6 +38,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { windowsSystem32Path } from "@hobotnica/shared/windowsSystem";
 
 import { signalProcessGroup } from "@hobotnica/provider-core/server/processGroup";
+import type { AcpSharedPoolConnection } from "./AcpSharedProcessPool.ts";
 import { appendAcpStderrTail, sanitizeAcpStderrExcerpt } from "./stderr.ts";
 import {
   collectSessionConfigOptionValues,
@@ -120,8 +121,7 @@ export interface AcpSpawnInput {
 const spawnExtendsEnv = (spawn: AcpSpawnInput): boolean =>
   spawn.extendEnv ?? spawn.env === undefined;
 
-export interface AcpSessionRuntimeOptions {
-  readonly spawn: AcpSpawnInput;
+interface AcpSessionOptions {
   readonly cwd: string;
   readonly resumeSessionId?: string;
   readonly resumeMethod?: "load" | "resume";
@@ -188,6 +188,18 @@ export interface AcpSessionRuntimeOptions {
   /** Unadvertised model IDs accepted by the config option; the agent validates them. */
   readonly customModels?: ReadonlyArray<string>;
 }
+
+export interface AcpSessionRuntimeOptions extends AcpSessionOptions {
+  readonly spawn: AcpSpawnInput;
+  readonly sharedPool?: AcpSharedPoolConnection;
+}
+
+type RuntimeOptions =
+  | AcpSessionRuntimeOptions
+  | (AcpSessionOptions & {
+      readonly sharedPool: AcpSharedPoolConnection;
+      readonly spawn?: AcpSpawnInput;
+    });
 
 export interface AcpSessionRequestLogEvent {
   readonly method: string;
@@ -308,6 +320,7 @@ export function wrapCommandForLinuxCgroup(
         "trap 'exit 125' 0",
         // Bash can skip EXIT traps on failed exec; reject invalid targets with path and exit 125.
         '[ -f "$1" ] && [ -x "$1" ] || { printf "%s: %s: not an executable file\\n" "$0" "$1" >&2; exit 125; }',
+        // exec preserves the Node spawner's FD 3 sideband pipe.
         'exec "$@"',
       ].join("\n"),
       "hobotnica-acp-cgroup-wrapper",
@@ -1290,196 +1303,25 @@ interface AcpActivePrompt {
 const awaitPromptQueued = (prompt: AcpActivePrompt) =>
   Effect.raceFirst(Deferred.await(prompt.queued), Fiber.await(prompt.fiber).pipe(Effect.asVoid));
 
-const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
-  options: AcpSessionRuntimeOptions,
-  certifiedTransports: ReadonlyMap<string, ReadonlySet<AcpMcpTransport>>,
-): Effect.fn.Return<
-  AcpSessionRuntime["Service"],
-  EffectAcpErrors.AcpError,
-  ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
-> {
-  const random = yield* SecureRandom.SecureRandom;
+type AcpProcessOptions = { readonly spawn: AcpSpawnInput } & Pick<
+  AcpSessionOptions,
+  | "cwd"
+  | "ownDetachedProcessGroup"
+  | "ownDescendantProcessGroups"
+  | "processGroupPlatform"
+  | "processGroupTerminationGrace"
+  | "windowsProcessTreeTerminator"
+  | "posixProcessTreeController"
+  | "linuxCgroupController"
+>;
+
+export const spawnAcpProcess = Effect.fn("AcpSessionRuntime.spawnAcpProcess")(function* (
+  options: AcpProcessOptions,
+  runtimeScope: Scope.Scope,
+  pooled?: { readonly fd3: boolean },
+) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostPlatform = yield* HostProcess.Platform;
-  const runtimeScope = yield* Scope.fork(yield* Scope.Scope);
-  const waitForPromptOnCancel =
-    options.cancelBehavior === "wait-for-prompt" ||
-    (options.cancelBehavior === undefined && options.interruptPromptOnCancel === undefined);
-  const eventQueue = yield* Queue.unbounded<AcpSessionRuntimeEvent>();
-  const modeStateRef = yield* Ref.make<AcpSessionModeState | undefined>(undefined);
-  const toolCallsRef = yield* Ref.make(new Map<string, AcpToolCallTrackedState>());
-  const shownToolCallIds = new Set<string>();
-  const assistantItemRuntimeId = yield* random.uuidV4().pipe(
-    Effect.mapError(
-      (cause) =>
-        new EffectAcpErrors.AcpTransportError({
-          detail: "Failed to generate an ACP assistant item runtime identifier.",
-          cause,
-        }),
-    ),
-  );
-  const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
-  const configOptionsRef = yield* SubscriptionRef.make(sessionConfigOptionsFromSetup(undefined));
-  const initializeStateRef = yield* Ref.make<AcpInitializeState>({ _tag: "NotStarted" });
-  const startStateRef = yield* Ref.make<AcpStartState>({ _tag: "NotStarted" });
-  const startupMetadataRef = yield* Ref.make<ReadonlyArray<EffectAcpSchema.SessionNotification>>(
-    [],
-  );
-  const notificationSemaphore = yield* Semaphore.make(1);
-  const terminationErrorRef = yield* Ref.make<Option.Option<EffectAcpErrors.AcpError>>(
-    Option.none(),
-  );
-  const stoppingRef = yield* Ref.make(false);
-  const terminationRecorded = yield* Deferred.make<void>();
-  const stderrFailure = yield* Deferred.make<never, EffectAcpErrors.AcpError>();
-  const stderrTailRef = yield* Ref.make("");
-  const homeDirectory = yield* HostProcess.HomeDirectory;
-  const stderrDrained = yield* Deferred.make<void>();
-  const runtimeClosed = yield* Deferred.make<void>();
-  const promptSerializationSemaphore = yield* Semaphore.make(1);
-  const sessionLoadSemaphore = yield* Semaphore.make(1);
-  const promptDispatchSemaphore = yield* Semaphore.make(1);
-  const activePromptRef = yield* Ref.make<Option.Option<AcpActivePrompt>>(Option.none());
-  const assistantUpdatesOpenRef = yield* Ref.make(true);
-  const sessionLoadGateRef = yield* Ref.make<Option.Option<SessionLoadGate>>(Option.none());
-  // When replay idle makes a loaded session usable first, the agent's real
-  // session/load response is still pending; it is adopted once it arrives.
-  const lateSessionLoadRef = yield* Ref.make<
-    Option.Option<{
-      readonly payload: EffectAcpSchema.LoadSessionRequest;
-      readonly provisional: EffectAcpSchema.LoadSessionResponse;
-      readonly response: Fiber.Fiber<
-        Option.Option<EffectAcpSchema.LoadSessionResponse>,
-        EffectAcpErrors.AcpError
-      >;
-    }>
-  >(Option.none());
-  // Counts mode, config, and model writes sent to the agent and the mode and
-  // config notifications it sent back. A late session/load response predates
-  // all of them, even a write still pending or a notification that left the
-  // mode state unchanged.
-  const sessionChangeCountRef = yield* Ref.make(0);
-
-  const ensureConnected = Effect.gen(function* () {
-    const error = yield* Ref.get(terminationErrorRef);
-    if (Option.isSome(error)) {
-      return yield* error.value;
-    }
-    if (yield* Ref.get(stoppingRef)) {
-      return yield* new EffectAcpErrors.AcpTransportError({
-        detail: "The ACP session runtime is closed.",
-        cause: undefined,
-      });
-    }
-  });
-
-  const enrichProcessExitWithStderr = (
-    error: EffectAcpErrors.AcpError,
-  ): Effect.Effect<EffectAcpErrors.AcpError> =>
-    error._tag !== "AcpProcessExitedError" || (error.stderr?.trim().length ?? 0) > 0
-      ? Effect.succeed(error)
-      : Deferred.await(stderrDrained).pipe(
-          Effect.timeout("250 millis"),
-          Effect.ignore,
-          Effect.andThen(Ref.get(stderrTailRef)),
-          Effect.map((tail) => {
-            const stderr = sanitizeAcpStderrExcerpt(tail, homeDirectory);
-            return stderr.length === 0
-              ? error
-              : new EffectAcpErrors.AcpProcessExitedError({
-                  ...(error.code !== undefined ? { code: error.code } : {}),
-                  ...(error.signal !== undefined ? { signal: error.signal } : {}),
-                  ...(error.pid !== undefined ? { pid: error.pid } : {}),
-                  stderr,
-                  ...(error.cause !== undefined ? { cause: error.cause } : {}),
-                });
-          }),
-        );
-
-  const recordTermination = Effect.fn("AcpSessionRuntime.recordTermination")(function* (
-    error: EffectAcpErrors.AcpError,
-  ) {
-    if (yield* Ref.get(stoppingRef)) {
-      return;
-    }
-    const enriched = yield* enrichProcessExitWithStderr(error);
-    const firstTermination = yield* Ref.modify(terminationErrorRef, (current) =>
-      Option.isSome(current)
-        ? ([false, current] as const)
-        : ([true, Option.some(enriched)] as const),
-    );
-    if (!firstTermination) {
-      return yield* Deferred.await(terminationRecorded);
-    }
-    yield* Effect.gen(function* () {
-      yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
-      yield* Queue.offer(eventQueue, { _tag: "ConnectionTerminated", error: enriched });
-      yield* options.onTermination?.(enriched) ?? Effect.void;
-    }).pipe(Effect.ensuring(Deferred.succeed(terminationRecorded, undefined)));
-  });
-
-  const logRequest = (event: AcpSessionRequestLogEvent) =>
-    options.requestLogger ? options.requestLogger(event) : Effect.void;
-
-  const runLoggedSessionWrite = <A>(
-    method: string,
-    payload: unknown,
-    effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
-  ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
-    Ref.update(sessionChangeCountRef, (count) => count + 1).pipe(
-      Effect.andThen(runLoggedRequest(method, payload, effect)),
-    );
-
-  const withRequestTimeout = <A>(
-    method: string,
-    effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
-  ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
-    effect.pipe(
-      Effect.timeoutOrElse({
-        duration: requestTimeout,
-        orElse: () =>
-          Effect.fail(
-            new EffectAcpErrors.AcpTransportError({
-              operation: "call-rpc",
-              method,
-              detail: `${method} timed out waiting for RPC response`,
-              cause: undefined,
-            }),
-          ),
-      }),
-    );
-
-  const runLoggedRequest = <A>(
-    method: string,
-    payload: unknown,
-    effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
-  ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
-    logRequest({ method, payload, status: "started" }).pipe(
-      Effect.flatMap(() =>
-        (options.onStderr ? Effect.raceFirst(effect, Deferred.await(stderrFailure)) : effect).pipe(
-          Effect.catch((error) =>
-            enrichProcessExitWithStderr(error).pipe(Effect.flatMap(Effect.fail)),
-          ),
-          Effect.tap((result) =>
-            logRequest({
-              method,
-              payload,
-              status: "succeeded",
-              result,
-            }),
-          ),
-          Effect.onError((cause) =>
-            logRequest({
-              method,
-              payload,
-              status: "failed",
-              cause,
-            }),
-          ),
-        ),
-      ),
-    );
-
   const spawnCommand =
     options.spawn.shell === false
       ? { command: options.spawn.command, args: options.spawn.args, shell: false }
@@ -1488,7 +1330,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
           extendEnv: spawnExtendsEnv(options.spawn),
         });
   const commandLookupEnv = spawnExtendsEnv(options.spawn)
-    ? { ...process.env, ...options.spawn.env }
+    ? { ...(yield* HostProcess.Environment), ...options.spawn.env }
     : (options.spawn.env ?? {});
   const linuxCgroupLease =
     options.ownDescendantProcessGroups === true && options.processGroupPlatform === "linux"
@@ -1528,7 +1370,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
         });
   const agentScope = yield* AgentScope;
   const scopedLaunch =
-    linuxCgroupLease !== undefined || spawnCommand.shell
+    pooled !== undefined || linuxCgroupLease !== undefined || spawnCommand.shell
       ? undefined
       : yield* agentScope.wrap({
           command: spawnCommand.command,
@@ -1572,6 +1414,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
           : { detached: options.ownDetachedProcessGroup && hostPlatform !== "win32" }),
         shell: containedSpawnCommand.shell,
         forceKillAfter: "1 second",
+        ...(pooled?.fd3 ? { additionalFds: { fd3: { type: "output" } } } : {}),
       }),
     )
     .pipe(
@@ -1749,58 +1592,342 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       ),
     );
   }
-  yield* child.stderr.pipe(
-    Stream.decodeText(),
-    Stream.runForEach((chunk) =>
-      Ref.update(stderrTailRef, (current) => appendAcpStderrTail(current, chunk)).pipe(
-        Effect.andThen(
-          options.onStderr ? options.onStderr(chunk.slice(-maxStderrChunkLength)) : Effect.void,
-        ),
-        Effect.catch((error) =>
-          Effect.gen(function* () {
-            yield* recordTermination(error);
-            yield* Deferred.fail(stderrFailure, error);
-            yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
-          }),
-        ),
-      ),
-    ),
-    Effect.ensuring(Deferred.succeed(stderrDrained, undefined)),
-    Effect.ignore,
-    Effect.forkIn(runtimeScope),
-  );
+  return { child, spawnCommand, terminateProcessGroup };
+});
 
-  const acpContext = yield* Layer.build(
-    EffectAcpClient.layerChildProcess(child, {
-      ...(options.transformStdout ? { transformStdout: options.transformStdout } : {}),
-      ...(options.transformSessionUpdate
-        ? { transformSessionUpdate: options.transformSessionUpdate }
-        : {}),
-      ...(options.protocolLogging?.logIncoming !== undefined
-        ? { logIncoming: options.protocolLogging.logIncoming }
-        : {}),
-      ...(options.protocolLogging?.logOutgoing !== undefined
-        ? { logOutgoing: options.protocolLogging.logOutgoing }
-        : {}),
-      ...(options.protocolLogging?.logger ? { logger: options.protocolLogging.logger } : {}),
-      ...(options.onIncomingRequest ? { onIncomingRequest: options.onIncomingRequest } : {}),
-      onTermination: (error) =>
-        recordTermination(error).pipe(
-          Effect.ensuring(
-            Scope.close(runtimeScope, Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid),
+const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
+  options: RuntimeOptions,
+  certifiedTransports: ReadonlyMap<string, ReadonlySet<AcpMcpTransport>>,
+): Effect.fn.Return<
+  AcpSessionRuntime["Service"],
+  EffectAcpErrors.AcpError,
+  ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
+> {
+  if (
+    options.sharedPool !== undefined &&
+    (options.transformStdout !== undefined || options.onStderr !== undefined)
+  ) {
+    return yield* new EffectAcpErrors.AcpTransportError({
+      detail:
+        "Pooled ACP runtimes do not support per-session stdout transforms or stderr handlers.",
+      cause: undefined,
+    });
+  }
+  const random = yield* SecureRandom.SecureRandom;
+  const runtimeScope = yield* Scope.fork(yield* Scope.Scope);
+  const waitForPromptOnCancel =
+    options.sharedPool !== undefined ||
+    options.cancelBehavior === "wait-for-prompt" ||
+    (options.cancelBehavior === undefined && options.interruptPromptOnCancel === undefined);
+  const eventQueue = yield* Queue.unbounded<AcpSessionRuntimeEvent>();
+  const modeStateRef = yield* Ref.make<AcpSessionModeState | undefined>(undefined);
+  const toolCallsRef = yield* Ref.make(new Map<string, AcpToolCallTrackedState>());
+  const shownToolCallIds = new Set<string>();
+  const assistantItemRuntimeId = yield* random.uuidV4().pipe(
+    Effect.mapError(
+      (cause) =>
+        new EffectAcpErrors.AcpTransportError({
+          detail: "Failed to generate an ACP assistant item runtime identifier.",
+          cause,
+        }),
+    ),
+  );
+  const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
+  const configOptionsRef = yield* SubscriptionRef.make(sessionConfigOptionsFromSetup(undefined));
+  const initializeStateRef = yield* Ref.make<AcpInitializeState>({ _tag: "NotStarted" });
+  const startStateRef = yield* Ref.make<AcpStartState>({ _tag: "NotStarted" });
+  const startupMetadataRef = yield* Ref.make<ReadonlyArray<EffectAcpSchema.SessionNotification>>(
+    [],
+  );
+  const notificationSemaphore = yield* Semaphore.make(1);
+  const terminationErrorRef = yield* Ref.make<Option.Option<EffectAcpErrors.AcpError>>(
+    Option.none(),
+  );
+  const stoppingRef = yield* Ref.make(false);
+  const terminationRecorded = yield* Deferred.make<void>();
+  const stderrFailure = yield* Deferred.make<never, EffectAcpErrors.AcpError>();
+  const stderrTailRef = yield* Ref.make("");
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const stderrDrained = yield* Deferred.make<void>();
+  const runtimeClosed = yield* Deferred.make<void>();
+  const promptSerializationSemaphore = yield* Semaphore.make(1);
+  const sessionLoadSemaphore = yield* Semaphore.make(1);
+  const promptDispatchSemaphore = yield* Semaphore.make(1);
+  const activePromptRef = yield* Ref.make<Option.Option<AcpActivePrompt>>(Option.none());
+  const assistantUpdatesOpenRef = yield* Ref.make(true);
+  const sessionLoadGateRef = yield* Ref.make<Option.Option<SessionLoadGate>>(Option.none());
+  // When replay idle makes a loaded session usable first, the agent's real
+  // session/load response is still pending; it is adopted once it arrives.
+  const lateSessionLoadRef = yield* Ref.make<
+    Option.Option<{
+      readonly payload: EffectAcpSchema.LoadSessionRequest;
+      readonly provisional: EffectAcpSchema.LoadSessionResponse;
+      readonly response: Fiber.Fiber<
+        Option.Option<EffectAcpSchema.LoadSessionResponse>,
+        EffectAcpErrors.AcpError
+      >;
+    }>
+  >(Option.none());
+  // Counts mode, config, and model writes sent to the agent and the mode and
+  // config notifications it sent back. A late session/load response predates
+  // all of them, even a write still pending or a notification that left the
+  // mode state unchanged.
+  const sessionChangeCountRef = yield* Ref.make(0);
+
+  const ensureConnected = Effect.gen(function* () {
+    const error = yield* Ref.get(terminationErrorRef);
+    if (Option.isSome(error)) {
+      return yield* error.value;
+    }
+    if (yield* Ref.get(stoppingRef)) {
+      return yield* new EffectAcpErrors.AcpTransportError({
+        detail: "The ACP session runtime is closed.",
+        cause: undefined,
+      });
+    }
+  });
+
+  const enrichProcessExitWithStderr = (
+    error: EffectAcpErrors.AcpError,
+  ): Effect.Effect<EffectAcpErrors.AcpError> =>
+    options.sharedPool !== undefined ||
+    error._tag !== "AcpProcessExitedError" ||
+    (error.stderr?.trim().length ?? 0) > 0
+      ? Effect.succeed(error)
+      : Deferred.await(stderrDrained).pipe(
+          Effect.timeout("250 millis"),
+          Effect.ignore,
+          Effect.andThen(Ref.get(stderrTailRef)),
+          Effect.map((tail) => {
+            const stderr = sanitizeAcpStderrExcerpt(tail, homeDirectory);
+            return stderr.length === 0
+              ? error
+              : new EffectAcpErrors.AcpProcessExitedError({
+                  ...(error.code !== undefined ? { code: error.code } : {}),
+                  ...(error.signal !== undefined ? { signal: error.signal } : {}),
+                  ...(error.pid !== undefined ? { pid: error.pid } : {}),
+                  stderr,
+                  ...(error.cause !== undefined ? { cause: error.cause } : {}),
+                });
+          }),
+        );
+
+  const recordTermination = Effect.fn("AcpSessionRuntime.recordTermination")(function* (
+    error: EffectAcpErrors.AcpError,
+  ) {
+    if (yield* Ref.get(stoppingRef)) {
+      return;
+    }
+    const enriched = yield* enrichProcessExitWithStderr(error);
+    const firstTermination = yield* Ref.modify(terminationErrorRef, (current) =>
+      Option.isSome(current)
+        ? ([false, current] as const)
+        : ([true, Option.some(enriched)] as const),
+    );
+    if (!firstTermination) {
+      return yield* Deferred.await(terminationRecorded);
+    }
+    yield* Effect.gen(function* () {
+      yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
+      yield* Queue.offer(eventQueue, { _tag: "ConnectionTerminated", error: enriched });
+      yield* options.onTermination?.(enriched) ?? Effect.void;
+    }).pipe(Effect.ensuring(Deferred.succeed(terminationRecorded, undefined)));
+  });
+
+  const runLeaseCallback = (callback: () => Effect.Effect<void>) =>
+    pooled === undefined
+      ? callback()
+      : Effect.suspend(callback).pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+            const error = new EffectAcpErrors.AcpTransportError({
+              detail: "A pooled ACP session callback failed.",
+              cause,
+            });
+            return pooled.retire(error).pipe(Effect.andThen(Effect.fail(error)));
+          }),
+        );
+  const logRequest = (event: AcpSessionRequestLogEvent) =>
+    runLeaseCallback(() => options.requestLogger?.(event) ?? Effect.void);
+
+  const runLoggedSessionWrite = <A>(
+    method: string,
+    payload: unknown,
+    effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
+  ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
+    Ref.update(sessionChangeCountRef, (count) => count + 1).pipe(
+      Effect.andThen(runLoggedRequest(method, payload, effect)),
+    );
+
+  const withRequestTimeout = <A>(
+    method: string,
+    effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
+  ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
+    effect.pipe(
+      Effect.timeoutOrElse({
+        duration: requestTimeout,
+        orElse: () =>
+          Effect.fail(
+            new EffectAcpErrors.AcpTransportError({
+              operation: "call-rpc",
+              method,
+              detail: `${method} timed out waiting for RPC response`,
+              cause: undefined,
+            }),
+          ),
+      }),
+    );
+
+  const runLoggedRequest = <A>(
+    method: string,
+    payload: unknown,
+    effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
+  ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
+    logRequest({ method, payload, status: "started" }).pipe(
+      Effect.flatMap(() =>
+        (options.sharedPool === undefined && options.onStderr
+          ? Effect.raceFirst(effect, Deferred.await(stderrFailure))
+          : effect
+        ).pipe(
+          Effect.catch((error) =>
+            enrichProcessExitWithStderr(error).pipe(Effect.flatMap(Effect.fail)),
+          ),
+          Effect.tap((result) =>
+            logRequest({
+              method,
+              payload,
+              status: "succeeded",
+              result,
+            }),
+          ),
+          Effect.onError((cause) =>
+            logRequest({
+              method,
+              payload,
+              status: "failed",
+              cause,
+            }).pipe(Effect.ignore),
           ),
         ),
-      ...(options.onOutgoingResponseFailure
-        ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
-        : {}),
-      ...(options.onOutgoingResponse ? { onOutgoingResponse: options.onOutgoingResponse } : {}),
-      ...(options.onUndecodableNotification
-        ? { onUndecodableNotification: options.onUndecodableNotification }
-        : {}),
-    }),
-  ).pipe(Effect.provideService(Scope.Scope, runtimeScope));
+      ),
+    );
 
-  const acp = yield* Effect.service(EffectAcpClient.AcpClient).pipe(Effect.provide(acpContext));
+  const privateProcess =
+    options.sharedPool === undefined
+      ? yield* Effect.gen(function* () {
+          const { child, spawnCommand, terminateProcessGroup } = yield* spawnAcpProcess(
+            { ...options, spawn: options.spawn! },
+            runtimeScope,
+          );
+          yield* child.stderr.pipe(
+            Stream.decodeText(),
+            Stream.runForEach((chunk) =>
+              Ref.update(stderrTailRef, (current) => appendAcpStderrTail(current, chunk)).pipe(
+                Effect.andThen(
+                  options.onStderr
+                    ? options.onStderr(chunk.slice(-maxStderrChunkLength))
+                    : Effect.void,
+                ),
+                Effect.catch((error) =>
+                  Effect.gen(function* () {
+                    yield* recordTermination(error);
+                    yield* Deferred.fail(stderrFailure, error);
+                    yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
+                  }),
+                ),
+              ),
+            ),
+            Effect.ensuring(Deferred.succeed(stderrDrained, undefined)),
+            Effect.ignore,
+            Effect.forkIn(runtimeScope),
+          );
+
+          const acpContext = yield* Layer.build(
+            EffectAcpClient.layerChildProcess(child, {
+              ...(options.transformStdout ? { transformStdout: options.transformStdout } : {}),
+              ...(options.transformSessionUpdate
+                ? { transformSessionUpdate: options.transformSessionUpdate }
+                : {}),
+              ...(options.protocolLogging?.logIncoming !== undefined
+                ? { logIncoming: options.protocolLogging.logIncoming }
+                : {}),
+              ...(options.protocolLogging?.logOutgoing !== undefined
+                ? { logOutgoing: options.protocolLogging.logOutgoing }
+                : {}),
+              ...(options.protocolLogging?.logger
+                ? { logger: options.protocolLogging.logger }
+                : {}),
+              ...(options.onIncomingRequest
+                ? { onIncomingRequest: options.onIncomingRequest }
+                : {}),
+              onTermination: (error) =>
+                recordTermination(error).pipe(
+                  Effect.ensuring(
+                    Scope.close(runtimeScope, Exit.fail(error)).pipe(
+                      Effect.forkDetach,
+                      Effect.asVoid,
+                    ),
+                  ),
+                ),
+              ...(options.onOutgoingResponseFailure
+                ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
+                : {}),
+              ...(options.onOutgoingResponse
+                ? { onOutgoingResponse: options.onOutgoingResponse }
+                : {}),
+              ...(options.onUndecodableNotification
+                ? { onUndecodableNotification: options.onUndecodableNotification }
+                : {}),
+            }),
+          ).pipe(Effect.provideService(Scope.Scope, runtimeScope));
+
+          const acp = yield* Effect.service(EffectAcpClient.AcpClient).pipe(
+            Effect.provide(acpContext),
+          );
+          return { acp, child, spawnCommand, terminateProcessGroup };
+        })
+      : undefined;
+  const initializeClientCapabilities = {
+    fs: {
+      readTextFile: false,
+      writeTextFile: false,
+      ...options.clientCapabilities?.fs,
+    },
+    terminal: options.clientCapabilities?.terminal ?? false,
+    // ACP v1 agents send session notices and compaction updates only to clients that advertise
+    // them; v2 needs no capability.
+    session: { ...options.clientCapabilities?.session, notices: {}, compaction: {} },
+    ...(options.clientCapabilities?.auth ? { auth: options.clientCapabilities.auth } : {}),
+    ...(options.clientCapabilities?.elicitation
+      ? { elicitation: options.clientCapabilities.elicitation }
+      : {}),
+    ...(options.clientCapabilities?._meta ? { _meta: options.clientCapabilities._meta } : {}),
+  } satisfies NonNullable<EffectAcpSchema.InitializeRequest["clientCapabilities"]>;
+  const initializePayload = {
+    protocolVersion: 2,
+    clientCapabilities: initializeClientCapabilities,
+    clientInfo: options.clientInfo,
+    ...(options.initializeMeta === undefined ? {} : { _meta: options.initializeMeta }),
+  } satisfies EffectAcpSchema.InitializeRequest;
+
+  const pooled = yield* (
+    options.sharedPool?.pool
+      .acquire(options.sharedPool.key, {
+        initialize: initializePayload,
+        options,
+        onTermination: (error) =>
+          recordTermination(error).pipe(
+            Effect.ensuring(
+              Scope.close(runtimeScope, Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid),
+            ),
+          ),
+      })
+      .pipe(
+        Effect.provideService(Scope.Scope, runtimeScope),
+        Effect.onError((cause) => Scope.close(runtimeScope, Exit.failCause(cause))),
+      ) ?? Effect.undefined
+  );
+  const acp = pooled?.client ?? privateProcess!.acp;
 
   // Counts applied `config_option_update`s; see setConfigOption.
   const configOptionUpdates = yield* Ref.make(0);
@@ -1906,22 +2033,6 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     runtimeScope,
     Ref.set(stoppingRef, true).pipe(Effect.andThen(Deferred.succeed(runtimeClosed, undefined))),
   );
-  const initializeClientCapabilities = {
-    fs: {
-      readTextFile: false,
-      writeTextFile: false,
-      ...options.clientCapabilities?.fs,
-    },
-    terminal: options.clientCapabilities?.terminal ?? false,
-    // ACP v1 agents send session notices and compaction updates only to clients that advertise
-    // them; v2 needs no capability.
-    session: { ...options.clientCapabilities?.session, notices: {}, compaction: {} },
-    ...(options.clientCapabilities?.auth ? { auth: options.clientCapabilities.auth } : {}),
-    ...(options.clientCapabilities?.elicitation
-      ? { elicitation: options.clientCapabilities.elicitation }
-      : {}),
-    ...(options.clientCapabilities?._meta ? { _meta: options.clientCapabilities._meta } : {}),
-  } satisfies NonNullable<EffectAcpSchema.InitializeRequest["clientCapabilities"]>;
 
   const getStartedState = Effect.gen(function* () {
     yield* ensureConnected;
@@ -2164,7 +2275,9 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       Effect.onError((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.void
-          : logRequest({ method: "session/load", payload, status: "failed", cause }),
+          : logRequest({ method: "session/load", payload, status: "failed", cause }).pipe(
+              Effect.ignore,
+            ),
       ),
       Effect.ignore,
       Effect.forkIn(runtimeScope),
@@ -2258,7 +2371,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
                 payload: loadPayload,
                 status: "failed",
                 cause,
-              }),
+              }).pipe(Effect.ignore),
             ),
           );
 
@@ -2347,19 +2460,14 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     );
 
   const initializeOnce = Effect.gen(function* () {
-    const initializePayload = {
-      protocolVersion: 2,
-      clientCapabilities: initializeClientCapabilities,
-      clientInfo: options.clientInfo,
-      ...(options.initializeMeta === undefined ? {} : { _meta: options.initializeMeta }),
-    } satisfies EffectAcpSchema.InitializeRequest;
-
     const initializeResult = yield* runLoggedRequest(
       "initialize",
       initializePayload,
-      withRequestTimeout("initialize", acp.agent.initialize(initializePayload)),
+      pooled === undefined
+        ? withRequestTimeout("initialize", acp.agent.initialize(initializePayload))
+        : acp.agent.initialize(initializePayload),
     );
-    yield* options.onInitialized?.(initializeResult) ?? Effect.void;
+    yield* runLeaseCallback(() => options.onInitialized?.(initializeResult) ?? Effect.void);
     return initializeResult;
   });
 
@@ -2401,6 +2509,8 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     initializeResult: EffectAcpSchema.InitializeResponse,
     activationOptions?: AcpSessionActivationOptions,
   ): ReadonlyArray<EffectAcpSchema.McpServer> => {
+    if (pooled !== undefined)
+      return activationOptions?.httpMcpServers ?? options.httpMcpServers ?? [];
     const mcpCapabilities = initializeResult.agentCapabilities?.mcpCapabilities;
     const acpServers = activationOptions?.acpMcpServers ?? options.acpMcpServers ?? [];
     const httpServers = activationOptions?.httpMcpServers ?? options.httpMcpServers ?? [];
@@ -2411,9 +2521,9 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
           ? "http"
           : "stdio";
     const deferred =
-      spawnCommand.shell === false &&
-      NodePath.isAbsolute(spawnCommand.command) &&
-      certifiedTransports.get(spawnCommand.command)?.has(transport) === true;
+      privateProcess?.spawnCommand.shell === false &&
+      NodePath.isAbsolute(privateProcess.spawnCommand.command) &&
+      certifiedTransports.get(privateProcess.spawnCommand.command)?.has(transport) === true;
     nativeMcpToolExposure = deferred && transport === "acp" ? "deferred" : undefined;
     if (transport === "acp") return acpServers;
     const servers =
@@ -2519,6 +2629,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       if (options.resumeSessionId) {
         sessionId = options.resumeSessionId;
         if (
+          pooled === undefined &&
           initializeResult.agentCapabilities?.loadSession === true &&
           options.resumeMethod !== "resume"
         ) {
@@ -2539,7 +2650,9 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
           sessionSetupResult = yield* runLoggedRequest(
             "session/resume",
             resumePayload,
-            withRequestTimeout("session/resume", acp.agent.resumeSession(resumePayload)),
+            pooled === undefined
+              ? withRequestTimeout("session/resume", acp.agent.resumeSession(resumePayload))
+              : acp.agent.resumeSession(resumePayload),
           );
         } else {
           return yield* new EffectAcpErrors.AcpRequestError({
@@ -2556,7 +2669,9 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
         const created = yield* runLoggedRequest(
           "session/new",
           createPayload,
-          withRequestTimeout("session/new", acp.agent.createSession(createPayload)),
+          pooled === undefined
+            ? withRequestTimeout("session/new", acp.agent.createSession(createPayload))
+            : acp.agent.createSession(createPayload),
         );
         sessionId = created.sessionId;
         sessionSetupResult = created;
@@ -2565,7 +2680,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       return { sessionId, sessionSetupResult };
     });
 
-    if (options.authenticateEagerly === true) {
+    if (pooled === undefined && options.authenticateEagerly === true) {
       // The configured method is authoritative here: Antigravity accepts
       // methods (API key, Vertex) it does not list in `initialize`.
       const authenticatePayload = {
@@ -2580,7 +2695,9 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     const { sessionId, sessionSetupResult } = yield* setupSession.pipe(
       Effect.catchIf(
         (error) =>
-          !(!isAcpAuthenticationRequired(error) || options.authenticateOnAuthRequired === false),
+          pooled === undefined &&
+          isAcpAuthenticationRequired(error) &&
+          options.authenticateOnAuthRequired !== false,
         (error) => authenticateAfterRequired(error).pipe(Effect.andThen(setupSession)),
       ),
     );
@@ -2664,7 +2781,9 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     error: EffectAcpErrors.AcpError,
   ) {
     yield* recordTermination(error);
-    yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
+    yield* pooled === undefined
+      ? privateProcess!.child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore)
+      : pooled.closeSession().pipe(Effect.ignore);
   });
 
   const joinPrompt = (
@@ -2723,7 +2842,10 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       const error = new EffectAcpErrors.AcpTransportError({
         operation: "call-rpc",
         method: "session/cancel",
-        detail: "The ACP agent did not finish cancellation. Its process was stopped.",
+        detail:
+          pooled === undefined
+            ? "The ACP agent did not finish cancellation. Its process was stopped."
+            : "The ACP agent did not finish cancellation. Its session was retired.",
         cause: undefined,
       });
       yield* retireRuntime(error);
@@ -2839,19 +2961,21 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
         ),
       );
     },
-    closeSession: (sessionId) =>
-      start.pipe(
-        Effect.flatMap((started) => {
-          const requestPayload = {
-            sessionId: sessionId ?? started.sessionId,
-          } satisfies EffectAcpSchema.CloseSessionRequest;
-          return runLoggedRequest(
-            "session/close",
-            requestPayload,
-            acp.agent.closeSession(requestPayload),
-          );
-        }),
-      ),
+    closeSession:
+      pooled?.closeSession ??
+      ((sessionId) =>
+        start.pipe(
+          Effect.flatMap((started) => {
+            const requestPayload = {
+              sessionId: sessionId ?? started.sessionId,
+            } satisfies EffectAcpSchema.CloseSessionRequest;
+            return runLoggedRequest(
+              "session/close",
+              requestPayload,
+              acp.agent.closeSession(requestPayload),
+            );
+          }),
+        )),
     deleteSession: (sessionId) =>
       initialize.pipe(
         Effect.filterOrFail(
@@ -3019,7 +3143,9 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       waitForPromptOnCancel || options.interruptPromptOnCancel === false
         ? promptDispatchSemaphore.withPermit(cancel)
         : cancel,
-    ...(options.ownDetachedProcessGroup === true ? { terminateProcessGroup } : {}),
+    ...(privateProcess !== undefined && options.ownDetachedProcessGroup === true
+      ? { terminateProcessGroup: privateProcess.terminateProcessGroup }
+      : {}),
     // A session's mode is its `category: "mode"` config option. ACP v1 agents
     // that only advertise `modes` (gemini-cli) take `session/set_mode`
     // instead, which ACP v2 removed.
@@ -3082,19 +3208,19 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
   } satisfies AcpSessionRuntime["Service"];
 });
 
-export const make = (options: AcpSessionRuntimeOptions) =>
+export const make = (options: RuntimeOptions) =>
   makeRuntime(options, certifiedDeferredMcpTransports);
 
 export const __testing = {
   makeWithCertifiedTransport: (
-    options: AcpSessionRuntimeOptions,
+    options: RuntimeOptions,
     executable: string,
     transport: AcpMcpTransport,
   ) => makeRuntime(options, new Map([[executable, new Set([transport])]])),
 };
 
 export const layer = (
-  options: AcpSessionRuntimeOptions,
+  options: RuntimeOptions,
 ): Layer.Layer<
   AcpSessionRuntime,
   EffectAcpErrors.AcpError,

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 
 import * as Effect from "effect/Effect";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Schema from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 
@@ -548,8 +550,116 @@ function emitGrokKillTaskScenario(
   });
 }
 
+const runMultiSession = Effect.fn("acpMockAgent.runMultiSession")(function* (
+  agent: EffectAcpAgent.AcpAgent["Service"],
+) {
+  const environment = yield* HostProcess.Environment;
+  const emitSideband = environment.T3_ACP_MOCK_FD3 === "1";
+  const sideband = (frame: object) =>
+    Effect.sync(() => {
+      if (emitSideband) NodeFS.writeSync(3, `${encodeJson(frame)}\n`);
+    });
+  const sessions = new Map<string, { readonly cancelled: Deferred.Deferred<void> }>();
+  const namespace = NodeCrypto.randomUUID();
+  let nextSession = 0;
+  const open = Effect.fnUntraced(function* (id: string) {
+    if (sessions.has(id))
+      return yield* AcpError.AcpRequestError.invalidParams("Session already open");
+    sessions.set(id, { cancelled: yield* Deferred.make<void>() });
+    if (environment.T3_ACP_MOCK_EARLY_UPDATE === "1") {
+      yield* agent.client.sessionUpdate({
+        sessionId: id,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: id } },
+      });
+    }
+    yield* sideband({ type: "session_policy", sessionId: id });
+  });
+  yield* agent.handleInitialize(() =>
+    sideband({ type: "slot_ready" }).pipe(
+      Effect.as({
+        protocolVersion: 2,
+        info: { name: "t3-acp-mock-agent", version: agentVersion },
+        authMethods: [],
+        capabilities: { session: { mcp: { http: {} } } },
+      }),
+    ),
+  );
+  yield* agent.handleCreateSession(() =>
+    Effect.gen(function* () {
+      const id = `mock-session-${namespace}-${++nextSession}`;
+      yield* open(id);
+      return { sessionId: id };
+    }),
+  );
+  yield* agent.handleResumeSession(({ sessionId }) => open(sessionId).pipe(Effect.as({})));
+  yield* agent.handleCloseSession(({ sessionId }) =>
+    Effect.gen(function* () {
+      const delay = Number(environment.T3_ACP_MOCK_CLOSE_DELAY_MS ?? "0");
+      if (delay > 0) yield* Effect.sleep(delay);
+      const session = sessions.get(sessionId);
+      if (session !== undefined) yield* Deferred.succeed(session.cancelled, undefined);
+      sessions.delete(sessionId);
+      if (environment.T3_ACP_MOCK_CLOSE_ERROR === sessionId) {
+        return yield* AcpError.AcpRequestError.internalError("Mock session close failed");
+      }
+      return {};
+    }),
+  );
+  yield* agent.handleCancel(({ sessionId }) =>
+    Effect.suspend(() => {
+      const session = sessions.get(sessionId);
+      return session === undefined ? Effect.void : Deferred.succeed(session.cancelled, undefined);
+    }),
+  );
+  yield* agent.handlePrompt(({ sessionId, prompt }) =>
+    Effect.gen(function* () {
+      if (!sessions.has(sessionId)) {
+        return yield* AcpError.AcpRequestError.invalidParams("Unknown session");
+      }
+      const cancelled = yield* Deferred.make<void>();
+      sessions.set(sessionId, { cancelled });
+      const first = prompt[0];
+      const text = first?.type === "text" ? first.text : "";
+      const stopReason = yield* Effect.raceFirst(
+        Effect.gen(function* () {
+          if (promptDelayMs > 0) yield* Effect.sleep(promptDelayMs);
+          if (environment.T3_ACP_MOCK_PERMISSION === "1") {
+            yield* agent.client.requestPermission({
+              sessionId,
+              title: "Mock approval",
+              subject: {
+                type: "tool_call",
+                toolCall: { toolCallId: "mock-tool", kind: "execute", title: "Mock command" },
+              },
+              options: [
+                { optionId: "yes", name: "Allow", kind: "allow_once" },
+                { optionId: "no", name: "Decline", kind: "reject_once" },
+              ],
+            });
+          }
+          yield* agent.client.sessionUpdate({
+            sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+          });
+          return "end_turn" as const;
+        }),
+        Deferred.await(cancelled).pipe(Effect.as("cancelled" as const)),
+      );
+      yield* agent.client.sessionUpdate({
+        sessionId,
+        update: { sessionUpdate: "state_update", state: "idle", stopReason },
+      });
+      return {};
+    }),
+  );
+  return yield* Effect.never;
+});
+
 const program = Effect.gen(function* () {
   const agent = yield* EffectAcpAgent.AcpAgent;
+  if ((yield* HostProcess.Environment).T3_ACP_MOCK_MULTI_SESSION === "1") {
+    return yield* runMultiSession(agent);
+  }
   const mockMcp =
     mockMcpMode === undefined ? undefined : yield* makeMockMcp(agent, mockMcpMode === "cache-only");
   const nativeCancelRequested = yield* Deferred.make<void>();

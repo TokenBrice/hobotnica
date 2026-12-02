@@ -142,6 +142,7 @@ import {
   ACP_SESSION_MODE_OPTION_ID,
   flattenSelectChoices,
 } from "./sessionConfig.ts";
+import type { AcpSharedPoolConnection } from "./AcpSharedProcessPool.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
   hobotnicaAcpPromptWithInstructions,
@@ -275,6 +276,7 @@ const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
 ]);
 
 export interface AcpAdapterV2RuntimeInput {
+  readonly sharedPool?: AcpSharedPoolConnection;
   readonly cwd: string;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly extraRoots?: ReadonlyArray<string>;
@@ -493,6 +495,9 @@ export interface AcpAdapterV2Flavor {
     EffectAcpSchema.InitializeRequest["clientCapabilities"]
   >["_meta"];
   readonly mcpOverHttp?: boolean;
+  readonly sharedPool?: (
+    policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  ) => AcpSharedPoolConnection;
   readonly normalizeSessionUpdate?: (
     notification: EffectAcpSchema.SessionNotification,
   ) => EffectAcpSchema.SessionNotification;
@@ -2420,14 +2425,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const { flavor, selfInvocation: self } = options;
   const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
   const isWindows = yield* HostProcess.isWindows;
+  const pooled = flavor.sharedPool !== undefined;
+  const mcpOverHttp = pooled || flavor.mcpOverHttp;
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
-      ? Effect.succeed(acpMcpContext(undefined, self, flavor.mcpOverHttp, callLauncher))
+      ? Effect.succeed(acpMcpContext(undefined, self, mcpOverHttp, callLauncher))
       : mcpSessions
           .read(threadId)
-          .pipe(
-            Effect.map((session) => acpMcpContext(session, self, flavor.mcpOverHttp, callLauncher)),
-          );
+          .pipe(Effect.map((session) => acpMcpContext(session, self, mcpOverHttp, callLauncher)));
   const driver = flavor.driver;
   const continuationRequests = options.continuationRequests;
 
@@ -2528,7 +2533,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         };
         const clientTerminals: AcpClientTerminals | undefined =
-          options.clientTerminals === undefined
+          pooled || options.clientTerminals === undefined
             ? undefined
             : yield* makeAcpClientTerminals({
                 defaultCwd: input.runtimePolicy.cwd ?? process.cwd(),
@@ -3287,6 +3292,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             runtimeGeneration,
             Effect.gen(function* () {
               yield* Ref.set(runtimeRestartRequired, true);
+              if (pooled) {
+                yield* quarantineNativeTransportAtGeneration(runtimeGeneration);
+                yield* cancelPendingRuntimeRequests();
+              }
               if (!followsAgentWorkState) {
                 // An open prompt fails with its transport. A turn held open for a running tool
                 // has no prompt, so nothing else ends it.
@@ -3330,7 +3339,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               agentRequests.clear();
               yield* Ref.set(wakeBuffer, []);
               yield* Ref.set(continuationRequested, false);
-              yield* cancelPendingRuntimeRequests();
+              if (!pooled) yield* cancelPendingRuntimeRequests();
               const context = yield* Ref.get(activeTurn);
               if (context !== null) {
                 if (!context.finalized && !context.interrupted) {
@@ -3371,13 +3380,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
             runtimePolicy: input.runtimePolicy,
+            ...(flavor.sharedPool === undefined
+              ? {}
+              : { sharedPool: flavor.sharedPool(latestRuntimePolicy) }),
             ...(input.runtimePolicy.workspace === undefined
               ? {}
               : { extraRoots: input.runtimePolicy.workspace.extraRoots }),
-            mcpServers: mcpContext.servers,
-            acpMcpServers: mcpContext.acpServers,
+            mcpServers: pooled ? [] : mcpContext.servers,
+            ...(!pooled ? { acpMcpServers: mcpContext.acpServers } : {}),
             httpMcpServers: mcpContext.httpServers,
-            ...(mcpContext.processEnvironment === undefined
+            ...(pooled || mcpContext.processEnvironment === undefined
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
@@ -3479,6 +3491,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         let runtimeScope: Scope.Closeable | undefined;
         let runtime!: AcpSessionRuntime.AcpSessionRuntime["Service"];
         let runtimeMcpBridge: AcpMcpOverAcpBridge | undefined;
+        const terminateInterruptRuntime = ():
+          | Effect.Effect<
+              void,
+              AcpSessionRuntime.AcpProcessGroupTerminationError | EffectAcpErrors.AcpError
+            >
+          | undefined =>
+          pooled ? runtime.closeSession().pipe(Effect.asVoid) : runtime.terminateProcessGroup;
         yield* Effect.addFinalizer(() =>
           runtimeScope === undefined
             ? Effect.void
@@ -8745,6 +8764,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           mcpContext: AcpMcpContext,
           scope: Scope.Scope,
         ) {
+          if (pooled) return undefined;
           const mcpBridge = yield* makeAcpMcpOverAcpBridge({
             allocateConnectionId: random.uuidV4(),
           });
@@ -9060,7 +9080,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           flavor.forkFromTurn?.supported(started.initializeResult) === true,
           steersWithPrompt,
         );
-        const canLoadSession = started.initializeResult.agentCapabilities?.loadSession === true;
+        const canLoadSession =
+          !pooled && started.initializeResult.agentCapabilities?.loadSession === true;
         const canResumeSession =
           started.initializeResult.agentCapabilities?.sessionCapabilities?.resume != null;
         canContinueCappedSession = canLoadSession || canResumeSession;
@@ -9092,6 +9113,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
             }
             yield* reportStartupPhase("resume");
+            if (pooled) return yield* startAcpRuntime(threadId, sessionId);
             return canLoadSession
               ? yield* runtime.loadSession(sessionId, activationOptions)
               : yield* runtime.resumeSession(sessionId, activationOptions);
@@ -10086,9 +10108,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const sessionSetup = yield* Ref.get(activeSessionSetup);
           const mcpCapabilities = sessionSetup?.initializeResult.agentCapabilities?.mcpCapabilities;
           const usesHttp =
-            flavor.mcpOverHttp === true &&
-            mcpCapabilities?.http === true &&
-            mcpCapabilities.acp !== true;
+            pooled ||
+            (flavor.mcpOverHttp === true &&
+              mcpCapabilities?.http === true &&
+              mcpCapabilities.acp !== true);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasHobotnicaMcp: mcpSession !== undefined,
@@ -11160,7 +11183,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const transportHadOutstandingResponses = yield* closeNativeTransport;
             const sessionCapabilities =
               started.initializeResult.agentCapabilities?.sessionCapabilities;
-            if (sessionCapabilities?.close != null) {
+            if (pooled) {
+              yield* runtime.closeSession().pipe(Effect.ignore);
+            } else if (sessionCapabilities?.close != null) {
               yield* runtimeTransitionPermit.withPermitsIfAvailable(1)(
                 Effect.gen(function* () {
                   const teardownState = yield* Ref.get(runtimeTeardownState);
@@ -11703,7 +11728,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           yield* quarantineStoppedRun();
                           yield* cancelPendingRuntimeRequests();
                           yield* terminalizeCarryoverSubagents(orphanCarryover);
-                          if (runtime.terminateProcessGroup === undefined) {
+                          const terminate = terminateInterruptRuntime();
+                          if (terminate === undefined) {
                             const error = new ProviderAdapter.ProviderAdapterProtocolError({
                               driver,
                               detail:
@@ -11713,14 +11739,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             yield* Deferred.fail(teardownBarrier, error).pipe(Effect.ignore);
                             return yield* error;
                           }
-                          const teardownExit = yield* runtime.terminateProcessGroup.pipe(
-                            Effect.exit,
-                          );
+                          const teardownExit = yield* Effect.exit(terminate);
                           if (Exit.isFailure(teardownExit)) {
                             const error = new ProviderAdapter.ProviderAdapterProtocolError({
                               driver,
-                              detail:
-                                "ACP orphan runtime process-group teardown failed; the session is poisoned",
+                              detail: pooled
+                                ? "ACP orphan session teardown failed; the session is poisoned"
+                                : "ACP orphan runtime process-group teardown failed; the session is poisoned",
                               payload: Cause.squash(teardownExit.cause),
                             });
                             yield* Ref.set(runtimeTeardownState, { _tag: "Failed", error });
@@ -11800,17 +11825,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         yield* finalizeTurn(context, "interrupted");
                       }
                       if (hardRestart) {
-                        if (runtime.terminateProcessGroup === undefined) {
+                        const terminate = terminateInterruptRuntime();
+                        if (terminate === undefined) {
                           return yield* poisonTeardown(
                             "ACP runtime does not expose its required process-group teardown; the session is poisoned",
                           ).pipe(Effect.flatMap(Effect.fail));
                         }
-                        const teardownExit = yield* runtime.terminateProcessGroup!.pipe(
-                          Effect.exit,
-                        );
+                        const teardownExit = yield* Effect.exit(terminate);
                         if (Exit.isFailure(teardownExit)) {
                           return yield* poisonTeardown(
-                            "ACP runtime process-group teardown failed; the session is poisoned",
+                            pooled
+                              ? "ACP session teardown failed; the session is poisoned"
+                              : "ACP runtime process-group teardown failed; the session is poisoned",
                             Cause.squash(teardownExit.cause),
                           ).pipe(Effect.flatMap(Effect.fail));
                         }

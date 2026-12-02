@@ -9,6 +9,10 @@
   },
   "type": "module",
   "exports": {
+    "./server/AcpSharedProcessPool": {
+      "types": "./src/server/AcpSharedProcessPool.ts",
+      "import": "./src/server/AcpSharedProcessPool.ts"
+    },
     "./server/AcpSessionRuntime": {
       "types": "./src/server/AcpSessionRuntime.ts",
       "import": "./src/server/AcpSessionRuntime.ts"

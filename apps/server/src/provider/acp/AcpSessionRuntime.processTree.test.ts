@@ -239,7 +239,7 @@ describe("terminatePosixOwnedProcessTree", () => {
     try {
       const wrapped = AcpSessionRuntime.wrapCommandForLinuxCgroup(lease, "/bin/sh", [
         "-c",
-        'printf "%s\\n" "$0" "$1" "$2" "$3" "${ELECTRON_RUN_AS_NODE-}" "${HOBOTNICA_ACP_CGROUP_WRAPPER-}" > "$4"',
+        'printf "%s\\n" "$0" "$1" "$2" "$3" "${ELECTRON_RUN_AS_NODE-}" "${HOBOTNICA_ACP_CGROUP_WRAPPER-}" > "$4"; printf "fd3-ready" >&3',
         "packaged-target",
         "space value",
         "single'quote",
@@ -248,6 +248,7 @@ describe("terminatePosixOwnedProcessTree", () => {
       ]);
       const result = NodeChildProcess.spawnSync(wrapped.command, wrapped.args, {
         encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe", "pipe"],
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: "1",
@@ -255,6 +256,7 @@ describe("terminatePosixOwnedProcessTree", () => {
         },
       });
       expect(result.status, result.stderr).toBe(0);
+      expect(result.output[3]).toBe("fd3-ready");
       expect(NodeFS.readFileSync(outputPath, "utf8")).toBe(
         "packaged-target\nspace value\nsingle'quote\ndouble\"quote\n\n\n",
       );
