@@ -20,6 +20,8 @@ export interface ReferenceRepoSyncOptions {
   readonly repoId?: string | undefined;
   readonly latest?: boolean | undefined;
   readonly dryRun?: boolean | undefined;
+  /** Replace a `.repos` symlink to another checkout with a private directory before syncing. */
+  readonly unlink?: boolean | undefined;
 }
 
 export interface ReferenceRepoSyncPlan {
@@ -100,12 +102,26 @@ export class ReferenceRepoFileSystemError extends Schema.TaggedError<ReferenceRe
   }
 }
 
+export class ReferenceRepoSharedCheckoutError extends Schema.TaggedError<ReferenceRepoSharedCheckoutError>()(
+  "ReferenceRepoSharedCheckoutError",
+  {
+    repoId: Schema.String,
+    reposDir: Schema.String,
+    linkTarget: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Refusing to sync reference repo "${this.repoId}": ${this.reposDir} is a symlink to ${this.linkTarget}, which belongs to another checkout. Run sync:repos in the checkout that owns it, or pass --unlink to replace the symlink with a private directory for this checkout.`;
+  }
+}
+
 export type ReferenceRepoSyncError =
   | ReferenceRepoSelectionError
   | ReferenceRepoVersionSourceError
   | ReferenceRepoVersionResolutionError
   | ReferenceRepoGitError
-  | ReferenceRepoFileSystemError;
+  | ReferenceRepoFileSystemError
+  | ReferenceRepoSharedCheckoutError;
 
 const decodeJsonSource = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeYamlSource = Schema.decodeEffect(fromYaml(Schema.Unknown));
@@ -208,7 +224,7 @@ export const resolveReferenceRepoRef = Effect.fn("resolveReferenceRepoRef")(func
 });
 
 /**
- * Shallow-clone the upstream ref into a temp dir and copy its files into `.repos/<id>`.
+ * Shallow-clone the upstream ref into a temp dir and move its files into the ignored `.repos/<id>`.
  * Never fetch upstream into this repo: its tags and shallow boundaries break `git fetch`.
  */
 export const planReferenceRepoSync = Effect.fn("planReferenceRepoSync")(function* (
@@ -280,21 +296,41 @@ const runGit = Effect.fn("runGit")(function* (
 const applyReferenceRepoSync = Effect.fn("applyReferenceRepoSync")(function* (
   rootDir: string,
   plan: ReferenceRepoSyncPlan,
+  unlink: boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { repo } = plan;
   const target = path.join(rootDir, repo.prefix);
+  const reposDir = path.dirname(target);
   const mapFsError = Effect.mapError(
     (cause: unknown) =>
       new ReferenceRepoFileSystemError({ repoId: repo.id, prefix: repo.prefix, cause }),
   );
 
+  // Worktrees link `.repos` from the checkout that owns it; writing through the link would
+  // replace that checkout's files.
+  const reposInfo = yield* fs.lstat(reposDir).pipe(
+    Effect.asSome,
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
+    mapFsError,
+  );
+  if (Option.isSome(reposInfo) && reposInfo.value.type === "SymbolicLink") {
+    const linkTarget = yield* fs.readLink(reposDir).pipe(mapFsError);
+    if (!unlink) {
+      return yield* new ReferenceRepoSharedCheckoutError({ repoId: repo.id, reposDir, linkTarget });
+    }
+    yield* fs.remove(reposDir).pipe(mapFsError);
+    yield* Console.log(
+      `Replaced the ${reposDir} symlink to ${linkTarget} with a private directory.`,
+    );
+  }
+
   // Clone next to the target so a rename moves it into place: same filesystem, and
   // relative symlinks stay relative (`fs.copy` rewrites them to absolute temp paths).
-  yield* fs.makeDirectory(path.dirname(target), { recursive: true }).pipe(mapFsError);
+  yield* fs.makeDirectory(reposDir, { recursive: true }).pipe(mapFsError);
   const tempDir = yield* fs
-    .makeTempDirectoryScoped({ directory: path.dirname(target), prefix: `.sync-${repo.id}-` })
+    .makeTempDirectoryScoped({ directory: reposDir, prefix: `.sync-${repo.id}-` })
     .pipe(mapFsError);
   const checkout = path.join(tempDir, "checkout");
   yield* runGit(plan, rootDir, [...plan.cloneArgs, checkout]);
@@ -306,21 +342,7 @@ const applyReferenceRepoSync = Effect.fn("applyReferenceRepoSync")(function* (
     yield* fs.rename(checkout, target);
   }).pipe(mapFsError);
 
-  yield* runGit(plan, rootDir, ["add", "--all", "--", repo.prefix]);
-  const status = yield* runGit(plan, rootDir, ["status", "--porcelain", "--", repo.prefix]);
-  if (status.trim().length === 0) {
-    yield* Console.log(`${repo.id} is already at ${plan.ref}.`);
-    return;
-  }
-  yield* runGit(plan, rootDir, [
-    "commit",
-    "--quiet",
-    "--message",
-    `chore(repos): sync ${repo.id} to ${plan.ref}\n\nUpstream: ${repo.repository} ${commit}`,
-    "--",
-    repo.prefix,
-  ]);
-  yield* Console.log(`Committed ${repo.prefix} at ${plan.ref} (${commit.slice(0, 12)}).`);
+  yield* Console.log(`Synced ${repo.prefix} to ${plan.ref} (${commit.slice(0, 12)}).`);
 });
 
 export const syncReferenceRepos = Effect.fn("syncReferenceRepos")(function* (
@@ -336,7 +358,7 @@ export const syncReferenceRepos = Effect.fn("syncReferenceRepos")(function* (
     plans.push(plan);
     yield* Console.log(`Syncing ${repo.id} from ${plan.ref} (shallow clone, no history).`);
     if (!(options.dryRun ?? false)) {
-      yield* applyReferenceRepoSync(rootDir, plan).pipe(Effect.scoped);
+      yield* applyReferenceRepoSync(rootDir, plan, options.unlink ?? false).pipe(Effect.scoped);
     }
   }
 
@@ -361,16 +383,23 @@ export const syncReferenceReposCommand = Command.make(
       Flag.optional,
     ),
     dryRun: Flag.Boolean("dry-run").pipe(
-      Flag.withDescription("Print the planned syncs without cloning or committing."),
+      Flag.withDescription("Print the planned syncs without cloning."),
+      Flag.withDefault(false),
+    ),
+    unlink: Flag.Boolean("unlink").pipe(
+      Flag.withDescription(
+        "Replace a .repos symlink to another checkout with a private directory instead of refusing.",
+      ),
       Flag.withDefault(false),
     ),
   },
-  ({ repo, latest, root, dryRun }) =>
+  ({ repo, latest, root, dryRun, unlink }) =>
     syncReferenceRepos({
       repoId: Option.getOrUndefined(repo),
       rootDir: Option.getOrUndefined(root),
       latest,
       dryRun,
+      unlink,
     }),
 ).pipe(Command.withDescription("Sync vendored reference repositories under .repos/."));
 

@@ -165,3 +165,16 @@ for (const file of ENV_FILES) {
   if (existing) NodeFS.rmSync(target);
   NodeFS.symlinkSync(source, target);
 }
+
+// `.repos` is ignored reference material, so share the project root's copy instead of a per-worktree
+// clone. `sync:repos` refuses to write through this link. Keep any `.repos` entry the worktree has.
+if (hobotnicaProjectRoot) {
+  const source = NodePath.join(hobotnicaProjectRoot, ".repos");
+  const target = NodePath.join(worktree, ".repos");
+  if (
+    NodeFS.statSync(source, { throwIfNoEntry: false })?.isDirectory() &&
+    !NodeFS.lstatSync(target, { throwIfNoEntry: false })
+  ) {
+    NodeFS.symlinkSync(source, target, "dir");
+  }
+}

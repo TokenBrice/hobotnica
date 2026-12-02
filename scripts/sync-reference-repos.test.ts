@@ -1,5 +1,10 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Drives the CLI against throwaway Git fixtures.
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -55,4 +60,108 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
       ]);
     }),
   );
+});
+
+describe("sync-reference-repos CLI", () => {
+  const script = NodePath.join(import.meta.dirname, "sync-reference-repos.ts");
+
+  function fixture(root: string) {
+    const upstream = NodePath.join(root, "upstream");
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: NodePath.join(root, "gitconfig"),
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `url.file://${upstream}.insteadOf`,
+      GIT_CONFIG_VALUE_0: effectRepo.repository,
+      GIT_AUTHOR_NAME: "Fixture",
+      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_NAME: "Fixture",
+      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    };
+    NodeFS.writeFileSync(env.GIT_CONFIG_GLOBAL, "");
+    const git = (cwd: string, ...args: Array<string>) =>
+      NodeChildProcess.execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+    const checkout = (name: string) => {
+      const dir = NodePath.join(root, name);
+      NodeFS.mkdirSync(dir);
+      git(dir, "init", "--quiet");
+      NodeFS.writeFileSync(NodePath.join(dir, ".gitignore"), "/.repos\n");
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "pnpm-workspace.yaml"),
+        "catalog:\n  effect: 4.0.0-beta.73\n",
+      );
+      git(dir, "add", ".");
+      git(dir, "commit", "--quiet", "--message", "init");
+      return dir;
+    };
+    NodeFS.mkdirSync(upstream);
+    git(upstream, "init", "--quiet");
+    NodeFS.writeFileSync(NodePath.join(upstream, "LLMS.md"), "upstream\n");
+    git(upstream, "add", ".");
+    git(upstream, "commit", "--quiet", "--message", "upstream");
+    git(upstream, "tag", "effect@4.0.0-beta.73");
+    return {
+      checkout,
+      git,
+      sync: (cwd: string, ...args: Array<string>) =>
+        NodeChildProcess.spawnSync(process.execPath, [script, "--root", cwd, ...args], {
+          cwd,
+          env,
+          encoding: "utf8",
+        }),
+    };
+  }
+
+  it("syncs into the ignored .repos directory without staging or committing", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "sync-repos-cli-"));
+    const { checkout, git, sync } = fixture(temp.path);
+    const repo = checkout("repo");
+    const head = git(repo, "rev-parse", "HEAD");
+
+    const result = sync(repo);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      NodeFS.readFileSync(NodePath.join(repo, ".repos/effect/LLMS.md"), "utf8"),
+      "upstream\n",
+    );
+    assert.isFalse(NodeFS.existsSync(NodePath.join(repo, ".repos/effect/.git")));
+    assert.deepEqual(NodeFS.readdirSync(NodePath.join(repo, ".repos")), ["effect"]);
+    assert.equal(git(repo, "rev-parse", "HEAD"), head);
+    assert.equal(git(repo, "status", "--porcelain", "--ignored=no"), "");
+  });
+
+  it("refuses to write through a .repos symlink into another checkout", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "sync-repos-cli-"));
+    const { checkout, sync } = fixture(temp.path);
+    const parent = checkout("parent");
+    const worktree = checkout("worktree");
+    const sentinel = NodePath.join(parent, ".repos/effect/SENTINEL");
+    NodeFS.mkdirSync(NodePath.dirname(sentinel), { recursive: true });
+    NodeFS.writeFileSync(sentinel, "parent\n");
+    NodeFS.symlinkSync(NodePath.join(parent, ".repos"), NodePath.join(worktree, ".repos"));
+    const parentRepos = () => ({
+      entries: NodeFS.readdirSync(NodePath.join(parent, ".repos")),
+      effect: NodeFS.readdirSync(NodePath.join(parent, ".repos/effect")),
+      sentinel: NodeFS.readFileSync(sentinel, "utf8"),
+    });
+    const before = parentRepos();
+
+    const refused = sync(worktree);
+
+    const output = refused.stdout + refused.stderr;
+    assert.equal(refused.status, 1, output);
+    assert.include(output, "ReferenceRepoSharedCheckoutError");
+    assert.include(output, "Run sync:repos in the checkout that owns it, or pass --unlink");
+    assert.isTrue(NodeFS.lstatSync(NodePath.join(worktree, ".repos")).isSymbolicLink());
+    assert.deepEqual(parentRepos(), before);
+
+    const unlinked = sync(worktree, "--unlink");
+
+    assert.equal(unlinked.status, 0, unlinked.stderr);
+    assert.isFalse(NodeFS.lstatSync(NodePath.join(worktree, ".repos")).isSymbolicLink());
+    assert.deepEqual(NodeFS.readdirSync(NodePath.join(worktree, ".repos/effect")), ["LLMS.md"]);
+    assert.deepEqual(parentRepos(), before);
+  });
 });
