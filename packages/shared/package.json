@@ -9,10 +9,6 @@
   },
   "type": "module",
   "exports": {
-    "./png": {
-      "types": "./src/png.ts",
-      "import": "./src/png.ts"
-    },
     "./orchestrationV2ThreadError": {
       "types": "./src/orchestrationV2ThreadError.ts",
       "import": "./src/orchestrationV2ThreadError.ts"
@@ -532,7 +528,6 @@
   "devDependencies": {
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
-    "@types/hast": "^3.0.5",
     "@types/mdast": "^4.0.4",
     "@types/node": "catalog:",
     "hast-util-to-html": "^9.0.7",

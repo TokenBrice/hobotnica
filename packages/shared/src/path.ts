@@ -133,11 +133,6 @@ export function fileBasename(path: string): string {
   return separatorIndex >= 0 ? trimmed.slice(separatorIndex + 1) : trimmed;
 }
 
-/** A path's last segment composed to NFC for display: macOS stores many names in NFD. */
-export function fileDisplayName(path: string): string {
-  return fileBasename(path).normalize("NFC");
-}
-
 export function workspaceRelativeFilePath(
   path: string,
   workspaceRoot: string | null | undefined,
@@ -171,11 +166,6 @@ export function workspaceRelativeFilePath(
 
 export function isAbsolutePath(value: string): boolean {
   return value.startsWith("/") || isWindowsAbsolutePath(value);
-}
-
-/** Both ~/ and ~\ home prefixes are expanded by the destination server. */
-export function isHostPath(value: string): boolean {
-  return isAbsolutePath(value) || value.startsWith("~/") || value.startsWith("~\\");
 }
 
 // Finder and Explorer copy a path ready for a shell: `'/a b'`, `/a\'s\ b`, or `"C:\a b"`.

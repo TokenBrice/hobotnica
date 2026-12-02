@@ -93,7 +93,7 @@ const POSIX_FILE_ROOT_PREFIXES = [
   "/workspaces/",
 ] as const;
 
-export const EXTENSIONLESS_FILE_NAMES: ReadonlySet<string> = new Set([
+const EXTENSIONLESS_FILE_NAMES: ReadonlySet<string> = new Set([
   "Makefile",
   "makefile",
   "GNUmakefile",
@@ -257,7 +257,7 @@ export function normalizeMarkdownLinkDestination(value: string): string {
   return trimmed.startsWith("<") && trimmed.endsWith(">") ? trimmed.slice(1, -1) : trimmed;
 }
 
-export function splitMarkdownLinkSearchAndHash(value: string): {
+function splitMarkdownLinkSearchAndHash(value: string): {
   readonly path: string;
   readonly hash: string;
 } {
@@ -389,7 +389,7 @@ export function isMarkdownFileLinkLabel(label: string, href: string): boolean {
   return matchesLabelPosition(splitFilePathPosition(trimmed));
 }
 
-export function isRelativeFilePath(path: string): boolean {
+function isRelativeFilePath(path: string): boolean {
   return (
     RELATIVE_PATH_PREFIX_PATTERN.test(path) ||
     (!path.startsWith("/") && !isWindowsAbsolutePath(path))

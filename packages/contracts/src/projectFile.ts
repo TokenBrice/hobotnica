@@ -14,11 +14,11 @@ import {
 import { VerifyGateDefinition } from "./verifyGate.ts";
 
 export const HOBOTNICA_PROJECT_FILE_NAME = "hobotnica.json";
-export const T3_PROJECT_FILE_NAME = "t3.json";
+const T3_PROJECT_FILE_NAME = "t3.json";
 export const PROJECT_FILE_NAMES = [HOBOTNICA_PROJECT_FILE_NAME, T3_PROJECT_FILE_NAME] as const;
 export type ProjectFileName = (typeof PROJECT_FILE_NAMES)[number];
 
-export const PROJECT_FILE_SCHEMA_URL = "https://hobotnica.local/schema/hobotnica.json";
+const PROJECT_FILE_SCHEMA_URL = "https://hobotnica.local/schema/hobotnica.json";
 
 const PROJECT_FILE_PATH_MAX_LENGTH = 512;
 const PROJECT_FILE_COMMAND_MAX_LENGTH = 4096;

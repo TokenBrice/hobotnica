@@ -116,20 +116,6 @@ export function modelSelectionsEqual(left: ModelSelection, right: ModelSelection
   );
 }
 
-/**
- * Whether a composer's draft model pick is what the thread already runs. Web sends
- * `fastMode: false` for models with a fast toggle while mobile omits it, so off counts as unset.
- */
-export function draftModelPickMatchesThread(pick: ModelSelection, thread: ModelSelection): boolean {
-  const withoutFastModeOff = (selection: ModelSelection) =>
-    createModelSelection(
-      selection.instanceId,
-      selection.model,
-      selection.options?.filter((option) => option.id !== "fastMode" || option.value !== false),
-    );
-  return modelSelectionsEqual(withoutFastModeOff(pick), withoutFastModeOff(thread));
-}
-
 /** Cursor ACP can default Fast to true; T3 requires a user selection. */
 export function withImplicitFastModeDefault(
   caps: ModelCapabilities,
@@ -273,17 +259,6 @@ function getReportedOptionValue(
   return getRawSelectionValueById(reportedSelection.options, id);
 }
 
-export function getProviderOptionStatedValue(
-  id: string,
-  selection?: ModelSelection | null,
-  reportedSelection?: ModelSelection | null,
-) {
-  return (
-    getRawSelectionValueById(selection?.options, id) ??
-    getReportedOptionValue(id, selection, reportedSelection)
-  );
-}
-
 /** The variant choice that sends no variant; distinct from any variant name a provider defines. */
 export const DEFAULT_VARIANT_CHOICE_ID = "t3:default";
 
@@ -380,32 +355,12 @@ export function buildExplicitProviderOptionSelectionsFromDescriptors(
   return normalized && normalized.length > 0 ? normalized : undefined;
 }
 
-export function isClaudeUltrathinkPrompt(text: string | null | undefined): boolean {
-  return typeof text === "string" && /\bultrathink\b/i.test(text);
-}
-
 export function codexModelFamily(slug: string): string {
   return slug.startsWith("openai.gpt-") ? slug.slice("openai.".length) : slug;
 }
 
 export function formatCodexModelName(name: string): string {
   return name.replace(/^gpt/i, "GPT").replace(/-([a-z])/g, (_, c) => "-" + c.toUpperCase());
-}
-
-export function formatModelSlugName(slug: string): string {
-  const separator = slug.lastIndexOf("/") + 1;
-  const prefix = slug.slice(0, separator);
-  const name = slug.slice(separator);
-  if (/^gpt-\d/i.test(name)) return prefix + formatCodexModelName(name);
-  if (!/^(claude-(opus|sonnet|haiku|fable)|gemini|grok|composer)-\d/i.test(name)) return slug;
-  return (
-    prefix +
-    name
-      .replace(/^(claude-[a-z]+-\d+)-(\d{1,2})(?=-|\[|$)/i, "$1.$2")
-      .split("-")
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(" ")
-  );
 }
 
 export function normalizeModelSlug(
@@ -425,7 +380,7 @@ export function normalizeModelSlug(
 }
 
 /** Custom model identifiers are provider-owned, so only trim them; never expand aliases. */
-export function normalizeCustomModelSlug(model: string | null | undefined): string | null {
+function normalizeCustomModelSlug(model: string | null | undefined): string | null {
   if (typeof model !== "string") {
     return null;
   }
@@ -484,46 +439,6 @@ export function toCustomModelSetting(entry: CustomModelDefinition): CustomModelS
       ? { capabilities: createModelCapabilities({ optionDescriptors: descriptors }) }
       : {}),
   };
-}
-
-export function resolveSelectableModel(
-  provider: ProviderDriverKind,
-  value: string | null | undefined,
-  options: ReadonlyArray<SelectableModelOption>,
-): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  const direct = options.find((option) => option.slug === trimmed);
-  if (direct) {
-    return direct.slug;
-  }
-
-  const byName = options.find((option) => option.name.toLowerCase() === trimmed.toLowerCase());
-  if (byName) {
-    return byName.slug;
-  }
-
-  const byAlias = options.find((option) =>
-    option.aliases?.some((alias) => alias.toLowerCase() === trimmed.toLowerCase()),
-  );
-  if (byAlias) {
-    return byAlias.slug;
-  }
-
-  const normalized = normalizeModelSlug(trimmed, provider);
-  if (!normalized) {
-    return null;
-  }
-
-  const resolved = options.find((option) => option.slug === normalized);
-  return resolved ? resolved.slug : null;
 }
 
 function trimOrNull<T extends string>(value: T | null | undefined): T | null {

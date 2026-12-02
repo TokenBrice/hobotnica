@@ -14,7 +14,6 @@ import {
   assertNotStockT3HomeSync,
   resolveGitWorktreePath,
   resolveWorktreeHobotnicaHome,
-  resolveWorktreeT3Home,
 } from "./devHome.ts";
 import { symlinksSupported } from "./testing/symlinks.ts";
 
@@ -94,10 +93,8 @@ describe("resolveWorktreeHobotnicaHome", () => {
     Effect.gen(function* () {
       const { root, nested } = yield* makeRepo("worktree");
       const home = yield* resolveWorktreeHobotnicaHome(nested);
-      const compat = yield* resolveWorktreeT3Home(nested);
       const expected = NodePath.join(NodePath.resolve(root), ".hobotnica", "dev");
       assert.equal(home, expected);
-      assert.equal(compat, expected);
       assert.isFalse(NodeFS.existsSync(home ?? ""));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

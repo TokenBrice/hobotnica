@@ -12,40 +12,10 @@ import {
 
 export {
   EVENT_CODE_SHORTCUT_KEYS,
-  isMacPlatform,
-  matchesKeybindingShortcut,
-  matchesKeybindingShortcutModifiers,
-  normalizeEventKey,
-  resolveEventKeys,
-  shortcutKeyFromEvent,
   type ShortcutEventLike,
   type ShortcutModifierStateLike,
   type ShortcutKeyboardLayoutMap,
 } from "./keybindingMatching.ts";
-
-export const US_SHIFTED_TO_UNSHIFTED_KEYS: ReadonlyMap<string, string> = new Map([
-  ["!", "1"],
-  ["@", "2"],
-  ["#", "3"],
-  ["$", "4"],
-  ["%", "5"],
-  ["^", "6"],
-  ["&", "7"],
-  ["*", "8"],
-  ["(", "9"],
-  [")", "0"],
-  ["~", "`"],
-  ["_", "-"],
-  ["+", "="],
-  ["{", "["],
-  ["}", "]"],
-  ["|", "\\"],
-  [":", ";"],
-  ['"', "'"],
-  ["<", ","],
-  [">", "."],
-  ["?", "/"],
-]);
 
 type WhenToken =
   | { type: "identifier"; value: string }

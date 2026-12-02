@@ -1,6 +1,5 @@
 import { isLocalEditorFileUrl, LOCAL_FILE_LINK_SCHEMES } from "@hobotnica/contracts";
-import type { Root } from "hast";
-import { defaultSchema, sanitize, type Schema } from "hast-util-sanitize";
+import { defaultSchema, type Schema } from "hast-util-sanitize";
 
 import { CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES } from "./codexArtifactTemplates.ts";
 import {
@@ -190,10 +189,6 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
     dataLightSrc: IMAGE_SRC_PROTOCOLS,
   },
 } satisfies Schema;
-
-/** Sanitizes one tree with the chat's schema, as the last rehype plugin does. */
-export const sanitizeChatHast = (tree: Root): Root =>
-  sanitize(tree, CHAT_MARKDOWN_SANITIZE_SCHEMA) as Root;
 
 export type ChatMarkdownImageProperties = {
   readonly src?: unknown;

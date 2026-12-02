@@ -110,20 +110,11 @@ export function usageHeadroom(provider: ServerProvider, now: number, model: stri
     : "unknown";
 }
 
-export const CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage";
-export const CHATGPT_USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded";
-/** A ChatGPT Business admin caps plan use in other apps; only the admin can raise it. */
-export const CHATGPT_WORKSPACE_USAGE_LIMIT_CODE =
-  "subscription_sharing_workplace_individual_usage_limit_exceeded";
-/** OpenAI's partner guidelines fix this wording; the user sends it to their admin themselves. */
-export const CHATGPT_WORKSPACE_ADMIN_REQUEST =
-  "I've reached the limit for using my ChatGPT plan in Hobotnica. Could you increase our workspace's usage limits so I can continue?\n\nGo to admin.openai.com → Workspace → Usage limits. Thank you!";
-
 export function usesChatGptSharing(provider: ServerProvider | null | undefined): boolean {
   return provider?.auth.status === "authenticated" && provider.auth.subscriptionSharing === true;
 }
 
-export const CURSOR_USAGE_WINDOWS = [
+const CURSOR_USAGE_WINDOWS = [
   {
     id: "totalPercentUsed",
     label: "Overall",
@@ -154,9 +145,7 @@ function cursorUsageWindowRank(id: string): number {
   return rank < 0 ? CURSOR_USAGE_WINDOWS.length : rank;
 }
 
-export function providersWithLimits(
-  providers: readonly ServerProvider[],
-): readonly ServerProvider[] {
+function providersWithLimits(providers: readonly ServerProvider[]): readonly ServerProvider[] {
   return providers.filter(
     (provider) =>
       provider.enabled &&
@@ -344,25 +333,6 @@ export interface LimitAccount {
   readonly limits: ServerProviderUsageLimits;
 }
 
-export function collectHttpQuotaSources(presentations: Parameters<typeof collectLimitAccounts>[0]) {
-  return [...presentations].flatMap(([environmentId, presentation]) =>
-    (presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) =>
-      source.kind === "http" && source.quotaAccounts?.length
-        ? [
-            {
-              ...source,
-              key: `${environmentId}:${source.id}`,
-              label:
-                presentations.size > 1
-                  ? `${presentation.entry.target.label} · ${source.label}`
-                  : source.label,
-            },
-          ]
-        : [],
-    ),
-  );
-}
-
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
@@ -492,39 +462,6 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     }
   }
   return [...accounts.values()];
-}
-
-/** Hub accounts whose read failed and that no other report shows as a row, with their names. */
-export function unshownFailedHubAccounts(
-  presentations: LimitPresentations,
-): ReadonlyMap<UsageLimitSourceAccount, string> {
-  const resolveKey = limitAccountKeyResolver(presentations);
-  const shownRows = new Set<string>();
-  for (const [environmentId, presentation] of presentations) {
-    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      if (provider.usageLimits && limitsNotice(provider.usageLimits) === null) {
-        shownRows.add(nativeRowKey(resolveKey, environmentId, provider));
-      }
-    }
-    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
-      for (const account of source.accounts) {
-        if (limitsNotice(account.usageLimits) === null) {
-          shownRows.add(hubRowKey(resolveKey, environmentId, source, account));
-        }
-      }
-    }
-  }
-  const failed = new Map<UsageLimitSourceAccount, string>();
-  for (const [environmentId, presentation] of presentations) {
-    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
-      for (const account of source.accounts) {
-        if (account.usageLimits.unavailable?.reason !== "probeFailed") continue;
-        if (shownRows.has(hubRowKey(resolveKey, environmentId, source, account))) continue;
-        failed.set(account, account.email ?? hubAccountName(account));
-      }
-    }
-  }
-  return failed;
 }
 
 export interface LimitPoolMember {
@@ -798,10 +735,6 @@ function limitsNotice(limits: ServerProviderUsageLimits): string | null {
   return limits.windows.length === 0 ? "No limits reported." : null;
 }
 
-export function remainingPercent(window: ServerProviderUsageWindow): number {
-  return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
-}
-
 function resetMillis(window: ServerProviderUsageWindow): number | null {
   if (window.resetsAt === undefined) return null;
   const at = Date.parse(window.resetsAt);
@@ -854,27 +787,12 @@ export type ResetCountdown =
   | { readonly kind: "momentarily" }
   | { readonly kind: "in"; readonly ms: number };
 
-export function resetCountdown(
-  window: ServerProviderUsageWindow,
-  now: number,
-): ResetCountdown | null {
-  const resetsAt = resetMillis(window);
-  if (resetsAt === null) return null;
-  if (resetsAt <= now) return { kind: "now" };
-  if (resetsAt - now < MINUTE) return { kind: "momentarily" };
-  return { kind: "in", ms: resetsAt - now };
-}
-
 export const USAGE_LIMITS_COMMAND = {
   name: "usage-limits",
   description: "Show this provider's usage limits",
 } satisfies ServerProviderSlashCommand;
 
-export function isUsageLimitsCommand(prompt: string): boolean {
-  return prompt.trim().toLowerCase() === "/usage-limits";
-}
-
-export function hasProviderUsageLimits(
+function hasProviderUsageLimits(
   driver: ServerProvider["driver"],
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
@@ -940,7 +858,7 @@ export function withUsageLimitsCommands(
 }
 
 /** The hubs an instance sends its requests through: those whose address is its endpoint. */
-export function instanceHubs(
+function instanceHubs(
   provider: ServerProvider,
   sources: UsageLimitSourceSnapshots,
 ): UsageLimitSourceSnapshots {
@@ -949,7 +867,7 @@ export function instanceHubs(
 }
 
 /** The hub accounts that serve a model: those that list it, else every account of the driver. */
-export function hubRoutes(
+function hubRoutes(
   sources: UsageLimitSourceSnapshots,
   driver: ServerProvider["driver"],
   model: string | null,

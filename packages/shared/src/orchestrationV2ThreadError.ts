@@ -18,7 +18,7 @@ export function latestRootProviderFailure(
   return latestRootProviderFailureItem(run, turnItems)?.failure ?? null;
 }
 
-export function latestRootProviderFailureItem(
+function latestRootProviderFailureItem(
   run: OrchestrationV2Run | null,
   turnItems: ReadonlyArray<FailureScanTurnItem>,
 ): ErrorTurnItem | null {

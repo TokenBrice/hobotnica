@@ -448,12 +448,6 @@ export const ServerPrepareTriageResult = Schema.Struct({
 });
 export type ServerPrepareTriageResult = typeof ServerPrepareTriageResult.Type;
 
-/**
- * The prompt file links as a chip in the user's message; clients spot a triage
- * draft by it.
- */
-export const TRIAGE_PROMPT_FILE_NAME = "triage-playbook.md";
-
 export class ServerPrepareTriageError extends Schema.TaggedError<ServerPrepareTriageError>()(
   "ServerPrepareTriageError",
   { cause: Schema.optional(Schema.Defect()) },
@@ -673,7 +667,7 @@ const EnvironmentThemeColors = Schema.Record(
   TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
 );
 
-export const THEME_CSS_MAX_LENGTH = 100_000;
+const THEME_CSS_MAX_LENGTH = 100_000;
 
 const environmentThemeFields = {
   version: Schema.optional(Schema.Literal(1)),
@@ -703,13 +697,6 @@ export const EnvironmentTheme = Schema.Struct({
   background: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type EnvironmentTheme = typeof EnvironmentTheme.Type;
-
-export function environmentThemeFileHasColors(file: EnvironmentThemeFile): boolean {
-  return (
-    (file.canvas !== undefined && file.accent !== undefined) ||
-    (file.colors !== undefined && Object.keys(file.colors).length > 0)
-  );
-}
 
 /** tailnet means this machine's Tailscale interface; other private addresses are lan. */
 export const ServerDirectEndpointKind = Schema.Literals(["lan", "tailnet"]);

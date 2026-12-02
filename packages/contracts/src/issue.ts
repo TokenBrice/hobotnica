@@ -283,7 +283,7 @@ export const IssueListCursors = Schema.Record(
 );
 export type IssueListCursors = typeof IssueListCursors.Type;
 
-export const ISSUE_LIST_MAX_EXCLUDED_PROJECTS = 1_000;
+const ISSUE_LIST_MAX_EXCLUDED_PROJECTS = 1_000;
 
 export const IssueListInput = Schema.Struct({
   state: IssueListState,
@@ -600,7 +600,7 @@ export const StandaloneIssueTrackerDescriptor = Schema.Struct({
 });
 export type StandaloneIssueTrackerDescriptor = typeof StandaloneIssueTrackerDescriptor.Type;
 
-export const MAX_ISSUE_TRACKER_ADDITIONAL_SCOPES = 250;
+const MAX_ISSUE_TRACKER_ADDITIONAL_SCOPES = 250;
 
 /**
  * Which standalone tracker scopes a project's issues come from, beside its git host's own.

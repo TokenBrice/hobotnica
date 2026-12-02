@@ -115,10 +115,7 @@ export function resolveAutoFeatureBranchName(
 }
 
 // A remote name can itself contain slashes; the known remote name beats guessing at the first one.
-export function deriveLocalBranchNameFromRemoteRef(
-  branchName: string,
-  remoteName?: string,
-): string {
+function deriveLocalBranchNameFromRemoteRef(branchName: string, remoteName?: string): string {
   if (remoteName && branchName.startsWith(`${remoteName}/`)) {
     return branchName.slice(remoteName.length + 1);
   }
@@ -344,11 +341,6 @@ export function parseOriginUrlFromGitConfig(configText: string): string | null {
     }
   }
   return originUrl ?? firstRemoteUrl;
-}
-
-// Replace only Git-rejected whitespace; nonbreaking spaces are valid ref characters.
-export function sanitizeNewRefName(rawName: string): string {
-  return rawName.trim().replace(/[ \t\n\r\f\v]+/g, "-");
 }
 
 export function dedupeRemoteBranchesWithLocalMatches(

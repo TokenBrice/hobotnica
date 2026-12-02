@@ -176,24 +176,12 @@ export const LaunchEditorInput = Schema.Struct({
 });
 export type LaunchEditorInput = typeof LaunchEditorInput.Type;
 
-export const OPEN_EXTERNAL_URL_MAX_LENGTH = 8192;
+const OPEN_EXTERNAL_URL_MAX_LENGTH = 8192;
 
 export const OpenExternalUrlInput = Schema.Struct({
   url: Schema.String.check(Schema.isMaxLength(OPEN_EXTERNAL_URL_MAX_LENGTH)),
 });
 export type OpenExternalUrlInput = typeof OpenExternalUrlInput.Type;
-
-const remoteSchemeOf = (editor: EditorDefinition): string | undefined =>
-  editor.remoteScheme ?? (editor.jetbrainsProductCode === undefined ? undefined : "jetbrains");
-
-export const REMOTE_CAPABLE_EDITOR_IDS: ReadonlyArray<EditorId> = EDITORS.flatMap((editor) =>
-  remoteSchemeOf(editor) !== undefined ? [editor.id] : [],
-);
-
-export const remoteSchemeForEditor = (id: EditorId): string | undefined => {
-  const editor = EDITORS.find((candidate) => candidate.id === id);
-  return editor === undefined ? undefined : remoteSchemeOf(editor);
-};
 
 // `goto` editors share VS Code's `file:line:col` addressing, so their remote schemes also open
 // a local file as `<scheme>://file/<absolute path>[:line[:col]]`. Zed and JetBrains differ.
@@ -207,61 +195,6 @@ export const isLocalEditorFileUrl = (url: URL): boolean =>
   url.username.length === 0 &&
   url.password.length === 0 &&
   url.pathname.length > 1;
-
-export const buildRemoteOpenUrl = (input: {
-  readonly editor: EditorId;
-  readonly host: string;
-  readonly username?: string;
-  readonly absolutePath: string;
-  readonly isFile?: boolean;
-}): string | undefined => {
-  const scheme = remoteSchemeForEditor(input.editor);
-  if (scheme === undefined) {
-    return undefined;
-  }
-  const editor = EDITORS.find((candidate) => candidate.id === input.editor);
-  if (editor !== undefined && "jetbrainsProductCode" in editor) {
-    const params = new URLSearchParams({
-      h: input.host,
-      launchIde: "true",
-      ideHint: editor.jetbrainsProductCode,
-      projectHint: input.absolutePath.replaceAll("\\", "/"),
-    });
-    if (input.username !== undefined) {
-      params.set("u", input.username);
-    }
-    return `${scheme}://gateway/ssh/environment?${params.toString()}`;
-  }
-  // Windows server paths (`C:\...`) appear as `/C:/...` in vscode-remote URIs.
-  const posixPath = input.absolutePath.replaceAll("\\", "/");
-  const rootedPath = posixPath.startsWith("/") ? posixPath : `/${posixPath}`;
-  const encodedHost = encodeURIComponent(input.host);
-  if (input.editor === "zed") {
-    // Zed roots paths on the system drive, so omit the Windows drive prefix.
-    const zedPath = /^[Cc]:[\\/]/.test(input.absolutePath) ? rootedPath.slice(3) : rootedPath;
-    const encodedZedPath = zedPath.split("/").map(encodeURIComponent).join("/");
-    // Zed reads this segment as ssh URL userinfo, so the `@` stays literal.
-    const zedDestination =
-      input.username === undefined
-        ? encodedHost
-        : `${encodeURIComponent(input.username)}@${encodedHost}`;
-    return `${scheme}://ssh/${zedDestination}${encodedZedPath}`;
-  }
-  const encodedPath = rootedPath.split("/").map(encodeURIComponent).join("/");
-  const plainDestination =
-    input.username === undefined ? input.host : `${input.username}@${input.host}`;
-  // Remote-SSH splits the decoded authority on "+", so a destination containing one must use its
-  // hex-encoded JSON form instead.
-  const destination = plainDestination.includes("+")
-    ? Array.from(
-        new TextEncoder().encode(JSON.stringify({ hostName: input.host, user: input.username })),
-        (byte) => byte.toString(16).padStart(2, "0"),
-      ).join("")
-    : plainDestination;
-  // VS Code opens a bare vscode-remote path as a folder; a trailing position makes it open the file.
-  // Without windowId=_blank, a folder link replaces the user's last active window.
-  return `${scheme}://vscode-remote/ssh-remote+${encodeURIComponent(destination)}${encodedPath}${input.isFile ? ":1:1" : "?windowId=_blank"}`;
-};
 
 export const RemoteOpenTargetKind = Schema.Literals(["tailscale", "mdns"]);
 export type RemoteOpenTargetKind = typeof RemoteOpenTargetKind.Type;

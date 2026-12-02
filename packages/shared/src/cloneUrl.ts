@@ -41,10 +41,6 @@ export function withoutRemoteUrlCredentials(url: string): string {
   return url.replace(/^(https?:\/\/)[^/?#]*@/i, "$1").replace(/\?[^#]*/, "");
 }
 
-export function isScpLikeCloneUrl(url: string): boolean {
-  return SCP_LIKE_URL.test(url);
-}
-
 export function cloneUrlProtocol(url: string): CloneProtocol | null {
   return parseCloneUrl(url)?.protocol ?? null;
 }

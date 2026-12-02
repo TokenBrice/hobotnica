@@ -22,7 +22,7 @@ ${PULL_REQUEST_LINKING}
 ${subagent ? CHILD_PULL_REQUEST_REPORT : PULL_REQUEST_WATCH}
 </pull_request_linking>`;
 
-export const PULL_REQUEST_LINKING_INSTRUCTIONS = pullRequestInstructions(false);
+const PULL_REQUEST_LINKING_INSTRUCTIONS = pullRequestInstructions(false);
 
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {

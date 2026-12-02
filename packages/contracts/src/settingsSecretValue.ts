@@ -59,10 +59,6 @@ export const requireSettingsSecretLiteral = (
       )
     : Effect.succeed(value ?? "");
 
-export function acceptsSecretReference(schema: Schema.Top): boolean {
-  return Schema.resolveAnnotationsKey(schema)?.settingsSecretReference === true;
-}
-
 const declaresSecretReference = (ast: SchemaAST.AST) =>
   ast.context?.annotations?.settingsSecretReference === true;
 

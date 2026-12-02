@@ -3,7 +3,7 @@ import * as Struct from "effect/Struct";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceEnvironmentVariableName } from "./providerInstance.ts";
-import { isRuntimeModeAbove, RuntimeMode } from "./providerPolicy.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 
 /**
  * One server setting an administrator manages, keyed in the policy by its dot path in the
@@ -147,27 +147,6 @@ export const ManagedPolicySummary = Schema.Struct({
 });
 export type ManagedPolicySummary = typeof ManagedPolicySummary.Type;
 
-/** The message every surface shows when the policy stops an update. */
-export function managedUpdatesMessage(organization: string): string {
-  return `${organization} manages Hobotnica updates.`;
-}
-
-/** The message when the policy allows only stable releases. */
-export function managedNightlyDeniedMessage(organization: string): string {
-  return `${managedUpdatesMessage(organization)} Only stable releases can be installed.`;
-}
-
-/** Whether `path` is locked itself, sits inside a locked setting, or contains one. */
-export function isManagedSettingPath(
-  summary: Pick<ManagedPolicySummary, "lockedSettings"> | undefined,
-  path: string,
-): boolean {
-  if (summary === undefined) return false;
-  return summary.lockedSettings.some(
-    (locked) => locked === path || locked.startsWith(`${path}.`) || path.startsWith(`${locked}.`),
-  );
-}
-
 /** The one shape users see when policy refuses something: "Example Corp's policy does not allow webhook tasks." */
 export function managedPolicyDeniedMessage(organization: string, capability: string): string {
   return `${organization}'s policy does not allow ${capability}.`;
@@ -183,80 +162,4 @@ const RUNTIME_MODE_LABELS: Record<RuntimeMode, string> = {
 /** "Example Corp limits threads to Auto-accept edits." */
 export function managedRuntimeModeCeilingMessage(organization: string, ceiling: RuntimeMode) {
   return `${organization} limits threads to ${RUNTIME_MODE_LABELS[ceiling]}.`;
-}
-
-/** Why `mode` is unavailable on an environment with `summary`, or undefined when it is allowed. */
-export function managedRuntimeModeDenial(
-  summary: ManagedPolicySummary | undefined,
-  mode: RuntimeMode,
-): string | undefined {
-  const ceiling = summary?.limits?.maxRuntimeMode;
-  return summary !== undefined && ceiling !== undefined && isRuntimeModeAbove(mode, ceiling)
-    ? managedRuntimeModeCeilingMessage(summary.organization, ceiling)
-    : undefined;
-}
-
-/**
- * `mode` when the policy allows it, else the broadest of `modes` (narrowest first) that it does:
- * where a thread or task above the ceiling switches down to. Undefined when none is allowed.
- */
-export function clampManagedRuntimeMode(
-  summary: ManagedPolicySummary | undefined,
-  mode: RuntimeMode,
-  modes: ReadonlyArray<RuntimeMode> = RuntimeMode.literals,
-): RuntimeMode | undefined {
-  const ceiling = summary?.limits?.maxRuntimeMode;
-  if (!isRuntimeModeAbove(mode, ceiling)) return mode;
-  return modes.findLast((candidate) => !isRuntimeModeAbove(candidate, ceiling));
-}
-
-const CAPABILITY_LABELS = {
-  remoteClients: "connecting from other devices",
-  connect: "remote tunnel",
-  webhookTasks: "webhook tasks",
-  browserCookieImport: "importing browser cookies",
-  previewTunnel: "opening this machine's local servers on other devices",
-  worktreeLayoutCommands: "project worktree layout commands",
-} as const;
-
-/** Why a capability is unavailable on an environment with `summary`, or undefined when allowed. */
-export function managedCapabilityDenial(
-  summary: ManagedPolicySummary | undefined,
-  capability: keyof typeof CAPABILITY_LABELS,
-): string | undefined {
-  const limits = summary?.limits;
-  if (summary === undefined || limits === undefined) return undefined;
-  const denied =
-    capability === "remoteClients"
-      ? limits.clients !== undefined && !limits.clients.includes("remote")
-      : limits[capability] === false;
-  return denied
-    ? managedPolicyDeniedMessage(summary.organization, CAPABILITY_LABELS[capability])
-    : undefined;
-}
-
-/** Whether the preview tunnel serves: the setting is on and no policy switches it off. */
-export function allowsPreviewTunnel(config: {
-  readonly settings: { readonly enablePreviewTunnel: boolean };
-  readonly managedPolicy?: ManagedPolicySummary | undefined;
-}): boolean {
-  return (
-    config.settings.enablePreviewTunnel && config.managedPolicy?.limits?.previewTunnel !== false
-  );
-}
-
-/** Whether the policy lets `driver` run; clients name it with their own provider label. */
-export function isManagedDriverAllowed(
-  summary: ManagedPolicySummary | undefined,
-  driver: ProviderDriverKind,
-): boolean {
-  const allowed = summary?.limits?.providers?.allowedDrivers;
-  return allowed === undefined || allowed.includes(driver);
-}
-
-/** Why updates are unavailable on an environment with `summary`, or undefined when allowed. */
-export function managedUpdatesDenial(summary: ManagedPolicySummary | undefined) {
-  return summary?.limits?.updates?.mode === "off"
-    ? managedUpdatesMessage(summary.organization)
-    : undefined;
 }

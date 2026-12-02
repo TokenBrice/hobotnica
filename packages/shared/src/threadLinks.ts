@@ -324,10 +324,7 @@ export function replaceThreadLinks(
   return cursor === 0 ? markdown : result + markdown.slice(cursor);
 }
 
-export function unknownThreadLinkLabel(
-  link: ThreadLink,
-  messageEnvironmentId: EnvironmentId,
-): string {
+function unknownThreadLinkLabel(link: ThreadLink, messageEnvironmentId: EnvironmentId): string {
   return link.environmentId === null || link.environmentId === messageEnvironmentId
     ? "Thread no longer available"
     : "Thread on another machine";

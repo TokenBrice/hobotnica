@@ -7,8 +7,8 @@ import {
 import { EVENT_CODE_SHORTCUT_KEYS } from "./keybindings.ts";
 
 export const HTML_RENDER_TOOL_NAME = "html_render";
-export const HTML_RENDER_MIN_HEIGHT = 80;
-export const HTML_RENDER_MAX_HEIGHT = 2000;
+const HTML_RENDER_MIN_HEIGHT = 80;
+const HTML_RENDER_MAX_HEIGHT = 2000;
 // Live frame fit and screenshot capture share this cap.
 export const HTML_RENDER_MAX_FIT_HEIGHT = 4_000;
 export const HTML_RENDER_MAX_TITLE_LENGTH = 200;
@@ -64,19 +64,6 @@ export function readHtmlRenderReference(value: unknown): HtmlRenderReference | u
     height: clampHtmlRenderHeight(height),
     ...(measured === undefined ? {} : { heights: measured }),
   };
-}
-
-export function htmlRenderReferencesEqual(left: HtmlRenderReference, right: HtmlRenderReference) {
-  return (
-    left.attachmentId === right.attachmentId &&
-    left.title === right.title &&
-    left.height === right.height &&
-    (left.heights ?? []).length === (right.heights ?? []).length &&
-    (left.heights ?? []).every(
-      ([width, height], index) =>
-        right.heights?.[index]?.[0] === width && right.heights[index][1] === height,
-    )
-  );
 }
 
 // Use the taller neighboring measurement because breakpoints can select either height.
@@ -135,7 +122,7 @@ export interface HtmlRenderFonts {
   readonly mono: string;
 }
 
-export const HTML_RENDER_DEFAULT_FONTS: HtmlRenderFonts = {
+const HTML_RENDER_DEFAULT_FONTS: HtmlRenderFonts = {
   sans: '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
   // Concrete names only: some engines alias `ui-monospace` to the proportional UI font.
   mono: '"SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace',
@@ -248,17 +235,6 @@ const legacyBridgeMethod = (method: string) => method.replace(/^hobotnica\//, "t
 const isBridgeMethod = (method: unknown, canonical: string) =>
   method === canonical || method === legacyBridgeMethod(canonical);
 
-export function readHtmlRenderContentHeight(data: unknown): number | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const { jsonrpc, method, params } = data as Record<string, unknown>;
-  if (jsonrpc !== "2.0" || method !== SIZE_CHANGED_METHOD) return undefined;
-  const height =
-    typeof params === "object" && params !== null
-      ? (params as { height?: unknown }).height
-      : undefined;
-  return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : undefined;
-}
-
 export function readHtmlRenderLinkRequest(data: unknown):
   | {
       readonly id: string | number;
@@ -370,10 +346,6 @@ export function htmlRenderShortcutsMessage(
   blocked: ReadonlyArray<HtmlRenderShortcut>,
 ) {
   return { jsonrpc: "2.0", method: SHORTCUTS_METHOD, params: { shortcuts, blocked } } as const;
-}
-
-export function htmlRenderResult(id: string | number) {
-  return { jsonrpc: "2.0", id, result: {} } as const;
 }
 
 const THEME_FRAGMENT_KEY = "hobotnica-theme";

@@ -410,7 +410,7 @@ export const PullRequestListCursors = Schema.Record(
 );
 export type PullRequestListCursors = typeof PullRequestListCursors.Type;
 
-export const PULL_REQUEST_LIST_PROJECT_LIMIT = 100;
+const PULL_REQUEST_LIST_PROJECT_LIMIT = 100;
 
 export const PullRequestListInput = Schema.Struct({
   state: PullRequestListState,
@@ -733,13 +733,6 @@ export const PullRequestActivity = Schema.Struct({
 });
 export type PullRequestActivity = typeof PullRequestActivity.Type;
 
-export const pullRequestConversationThreads = (
-  activity: Pick<PullRequestActivity, "reviewThreads" | "overviewThreads">,
-): ReadonlyArray<PullRequestConversationThread> =>
-  activity.overviewThreads === undefined || activity.overviewThreads.length === 0
-    ? activity.reviewThreads
-    : [...activity.reviewThreads, ...activity.overviewThreads];
-
 export const PullRequestDetailView = Schema.Struct({
   ...PullRequestDetail.fields,
   ...PullRequestActivity.fields,
@@ -981,7 +974,7 @@ export const PullRequestReactionInput = Schema.Struct({
 export type PullRequestReactionInput = typeof PullRequestReactionInput.Type;
 
 /** The most labels or reviewers one write may change. */
-export const PULL_REQUEST_CHANGE_BATCH_LIMIT = 25;
+const PULL_REQUEST_CHANGE_BATCH_LIMIT = 25;
 
 export const PullRequestReviewerRequestInput = Schema.Struct({
   ...PullRequestRef.fields,

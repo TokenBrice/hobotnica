@@ -1,7 +1,6 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as NodeDns from "node:dns";
 import * as NodeOS from "node:os";
 import * as NodeSea from "node:sea";
 
@@ -16,13 +15,6 @@ export const Architecture = Context.Reference<NodeJS.Architecture>(
   "@hobotnica/shared/HostProcess/Architecture",
   {
     defaultValue: () => process.arch,
-  },
-);
-
-export const KernelRelease = Context.Reference<string>(
-  "@hobotnica/shared/HostProcess/KernelRelease",
-  {
-    defaultValue: () => NodeOS.release(),
   },
 );
 
@@ -44,16 +36,6 @@ export const LinuxLibc = Context.Reference<"gnu" | "musl">(
 
 export const Hostname = Context.Reference<string>("@hobotnica/shared/HostProcess/Hostname", {
   defaultValue: () => NodeOS.hostname(),
-});
-
-export const Username = Context.Reference<string | null>("@hobotnica/shared/HostProcess/Username", {
-  defaultValue: () => {
-    try {
-      return NodeOS.userInfo().username.trim() || null;
-    } catch {
-      return null;
-    }
-  },
 });
 
 export const HomeDirectory = Context.Reference<string>(
@@ -96,11 +78,6 @@ export const Arguments = Context.Reference<ReadonlyArray<string>>(
   },
 );
 
-/** Original shell command spelling; argv[0] and execPath instead identify the resolved binary. */
-export const InvokedAs = Context.Reference<string>("@hobotnica/shared/HostProcess/InvokedAs", {
-  defaultValue: () => process.argv0,
-});
-
 export const IsExecutable = Context.Reference<boolean>(
   "@hobotnica/shared/HostProcess/IsExecutable",
   {
@@ -116,28 +93,6 @@ export class HostnameLookupError extends Schema.TaggedError<HostnameLookupError>
     return `Could not resolve ${this.hostname}.`;
   }
 }
-
-/** Includes hostname-resolved addresses absent from interfaces, such as Debian's 127.0.1.1 used by Firefox locks. */
-export const Addresses = Context.Reference<Effect.Effect<ReadonlySet<string>>>(
-  "@hobotnica/shared/HostProcess/Addresses",
-  {
-    // The enclosing operation owns the span for this inline handler.
-    defaultValue: Effect.fnUntraced(function* () {
-      const interfaces = Object.values(NodeOS.networkInterfaces())
-        .flat()
-        .flatMap((entry) => (entry ? [entry.address] : []));
-      const hostname = NodeOS.hostname();
-      const resolved = yield* Effect.tryPromise({
-        try: () => NodeDns.promises.lookup(hostname, { all: true }),
-        catch: (cause) => new HostnameLookupError({ hostname, cause }),
-      }).pipe(
-        Effect.map((entries) => entries.map((entry) => entry.address)),
-        Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
-      );
-      return new Set([...interfaces, ...resolved]);
-    }),
-  },
-);
 
 export const UserId = Context.Reference<number | undefined>(
   "@hobotnica/shared/HostProcess/UserId",

@@ -575,6 +575,3 @@ export const resolveWorktreeHobotnicaHome = Effect.fn("devHome.resolveWorktreeHo
     return path.join(worktreePath, ".hobotnica", "dev");
   },
 );
-
-/** Compatibility alias for untouched callers during staged clean-break migration. */
-export const resolveWorktreeT3Home = resolveWorktreeHobotnicaHome;
