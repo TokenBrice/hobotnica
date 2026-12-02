@@ -1244,8 +1244,10 @@ export const make = Effect.gen(function* () {
             ? [["Recent commit subjects from this repository:", ...subjects].join("\n")]
             : []),
           ...(agentInstructions ? [`Local AGENTS.md:\n${agentInstructions}`] : []),
-          // CLAUDE.md is often a symlink or copy of AGENTS.md; skip the duplicate.
-          ...(claudeInstructions && claudeInstructions !== agentInstructions
+          // CLAUDE.md is often a symlink, copy, or bare `@AGENTS.md` import of AGENTS.md; skip the duplicate.
+          ...(claudeInstructions &&
+          claudeInstructions !== agentInstructions &&
+          !(agentInstructions && /^@(?:\.\/)?AGENTS\.md$/.test(claudeInstructions))
             ? [`Local CLAUDE.md:\n${claudeInstructions}`]
             : []),
         ].join("\n\n");

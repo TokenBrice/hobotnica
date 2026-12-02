@@ -3716,7 +3716,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
-  it.effect("includes CLAUDE.md for Claude writers only when it differs from AGENTS.md", () =>
+  it.effect("includes CLAUDE.md for Claude writers only when it adds to AGENTS.md", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
       yield* initRepo(repoDir);
@@ -3746,9 +3746,20 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "hello again\n");
       yield* runStackedAction(manager, { cwd: repoDir, action: "commit" });
 
+      NodeFS.writeFileSync(NodePath.join(repoDir, "CLAUDE.md"), "\n@AGENTS.md\n");
+      NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "hello a third time\n");
+      yield* runStackedAction(manager, { cwd: repoDir, action: "commit" });
+
+      NodeFS.writeFileSync(NodePath.join(repoDir, "CLAUDE.md"), "@AGENTS.md\nAlso sign off.\n");
+      NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "hello a fourth time\n");
+      yield* runStackedAction(manager, { cwd: repoDir, action: "commit" });
+
       expect(commitInstructions[0]).toContain("Local AGENTS.md:\nUse imperative subjects.");
       expect(commitInstructions[0]).not.toContain("Local CLAUDE.md:");
       expect(commitInstructions[1]).toContain("Local CLAUDE.md:\nMention the Claude provider.");
+      expect(commitInstructions[2]).toContain("Local AGENTS.md:\nUse imperative subjects.");
+      expect(commitInstructions[2]).not.toContain("Local CLAUDE.md:");
+      expect(commitInstructions[3]).toContain("Local CLAUDE.md:\n@AGENTS.md\nAlso sign off.");
     }),
   );
 
