@@ -70,6 +70,11 @@ export const Environment = Context.Reference<NodeJS.ProcessEnv>(
   },
 );
 
+export const TemporaryDirectory = Context.Reference<string>(
+  "@hobotnica/shared/HostProcess/TemporaryDirectory",
+  { defaultValue: () => NodeOS.tmpdir() },
+);
+
 export const WorkingDirectory = Context.Reference<string>(
   "@hobotnica/shared/HostProcess/WorkingDirectory",
   {

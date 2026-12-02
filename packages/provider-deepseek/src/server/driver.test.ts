@@ -1,0 +1,515 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  MessageId,
+  type ModelSelection,
+  NodeId,
+  ProjectId,
+  RunAttemptId,
+  RunId,
+  ProviderInstanceEnvironmentVariableName,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@hobotnica/contracts";
+import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import * as ModelCatalog from "@hobotnica/provider-core/server/ModelCatalog";
+import type { ProviderAdapterV2SessionRuntime } from "@hobotnica/provider-core/server/ProviderAdapter";
+import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
+import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
+import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+import { DeepSeekDriver } from "../server.ts";
+
+const catalogLayer = Layer.succeed(ModelCatalog.ModelCatalog, {
+  current: () => Effect.undefined,
+  bundled: () => ({
+    defaultChatModel: "offline",
+    models: [
+      {
+        slug: "offline",
+        name: "Bundled model",
+        status: "current",
+        capabilities: null,
+        adapter: undefined,
+        profileAdapter: undefined,
+      },
+    ],
+  }),
+  refreshInBackground: Effect.void,
+});
+const layerTest = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  IdAllocator.layer,
+  McpProviderSessions.layer,
+  catalogLayer,
+  TestProviderHost.layer({ runBackgroundWork: false }).pipe(Layer.provide(NodeServices.layer)),
+  Layer.succeed(
+    ProviderEventLoggers.ProviderEventLoggers,
+    ProviderEventLoggers.NoOpProviderEventLoggers,
+  ),
+);
+
+const instanceId = ProviderInstanceId.make("deepseek-test");
+const threadId = ThreadId.make("deepseek-test");
+const selection: ModelSelection = { instanceId, model: "model-one" };
+const openInput = (cwd: string) => ({
+  threadId,
+  providerSessionId: ProviderSessionId.make("deepseek-test"),
+  modelSelection: selection,
+  runtimePolicy: { cwd, runtimeMode: "approval-required", interactionMode: "default" } as const,
+});
+
+const startMockTurn = Effect.fn("DeepSeekTest.startMockTurn")(function* (
+  runtime: ProviderAdapterV2SessionRuntime,
+  input: ReturnType<typeof openInput>,
+  providerThread: Effect.Success<ReturnType<ProviderAdapterV2SessionRuntime["ensureThread"]>>,
+  ordinal: number,
+) {
+  const id = input.threadId + "-" + ordinal;
+  const now = yield* DateTime.now;
+  return yield* runtime.startTurn({
+    ...input,
+    providerThread,
+    appThread: {
+      createdBy: "user",
+      creationSource: "web",
+      id: input.threadId,
+      projectId: ProjectId.make("deepseek"),
+      title: "Check permissions",
+      providerInstanceId: instanceId,
+      modelSelection: input.modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: providerThread.id,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: input.threadId },
+      forkedFrom: null,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    },
+    runId: RunId.make(id),
+    runOrdinal: ordinal,
+    providerTurnOrdinal: ordinal,
+    attemptId: RunAttemptId.make(id),
+    rootNodeId: NodeId.make(id),
+    message: {
+      createdBy: "user",
+      creationSource: "web",
+      messageId: MessageId.make(id),
+      text: "Check permissions",
+      attachments: [],
+    },
+  });
+});
+
+const homeCredentials =
+  "version: 1\nrefs:\n  DEEPSEEK_API_KEY: other\n  OTHER_PROVIDER_KEY: retained\n";
+
+const makeFixture = Effect.fn("DeepSeekTest.fixture")(function* (mode = "") {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const base = yield* fs.makeTempDirectoryScoped();
+  const gitState = mode === "git-state";
+  const stateDir = path.join(base, ".hobotnica", "dev");
+  const home = gitState
+    ? path.join(stateDir, "providers", "deepseek", Buffer.from(instanceId).toString("hex"))
+    : path.join(base, "dsh-home");
+  if (gitState) {
+    yield* fs.makeDirectory(path.join(base, ".git"));
+    yield* fs.writeFileString(path.join(base, ".git", "HEAD"), "ref: refs/heads/main");
+  }
+  if (mode === "home-credentials") {
+    yield* fs.makeDirectory(home);
+    yield* fs.writeFileString(path.join(home, ".credentials.yaml"), homeCredentials);
+  }
+  const cwd = path.join(base, "workspace");
+  const cli = path.join(base, "mock-dsh");
+  yield* fs.makeDirectory(cwd);
+  yield* fs.copyFile(
+    yield* path.fromFileUrl(new URL("./testFixtures/dsh.mjs", import.meta.url)),
+    cli,
+  );
+  yield* fs.chmod(cli, 0o700);
+  const host = yield* ProviderHost.ProviderHost;
+  const instance = yield* DeepSeekDriver.create({
+    instanceId,
+    displayName: undefined,
+    enabled: true,
+    config: {
+      ...DeepSeekDriver.defaultConfig(),
+      binaryPath: cli,
+      ...(!gitState ? { dshHomePath: home } : {}),
+    },
+    environment: [
+      {
+        name: ProviderInstanceEnvironmentVariableName.make("DEEPSEEK_API_KEY"),
+        value: "fixture-only",
+        sensitive: true,
+      },
+      {
+        name: ProviderInstanceEnvironmentVariableName.make("DSH_FIXTURE"),
+        value: mode,
+        sensitive: false,
+      },
+    ],
+  }).pipe(
+    Effect.provideService(ProviderHost.ProviderHost, {
+      ...host,
+      paths: { ...host.paths, stateDir },
+      awaitServerReady: Effect.never,
+    }),
+  );
+  return { instance, cwd, home, log: fs.readFileString(path.join(home, "requests.ndjson")) };
+});
+
+it.live("keeps the live model catalog and per-model options across passive refreshes", () =>
+  Effect.gen(function* () {
+    const { instance, cwd, log } = yield* makeFixture();
+    const initial = yield* instance.snapshot.getSnapshot;
+    assert.isFalse(DeepSeekDriver.defaultConfig().enableUsagePatchPlugin);
+    assert.deepEqual(initial.supportedRuntimeModes, ["approval-required", "full-access"]);
+    assert.deepEqual(
+      initial.models.map(({ slug }) => slug),
+      ["offline"],
+    );
+    const probed = yield* instance.snapshot.refresh;
+    assert.equal(probed.version, "0.2.2-rc.5");
+    assert.equal(probed.status, "ready");
+    assert.deepEqual(
+      (yield* log)
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line).method),
+      ["--version"],
+    );
+
+    const discover = yield* instance.snapshot.streamChanges.pipe(
+      Stream.filter(({ models }) => models.some(({ slug }) => slug === "model-one")),
+      Stream.runHead,
+      Effect.forkChild,
+    );
+    yield* instance.orchestrationAdapter.openSession(openInput(cwd));
+    assert.equal((yield* Fiber.join(discover))._tag, "Some");
+    const discovered = (yield* instance.snapshot.refresh).models;
+    assert.deepEqual(
+      discovered.map(({ slug, subProvider }) => [slug, subProvider]),
+      [
+        ['["alternate","model-one"]', "Alternate"],
+        ["model-one", "DeepSeek"],
+        ["model-two", "DeepSeek"],
+      ],
+    );
+    assert.deepEqual(discovered[1]?.capabilities?.optionDescriptors?.[0], {
+      id: "reasoning_effort",
+      label: "Effort",
+      currentValue: "_t3/empty",
+      type: "select",
+      role: "reasoning",
+      options: [
+        { id: "_t3/empty", label: "Provider default" },
+        { id: "low", label: "Low" },
+      ],
+    });
+    assert.deepEqual((yield* instance.snapshot.refresh).models, discovered);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("rejects extra roots and mismatched FD 3 session policy without admitting a prompt", () =>
+  Effect.gen(function* () {
+    const { instance, cwd, log } = yield* makeFixture();
+    const base = openInput(cwd);
+    const roots = yield* instance.orchestrationAdapter
+      .openSession({
+        ...base,
+        runtimePolicy: {
+          ...base.runtimePolicy,
+          workspace: { folders: [], extraRoots: [cwd + "/extra"] },
+        },
+      })
+      .pipe(Effect.flip);
+    assert.include(roots.message, "single working directory");
+    const bad = yield* Effect.scoped(
+      instance.orchestrationAdapter.openSession({
+        ...base,
+        runtimePolicy: { ...base.runtimePolicy, cwd: cwd + "/bad-session" },
+      }),
+    ).pipe(Effect.flip);
+    assert.deepInclude(bad, { _tag: "ProviderAdapterOpenSessionError" });
+    assert.include(JSON.stringify(bad.cause), "does not match the requested pool");
+    yield* instance.orchestrationAdapter.openSession(base);
+    const requests = (yield* log)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).method);
+    assert.deepEqual(requests, ["initialize", "session/new", "session/close", "session/new"]);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("retires a pooled process that never confirms slot readiness", () =>
+  Effect.gen(function* () {
+    const { instance, cwd, log } = yield* makeFixture("missing-slot");
+    const error = yield* Effect.scoped(
+      instance.orchestrationAdapter.openSession(openInput(cwd)),
+    ).pipe(Effect.flip);
+    assert.equal(error._tag, "ProviderAdapterOpenSessionError");
+    assert.include(JSON.stringify(error.cause), "sideband failed");
+    const requests = (yield* log)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).method);
+    assert.deepEqual(requests, ["initialize"]);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("requires native history on exact resume and reports missing and changed workspaces", () =>
+  Effect.gen(function* () {
+    const { instance, cwd, log } = yield* makeFixture();
+    const base = openInput(cwd);
+    const fs = yield* FileSystem.FileSystem;
+    const changed = cwd + "/changed";
+    yield* fs.makeDirectory(changed);
+    const native = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const runtime = yield* instance.orchestrationAdapter.openSession(base);
+        return (yield* runtime.ensureThread(base)).nativeThreadRef!.nativeId!;
+      }),
+    );
+    for (const [id, workspace, message] of [
+      [native, changed, "different working directory"],
+      ["missing", cwd, "history is missing"],
+    ] as const) {
+      const error = yield* Effect.scoped(
+        instance.orchestrationAdapter.openSession({
+          ...base,
+          initialNativeThreadId: id,
+          requireInitialNativeThread: true,
+          runtimePolicy: { ...base.runtimePolicy, cwd: workspace },
+        }),
+      ).pipe(Effect.flip);
+      assert.include(error.message, message);
+    }
+    yield* instance.orchestrationAdapter.openSession(base);
+    assert.lengthOf(
+      (yield* log)
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter(({ method }) => method === "initialize"),
+      2,
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("opens with the dev state directory inside a Git worktree", () =>
+  Effect.gen(function* () {
+    const { instance, cwd } = yield* makeFixture("git-state");
+    assert.equal((yield* instance.snapshot.refresh).status, "ready");
+    yield* instance.orchestrationAdapter.openSession(openInput(cwd));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("accepts duplicate policy reports during model changes with a sibling session open", () =>
+  Effect.gen(function* () {
+    const { instance, cwd, log } = yield* makeFixture("repeat-session-policy");
+    const first = openInput(cwd);
+    const second = {
+      ...first,
+      threadId: ThreadId.make("sibling"),
+      providerSessionId: ProviderSessionId.make("sibling"),
+    };
+    const a = yield* instance.orchestrationAdapter.openSession(first);
+    const b = yield* instance.orchestrationAdapter.openSession(second);
+    const aThread = yield* a.ensureThread(first);
+    const bThread = yield* b.ensureThread(second);
+    const modelTwo = { instanceId, model: "model-two" };
+    for (const [runtime, input, thread, ordinal] of [
+      [a, { ...first, modelSelection: modelTwo }, aThread, 1],
+      [a, first, aThread, 2],
+      [b, { ...second, modelSelection: modelTwo }, bThread, 1],
+    ] as const) {
+      yield* startMockTurn(runtime, input, thread, ordinal);
+      const terminal = yield* runtime.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+      );
+      assert.equal(terminal._tag === "Some" ? terminal.value.status : undefined, "completed");
+    }
+    const requests = (yield* log)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.lengthOf(
+      requests.filter(({ method }) => method === "initialize"),
+      1,
+    );
+    assert.lengthOf(
+      requests.filter(({ method }) => method === "session/set_config_option"),
+      3,
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live(
+  "retries MCP startup on new, replacement, and exact resume while keeping siblings open",
+  () =>
+    Effect.gen(function* () {
+      const { instance, cwd, log } = yield* makeFixture("mcp-outage");
+      const base = openInput(cwd);
+      const sibling = {
+        ...base,
+        threadId: ThreadId.make("sibling"),
+        providerSessionId: ProviderSessionId.make("sibling"),
+      };
+      const siblingRuntime = yield* instance.orchestrationAdapter.openSession(sibling);
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      yield* mcp.set({
+        environmentId: EnvironmentId.make("fixture"),
+        threadId,
+        providerInstanceId: instanceId,
+        providerSessionId: "fixture-mcp",
+        endpoint: "http://127.0.0.1/mcp",
+        authorizationHeader: "Bearer fixture",
+        browserToolsAvailable: false,
+      });
+      const native = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* instance.orchestrationAdapter.openSession(base);
+          const initial = yield* runtime.ensureThread(base);
+          const replacement = yield* runtime.ensureThread({ ...base, forceNewNativeThread: true });
+          assert.notEqual(initial.nativeThreadRef?.nativeId, replacement.nativeThreadRef?.nativeId);
+          return replacement.nativeThreadRef!.nativeId!;
+        }),
+      );
+      const resumed = yield* instance.orchestrationAdapter.openSession({
+        ...base,
+        initialNativeThreadId: native,
+        requireInitialNativeThread: true,
+      });
+      assert.equal((yield* resumed.ensureThread(base)).nativeThreadRef?.nativeId, native);
+      yield* startMockTurn(siblingRuntime, sibling, yield* siblingRuntime.ensureThread(sibling), 1);
+      const terminal = yield* siblingRuntime.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+      );
+      assert.equal(terminal._tag === "Some" ? terminal.value.status : undefined, "completed");
+      const requests = (yield* log)
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const newSessions = requests.filter(({ method }) => method === "session/new");
+      assert.deepEqual(
+        newSessions.map(({ mcpCount }) => mcpCount),
+        [0, 1, 0, 1, 0],
+      );
+      assert.equal(new Set(newSessions.map(({ pid }) => pid)).size, 1);
+      const resumedSessions = requests.filter(({ method }) => method === "session/resume");
+      assert.deepEqual(
+        resumedSessions.map(({ sessionId, mcpCount }) => [sessionId, mcpCount]),
+        [
+          [native, 1],
+          [native, 0],
+        ],
+      );
+      assert.notEqual(resumedSessions[0]?.pid, resumedSessions[1]?.pid);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("uses pushed effort options when the model setter omits its configuration snapshot", () =>
+  Effect.gen(function* () {
+    const { instance, cwd, log } = yield* makeFixture("config-notification");
+    const base = openInput(cwd);
+    const runtime = yield* instance.orchestrationAdapter.openSession(base);
+    const thread = yield* runtime.ensureThread(base);
+    yield* startMockTurn(
+      runtime,
+      {
+        ...base,
+        modelSelection: {
+          instanceId,
+          model: "model-two",
+          options: [{ id: "reasoning_effort", value: "max" }],
+        },
+      },
+      thread,
+      1,
+    );
+    const requests = (yield* log)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(
+      requests
+        .filter(({ method }) => method === "session/set_config_option")
+        .map(({ configId }) => configId),
+      ["model", "reasoning_effort"],
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("publishes only the two offered DSH approval actions and sends back Reject", () =>
+  Effect.gen(function* () {
+    const { instance, cwd } = yield* makeFixture("approval");
+    const input = openInput(cwd);
+    const runtime = yield* instance.orchestrationAdapter.openSession(input);
+    const providerThread = yield* runtime.ensureThread(input);
+    yield* startMockTurn(runtime, input, providerThread, 1);
+    const [pending, approval] = yield* runtime.events.pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "runtime_request.updated" ||
+          (event.type === "turn_item.updated" && event.turnItem.type === "approval_request"),
+      ),
+      Stream.take(2),
+      Stream.runCollect,
+    );
+    if (
+      pending?.type !== "runtime_request.updated" ||
+      approval?.type !== "turn_item.updated" ||
+      approval.turnItem.type !== "approval_request"
+    )
+      return assert.fail("Missing approval");
+    assert.deepEqual(approval.turnItem.options, [
+      { decision: "accept", label: "Allow once" },
+      { decision: "decline", label: "Reject" },
+    ]);
+    yield* runtime.respondToRuntimeRequest({
+      requestId: pending.runtimeRequest.id,
+      decision: "decline",
+    });
+    const terminal = yield* runtime.events.pipe(
+      Stream.filter((event) => event.type === "turn.terminal"),
+      Stream.runHead,
+    );
+    assert.equal(terminal._tag === "Some" ? terminal.value.status : undefined, "completed");
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("removes only the DeepSeek key from the copied home credentials", () =>
+  Effect.gen(function* () {
+    const { instance, cwd, home } = yield* makeFixture("home-credentials");
+    yield* instance.orchestrationAdapter.openSession(openInput(cwd));
+    const fs = yield* FileSystem.FileSystem;
+    assert.equal(yield* fs.readFileString(home + "/.credentials.yaml"), homeCredentials);
+    assert.equal(
+      yield* fs.readFileString(home + "/runtime/credentials.yaml"),
+      "version: 1\nrefs:\n  OTHER_PROVIDER_KEY: retained\n",
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);

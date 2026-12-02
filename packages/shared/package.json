@@ -449,6 +449,10 @@
       "types": "./src/mcpApp.ts",
       "import": "./src/mcpApp.ts"
     },
+    "./privateFile": {
+      "types": "./src/privateFile.ts",
+      "import": "./src/privateFile.ts"
+    },
     "./atomicWrite": {
       "types": "./src/atomicWrite.ts",
       "import": "./src/atomicWrite.ts"

@@ -112,7 +112,9 @@ it.live("rehydrates exact scoped worker credentials and durable revocation tombs
           providerInstanceId,
           capabilities: new Set(["preview"]),
           subagent: true,
-          ...(persistent ? { workerRunId: RunId.make(`run:${threadId}`) } : {}),
+          ...(persistent
+            ? { workerRunId: RunId.make(`run:${threadId}`), workspaceAccess: "read_only" }
+            : {}),
         })
         .pipe(Effect.map(({ config }) => config.authorizationHeader.slice("Bearer ".length)));
     const active = yield* issue("thread:active", true);
@@ -133,6 +135,7 @@ it.live("rehydrates exact scoped worker credentials and durable revocation tombs
     expect(yield* after.resolve(ephemeral)).toBeUndefined();
     expect((yield* after.resolve(active))?.thread.subagent).toBe(true);
     expect((yield* after.resolve(active))?.thread.workerRunId).toBe("run:thread:active");
+    expect((yield* after.resolve(active))?.workspaceAccess).toBe("read_only");
     expect((yield* fs.lstat(file)).mode & 0o777).toBe(0o600);
     const stored = yield* fs.readFileString(file);
     expect(stored).not.toContain(active);

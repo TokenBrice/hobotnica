@@ -1588,6 +1588,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const instanceId = ProviderInstanceId.make("antigravity_secrets");
         const removedDriverId = ProviderInstanceId.make("cursor_removed");
         const routerId = ProviderInstanceId.make("openrouter_secrets");
+        const deepseekId = ProviderInstanceId.make("deepseek-test");
         const saved = yield* service.updateSettings({
           providerInstances: {
             [instanceId]: {
@@ -1607,6 +1608,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               enabled: true,
               config: { binaryPath: "/opt/grok/bin/grok" },
             },
+            [deepseekId]: {
+              driver: ProviderDriverKind.make("deepseek"),
+              enabled: true,
+              config: { binaryPath: "/opt/dsh", dshHomePath: "/opt/dsh-home" },
+              environment: [
+                { name: "deepseek_api_key", value: "deepseek-secret", sensitive: false },
+              ],
+            },
           },
           sourceControlHosts: {
             github: { tokens: { "github.com": "github-secret" } },
@@ -1623,7 +1632,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             },
           },
         });
-        const liveValues = ["config-secret", "env-secret", "github-secret", "router-secret"];
+        const liveValues = [
+          "config-secret",
+          "env-secret",
+          "github-secret",
+          "router-secret",
+          "deepseek-secret",
+        ];
         const strippedValues = [
           "removed-driver-secret",
           "bitbucket-secret",
@@ -1650,6 +1665,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.isUndefined(saved.providerInstances[removedDriverId]?.config);
         assert.deepEqual(saved.providerInstances[ProviderInstanceId.make("grok")]?.config, {
           binaryPath: "/opt/grok/bin/grok",
+        });
+        assert.deepEqual(client.providerInstances[deepseekId]?.config, {
+          binaryPath: "/opt/dsh",
+          dshHomePath: "/opt/dsh-home",
+        });
+        assert.deepInclude(client.providerInstances[deepseekId]?.environment?.[0], {
+          name: "deepseek_api_key",
+          sensitive: true,
+          valueRedacted: true,
         });
         assert.include(JSON.stringify(client), "https://example.test");
         const echoed = yield* service.updateSettings({
@@ -1695,6 +1719,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const secretNames = [
           "provider-config-YW50aWdyYXZpdHlfc2VjcmV0cw-YW50aWdyYXZpdHk-YXBpS2V5",
           "provider-env-YW50aWdyYXZpdHlfc2VjcmV0cw-QVBJX1RPS0VO",
+          `provider-env-${Buffer.from(deepseekId).toString("base64url")}-${Buffer.from("deepseek_api_key").toString("base64url")}`,
           sourceControlHostSecretName({
             kind: "github",
             field: "tokens",

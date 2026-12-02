@@ -115,6 +115,30 @@ The server checks discovery permissions on each list and checks tool permissions
 List-change notifications are sent only on the authenticated search response that grew the list.
 ACP clients default to eager discovery unless their selected transport is certified for live reload.
 
+## DeepSeek ACP pools
+
+DeepSeek instances use private homes and separate shared processes for Supervised, Full access,
+and delegated read-only sessions. A pooled process starts in a neutral owner-only directory. It uses
+the DSH home when that path is outside Git and a private runtime directory otherwise. Each logical
+ACP session supplies its own workspace and receives only its own MCP bearer
+over an HTTP authorization header. Thread credentials stay out of the pooled process environment.
+
+The runtime overlay and policy plugin are atomically installed as `0600` files in a verified
+`0700` directory. DSH uses a private copy of the home credentials file with `DEEPSEEK_API_KEY`
+removed so the configured instance key takes precedence. The ACP plugin depends on the policy
+service at startup. In Supervised sessions,
+the pre-execution hook requires approval outside its explicit allowlist, and a tool guard denies
+unintercepted calls outside that list. The server requires confirmation on FD 3 before using the
+slot and before admitting each session. The plugin reapplies and confirms the pool's actual preset,
+sandbox, and approval policy for every new or resumed session.
+
+Read-only delegates can run shell commands without approval and have network access. On Linux,
+DSH's `bwrap` read-only profile confines local filesystem writes. Hobotnica also denies write-capable
+MCP tools for read-only runs and credentials, including in-place verification gates.
+The overlay disables DSH's `session-log-deepseek` upload plugin. Local JSONL history remains available
+for session resume.
+The binary and operator-configured DSH home are within the server user's trust boundary.
+
 ## Codex provider worker pilot safeguards
 
 The Linux pilot is off by default. An exact `codex` entry in

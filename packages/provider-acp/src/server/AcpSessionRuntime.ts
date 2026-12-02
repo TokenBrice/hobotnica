@@ -1914,6 +1914,9 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     options.sharedPool?.pool
       .acquire(options.sharedPool.key, {
         initialize: initializePayload,
+        ...(options.resumeSessionId === undefined
+          ? {}
+          : { resumeSessionId: options.resumeSessionId }),
         options,
         onTermination: (error) =>
           recordTermination(error).pipe(
@@ -2445,11 +2448,15 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
                   ),
                 ).pipe(
                   Effect.tap((response) =>
-                    Ref.get(configOptionUpdates).pipe(
-                      Effect.flatMap((updatesNow) =>
-                        updatesNow === updatesBefore ? updateConfigOptions(response) : Effect.void,
-                      ),
-                    ),
+                    response.configOptions === undefined
+                      ? Effect.void
+                      : Ref.get(configOptionUpdates).pipe(
+                          Effect.flatMap((updatesNow) =>
+                            updatesNow === updatesBefore
+                              ? updateConfigOptions(response)
+                              : Effect.void,
+                          ),
+                        ),
                   ),
                 ),
               ),
@@ -3169,7 +3176,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
         return {} satisfies EffectAcpSchema.SetSessionModeResponse;
       }
       const response = yield* setConfigOption(modeConfigOption?.id ?? "mode", modeId);
-      const reported = parseSessionModeState({ configOptions: response.configOptions });
+      const reported = parseSessionModeState(response);
       if (reported === undefined) {
         yield* updateCurrentModeId(modeId);
       } else {

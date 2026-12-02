@@ -13,6 +13,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -41,6 +42,9 @@ interface AcpPoolSideband {
   readonly onFrame: (frame: unknown) => Effect.Effect<void, Errors.AcpError>;
   readonly awaitSlotReady?: Effect.Effect<void, Errors.AcpError>;
   readonly awaitSessionAdmitted?: (sessionId: string) => Effect.Effect<void, Errors.AcpError>;
+  readonly canResume?: (sessionId: string) => boolean;
+  /** True when the slot must stop taking new leases. */
+  readonly abandon?: (sessionId: string) => Effect.Effect<boolean>;
 }
 
 export interface AcpSharedPoolKey {
@@ -81,6 +85,7 @@ type LeaseCallbacks = Pick<
 
 interface LeaseInput {
   readonly initialize: Wire.InitializeRequest;
+  readonly resumeSessionId?: string;
   readonly options: LeaseCallbacks;
   readonly onTermination: (error: Errors.AcpError) => Effect.Effect<void>;
 }
@@ -237,6 +242,25 @@ const readSideband = (
     );
   });
 
+export async function isInsideGitWorkspace(cwd: string): Promise<boolean> {
+  const lstatIfExists = (path: string) =>
+    NodeFSP.lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+  for (let dir = cwd; ; dir = NodePath.dirname(dir)) {
+    const dotGit = NodePath.join(dir, ".git");
+    const git = await lstatIfExists(dotGit);
+    if (
+      git !== undefined &&
+      (!git.isDirectory() || (await lstatIfExists(NodePath.join(dotGit, "HEAD"))) !== undefined)
+    ) {
+      return true;
+    }
+    if (dir === NodePath.dirname(dir)) return false;
+  }
+}
+
 const verifySpawnPaths = Effect.fn("AcpSharedProcessPool.verifySpawnPaths")(function* (
   key: AcpSharedPoolKey,
 ) {
@@ -256,21 +280,8 @@ const verifySpawnPaths = Effect.fn("AcpSharedProcessPool.verifySpawnPaths")(func
       ) {
         throw new Error("Expected a private, canonical ACP spawn directory");
       }
-      const lstatIfExists = (path: string) =>
-        NodeFSP.lstat(path).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-          return undefined;
-        });
-      for (let dir = cwd; ; dir = NodePath.dirname(dir)) {
-        const dotGit = NodePath.join(dir, ".git");
-        const git = await lstatIfExists(dotGit);
-        if (
-          git !== undefined &&
-          (!git.isDirectory() || (await lstatIfExists(NodePath.join(dotGit, "HEAD"))) !== undefined)
-        ) {
-          throw new Error("ACP spawn directory is inside a Git workspace");
-        }
-        if (dir === NodePath.dirname(dir)) break;
+      if (await isInsideGitWorkspace(cwd)) {
+        throw new Error("ACP spawn directory is inside a Git workspace");
       }
       return { cwd, stateHome: await NodeFSP.realpath(key.stateHome) };
     },
@@ -737,15 +748,34 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
         const callbacks = yield* Queue.dropping<Effect.Effect<void, Errors.AcpError>>(1024);
         const acknowledgements = yield* Queue.dropping<Effect.Effect<void, Errors.AcpError>>(1024);
         const logs = yield* Queue.dropping<AcpProtocolLogEvent>(256);
-        if (shuttingDown) return yield* transportError("The ACP process pool is shutting down.");
-        const matching = [...slots].filter((slot) => slot.key === hash);
-        let slot = matching.find(
-          (slot) => slot.state === "available" && slot.leases.size < maxSessions,
-        );
+        const canResume = (slot: Slot) =>
+          input.resumeSessionId === undefined ||
+          slot.sideband?.canResume === undefined ||
+          (slot.bound.get(input.resumeSessionId)?.closing !== true &&
+            slot.sideband.canResume(input.resumeSessionId));
+        let slot: Slot | undefined;
+        while (true) {
+          if (shuttingDown) return yield* transportError("The ACP process pool is shutting down.");
+          const matching = [...slots].filter((candidate) => candidate.key === hash);
+          slot = matching.find(
+            (candidate) =>
+              candidate.state === "available" &&
+              candidate.leases.size < maxSessions &&
+              canResume(candidate),
+          );
+          if (slot !== undefined || matching.length < maxProcesses) break;
+          const idle = matching.find(
+            (candidate) =>
+              candidate.state === "available" &&
+              candidate.leases.size === 0 &&
+              !canResume(candidate),
+          );
+          if (idle === undefined) return yield* transportError("The ACP process pool is full.");
+          yield* stopSlot(idle, "Replacing an idle ACP process for fresh session admission.");
+          yield* restoreAcquire(Deferred.await(idle.disposed));
+        }
         const newSlot = slot === undefined;
         if (slot === undefined) {
-          if (matching.length >= maxProcesses)
-            return yield* transportError("The ACP process pool is full.");
           slot = {
             key: hash,
             scope: Scope.makeUnsafe(),
@@ -816,6 +846,10 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
               return yield* restore(Deferred.await(lease.closeResult));
             }),
           );
+        const abandon = Effect.fnUntraced(function* (id: string) {
+          const drain = yield* physical.sideband?.abandon?.(id) ?? Effect.succeed(false);
+          if (drain && physical.state === "available") physical.state = "draining";
+        });
         const beginClose = Effect.uninterruptible(
           Effect.gen(function* () {
             if (!lease.closing && physical.state !== "dead") {
@@ -839,6 +873,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
                         ),
                       ),
                 );
+                if (sessionId !== undefined) yield* abandon(sessionId);
                 yield* release(Exit.isSuccess(result));
                 yield* Deferred.done(lease.closeResult, result);
                 yield* parkSlot(physical);
@@ -1028,6 +1063,8 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
           }
           if (physical.bound.has(id))
             return yield* transportError("The ACP session is already bound to this process.");
+          if (physical.sideband?.canResume?.(id) === false)
+            return yield* transportError("The ACP session requires a fresh process for admission.");
           if (lease.closing || physical.state !== "available") return yield* closed();
           lease.fenceKey = fenceKey;
           fences.set(fenceKey, lease);
@@ -1085,6 +1122,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
                 },
               };
               lease.opening = opening;
+              let setupStarted = false;
               yield* Effect.gen(function* () {
                 if (resumeId !== undefined) {
                   // A second caller may claim the ID as soon as the prior close finishes.
@@ -1092,6 +1130,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
                 } else {
                   physical.openingNew++;
                 }
+                setupStarted = true;
                 // Cancelling the opener cannot cancel an ACP setup request on the wire.
                 const response = yield* Effect.scoped(
                   Effect.gen(function* () {
@@ -1112,8 +1151,9 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
                     );
                     return yield* physicalRpc(rpc()).pipe(
                       Effect.tapError((error) =>
-                        Effect.sync(() => {
+                        Effect.gen(function* () {
                           if (resumeId !== undefined && error._tag === "AcpRequestError") {
+                            yield* abandon(resumeId);
                             unbind(true);
                             lease.sessionId = undefined;
                             lease.fenceKey = undefined;
@@ -1154,6 +1194,19 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
                 Effect.onExit((exit) =>
                   Effect.gen(function* () {
                     lease.opening = undefined;
+                    // An unconfirmed activation may have no ID to close.
+                    if (
+                      setupStarted &&
+                      Exit.isFailure(exit) &&
+                      Option.getOrUndefined(Cause.findErrorOption(exit.cause))?._tag !==
+                        "AcpRequestError" &&
+                      resumeId === undefined &&
+                      lease.sessionId === undefined &&
+                      physical.sideband?.awaitSessionAdmitted !== undefined &&
+                      physical.state === "available"
+                    ) {
+                      physical.state = "draining";
+                    }
                     if (physical.openingNew === 0) physical.early.length = 0;
                     Deferred.doneUnsafe(opening.done, Effect.void);
                     Deferred.doneUnsafe(result, exit);

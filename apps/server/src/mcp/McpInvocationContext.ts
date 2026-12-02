@@ -9,6 +9,7 @@ import {
   type ProviderInstanceId,
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
+  type OrchestrationV2WorkspaceAccess,
   type OrchestrationV2ThreadShell,
   type RuntimeMode,
   type RunId,
@@ -154,6 +155,7 @@ export interface McpInvocationScope {
   readonly issueTracker?: boolean;
   readonly submitOutput?: boolean;
   readonly verifyGateSubagentAllowed?: boolean;
+  readonly workspaceAccess?: OrchestrationV2WorkspaceAccess;
 }
 
 /**
@@ -239,6 +241,7 @@ export const hasVerificationAuthority = Effect.fn("mcp.hasVerificationAuthority"
     scope.thread === undefined ||
     scope.client?.linked === true ||
     scope.client?.access === "read-only" ||
+    scope.workspaceAccess === "read_only" ||
     (scope.runtimeModeCeiling !== undefined && scope.runtimeModeCeiling !== "full-access") ||
     thread === null ||
     !localVerificationMode(thread)
@@ -256,6 +259,7 @@ export const verificationGateVisible = (): boolean => {
   return (
     scope === undefined ||
     (scope.thread !== undefined &&
+      scope.workspaceAccess !== "read_only" &&
       (scope.thread.subagent !== true || scope.verifyGateSubagentAllowed === true))
   );
 };

@@ -5,8 +5,9 @@ Provider protocols, account ownership, permissions, and capabilities belong at t
 clients read declared capabilities, never provider names.
 
 Hobotnica ships first-party drivers for **Claude Code** (`ClaudeDriver`), **Codex** (`CodexDriver`),
-**Antigravity** (`AntigravityDriver`), and **Grok** (`GrokDriver` in `packages/provider-grok`, a
-dedicated ACP flavor), alongside generic **ACP** registry and local command providers
+**Antigravity** (`AntigravityDriver`), **Grok** (`GrokDriver`), and **DeepSeek** (`DeepSeekDriver`).
+Grok and DeepSeek use dedicated ACP flavors. Hobotnica also supports generic ACP registry and local
+command providers
 (`packages/provider-acp`, `packages/provider-acp-registry`).
 
 ## Identity and integration shape
@@ -126,6 +127,7 @@ requires a certification entry for the resolved executable and the selected tran
 | OpenCode             | false      | false | false |
 | Gemini CLI           | false      | false | false |
 | Grok Build           | false      | false | false |
+| DeepSeek             | false      | false | false |
 | Generic ACP          | false      | false | false |
 
 All rows are pending live certification. Mock-agent coverage establishes the wire behavior.
@@ -135,4 +137,5 @@ and selected transport. Verify that the model's initial list omits a deferred re
 tool, a search result identifies it, the wire sends `notifications/tools/list_changed`
 before the search result, the client relists and receives its `inputSchema`, and the model
 calls it in the same session. Certify only that executable and transport. Repeat after a
-provider upgrade that changes the discovery path.
+provider upgrade that changes the discovery path. For DeepSeek, test two independently authorized
+sessions on one pooled process and confirm discovery activation stays within the requesting session.

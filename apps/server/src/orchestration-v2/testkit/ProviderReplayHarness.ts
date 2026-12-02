@@ -26,6 +26,7 @@ import * as ThreadManagementService from "../ThreadManagementService.ts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as CommandPolicy from "../CommandPolicy.ts";
 import * as CommandReceiptStore from "../CommandReceiptStore.ts";
 import * as ContextHandoffService from "../ContextHandoffService.ts";
@@ -61,6 +62,7 @@ import * as RunFinalizationService from "../RunFinalizationService.ts";
 import * as ThreadTitleRegenerationService from "../ThreadTitleRegenerationService.ts";
 import * as RuntimePolicy from "../RuntimePolicy.ts";
 import * as TaskFolderStore from "../../workspace/TaskFolderStore.ts";
+import * as TurnCheckpointService from "../TurnCheckpointService.ts";
 import * as TurnItemPositionStore from "../TurnItemPositionStore.ts";
 import * as RuntimeRequestService from "../RuntimeRequestService.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
@@ -296,6 +298,7 @@ export function layerWithRegistry<Error>(
     readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
     readonly providerRegistryLayer?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
     readonly finalizationGitLayer?: Layer.Layer<GitVcsDriver.GitVcsDriver>;
+    readonly captureTurnCheckpoints?: boolean;
     readonly managedPolicy?: ManagedPolicyDocument;
     /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
     readonly providerInstances?: Partial<
@@ -334,6 +337,9 @@ export function layerWithRegistry<Error>(
             runtimeMode: input.thread.runtimeMode,
             interactionMode: input.thread.interactionMode,
             cwd: input.thread.worktreePath ?? workspace,
+            ...(input.thread.workspaceAccess === undefined
+              ? {}
+              : { workspaceAccess: input.thread.workspaceAccess }),
           }),
       };
     }),
@@ -444,10 +450,26 @@ export function layerWithRegistry<Error>(
   const layerProviderSwitchServiceProvided = ProviderSwitchService.layer.pipe(
     Layer.provide(layerProvidedRegistry),
   );
+  const layerTurnCheckpoints =
+    options.captureTurnCheckpoints === true
+      ? TurnCheckpointService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerDatabase,
+              layerEventSinkProvided,
+              layerStores,
+              IdAllocator.layer,
+              TaskFolderStore.layer.pipe(Layer.provide(layerDatabase)),
+              GitVcsDriver.layerVcs.pipe(Layer.provide(VcsProcess.layer)),
+            ),
+          ),
+        )
+      : Layer.empty;
   const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         PreviewAgentActivity.layer,
+        layerTurnCheckpoints,
         layerEventSinkProvided,
         IdAllocator.layer,
         layerProviderEventIngestorProvided,
@@ -461,6 +483,7 @@ export function layerWithRegistry<Error>(
     Layer.provide(
       Layer.mergeAll(
         layerContextHandoffServiceProvided,
+        layerTurnCheckpoints,
         layerEventSinkProvided,
         IdAllocator.layer,
         layerStores,
@@ -500,6 +523,7 @@ export function layerWithRegistry<Error>(
     Layer.provide(
       Layer.mergeAll(
         layerStores,
+        layerTurnCheckpoints,
         layerEventSinkProvided,
         options.finalizationGitLayer ?? Layer.empty,
       ),

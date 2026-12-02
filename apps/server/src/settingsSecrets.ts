@@ -12,6 +12,7 @@ import {
 } from "@hobotnica/contracts";
 import * as Predicate from "effect/Predicate";
 import { acpRegistryClient } from "@hobotnica/provider-acp-registry/client";
+import { deepseekClient } from "@hobotnica/provider-deepseek/client";
 import { grokClient } from "@hobotnica/provider-grok/client";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import {
@@ -27,7 +28,7 @@ const providerSecretFields = new Map<string, ReadonlyArray<string>>([
   ["codex", secretSettingsFields(CodexSettings)],
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
   ["antigravity", secretSettingsFields(AntigravitySettings)],
-  ...[acpRegistryClient, grokClient].map(
+  ...[acpRegistryClient, deepseekClient, grokClient].map(
     (definition) =>
       [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
   ),
@@ -128,23 +129,28 @@ export function mapSettingsSecrets(
       return result.redacted ? SECRET_REDACTED : result.value;
     });
 
-  return mapSecretFieldGroups(settings, mapFields, mapUnknown, (instanceId, environment) =>
+  return mapSecretFieldGroups(settings, mapFields, mapUnknown, (instanceId, environment, driver) =>
     environment.map((variable) => {
       const { valueRedacted: _omit, ...rest } = variable;
       // A secret reference is not itself secret; storage sees the value cleared.
       const reference = typeof variable.value === "string" ? undefined : variable.value;
+      const sensitive =
+        variable.sensitive ||
+        (driver === deepseekClient.driverKind &&
+          variable.name.toUpperCase() === deepseekClient.environmentFields[0].name);
       const result = map({
         secretName: `provider-env-${encode(instanceId)}-${encode(variable.name)}`,
         kind: "environment",
         value: typeof variable.value === "string" ? variable.value : "",
         redacted: reference === undefined && variable.valueRedacted === true,
-        sensitive: variable.sensitive,
+        sensitive,
         providerInstanceId: instanceId,
         environmentVariable: variable.name,
       });
-      if (reference !== undefined) return { ...rest, value: reference };
+      if (reference !== undefined) return { ...rest, sensitive, value: reference };
       return {
         ...rest,
+        sensitive,
         value: result.value,
         ...(result.redacted ? { valueRedacted: true } : {}),
       };
@@ -194,10 +200,11 @@ function mapSecretFieldGroups(
   settings: ServerSettings,
   mapFields: SecretFieldsMapper,
   mapUnknown: UnknownValueMapper,
-  mapEnvironment: (instanceId: string, environment: ProviderEnvironment) => ProviderEnvironment = (
-    _instanceId,
-    environment,
-  ) => environment,
+  mapEnvironment: (
+    instanceId: string,
+    environment: ProviderEnvironment,
+    driver: string,
+  ) => ProviderEnvironment = (_instanceId, environment) => environment,
 ): ServerSettings {
   const providerInstances = Object.fromEntries(
     Object.entries(settings.providerInstances).map(([instanceId, instance]) => {
@@ -230,7 +237,7 @@ function mapSecretFieldGroups(
                 }
             : {}),
           ...(instance.environment
-            ? { environment: mapEnvironment(instanceId, instance.environment) }
+            ? { environment: mapEnvironment(instanceId, instance.environment, instance.driver) }
             : {}),
         },
       ];

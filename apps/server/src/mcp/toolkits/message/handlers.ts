@@ -4,7 +4,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { MessageToolkit } from "./tools.ts";
 
 const handlers = {
-  send_to_user: McpToolAccess.actsAsCaller((input) =>
+  send_to_user: McpToolAccess.reportsAsCaller((input) =>
     Effect.succeed({
       sentMessage: input.message,
       message: "Shown to the user. Don't repeat it.",

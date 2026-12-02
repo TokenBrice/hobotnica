@@ -1,4 +1,10 @@
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@hobotnica/contracts";
+import {
+  EnvironmentId,
+  OrchestrationV2WorkspaceAccess,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@hobotnica/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -28,6 +34,7 @@ export interface McpCredentialRequest {
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
+  readonly workspaceAccess?: OrchestrationV2WorkspaceAccess;
   readonly workerRunId?: RunId;
 }
 
@@ -102,6 +109,7 @@ const PersistedCredentials = Schema.fromJsonString(
         threadId: ThreadId,
         workerRunId: RunId,
         subagent: Schema.Boolean,
+        workspaceAccess: Schema.optionalKey(OrchestrationV2WorkspaceAccess),
         capabilities: Schema.Array(
           Schema.Literals([...McpInvocationContext.ALL_MCP_CAPABILITIES, "device"]),
         ),
@@ -192,6 +200,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
               workerRunId: entry.workerRunId,
             },
             client: undefined,
+            ...(entry.workspaceAccess === undefined
+              ? {}
+              : { workspaceAccess: entry.workspaceAccess }),
             capabilities: new Set(
               entry.capabilities.filter((capability) => capability !== "device"),
             ),
@@ -230,6 +241,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
                 tokenHash: record.tokenHash,
                 environmentId: record.scope.environmentId,
                 subagent: record.scope.thread.subagent === true,
+                ...(record.scope.workspaceAccess === undefined
+                  ? {}
+                  : { workspaceAccess: record.scope.workspaceAccess }),
                 capabilities: [...record.scope.capabilities],
                 issuedAt: record.scope.issuedAt,
                 lastAliveWallMs: record.lastAlive.wallMs,
@@ -266,6 +280,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           ...(request.workerRunId === undefined ? {} : { workerRunId: request.workerRunId }),
         },
         client: undefined,
+        ...(request.workspaceAccess === undefined
+          ? {}
+          : { workspaceAccess: request.workspaceAccess }),
         capabilities: new Set<McpInvocationContext.McpCapability>([
           "orchestration",
           "worktree",

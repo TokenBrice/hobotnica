@@ -25,6 +25,7 @@ import {
   type RunId,
   ThreadId,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2WorkspaceAccess,
   type ProviderThreadId,
   type ProviderTurnId,
 } from "@hobotnica/contracts";
@@ -620,6 +621,7 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
+        workspaceAccess: OrchestrationV2WorkspaceAccess | undefined,
       ): Effect.Effect<PreparedMcpCredential> =>
         options.configureMcp === false
           ? mcpSessions
@@ -668,6 +670,7 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
+                    resolved.workspaceAccess === workspaceAccess &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     // A failed capability read cannot tell that the live credential is wrong.
                     (Option.isNone(backgroundWait) ||
@@ -688,6 +691,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  ...(workspaceAccess === undefined ? {} : { workspaceAccess }),
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
@@ -1952,7 +1956,15 @@ export const layerWithOptions = (
               Effect.uninterruptible,
             );
             if (attached !== undefined) {
-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
+              const attachedEntry = (yield* Ref.get(sessions)).get(
+                sessionKey(input.providerSessionId),
+              );
+              if (attachedEntry === undefined) return;
+              const prepared = yield* prepareMcpSession(
+                input.threadId,
+                input.providerInstanceId,
+                attachedEntry.openedWorkspaceAccess,
+              );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
                 const mcpCredentialId = prepared.mcpCredentialId;
@@ -3432,6 +3444,7 @@ export const layerWithOptions = (
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
+                input.runtimePolicy.workspaceAccess,
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;

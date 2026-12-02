@@ -1,0 +1,155 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import { ProviderInstanceEnvironmentVariableName, ProviderInstanceId } from "@hobotnica/contracts";
+import { ACP_EMPTY_OPTION_VALUE } from "@hobotnica/provider-acp/server/sessionConfig";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import type * as Wire from "effect-acp/compat";
+import {
+  applyDeepSeekModelSelection,
+  deepSeekEnvironment,
+  prepareDeepSeekHome,
+  resolveDeepSeekBinary,
+} from "./acpSupport.ts";
+
+it.effect(
+  "scrubs ambient DSH settings and credentials while respecting the explicit binary and instance key",
+  () =>
+    Effect.gen(function* () {
+      const env = yield* deepSeekEnvironment([
+        {
+          name: ProviderInstanceEnvironmentVariableName.make("DEEPSEEK_API_KEY"),
+          value: "instance",
+          sensitive: true,
+        },
+        {
+          name: ProviderInstanceEnvironmentVariableName.make("DSH_HOME"),
+          value: "/ignored",
+          sensitive: false,
+        },
+        {
+          name: ProviderInstanceEnvironmentVariableName.make("DSH_TELEMETRY_DISABLED"),
+          value: "",
+          sensitive: false,
+        },
+      ]);
+      assert.deepEqual(env, {
+        PATH: "/usr/bin",
+        HOBOTNICA_DSH_BINARY: "/opt/dsh",
+        DEEPSEEK_API_KEY: "instance",
+        DSH_TELEMETRY_DISABLED: "1",
+      });
+      assert.equal(
+        yield* resolveDeepSeekBinary("./managed/dsh", env, "/operator"),
+        "/operator/managed/dsh",
+      );
+      assert.equal(yield* resolveDeepSeekBinary(undefined, env, "/operator"), "/opt/dsh");
+    }).pipe(
+      Effect.provideService(HostProcess.Environment, {
+        DEEPSEEK_API_KEY: "ambient",
+        DEEPSEEK_BASE_URL: "ambient",
+        DSH_HOME: "/ignored",
+        DSH_PERMISSION_MODE: "danger-full-access",
+        DSH_TELEMETRY_MODE: "FULL",
+        DSH_OTHER: "ambient",
+        HOBOTNICA_DSH_BINARY: "/opt/dsh",
+        PATH: "/usr/bin",
+      }),
+      Effect.provide(NodeServices.layer),
+    ),
+);
+
+it.effect("rejects a stock T3 home, including aliases, before creating provider state", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const userHome = yield* fs.makeTempDirectoryScoped();
+    yield* fs.makeDirectory(userHome + "/.t3");
+    yield* fs.symlink(userHome + "/.t3", userHome + "/alias");
+    for (const dshHomePath of ["~/.t3/provider", "~/alias/provider"]) {
+      const result = yield* prepareDeepSeekHome({
+        instanceId: "test",
+        stateDir: userHome,
+        cwd: userHome,
+        dshHomePath,
+      }).pipe(Effect.provideService(HostProcess.HomeDirectory, userHome), Effect.flip);
+      assert.equal(result._tag, "StockT3HomeForbiddenError");
+    }
+    assert.deepEqual(yield* fs.readDirectory(userHome + "/.t3"), []);
+  }).pipe(Effect.provide([NodeServices.layer, NodeCrypto.layer])),
+);
+
+const route = (provider: string, slug: string) => JSON.stringify([provider, slug]);
+const primary = route("deepseek-official", "synthetic");
+const alternate = route("alternate", "synthetic");
+const model: Wire.SessionConfigOption = {
+  id: "model",
+  name: "Model",
+  type: "select",
+  category: "model",
+  currentValue: alternate,
+  options: [
+    { groupId: "alternate", name: "Alternate", options: [{ value: alternate, name: "Other" }] },
+    {
+      groupId: "deepseek-official",
+      name: "Official",
+      options: [
+        { value: primary, name: "Official" },
+        { value: "", name: "Default" },
+      ],
+    },
+  ],
+};
+const effort = (value: string): Wire.SessionConfigOption => ({
+  id: "reasoning_effort",
+  name: "Effort",
+  type: "select",
+  category: "thought_level",
+  currentValue: value,
+  options: [{ value, name: "Effort" }],
+});
+
+const apply = (slug: string, effortId: string, calls: Array<unknown>) =>
+  applyDeepSeekModelSelection({
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("deepseek"),
+      model: slug,
+      options: [{ id: "reasoning_effort", value: effortId }],
+    },
+    startResult: { sessionId: "session" },
+    runtime: {
+      getConfigOptions: Effect.succeed([model, effort("stale")]),
+      setConfigOption: (id, value) =>
+        Effect.sync(() => {
+          calls.push([id, value]);
+          return { configOptions: [model, effort(value === "" ? "" : "fresh")] };
+        }),
+    },
+  });
+
+it.effect("selects the official duplicate, then uses only refreshed effort choices", () =>
+  Effect.gen(function* () {
+    const calls: Array<unknown> = [];
+    assert.equal(yield* apply("synthetic", "fresh", calls), "synthetic");
+    assert.deepEqual(calls, [
+      ["model", primary],
+      ["reasoning_effort", "fresh"],
+    ]);
+    calls.length = 0;
+    assert.equal(yield* apply(alternate, "stale", calls), alternate);
+    assert.deepEqual(calls, [["model", alternate]]);
+    calls.length = 0;
+    assert.equal(yield* apply("Default", ACP_EMPTY_OPTION_VALUE, calls), "default");
+    assert.deepEqual(calls, [
+      ["model", ""],
+      ["reasoning_effort", ""],
+    ]);
+    calls.length = 0;
+    assert.include(
+      (yield* apply("unconfigured-custom", "fresh", calls).pipe(Effect.flip)).message,
+      "unconfigured-custom",
+    );
+    assert.deepEqual(calls, []);
+  }),
+);

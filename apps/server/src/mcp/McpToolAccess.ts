@@ -104,26 +104,27 @@ export class Declaration<out Handler> {
   }
 }
 
-const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
-  Effect.flatMap((scope) =>
-    scope.client?.access === "read-only"
-      ? Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message:
-              "This tool changes the environment, and this MCP client was approved for read-only access.",
-          }),
-        )
-      : Effect.void,
-  ),
-);
+const requireWriteAccess = (workspace = true) =>
+  McpInvocationContext.McpInvocationContext.pipe(
+    Effect.flatMap((scope) => {
+      const message =
+        workspace && scope.workspaceAccess === "read_only"
+          ? "This tool changes the environment, and this run has read-only workspace access."
+          : scope.client?.access === "read-only"
+            ? "This tool changes the environment, and this MCP client was approved for read-only access."
+            : undefined;
+      return message === undefined
+        ? Effect.void
+        : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
+    }),
+  );
 
-const writingCaller = refuseReadOnlyClient.pipe(
-  Effect.andThen(loadCaller()),
-  Effect.tap(assertLiveCaller),
-);
+const liveWritingCaller = (workspace?: boolean) =>
+  requireWriteAccess(workspace).pipe(Effect.andThen(loadCaller()), Effect.tap(assertLiveCaller));
 
-const orchestratingCaller = refuseReadOnlyClient.pipe(
+const writingCaller = liveWritingCaller();
+
+const orchestratingCaller = requireWriteAccess().pipe(
   Effect.andThen(readCaller()),
   Effect.tap(assertLiveCaller),
 );
@@ -146,6 +147,16 @@ export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
     (params: P) =>
       requireThreadCaller.pipe(
         Effect.andThen(writingCaller),
+        Effect.flatMap(() => handle(params)),
+      ),
+    undefined,
+  );
+
+export const reportsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+  declare(
+    (params: P) =>
+      requireThreadCaller.pipe(
+        Effect.andThen(liveWritingCaller(false)),
         Effect.flatMap(() => handle(params)),
       ),
     undefined,

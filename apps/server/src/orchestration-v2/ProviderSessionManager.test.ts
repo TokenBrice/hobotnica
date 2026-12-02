@@ -6001,6 +6001,8 @@ it.effect("replaces a read-only session before a writable turn reuses it", () =>
       const eventSink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const registry = yield* McpSessionRegistry.McpSessionRegistry;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const now = yield* DateTime.now;
       const projectId = yield* idAllocator.allocate.project({
         fixtureName: "provider-session-manager-read-only",
@@ -6021,16 +6023,29 @@ it.effect("replaces a read-only session before a writable turn reuses it", () =>
       const readOnly = { ...runtimePolicy, workspaceAccess: "read_only" as const };
 
       yield* open(readOnly);
+      const bearer = Effect.map(mcpSessions.read(threadId), (session) =>
+        session!.authorizationHeader.slice("Bearer ".length),
+      );
+      const oldCredential = yield* bearer;
       yield* open(readOnly);
+      assert.equal(yield* bearer, oldCredential);
+      assert.equal((yield* registry.resolve(oldCredential))?.workspaceAccess, "read_only");
       assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
       // Background work keeps the read-only session, and the writable turn fails rather than
       // run inside it.
       yield* Ref.set(backgroundWork, true);
       assert.equal((yield* open(runtimePolicy).pipe(Effect.flip))._tag, "ProviderSessionOpenError");
+      assert.equal((yield* registry.resolve(oldCredential))?.workspaceAccess, "read_only");
       assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
       yield* Ref.set(backgroundWork, false);
       // A person took the delegate over: the next turn must not run in the read-only session.
       yield* open(runtimePolicy);
+      const writableCredential = yield* bearer;
+      assert.notEqual(writableCredential, oldCredential);
+      assert.isUndefined(yield* registry.resolve(oldCredential));
+      const writable = yield* registry.resolve(writableCredential);
+      assert.equal(writable?.thread.threadId, threadId);
+      assert.isUndefined(writable?.workspaceAccess);
       assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
       yield* open(runtimePolicy);
       assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });

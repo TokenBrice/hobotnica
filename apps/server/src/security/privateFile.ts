@@ -1,7 +1,7 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect FileSystem does not expose O_NOFOLLOW or descriptor chmod.
 import * as NodeFS from "node:fs";
 
-import * as SecureRandom from "effect/crypto/SecureRandom";
+import { writePrivateFileAtomically as writePrivateFile } from "@hobotnica/shared/privateFile";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -48,34 +48,7 @@ export const readOwnedFile = Effect.fn("PrivateFile.readOwned")(function* (
   });
 });
 
-export const writePrivateFileAtomically = Effect.fn("PrivateFile.writeAtomically")(function* (
-  path: string,
-  contents: string,
-) {
-  const random = yield* SecureRandom.SecureRandom;
-  const temp = `${path}.${yield* random.uuidV4().pipe(Effect.orDie)}.tmp`;
-  yield* Effect.tryPromise({
-    try: async () => {
-      const file = await NodeFS.promises.open(
-        temp,
-        NodeFS.constants.O_WRONLY |
-          NodeFS.constants.O_CREAT |
-          NodeFS.constants.O_EXCL |
-          NodeFS.constants.O_NOFOLLOW,
-        0o600,
-      );
-      try {
-        try {
-          await file.chmod(0o600);
-          await file.writeFile(contents);
-        } finally {
-          await file.close();
-        }
-        await NodeFS.promises.rename(temp, path);
-      } finally {
-        await NodeFS.promises.unlink(temp).catch(() => undefined);
-      }
-    },
-    catch: () => new PrivateFileError({ reason: "write_failed" }),
-  });
-}, Effect.uninterruptible);
+export const writePrivateFileAtomically = (path: string, contents: string) =>
+  writePrivateFile(path, contents).pipe(
+    Effect.mapError(() => new PrivateFileError({ reason: "write_failed" })),
+  );

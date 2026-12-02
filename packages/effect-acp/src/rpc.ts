@@ -262,6 +262,7 @@ const CompatSetSessionConfigOptionRpc = Rpc.make(AGENT_METHODS.session_set_confi
   success: Schema.Union([
     AcpSchemaV1.SetSessionConfigOptionResponse,
     AcpSchema.SetSessionConfigOptionResponse,
+    Schema.Struct({ configOptions: Schema.optional(Schema.Never) }),
   ]),
   error: AcpSchema.Error,
 });

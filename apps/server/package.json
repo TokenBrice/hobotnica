@@ -46,6 +46,7 @@
     "@hobotnica/provider-acp": "workspace:*",
     "@hobotnica/provider-acp-registry": "workspace:*",
     "@hobotnica/provider-core": "workspace:*",
+    "@hobotnica/provider-deepseek": "workspace:*",
     "@hobotnica/provider-grok": "workspace:*",
     "@hobotnica/source-control-core": "workspace:*",
     "@hobotnica/source-control-definitions": "workspace:*",

@@ -317,29 +317,37 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         ),
   );
-  const canSubmitOutput = Effect.fn("McpHttpServer.canSubmitOutput")(
+  const runScope = Effect.fn("McpHttpServer.runScope")(
     function* (threadId: ThreadId) {
-      if (Option.isNone(projections)) return undefined;
-      const thread = yield* projections.value.getThreadShell(threadId);
-      if (thread?.activeRunId == null) return undefined;
-      const run = yield* projections.value.getRun(threadId, thread.activeRunId);
-      // A later run can still owe structured output from an earlier turn.
-      return run === undefined || run.ordinal !== 1 || run.outputSchema !== undefined;
-    },
-    Effect.orElseSucceed(() => undefined),
-  );
-  const verifyGateSubagentAllowed = Effect.fn("McpHttpServer.verifyGateSubagentAllowed")(
-    function* (scope: McpInvocationContext.McpInvocationScope) {
-      if (scope.thread?.subagent !== true || Option.isNone(projections)) return false;
-      const shell = yield* projections.value.getThreadShell(scope.thread.threadId);
-      return yield* McpInvocationContext.hasVerificationAuthority(
-        scope,
+      if (Option.isNone(projections)) {
+        return { shell: undefined, workspaceAccess: undefined, submitOutput: undefined };
+      }
+      const shell = yield* projections.value.getThreadShell(threadId);
+      // Provider background tools can outlive the active turn.
+      const runId = shell?.activeRunId ?? shell?.latestRunId;
+      const run = runId == null ? undefined : yield* projections.value.getRun(threadId, runId);
+      return {
         shell,
-        projections.value.getThreadShell,
-      );
+        workspaceAccess:
+          run?.workspaceAccess === "read_only" || (runId != null && run === undefined)
+            ? ("read_only" as const)
+            : undefined,
+        submitOutput:
+          shell?.activeRunId == null
+            ? undefined
+            : run === undefined || run.ordinal !== 1 || run.outputSchema !== undefined,
+      };
     },
-    Effect.orElseSucceed(() => false),
+    (effect) =>
+      effect.pipe(
+        Effect.orElseSucceed(() => ({
+          shell: undefined,
+          submitOutput: undefined,
+          workspaceAccess: "read_only" as const,
+        })),
+      ),
   );
+
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -397,20 +405,30 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined
         ? undefined
         : yield* Cache.get(issueTrackerOfThread, limited.thread.threadId);
-    const submitOutput =
-      limited.thread?.subagent !== true
-        ? undefined
-        : yield* canSubmitOutput(limited.thread.threadId);
-    return {
+    const run = limited.thread === undefined ? undefined : yield* runScope(limited.thread.threadId);
+    const submitOutput = run?.submitOutput;
+    const scoped = {
       ...limited,
+      ...(limited.workspaceAccess === "read_only" || run?.workspaceAccess === "read_only"
+        ? { workspaceAccess: "read_only" as const }
+        : {}),
+    };
+    const verifyGateSubagentAllowed =
+      limited.thread?.subagent === true &&
+      Option.isSome(projections) &&
+      (yield* McpInvocationContext.hasVerificationAuthority(
+        scoped,
+        run?.shell ?? null,
+        projections.value.getThreadShell,
+      ).pipe(Effect.orElseSucceed(() => false)));
+    return {
+      ...scoped,
       linkedEnvironments,
       origin,
-      ...(limited.thread?.subagent === true
-        ? { verifyGateSubagentAllowed: yield* verifyGateSubagentAllowed(limited) }
-        : {}),
+      ...(limited.thread?.subagent === true ? { verifyGateSubagentAllowed } : {}),
       ...(forge === undefined ? {} : { forge }),
       ...(issueTracker === undefined ? {} : { issueTracker }),
-      ...(submitOutput === undefined ? {} : { submitOutput }),
+      ...(limited.thread?.subagent !== true || submitOutput === undefined ? {} : { submitOutput }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.

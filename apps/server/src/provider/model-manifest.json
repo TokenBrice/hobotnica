@@ -128,6 +128,7 @@
       "gpt-daybreak-red-latest"
     ],
     "claudeAgent": ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+    "deepseek": ["deepseek-flash", "deepseek-v4-pro"],
     "antigravity": [
       "gemini-4-carbon",
       "gemini-4-argon",
@@ -138,6 +139,61 @@
     ]
   },
   "providers": {
+    "deepseek": {
+      "defaults": {
+        "chat": "deepseek-flash"
+      },
+      "profiles": {
+        "v4": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "reasoning_effort",
+                "label": "Reasoning effort",
+                "role": "reasoning",
+                "type": "select",
+                "options": [
+                  {
+                    "id": "off",
+                    "label": "Off"
+                  },
+                  {
+                    "id": "low",
+                    "label": "Low"
+                  },
+                  {
+                    "id": "high",
+                    "label": "High",
+                    "isDefault": true
+                  },
+                  {
+                    "id": "max",
+                    "label": "Max"
+                  }
+                ]
+              }
+            ]
+          },
+          "adapter": {
+            "contextWindowTokens": 1048576
+          }
+        }
+      },
+      "models": [
+        {
+          "slug": "deepseek-flash",
+          "name": "DeepSeek Flash",
+          "status": "current",
+          "profile": "v4"
+        },
+        {
+          "slug": "deepseek-v4-pro",
+          "name": "DeepSeek V4 Pro",
+          "status": "current",
+          "profile": "v4"
+        }
+      ]
+    },
     "codex": {
       "profiles": {},
       "models": [

@@ -322,7 +322,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  hobotnica_submit_output: McpToolAccess.actsAsCaller((input) =>
+  hobotnica_submit_output: McpToolAccess.reportsAsCaller((input) =>
     Effect.gen(function* () {
       const { scope, threads } = yield* readCaller();
       if (scope.thread === undefined) return yield* unavailable();

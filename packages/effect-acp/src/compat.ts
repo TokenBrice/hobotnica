@@ -232,7 +232,7 @@ export type SetSessionConfigOptionRequest =
     };
 
 export interface SetSessionConfigOptionResponse {
-  readonly configOptions: ReadonlyArray<SessionConfigOption>;
+  readonly configOptions?: ReadonlyArray<SessionConfigOption>;
   readonly _meta?: Meta;
 }
 
