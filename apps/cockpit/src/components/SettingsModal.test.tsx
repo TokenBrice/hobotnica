@@ -364,6 +364,16 @@ describe("SettingsModal", () => {
     expect(container.querySelector('[aria-label="Weekly: 62% remaining"]')).not.toBeNull();
     expect(container.querySelectorAll("textarea")).toHaveLength(0);
 
+    const quotasSection = container.querySelector<HTMLElement>(
+      '[data-quotas-failover-section="true"]',
+    );
+    expect(quotasSection?.className).toContain("text-xs");
+    const quotasHeading = quotasSection?.querySelector("h3");
+    expect(quotasHeading?.className).toContain("text-2xs");
+    expect(quotasHeading?.className).toContain("uppercase");
+    const quotasMode = container.querySelector<HTMLSelectElement>("#quota-failover-mode");
+    expect(quotasMode?.className).toContain("text-xs");
+
     const provider1 = container.querySelector<HTMLSelectElement>(
       '[aria-label="Fallback 1 provider"]',
     )!;
