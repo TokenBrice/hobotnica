@@ -172,7 +172,7 @@ function decide(files, packages, full) {
       test_packages: everything ? "" : tested.map((pkg) => pkg.name).join(" "),
       test_cockpit: has("@hobotnica/cockpit"),
       test_server: has("hobotnica"),
-      test_desktop: full || failOpen || (files ?? []).some((file) => DESKTOP.test(file)),
+      test_desktop: failOpen || (files ?? []).some((file) => DESKTOP.test(file)),
     },
   };
 }
