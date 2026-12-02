@@ -86,8 +86,20 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
             readonly thread_id: string;
             readonly kind: ServerDrainState["blockers"][number]["kind"];
           }>`
-            SELECT thread_id, 'active_run' AS kind FROM orchestration_v2_projection_runs
+            SELECT thread_id, 'active_run' AS kind FROM orchestration_v2_projection_runs AS run
               WHERE status IN ('preparing', 'starting', 'running', 'waiting')
+                -- A delegated start still awaiting admission is not admitted during a drain and
+                -- survives the restart, so it never holds the drain open.
+                AND NOT (
+                  run.status = 'starting'
+                  AND json_type(run.payload_json, '$.delegatedAdmissionLimit') IS 'integer'
+                  AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_effect_outbox AS start
+                    WHERE start.thread_id = run.thread_id AND start.status = 'pending'
+                      AND start.attempt_count = 0 AND start.effect_type = 'provider-turn.start'
+                      AND json_extract(start.payload_json, '$.runId') = run.run_id
+                  )
+                )
             UNION
             SELECT thread_id, 'active_run' AS kind FROM orchestration_v2_effect_outbox
               WHERE effect_type IN ('run.finalize', 'run.finalize.recheck') AND status IN ('pending', 'running')

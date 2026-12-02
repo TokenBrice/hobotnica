@@ -72,7 +72,10 @@ import {
   resolveProjectProviderInstanceEnabled,
   DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
   MAX_SECRET_REQUEST_TIMEOUT_MS,
+  MAX_WAVE_SEATS,
+  MAX_WAVE_TOTAL_BRIEF_BYTES,
   SECRET_REQUEST_UNSAVED_NOTE,
+  waveBriefBytes,
 } from "@hobotnica/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@hobotnica/shared/model";
 import { backgroundWorkHoldsCompletion } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
@@ -108,6 +111,7 @@ import {
   providerQuotaBlockedUntil,
 } from "../orchestration-v2/QuotaRoutingService.ts";
 
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { isSynthesisSeat, synthesisBriefFits } from "../orchestration-v2/WaveCoordinator.ts";
 import { SubagentActivityHub } from "../orchestration-v2/SubagentActivityHub.ts";
@@ -180,6 +184,8 @@ const TASK_WAKE_EVENTS = [
   { thread: "child", eventType: "runtime-request.updated" },
 ] as const;
 const MAX_LISTED_TASKS = 10;
+// Requests read-only access; the orchestrator applies it only where the target driver opts in.
+const readOnlyRole = (role: string | undefined) => role === "research" || role === "review";
 const DEFAULT_THREAD_LIST_LIMIT = 10;
 const DEFAULT_THREAD_READ_LIMIT = 10;
 const DEFAULT_THREAD_RUN_LIMIT = 10;
@@ -1440,6 +1446,8 @@ const secretFieldsKey = (fields: OrchestratorMcpRequestSecretInput["fields"]) =>
 
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
+  // Optional: MCP-only harnesses run without an outbox, and then never shorten a wait.
+  const outbox = Option.getOrUndefined(yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2));
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const activity = yield* SubagentActivityHub;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -2635,6 +2643,7 @@ const make = Effect.gen(function* () {
     groupBarrier: boolean,
     restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> = (effect) =>
       effect,
+    skipWait = false,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     const timeoutMs = Math.min(
       MAX_WAIT_TIMEOUT_MS,
@@ -2703,7 +2712,9 @@ const make = Effect.gen(function* () {
             );
     let observedPauseRunId: RunId | undefined;
     return yield* Effect.gen(function* () {
-      const waited = yield* restore(waitForTask(scope, taskId, timeoutMs));
+      const waited = skipWait
+        ? Option.none()
+        : yield* restore(waitForTask(scope, taskId, timeoutMs));
       const prepared = Option.isSome(waited)
         ? waited.value
         : yield* restore(prepareTaskRead(scope, taskId, true));
@@ -3418,8 +3429,16 @@ const make = Effect.gen(function* () {
         roster?.seats.reduce((count, seat) => count + (seat.count ?? 1), 0) ??
         input.tasks?.length ??
         0;
-      if (seatCount < 1 || seatCount > 20) {
-        return yield* failure("invalid_request", "A wave requires 1 to 20 expanded seats.");
+      if (
+        seatCount < 1 ||
+        seatCount > MAX_WAVE_SEATS ||
+        (input.tasks?.length ?? 0) > MAX_WAVE_SEATS ||
+        (input.seatBriefs?.length ?? 0) > MAX_WAVE_SEATS
+      ) {
+        return yield* failure(
+          "invalid_request",
+          `A wave requires 1 to ${MAX_WAVE_SEATS} expanded seats.`,
+        );
       }
       if (input.synthesis !== undefined && !synthesisBriefFits(input.synthesis.task, seatCount)) {
         return yield* failure(
@@ -3522,6 +3541,12 @@ const make = Effect.gen(function* () {
       const briefs = tasks.map((task) =>
         context === "" ? taskPrompt(task) : `${taskPrompt(task)}\n\n${context}`,
       );
+      if (waveBriefBytes(briefs.map((brief) => ({ brief }))) > MAX_WAVE_TOTAL_BRIEF_BYTES) {
+        return yield* failure(
+          "invalid_request",
+          `The resolved seat briefs total more than ${MAX_WAVE_TOTAL_BRIEF_BYTES} UTF-8 bytes. Shorten the brief or sharedContext, or use fewer seats.`,
+        );
+      }
       for (const [seatIndex, task] of tasks.entries()) {
         if (task.outputSchema === undefined) continue;
         const problem = outputRequestProblem(task.outputSchema, { text: briefs[seatIndex]! });
@@ -3596,6 +3621,7 @@ const make = Effect.gen(function* () {
             ...delegatedQuotaRouting(task.target),
             runtimeMode,
             interactionMode,
+            ...(readOnlyRole(task.role) ? { workspaceAccess: "read_only" as const } : {}),
             ...(workspaceStrategy === undefined
               ? {}
               : {
@@ -3607,7 +3633,7 @@ const make = Effect.gen(function* () {
       );
       const synthesisSeat = input.synthesis === undefined ? undefined : resolvedSeats.pop();
       const seats = resolvedSeats;
-      const readOnlyWave = tasks.every(({ role }) => role === "research" || role === "review");
+      const readOnlyWave = tasks.every(({ role }) => readOnlyRole(role));
       const sharedSeats = seats.flatMap((seat, index) =>
         seat.workspaceStrategy === undefined
           ? [`Seat ${index + 1}${seat.label === undefined ? "" : ` (${seat.label})`}`]
@@ -3697,16 +3723,33 @@ const make = Effect.gen(function* () {
           );
         }
         const task = taskEvent.event.payload;
-        return yield* input.mode === "wait"
-          ? awaitTask(
-              scope,
-              task.id,
-              key,
-              input.timeoutMs,
-              task.completionWake === "group_barrier",
-              restore,
-            )
-          : restore(readTask(scope, task.id, false, true));
+        if (input.mode !== "wait") return yield* restore(readTask(scope, task.id, false, true));
+        // A delegate waiting in its own admission slot for a child queued behind that slot
+        // could hold the instance full, so it gets the wake-backed result straight away.
+        const childRun = result.storedEvents.find(
+          ({ event }) =>
+            (event.type === "run.created" || event.type === "run.updated") &&
+            event.threadId === task.childThreadId,
+        )?.event;
+        const holdsSameInstanceSlot =
+          parentRun?.delegatedAdmissionLimit !== undefined &&
+          parentRun.providerInstanceId === task.providerInstanceId;
+        const queuedBehindSlot =
+          holdsSameInstanceSlot &&
+          outbox !== undefined &&
+          (childRun?.type === "run.created" || childRun?.type === "run.updated") &&
+          (yield* outbox
+            .awaitsDelegatedAdmission(childRun.payload.id)
+            .pipe(Effect.orElseSucceed(() => false)));
+        return yield* awaitTask(
+          scope,
+          task.id,
+          key,
+          input.timeoutMs,
+          task.completionWake === "group_barrier",
+          restore,
+          queuedBehindSlot,
+        );
       });
       if (isRetryOfAcceptedDelegation && (input.wakeGroup !== undefined || !sessionOwnsRun)) {
         const replay = yield* threadManagement
@@ -3784,6 +3827,7 @@ const make = Effect.gen(function* () {
               modelSelection: target.modelSelection,
               runtimeMode,
               interactionMode,
+              ...(readOnlyRole(input.role) ? { workspaceAccess: "read_only" as const } : {}),
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               ...(workspaceReservationDirectory === undefined
                 ? {}

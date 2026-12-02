@@ -53,6 +53,10 @@ the capability and permission claims match what the protocol can enforce.
   Supervised. Pass native approval and question option IDs through unchanged, and ensure every
   request can be declined.
 - **Hide plan mode unless it produces proposed-plan cards.**
+- **Delegated capacity and read-only delegates are declarations.** An adapter sets
+  `maxConcurrentDelegatedSessions` when it can run more (or fewer) delegated turns at once than
+  one process per session allows, and `defaultReadOnlyForResearchDelegates` only when it enforces
+  read-only access natively for research and review seats.
 - **Startup phases come from real signals.** An adapter reports the step a starting turn is on as
   `startupPhase` on its provider session, and only when the protocol says so: a notification or an
   awaited request with one meaning, never a timer. Clear it the moment the provider can be doing

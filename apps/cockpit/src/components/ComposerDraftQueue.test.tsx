@@ -1103,16 +1103,14 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         await Promise.resolve();
       });
 
+      // Only the selected card mounts until a person or a focus request opens another.
       const cards = Array.from(
         container.querySelectorAll<HTMLElement>('[data-needs-you-card="true"]'),
       );
-      expect(cards).toHaveLength(3);
-
-      const card1 = container.querySelector<HTMLElement>('[data-request-id="req-1"]')!;
-      const card2 = container.querySelector<HTMLElement>('[data-request-id="req-2"]')!;
-      const card3 = container.querySelector<HTMLElement>('[data-request-id="req-3"]')!;
-      const scrollSpy2 = vi.fn();
-      card2.scrollIntoView = scrollSpy2;
+      expect(cards).toHaveLength(1);
+      expect(container.querySelector('[data-request-id="req-1"]')).not.toBeNull();
+      expect(container.querySelector('[data-request-id="req-2"]')).toBeNull();
+      expect(container.querySelector('[data-request-id="req-3"]')).toBeNull();
 
       // Collapse the tray first to verify targeted focus auto-expands AND focuses request 2.
       const collapseBtn = container.querySelector<HTMLButtonElement>(
@@ -1136,13 +1134,12 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         });
 
         expect(collapseBtn.getAttribute("aria-expanded")).toBe("true");
-        const expandedCard1 = container.querySelector<HTMLElement>('[data-request-id="req-1"]')!;
+        // The focused card replaces the previous one instead of mounting beside it.
         const expandedCard2 = container.querySelector<HTMLElement>('[data-request-id="req-2"]')!;
-        const expandedCard3 = container.querySelector<HTMLElement>('[data-request-id="req-3"]')!;
+        expect(container.querySelector('[data-request-id="req-1"]')).toBeNull();
+        expect(container.querySelector('[data-request-id="req-3"]')).toBeNull();
 
         expect(expandedCard2.contains(document.activeElement)).toBe(true);
-        expect(expandedCard1.contains(document.activeElement)).toBe(false);
-        expect(expandedCard3.contains(document.activeElement)).toBe(false);
         expect(document.activeElement).toBe(expandedCard2);
         expect(protoScrollSpy).toHaveBeenCalled();
 
@@ -1154,17 +1151,12 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
           });
         });
 
-        expect(expandedCard3.contains(document.activeElement)).toBe(true);
-        expect(expandedCard1.contains(document.activeElement)).toBe(false);
-        expect(expandedCard2.contains(document.activeElement)).toBe(false);
+        const focusedCard3 = container.querySelector<HTMLElement>('[data-request-id="req-3"]')!;
+        expect(focusedCard3.contains(document.activeElement)).toBe(true);
+        expect(container.querySelector('[data-request-id="req-2"]')).toBeNull();
       } finally {
         Element.prototype.scrollIntoView = origScrollIntoView;
       }
-
-      // Silence unused local assertions check.
-      expect(card1).toBeDefined();
-      expect(card3).toBeDefined();
-      expect(scrollSpy2).not.toHaveBeenCalled();
     });
   });
 

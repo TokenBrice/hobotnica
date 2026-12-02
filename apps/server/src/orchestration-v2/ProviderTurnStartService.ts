@@ -1030,9 +1030,14 @@ export const layer: Layer.Layer<
       });
       const { isCurrentAttemptInStatus } = runControls;
 
+      // Read-only access belongs to the run, so a person's turn after a takeover is writable.
+      const { workspaceAccess: _threadAccess, ...turnThread } = projection.thread;
       const resolvedPolicy = yield* runtimePolicy
         .resolve({
-          thread: projection.thread,
+          thread:
+            run.workspaceAccess === undefined
+              ? turnThread
+              : { ...turnThread, workspaceAccess: run.workspaceAccess },
           modelSelection: run.modelSelection,
         })
         .pipe(Effect.result);
@@ -2519,6 +2524,7 @@ export const layer: Layer.Layer<
         scopeId: checkpointScope.id,
         cwd: checkpointScope.cwd,
         projectId: projection.thread.projectId,
+        workspaceAccess: run.workspaceAccess,
       });
       const submitWithHandoffs = Effect.fn("ProviderTurnStartService.submitWithHandoffs")(
         function* (

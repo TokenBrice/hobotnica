@@ -312,12 +312,8 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   title: Schema.optional(OrchestratorMcpTitle),
   roster: Schema.optional(TrimmedNonEmptyString),
   brief: Schema.optional(OrchestratorMcpPrompt),
-  seatBriefs: Schema.optional(
-    Schema.Array(OrchestratorMcpPrompt).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
-  ),
-  tasks: Schema.optional(
-    Schema.Array(WaveTask).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
-  ),
+  seatBriefs: Schema.optional(Schema.Array(OrchestratorMcpPrompt).check(Schema.isMinLength(1))),
+  tasks: Schema.optional(Schema.Array(WaveTask).check(Schema.isMinLength(1))),
   synthesis: Schema.optionalKey(
     Schema.Struct({
       task: OrchestratorMcpPrompt,

@@ -289,6 +289,72 @@ it.effect("reports secret cards and finalization separately while allowing final
   }).pipe(Effect.provide(outbox)),
 );
 
+it.effect("does not hold a drain open for a delegated start still awaiting admission", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const workerOutbox = yield* EffectOutbox.EffectOutboxV2;
+    const { service } = yield* DrainService.make({
+      liveProviderWork: Effect.succeed([]),
+      validateRelease: () => Effect.void,
+      restart: () => Effect.void,
+      resumeQueuedRuns: Effect.void,
+      resumeQueuedRun: () => Effect.void,
+      buildInfo,
+    });
+    const run = (name: string, status: string) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(`thread:${name}`);
+        const runId = RunId.make(`run:${name}`);
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs
+            (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+          VALUES (${runId}, ${threadId}, 1, 'pooled', 'pooled', ${status}, '2026-01-01',
+            '{"delegatedAdmissionLimit":1}')
+        `;
+        return { threadId, runId };
+      });
+    const admitted = yield* run("admitted", "running");
+    const queued = yield* run("queued", "starting");
+    // An ordinary start carries no admission limit and still holds the drain open.
+    const ordinary = {
+      threadId: ThreadId.make("thread:ordinary"),
+      runId: RunId.make("run:ordinary"),
+    };
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+      VALUES (${ordinary.runId}, ${ordinary.threadId}, 1, 'codex', 'codex', 'starting', '2026-01-01', '{}')
+    `;
+    yield* workerOutbox.enqueue([
+      {
+        id: "start-queued",
+        commandId: CommandId.make("command:start-queued"),
+        threadId: queued.threadId,
+        request: { type: "provider-turn.start", runId: queued.runId },
+      },
+      {
+        id: "start-ordinary",
+        commandId: CommandId.make("command:start-ordinary"),
+        threadId: ordinary.threadId,
+        request: { type: "provider-turn.start", runId: ordinary.runId },
+      },
+    ]);
+    assert.deepInclude(yield* service.request({}), {
+      activeCount: 2,
+      blockers: [
+        { threadId: admitted.threadId, kind: "active_run" },
+        { threadId: ordinary.threadId, kind: "active_run" },
+      ],
+    });
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'
+      WHERE run_id IN (${admitted.runId}, ${ordinary.runId})`;
+    // The freed slot admits nothing during the drain; the queued start waits for the restart.
+    const claimed = yield* workerOutbox.claimNext({ workerId: "drain" });
+    assert.notEqual(Option.getOrUndefined(claimed)?.id, "start-queued");
+    assert.deepInclude(yield* service.snapshot, { activeCount: 0, blockers: [] });
+  }).pipe(Effect.provide(outbox)),
+);
+
 it.effect("holds a fresh agent delegation until managed restart clears the drain", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

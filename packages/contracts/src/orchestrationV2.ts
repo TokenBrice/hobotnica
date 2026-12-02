@@ -1,4 +1,10 @@
-import { WaveSynthesisStartPolicy, WaveWakePolicy } from "./settings.ts";
+import {
+  MAX_WAVE_MEMBERS,
+  MAX_WAVE_SEATS,
+  MAX_WAVE_TOTAL_BRIEF_BYTES,
+  WaveSynthesisStartPolicy,
+  WaveWakePolicy,
+} from "./settings.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
@@ -515,6 +521,7 @@ export const TurnCheckpointSummary = Schema.Struct({
       "deadline",
       "baseline_lost",
       "finalization_failed",
+      "skipped_read_only",
     ]),
   ),
 });
@@ -581,7 +588,14 @@ export type WorktreeCleanupState = typeof WorktreeCleanupState.Type;
 
 const WorktreeCleanupUpdated = Schema.Struct({ worktreeCleanupState: WorktreeCleanupState });
 
+/** A delegated run that only reads its workspace, so the server skips its Git checkpoints. */
+export const OrchestrationV2WorkspaceAccess = Schema.Literal("read_only");
+export type OrchestrationV2WorkspaceAccess = typeof OrchestrationV2WorkspaceAccess.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  /** The delegate binding new agent-driven runs take; cleared when a person messages the thread. */
+  workspaceAccess: Schema.optionalKey(OrchestrationV2WorkspaceAccess),
+  delegatedAdmissionLimit: Schema.optionalKey(PositiveInt),
   worktreeCleanupState: Schema.optionalKey(WorktreeCleanupState),
   checkpointOperation: Schema.optional(Schema.NullOr(CheckpointOperation)),
   ...OrchestrationV2CreationFields,
@@ -1000,6 +1014,10 @@ export const OrchestrationV2Run = Schema.Struct({
   quotaSwitch: Schema.optional(Schema.Literal(true)),
   requiredQuotaPolicy: Schema.optional(Schema.String),
   delegatedTaskId: Schema.optional(NodeId),
+  /** Set on an agent-driven delegated run: it waits for an admission slot before starting. */
+  delegatedAdmissionLimit: Schema.optionalKey(PositiveInt),
+  /** The run's own read-only access, kept when a person later takes the thread over. */
+  workspaceAccess: Schema.optionalKey(OrchestrationV2WorkspaceAccess),
   turnLimitContinuationOfRunId: Schema.optionalKey(RunId),
   requiredNativeSessionId: Schema.optionalKey(TrimmedNonEmptyString),
   turnLimitContinuationModes: Schema.optionalKey(DelegatedTaskContinuationModes),
@@ -1232,6 +1250,7 @@ export const DelegatedVerdict = Schema.Struct({
 
 export const OrchestrationV2Subagent = Schema.Struct({
   workspace: Schema.optionalKey(ChildWorkspaceArtifact),
+  workspaceAccess: Schema.optionalKey(OrchestrationV2WorkspaceAccess),
   structuredResult: Schema.optionalKey(DelegatedStructuredResult),
   workState: Schema.optionalKey(Schema.Literal("paused")),
   pause: Schema.optionalKey(DelegatedTaskPause),
@@ -2324,6 +2343,10 @@ export type OrchestrationV2ProjectedTurnItem = typeof OrchestrationV2ProjectedTu
 
 export const MAX_WAVE_SEAT_ALTERNATES = 15;
 
+const briefEncoder = new TextEncoder();
+export const waveBriefBytes = (seats: ReadonlyArray<{ readonly brief: string }>): number =>
+  seats.reduce((total, seat) => total + briefEncoder.encode(seat.brief).byteLength, 0);
+
 const DelegatedQuotaPoolRouting = Schema.Struct({
   sameDriver: Schema.Boolean,
   preserveSelection: Schema.Boolean,
@@ -2348,6 +2371,8 @@ export const OrchestrationV2WaveSeat = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+  /** Requested read-only access; applied only where the target declares read-only delegates. */
+  workspaceAccess: Schema.optionalKey(OrchestrationV2WorkspaceAccess),
 });
 export type OrchestrationV2WaveSeat = typeof OrchestrationV2WaveSeat.Type;
 
@@ -2382,7 +2407,7 @@ const WaveCreatedPayload = Schema.Struct({
   contextForkPin: Schema.optionalKey(Schema.NullOr(DelegatedContextPin)),
   members: Schema.Array(
     Schema.Struct({ ...OrchestrationV2WaveSeat.fields, seatId: Schema.String }),
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(21)),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_WAVE_MEMBERS)),
 });
 export type OrchestrationV2WaveCreated = typeof WaveCreatedPayload.Type;
 
@@ -4351,6 +4376,7 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    workspaceAccess: Schema.optionalKey(OrchestrationV2WorkspaceAccess),
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "group_barrier"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
@@ -4459,8 +4485,17 @@ const OrchestrationV2InternalCommand = Schema.Union([
             ...OrchestrationV2WaveSeat.fields,
             quotaPoolRouting: Schema.optionalKey(DelegatedQuotaPoolRouting),
           }),
-        ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
-      }),
+        ).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_WAVE_SEATS)),
+      }).check(
+        Schema.makeFilter(
+          (manifest) =>
+            waveBriefBytes([
+              ...manifest.seats,
+              ...(manifest.synthesis ? [manifest.synthesis] : []),
+            ]) <= MAX_WAVE_TOTAL_BRIEF_BYTES ||
+            `A wave's seat briefs can total at most ${MAX_WAVE_TOTAL_BRIEF_BYTES} UTF-8 bytes.`,
+        ),
+      ),
     ),
   }),
   Schema.Struct({

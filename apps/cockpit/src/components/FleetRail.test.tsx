@@ -250,4 +250,71 @@ describe("FleetRail wave header layout", () => {
     });
     expect(stopSubagentWave).toHaveBeenCalledWith(THREAD_ID, ["a1"]);
   });
+
+  it("windows a 60-seat wave to 16 rows until Show more, keeping the inspected seat mounted", () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {};
+    for (let index = 0; index < 60; index++) {
+      const key = `seat-${String(index).padStart(2, "0")}`;
+      telemetryByKey[key] = makeTelemetry(key, {
+        phase: "thinking",
+        completedAtMs: null,
+        startedAtMs: T0_MS + index,
+      });
+    }
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeProjection(),
+      },
+      subagentTelemetryByKey: telemetryByKey,
+      threadSubagentsByThreadId: {
+        [THREAD_ID]: { entries: [], nextCursor: null, loading: false, loaded: true },
+      },
+    });
+
+    act(() => {
+      root.render(<FleetRail threadId={THREAD_ID} />);
+    });
+
+    const section = container.querySelector(`section[data-wave-id="${WAVE_ID}"]`)!;
+    const rows = () => section.querySelectorAll("[data-fleet-agent-key]");
+    expect(rows()).toHaveLength(16);
+    const toggle = Array.from(section.querySelectorAll("button")).find((button) =>
+      (button.textContent ?? "").startsWith("Show "),
+    )!;
+    expect(toggle.textContent).toBe("Show 44 more");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    act(() => {
+      toggle.click();
+    });
+    expect(rows()).toHaveLength(60);
+    expect(toggle.textContent).toBe("Show fewer");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    const lastKey = section
+      .querySelectorAll("[data-fleet-agent-key]")[59]!
+      .getAttribute("data-fleet-agent-key")!;
+    act(() => {
+      useCockpitStore.setState({
+        inspectedChild: {
+          ...useCockpitStore.getState().inspectedChild,
+          target: {
+            key: lastKey,
+            owningThreadId: THREAD_ID,
+            subagentId: lastKey,
+            childThreadId: null,
+            origin: "app_owned",
+          },
+        },
+      });
+    });
+    act(() => {
+      toggle.click();
+    });
+    expect(rows()).toHaveLength(17);
+    expect(section.querySelector(`[data-fleet-agent-key="${lastKey}"]`)).not.toBeNull();
+  });
 });

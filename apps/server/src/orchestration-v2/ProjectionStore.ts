@@ -1,5 +1,6 @@
 import {
   readDelegatedForkHistory,
+  readDelegatedForkItems,
   readDelegatedForkSegments,
   sanitizeDelegatedItem,
 } from "./ContextHandoffService.ts";
@@ -870,6 +871,14 @@ export interface ProjectionStoreV2Shape {
     requestId: TurnItemId,
     resultId: TurnItemId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  /** Statuses of the given subagents, without their prompt and result bodies. */
+  readonly getSubagentStatuses: (
+    threadId: ThreadId,
+    subagentIds: ReadonlyArray<NodeId>,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly subagentId: NodeId; readonly status: string }>,
+    ProjectionStoreV2Error
+  >;
   /** Whether Stop reached the run. Reads one index entry, however long the thread is. */
   readonly hasRunInterruptRequest: (
     threadId: ThreadId,
@@ -2882,6 +2891,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     };
     // Least recently used first; a few cover clients scrolling side by side without pinning every thread.
     const TIMELINE_INDEX_CACHE_LIMIT = 8;
+    const FORK_HISTORY_CACHE_LIMIT = 8;
     const timelineIndexes = new Map<
       string,
       { readonly sequence: number; readonly index: TimelineIndex }
@@ -6801,6 +6811,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           effect.pipe(Effect.mapError(controlReadError(threadId))),
       );
 
+    const getSubagentStatuses: ProjectionStoreV2Shape["getSubagentStatuses"] = Effect.fn(
+      "ProjectionStore.getSubagentStatuses",
+    )(
+      function* (threadId, subagentIds) {
+        if (subagentIds.length === 0) return [];
+        const rows = yield* sql<{ readonly subagent_id: NodeId; readonly status: string }>`
+          SELECT subagent_id, status FROM orchestration_v2_projection_subagents
+          WHERE thread_id = ${threadId}
+            AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(subagentIds)}))`;
+        return rows.map((row) => ({ subagentId: row.subagent_id, status: row.status }));
+      },
+      (effect, threadId, _subagentIds) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
+
     const hasRunInterruptRequest: ProjectionStoreV2Shape["hasRunInterruptRequest"] = Effect.fn(
       "ProjectionStore.hasRunInterruptRequest",
     )(
@@ -7300,7 +7324,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       "ProjectionStore.listThreadSubagentsPage",
     )(
       function* (input) {
-        const limit = Math.max(1, Math.min(100, input.limit ?? 50));
+        const limit = Math.max(1, Math.min(100, input.limit ?? 100));
         let parsedCursor: { readonly sortAt: string; readonly subagentId: string } | undefined;
         if (input.cursor !== undefined) {
           const decoded = Base64Url.decodeString(input.cursor);
@@ -8191,16 +8215,56 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    // Every seat of a wave forks the same pinned runs, so their sanitized history is read once.
+    // The key is the pin plus the newest event revision of only those runs' items: the parent's
+    // wave and task events advance its stream without changing what a seat inherits, and a
+    // deleted source drops its segments from the pin.
+    const pinnedItemFingerprint = (threadId: ThreadId, runIds: ReadonlyArray<string>) =>
+      sql<{ readonly items: number; readonly revision: number | null }>`
+        WITH pinned_items AS (
+          SELECT turn_item_id FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId}
+            AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
+        )
+        SELECT (SELECT COUNT(*) FROM pinned_items) AS items, (
+          SELECT MAX(event.sequence) FROM orchestration_events AS event
+          WHERE event.application_event_version = 2 AND event.aggregate_kind = 'thread'
+            AND event.stream_id = ${threadId} AND event.event_type = 'turn-item.updated'
+            AND (CASE WHEN json_valid(event.payload_json)
+              THEN json_extract(event.payload_json, '$.id') END)
+              IN (SELECT turn_item_id FROM pinned_items)
+        ) AS revision
+      `.pipe(
+        Effect.map(([row]) => `${row?.items ?? 0}/${row?.revision ?? 0}`),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
+    const forkHistoryItems = new Map<
+      string,
+      Effect.Success<ReturnType<typeof readDelegatedForkItems>>
+    >();
     const getDelegatedForkHistory: ProjectionStoreV2Shape["getDelegatedForkHistory"] = (thread) =>
       sql
         .withTransaction(
           Effect.gen(function* () {
-            const history = yield* readDelegatedForkHistory(
-              { getThreadRecords, getForkSourceRunIds },
-              thread,
-            );
-            const revision = yield* delegatedHistoryRevision(thread.id, history.sourceThreadIds);
-            return { ...history, revision };
+            const store = { getThreadRecords, getForkSourceRunIds };
+            const { segments, sourceThreadIds } = yield* readDelegatedForkSegments(store, thread);
+            const revision = yield* delegatedHistoryRevision(thread.id, sourceThreadIds);
+            const key = (yield* Effect.forEach(segments, ({ threadId, direct, runs }) => {
+              const runIds = runs.map(({ id }) => id);
+              return pinnedItemFingerprint(threadId, runIds).pipe(
+                Effect.map(
+                  (fingerprint) => `${threadId}\t${direct}\t${runIds.join("\t")}\t${fingerprint}`,
+                ),
+              );
+            })).join("\n");
+            const cached = forkHistoryItems.get(key);
+            const history = cached ?? (yield* readDelegatedForkItems(store, segments));
+            forkHistoryItems.delete(key);
+            forkHistoryItems.set(key, history);
+            const oldest = forkHistoryItems.keys().next();
+            if (forkHistoryItems.size > FORK_HISTORY_CACHE_LIMIT && oldest.done !== true)
+              forkHistoryItems.delete(oldest.value);
+            return { ...history, sourceThreadIds, revision };
           }),
         )
         .pipe(Effect.mapError(controlReadError(thread.id)));
@@ -12044,6 +12108,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getPendingNativeUserInputs: readOnReader(getPendingNativeUserInputs),
       hasUnpairedRunInterruptRequest: readOnReader(hasUnpairedRunInterruptRequest),
       hasRunInterruptRequest: readOnReader(hasRunInterruptRequest),
+      getSubagentStatuses: readOnReader(getSubagentStatuses),
       getRunProviderRecords: readOnReader(getRunProviderRecords),
       getRunCardRecords: readOnReader(getRunCardRecords),
       isNodeStored: readOnReader(isNodeStored),

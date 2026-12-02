@@ -225,6 +225,9 @@ export const layerFromProjectStore: Layer.Layer<
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
+          ...(input.thread.workspaceAccess === undefined
+            ? {}
+            : { workspaceAccess: input.thread.workspaceAccess }),
         });
       }),
     });

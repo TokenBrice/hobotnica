@@ -106,6 +106,14 @@ function makeBaseProjection(): WireOrchestrationV2ThreadProjection {
   };
 }
 
+// The tray mounts only the selected card until a person opens "Show all".
+function showAllNeedsYouCards(container: HTMLElement): void {
+  const toggle = Array.from(container.querySelectorAll("button")).find(
+    (button) => button.textContent === "Show all",
+  );
+  if (toggle) act(() => toggle.click());
+}
+
 function setNativeInputValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
   const proto =
     element instanceof HTMLTextAreaElement
@@ -509,6 +517,7 @@ describe("cockpit core MVP components", () => {
     act(() => {
       root.render(<NeedsYouTray threadId="thread-1" />);
     });
+    showAllNeedsYouCards(container);
 
     expect(container.textContent).toContain("Needs You");
     expect(container.textContent).toContain("statev2.sqlite");
@@ -767,6 +776,7 @@ describe("cockpit core MVP components", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    showAllNeedsYouCards(container);
 
     for (const updatedAt of ["2026-11-27T10:01:00.000Z", "2026-11-27T10:02:00.000Z"]) {
       await act(async () => {

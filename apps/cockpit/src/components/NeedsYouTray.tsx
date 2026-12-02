@@ -114,6 +114,20 @@ const CARD_SHELL_NEEDS_YOU =
 const CARD_SHELL_INPUT =
   "overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-input)] bg-[var(--surface-panel)] px-3.5 py-3 shadow-[var(--edge-light)]";
 
+const NEEDS_YOU_SHOW_ALL_PAGE = 10;
+// Typed decline reasons outlive their card, which unmounts when a person steps to another one.
+const APPROVAL_FEEDBACK_DRAFT_LIMIT = 256;
+const approvalFeedbackDrafts = new Map<string, string>();
+const approvalFeedbackKey = (threadId: string, requestId: string) => `${threadId}\n${requestId}`;
+function saveApprovalFeedback(key: string, value: string): void {
+  approvalFeedbackDrafts.delete(key);
+  if (value.length === 0) return;
+  approvalFeedbackDrafts.set(key, value);
+  const oldest = approvalFeedbackDrafts.keys().next();
+  if (approvalFeedbackDrafts.size > APPROVAL_FEEDBACK_DRAFT_LIMIT && oldest.done !== true) {
+    approvalFeedbackDrafts.delete(oldest.value);
+  }
+}
 const CARD_FOCUS_RING_CLASS =
   "rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-canvas)]";
 
@@ -343,7 +357,8 @@ function ApprovalCard({
   readonly onRetryLoad?: (() => void) | undefined;
 }) {
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
-  const [feedback, setFeedback] = useState("");
+  const feedbackKey = approvalFeedbackKey(threadId, request.id);
+  const [feedback, setFeedback] = useState(() => approvalFeedbackDrafts.get(feedbackKey) ?? "");
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -363,6 +378,7 @@ function ApprovalCard({
           ? { feedback: trimmedFeedback }
           : {}),
       });
+      saveApprovalFeedback(feedbackKey, "");
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : String(error));
     } finally {
@@ -501,7 +517,10 @@ function ApprovalCard({
         <input
           type="text"
           value={feedback}
-          onChange={(event) => setFeedback(event.target.value)}
+          onChange={(event) => {
+            setFeedback(event.target.value);
+            saveApprovalFeedback(feedbackKey, event.target.value);
+          }}
           placeholder="Optional decline reason..."
           aria-label="Approval feedback"
           className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
@@ -1548,6 +1567,7 @@ function SecretRequestCard({
 }
 
 interface MissingItemTarget {
+  readonly cardId: string;
   readonly key: string;
   readonly targetThreadId: string;
   readonly itemId: string;
@@ -1578,6 +1598,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     readonly atFocusNonce: number;
     readonly showAll: boolean;
   }>({ cardId: null, atFocusNonce: 0, showAll: false });
+  const [showAllPageState, setShowAllPageState] = useState({ page: 0, atFocusNonce: 0 });
   const [childItemsByKey, setChildItemsByKey] = useState<
     Readonly<Record<string, WireOrchestrationV2TurnItem | null>>
   >({});
@@ -1830,6 +1851,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
           matchingRow?.sourceItemId ?? deriveRuntimeRequestTurnItemId(action.requestId);
         return [
           {
+            cardId: action.id,
             key: `${threadId}:${itemId}`,
             targetThreadId: threadId,
             itemId,
@@ -1848,6 +1870,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
         if (childItemsByKey[key] !== undefined && childItemsByKey[key] !== null) return [];
         return [
           {
+            cardId: `child:${child.threadId}:${child.kind}:${child.id}`,
             key,
             targetThreadId: child.threadId,
             itemId,
@@ -1906,14 +1929,9 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     [getTurnItem],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates missing root and child request details as they appear in the projection
-  useEffect(() => {
-    for (const target of missingTargets) loadItem(target);
-  }, [loadItem, missingTargets]);
-
   const handleRetryLoad = (targetThreadId: string, itemId: string, isChild: boolean) => {
     const key = `${targetThreadId}:${itemId}`;
-    if (loadItem({ key, targetThreadId, itemId, isChild }, true)) {
+    if (loadItem({ cardId: "", key, targetThreadId, itemId, isChild }, true)) {
       setFetchStatusByKey((prev) => ({ ...prev, [key]: { status: "loading" } }));
     }
   };
@@ -1990,6 +2008,31 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
       atFocusNonce: effectiveFocusNonce,
     });
   }
+  // An approval burst can hold a card per seat: mount the selected card, or one page of cards,
+  // and fetch details only for what is mounted. A new focus request opens the active card's page.
+  const pageCount = Math.max(1, Math.ceil(trayCards.length / NEEDS_YOU_SHOW_ALL_PAGE));
+  const showAllPage = Math.min(
+    pageCount - 1,
+    showAllPageState.atFocusNonce === effectiveFocusNonce
+      ? showAllPageState.page
+      : Math.floor(activeIndex / NEEDS_YOU_SHOW_ALL_PAGE),
+  );
+  const renderedCards = showAll
+    ? trayCards.slice(
+        showAllPage * NEEDS_YOU_SHOW_ALL_PAGE,
+        (showAllPage + 1) * NEEDS_YOU_SHOW_ALL_PAGE,
+      )
+    : trayCards.filter((card) => totalActions <= 1 || card.cardId === activeCardId);
+  const renderedCardKey = renderedCards.map(({ cardId }) => cardId).join("\n");
+  const visibleMissingTargets = useMemo(() => {
+    const rendered = new Set(renderedCardKey.split("\n"));
+    return missingTargets.filter((target) => rendered.has(target.cardId));
+  }, [missingTargets, renderedCardKey]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates request details for the cards currently mounted
+  useEffect(() => {
+    for (const target of visibleMissingTargets) loadItem(target);
+  }, [loadItem, visibleMissingTargets]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- consumes store focusNeedsYou nonce once, focusing matched card container safely without auto-focusing Approve
   useEffect(() => {
@@ -2216,13 +2259,17 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
                 <button
                   type="button"
                   aria-pressed={showAll}
-                  onClick={() =>
+                  onClick={() => {
+                    setShowAllPageState({
+                      page: Math.floor(activeIndex / NEEDS_YOU_SHOW_ALL_PAGE),
+                      atFocusNonce: effectiveFocusNonce,
+                    });
                     setStepperState((prev) => ({
                       ...prev,
                       showAll: !prev.showAll,
                       atFocusNonce: effectiveFocusNonce,
-                    }))
-                  }
+                    }));
+                  }}
                   className="cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   {showAll ? "Single" : "Show all"}
@@ -2323,7 +2370,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
                 : "max-h-[clamp(224px,52vh,580px)] min-h-0 overflow-x-hidden overflow-y-auto pr-0.5 [@media(max-height:640px)]:min-h-[120px]"
             }
           >
-            {trayCards.map((card) => {
+            {renderedCards.map((card) => {
               const isHidden = !showAll && totalActions > 1 && card.cardId !== activeCardId;
               return (
                 <div
@@ -2341,6 +2388,31 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
                 </div>
               );
             })}
+            {showAll && pageCount > 1 ? (
+              <div
+                role="group"
+                aria-label="Pending action pages"
+                className="flex items-center justify-between gap-2 px-1 py-1 text-2xs text-[var(--ink-secondary)]"
+              >
+                {[
+                  { label: "Previous page", page: showAllPage - 1 },
+                  { label: "Next page", page: showAllPage + 1 },
+                ].map(({ label, page }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={page < 0 || page >= pageCount}
+                    onClick={() => setShowAllPageState({ page, atFocusNonce: effectiveFocusNonce })}
+                    className="cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 font-medium hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span className="tabular-nums order-first font-mono">
+                  Page {showAllPage + 1} of {pageCount}
+                </span>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

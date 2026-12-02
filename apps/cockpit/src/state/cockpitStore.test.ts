@@ -2219,7 +2219,7 @@ describe("cockpitStore", () => {
     // Selecting thread-1 auto-loads orchestration.getThreadSubagents and auto-opens Fleet.
     store.getState().selectThread("thread-1");
     const subagentsReq1 = ws1.findRequests("orchestration.getThreadSubagents")[0]!;
-    expect(subagentsReq1.payload).toEqual({ threadId: "thread-1" });
+    expect(subagentsReq1.payload).toEqual({ threadId: "thread-1", limit: 100 });
     ws1.receiveJson({
       _tag: "Exit",
       requestId: subagentsReq1.id,

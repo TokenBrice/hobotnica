@@ -347,9 +347,9 @@ describe("DelegationWaveCard Save as roster", () => {
     expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
       "Seat counts must be positive whole numbers.",
     );
-    setValue("Seat 1 count", "20");
+    setValue("Seat 1 count", "100");
     expect(findButton("Add seat").disabled).toBe(true);
-    setValue("Seat 1 count", "19");
+    setValue("Seat 1 count", "99");
     expect(findButton("Add seat").disabled).toBe(false);
 
     act(() => {

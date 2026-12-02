@@ -225,3 +225,185 @@ it.effect("claims the checkpoint finalizer once ahead of a waiting continuation"
     Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
   ),
 );
+
+it.effect(
+  "admits delegated starts first in, first out per instance while other work keeps flowing",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const workerId = "admission-worker";
+      const seat = (name: string, instance: string, limit: number | null, status = "starting") =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make(`thread:${name}`);
+          const runId = RunId.make(`run:${name}`);
+          const payload = limit === null ? "{}" : `{"delegatedAdmissionLimit":${limit}}`;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_runs
+              (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+            VALUES (${runId}, ${threadId}, 1, ${instance}, ${instance}, ${status}, '2026-01-01', ${payload})
+          `;
+          return { threadId, runId };
+        });
+      const queue = (name: string, target: { threadId: ThreadId; runId: RunId }) =>
+        outbox.enqueue([
+          {
+            id: name,
+            commandId: CommandId.make(`command:${name}`),
+            threadId: target.threadId,
+            request: { type: "provider-turn.start", runId: target.runId },
+          },
+        ]);
+      const claim = Effect.map(
+        outbox.claimNext({ workerId }),
+        Option.map(({ id }) => id),
+      );
+      const settleRun = (runId: RunId, status: string) =>
+        sql`UPDATE orchestration_v2_projection_runs SET status = ${status} WHERE run_id = ${runId}`;
+
+      // A thread a person took over keeps running interactively without using a delegated slot.
+      yield* seat("interactive", "pooled", null, "running");
+      const seats = yield* Effect.forEach(["s1", "s2", "s3", "s4", "s5"], (name) =>
+        seat(name, "pooled", 2),
+      );
+      const other = yield* seat("other-instance", "process", 2);
+      for (const [index, target] of seats.entries()) yield* queue(`start-s${index + 1}`, target);
+      yield* queue("start-other", other);
+      yield* outbox.enqueue([
+        {
+          id: "answer",
+          commandId: CommandId.make("command:answer"),
+          threadId: ThreadId.make("thread:parent"),
+          request: {
+            type: "runtime-request.respond",
+            requestId: RuntimeRequestId.make("request:parent"),
+            providerSessionId: ProviderSessionId.make("session:parent"),
+            decision: "accept",
+          },
+        },
+      ]);
+
+      const claimed = [yield* claim, yield* claim, yield* claim, yield* claim];
+      assert.deepEqual(claimed.map(Option.getOrThrow).toSorted(), [
+        "answer",
+        "start-other",
+        "start-s1",
+        "start-s2",
+      ]);
+      assert.isTrue(Option.isNone(yield* claim));
+      // Waiting starts hold no worker slot and schedule no retry.
+      assert.isTrue(Option.isNone(yield* outbox.nextClaimableAt()));
+
+      // Settling the start effect alone frees nothing: the slot is the in-flight turn.
+      assert.isTrue(yield* outbox.succeed({ effectId: "start-s1", workerId }));
+      yield* settleRun(seats[0]!.runId, "running");
+      assert.isTrue(Option.isNone(yield* claim));
+
+      yield* settleRun(seats[0]!.runId, "completed");
+      assert.deepEqual(yield* claim, Option.some("start-s3"));
+      assert.isTrue(Option.isNone(yield* claim));
+
+      // A paused turn releases its slot too, and the oldest waiting start takes it.
+      yield* settleRun(seats[1]!.runId, "waiting");
+      assert.deepEqual(yield* claim, Option.some("start-s4"));
+      assert.isTrue(Option.isNone(yield* claim));
+
+      // Queued starts outlive the process; ungated starts are retired as before.
+      const ungated = yield* seat("ungated", "pooled", null);
+      yield* queue("start-ungated", ungated);
+      yield* outbox.reconcileAfterProcessLoss.pipe(Effect.provideService(AdoptedWork, new Map()));
+      assert.equal(Option.getOrThrow(yield* outbox.get("start-s5")).status, "pending");
+      assert.equal(Option.getOrThrow(yield* outbox.get("start-ungated")).status, "cancelled");
+      yield* settleRun(seats[3]!.runId, "failed");
+      assert.deepEqual(yield* claim, Option.some("start-s5"));
+    }).pipe(
+      Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+    ),
+);
+
+it.effect("admits past a waiting start its own thread blocks and admits none while draining", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const workerId = "admission-head-worker";
+    const seat = (name: string) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(`thread:${name}`);
+        const runId = RunId.make(`run:${name}`);
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs
+            (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+          VALUES (${runId}, ${threadId}, 1, 'pooled', 'pooled', 'starting', '2026-01-01',
+            '{"delegatedAdmissionLimit":1}')
+        `;
+        return { threadId, runId };
+      });
+    const blocked = yield* seat("blocked");
+    const ready = yield* seat("ready");
+    // An earlier effect still running on the first seat's thread holds its start back.
+    yield* outbox.enqueue([
+      {
+        id: "blocker",
+        commandId: CommandId.make("command:blocker"),
+        threadId: blocked.threadId,
+        request: {
+          type: "runtime-request.respond",
+          requestId: RuntimeRequestId.make("request:blocker"),
+          providerSessionId: ProviderSessionId.make("session:blocker"),
+          decision: "accept",
+        },
+      },
+    ]);
+    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "blocker");
+    for (const [id, target] of [
+      ["start-blocked", blocked],
+      ["start-ready", ready],
+    ] as const) {
+      yield* outbox.enqueue([
+        {
+          id,
+          commandId: CommandId.make(`command:${id}`),
+          threadId: target.threadId,
+          request: { type: "provider-turn.start", runId: target.runId },
+        },
+      ]);
+    }
+    // By capacity alone the older start is next and the younger one queues behind it.
+    assert.isFalse(yield* outbox.awaitsDelegatedAdmission(blocked.runId));
+    assert.isTrue(yield* outbox.awaitsDelegatedAdmission(ready.runId));
+
+    yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
+    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId })));
+    assert.isTrue(Option.isNone(yield* outbox.nextClaimableAt()));
+    yield* sql`UPDATE server_drain_state SET draining = 0 WHERE id = 1`;
+
+    // The blocked head does not stall the instance: the next ready start takes the free slot.
+    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "start-ready");
+    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId })));
+  }).pipe(
+    Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+  ),
+);
+
+it.effect(
+  "counts a delegated run still preparing its checkout as queued behind a full instance",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const run = (name: string, status: string) =>
+        sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+        VALUES (${`run:${name}`}, ${`thread:${name}`}, 1, 'pooled', 'pooled', ${status}, '2026-01-01',
+          '{"delegatedAdmissionLimit":2}')
+      `;
+      yield* run("preparing", "preparing");
+      yield* run("first", "running");
+      assert.isFalse(yield* outbox.awaitsDelegatedAdmission(RunId.make("run:preparing")));
+      yield* run("second", "running");
+      assert.isTrue(yield* outbox.awaitsDelegatedAdmission(RunId.make("run:preparing")));
+    }).pipe(
+      Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+    ),
+);

@@ -49,6 +49,7 @@ import {
 } from "../state/subagentFormat.ts";
 import { HALF_TILE_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
+import { ProviderIcon } from "./ProviderIcons.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 
@@ -470,6 +471,57 @@ export function CouncilCompare({
 
   const latestSeatsRef = useRef(seats);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes Council Compare takeover when Escape is pressed
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        isEditableElement(event.target) ||
+        useCockpitStore.getState().navOverlayOpen
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setCompareOpen(false);
+    };
+    globalThis.window?.addEventListener("keydown", handleKeyDown);
+    return () => {
+      globalThis.window?.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [setCompareOpen]);
+
+  const maxColumns = resolveMaxColumnsForWidth(containerWidth);
+
+  const effectiveOpenKeys = useMemo<ReadonlyArray<string>>(() => {
+    const candidateKeySet = new Set(seats.map((seat) => seat.entry.key));
+    const retained = columnSelection.openKeys.filter((key) => candidateKeySet.has(key));
+    if (retained.length > 0) {
+      return retained.slice(-maxColumns);
+    }
+    const defaultTarget = containerWidth >= 1536 ? 3 : 2;
+    const defaultCount = Math.min(defaultTarget, maxColumns, seats.length);
+    return seats.slice(0, defaultCount).map((seat) => seat.entry.key);
+  }, [columnSelection.openKeys, containerWidth, maxColumns, seats]);
+
+  const openKeySet = useMemo(() => new Set(effectiveOpenKeys), [effectiveOpenKeys]);
+
+  const openSeats = useMemo(
+    () =>
+      effectiveOpenKeys
+        .map((key) => seats.find((seat) => seat.entry.key === key))
+        .filter((seat): seat is ResolvedCouncilSeat => seat !== undefined),
+    [effectiveOpenKeys, seats],
+  );
+
+  // Reports and portraits load only for the columns a person opens, at any council size.
+  const hydratedSeats = openSeats;
+
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches omitted reports and retries empty running results when their seats finish
   useEffect(() => {
     if (hydrationThreadIdRef.current !== threadId) {
@@ -541,56 +593,8 @@ export function CouncilCompare({
         },
       );
     };
-    for (const seat of seats) hydrate(seat);
-  }, [connectionState, getTurnItem, seats, threadId]);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes Council Compare takeover when Escape is pressed
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        isEditableElement(event.target) ||
-        useCockpitStore.getState().navOverlayOpen
-      ) {
-        return;
-      }
-      event.preventDefault();
-      setCompareOpen(false);
-    };
-    globalThis.window?.addEventListener("keydown", handleKeyDown);
-    return () => {
-      globalThis.window?.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [setCompareOpen]);
-
-  const maxColumns = resolveMaxColumnsForWidth(containerWidth);
-
-  const effectiveOpenKeys = useMemo<ReadonlyArray<string>>(() => {
-    const candidateKeySet = new Set(seats.map((seat) => seat.entry.key));
-    const retained = columnSelection.openKeys.filter((key) => candidateKeySet.has(key));
-    if (retained.length > 0) {
-      return retained.slice(-maxColumns);
-    }
-    const defaultTarget = containerWidth >= 1536 ? 3 : 2;
-    const defaultCount = Math.min(defaultTarget, maxColumns, seats.length);
-    return seats.slice(0, defaultCount).map((seat) => seat.entry.key);
-  }, [columnSelection.openKeys, containerWidth, maxColumns, seats]);
-
-  const openKeySet = useMemo(() => new Set(effectiveOpenKeys), [effectiveOpenKeys]);
-
-  const openSeats = useMemo(
-    () =>
-      effectiveOpenKeys
-        .map((key) => seats.find((seat) => seat.entry.key === key))
-        .filter((seat): seat is ResolvedCouncilSeat => seat !== undefined),
-    [effectiveOpenKeys, seats],
-  );
+    for (const seat of hydratedSeats) hydrate(seat);
+  }, [connectionState, getTurnItem, hydratedSeats, seats, threadId]);
 
   const sectionSyncPills = useMemo(() => buildSectionSyncPills(openSeats), [openSeats]);
 
@@ -848,24 +852,42 @@ export function CouncilCompare({
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <div className="flex items-center justify-between gap-1.5">
                       <span className="flex min-w-0 items-center gap-1.5">
-                        <AgentPortrait
-                          provider={provider}
-                          model={seat.entry.model}
-                          effort={seat.entry.effort}
-                          threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
-                          nativeSessionId={seat.entry.nativeSessionId}
-                          subagentId={seat.entry.subagentId}
-                          mood={deriveAgentPortraitMood(seat.status, seat.entry.role)}
-                          size={20}
-                          fallbackIconSize={12}
-                          framed={true}
-                          dimmed={seat.status.isTerminal}
-                          statusDotColorVar={seat.status.dotColorVar}
-                          statusActive={seat.status.isActive && !seat.status.needsOperatorAttention}
-                          statusRingClass={
-                            isOpen ? "ring-[var(--surface-active)]" : "ring-[var(--surface-subtle)]"
-                          }
-                        />
+                        {isOpen ? (
+                          <AgentPortrait
+                            provider={provider}
+                            model={seat.entry.model}
+                            effort={seat.entry.effort}
+                            threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
+                            nativeSessionId={seat.entry.nativeSessionId}
+                            subagentId={seat.entry.subagentId}
+                            mood={deriveAgentPortraitMood(seat.status, seat.entry.role)}
+                            size={20}
+                            fallbackIconSize={12}
+                            framed={true}
+                            dimmed={seat.status.isTerminal}
+                            statusDotColorVar={seat.status.dotColorVar}
+                            statusActive={
+                              seat.status.isActive && !seat.status.needsOperatorAttention
+                            }
+                            statusRingClass={
+                              isOpen
+                                ? "ring-[var(--surface-active)]"
+                                : "ring-[var(--surface-subtle)]"
+                            }
+                          />
+                        ) : (
+                          <span
+                            data-seat-portrait-placeholder="true"
+                            className="relative inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-hover)]"
+                          >
+                            <ProviderIcon provider={provider} size={12} colored />
+                            <span
+                              aria-hidden="true"
+                              className="absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full"
+                              style={{ backgroundColor: seat.status.dotColorVar }}
+                            />
+                          </span>
+                        )}
                         <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
                           {seat.entry.title}
                         </span>

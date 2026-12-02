@@ -181,6 +181,8 @@ import { buildWorkspaceInstructions } from "@hobotnica/provider-core/server/runt
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
 const CODEX_CAPACITY_MAX_RETRIES = 5;
+// Each session is one native app-server process, lighter than the default agent CLI budget assumes.
+const CODEX_MAX_CONCURRENT_DELEGATED_SESSIONS = 16;
 // How long Stop waits for Codex to end the turn before the user is offered Force stop.
 const CODEX_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 export const CODEX_DRIVER_KIND = CODEX_PROVIDER;
@@ -2227,6 +2229,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
     checksVersionAtHandshake: adapterOptions.compatibility !== undefined,
+    maxConcurrentDelegatedSessions: CODEX_MAX_CONCURRENT_DELEGATED_SESSIONS,
     getCapabilities: Effect.fn("CodexAdapterV2.getCapabilities")(function () {
       return Effect.succeed(CodexProviderCapabilitiesV2);
     }),

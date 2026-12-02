@@ -8,7 +8,8 @@ import type {
 
 import { EFFORT_OPTION_IDS, resolveModelOptionDescriptors } from "./providerOptions.ts";
 
-export const MAX_ROSTER_SEATS = 20;
+// Mirrors MAX_WAVE_SEATS in @hobotnica/contracts (cockpit imports contracts as types only).
+export const MAX_ROSTER_SEATS = 100;
 
 export interface RosterDraft {
   readonly id: string;

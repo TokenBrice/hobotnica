@@ -33,6 +33,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 
 import { forkParked } from "../serverActivation.ts";
 import { AdoptedWork } from "../provider/worker/AdoptedWork.ts";
@@ -277,6 +278,11 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
     runId: RunId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  /**
+   * Whether the run's delegated start waits behind its instance's in-flight limit, counting a run
+   * still preparing its checkout as joining the back of the queue.
+   */
+  readonly awaitsDelegatedAdmission: (runId: RunId) => Effect.Effect<boolean, EffectOutboxError>;
   readonly hasUnclaimedProviderStart: (
     threadId: ThreadId,
     runId: RunId,
@@ -287,7 +293,7 @@ export interface EffectOutboxV2Shape {
     readonly threadId: ThreadId;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
-    readonly preserveUnclaimedQuotaStarts?: boolean;
+    readonly preserveUnclaimedHeldStarts?: boolean;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
@@ -419,13 +425,17 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     );
 
     const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
-    const unclaimedQuotaStart = sql`
+    // Quota continuations and delegated starts awaiting admission outlive the process that queued them.
+    const unclaimedHeldStart = sql`
       status = 'pending' AND attempt_count = 0 AND effect_type = 'provider-turn.start'
       AND EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs run
         WHERE run.run_id = json_extract(orchestration_v2_effect_outbox.payload_json, '$.runId')
           AND run.status = 'starting'
-          AND json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text'
+          AND (
+            json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text'
+            OR json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
+          )
       )
     `;
     const settledSignals = new Map<string, Deferred.Deferred<void>>();
@@ -550,6 +560,65 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               )`
         }
       `;
+
+    const delegatedAdmissionState = sql`
+      delegated_waiting AS MATERIALIZED (
+        SELECT start.rowid AS start_rowid, start.effect_id, run.run_id,
+          run.provider_instance_id AS instance_id,
+          json_extract(run.payload_json, '$.delegatedAdmissionLimit') AS admission_limit
+        FROM orchestration_v2_effect_outbox AS start
+        JOIN orchestration_v2_projection_runs AS run
+          ON run.run_id = json_extract(start.payload_json, '$.runId')
+        WHERE start.status = 'pending' AND start.attempt_count = 0
+          AND start.effect_type = 'provider-turn.start' AND run.status = 'starting'
+          AND json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
+      ),
+      delegated_in_flight AS MATERIALIZED (
+        SELECT run.provider_instance_id AS instance_id, COUNT(*) AS active
+        FROM orchestration_v2_projection_runs AS run
+        WHERE run.status IN ('starting', 'running')
+          AND json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
+          AND run.run_id NOT IN (SELECT run_id FROM delegated_waiting)
+        GROUP BY run.provider_instance_id
+      )
+    `;
+    // A delegated run's first start claim is its admission. Until then the start waits here as
+    // a pending row: no worker slot, no timeout. Per provider instance, the oldest start that is
+    // otherwise claimable takes a free slot; a slot is a delegated turn starting or running.
+    // Each claim counts the waiting starts and in-flight turns once, and drains admit none.
+    const withDelegatedAdmission = (
+      availableBefore: string | undefined,
+      excludeRestartContinuations: boolean,
+      maxRunningTitleGenerations: number | undefined,
+      select: (gate: Statement.Fragment) => Statement.Fragment,
+    ) => sql`
+      WITH ${delegatedAdmissionState},
+      delegated_admitted AS MATERIALIZED (
+        SELECT ready.effect_id
+        FROM (
+          SELECT waiting.effect_id, waiting.instance_id, waiting.admission_limit,
+            ROW_NUMBER() OVER (
+              PARTITION BY waiting.instance_id ORDER BY waiting.start_rowid
+            ) AS queue_position
+          FROM delegated_waiting AS waiting
+          JOIN orchestration_v2_effect_outbox AS candidate
+            ON candidate.effect_id = waiting.effect_id
+          WHERE ${claimableCandidatePredicate(
+            availableBefore,
+            excludeRestartContinuations,
+            maxRunningTitleGenerations,
+          )}
+        ) AS ready
+        LEFT JOIN delegated_in_flight AS flight ON flight.instance_id = ready.instance_id
+        WHERE ready.queue_position = 1
+          AND COALESCE(flight.active, 0) < ready.admission_limit
+          AND NOT EXISTS (SELECT 1 FROM server_drain_state WHERE id = 1 AND draining = 1)
+      )
+      ${select(sql`(
+        candidate.effect_id NOT IN (SELECT effect_id FROM delegated_waiting)
+        OR candidate.effect_id IN (SELECT effect_id FROM delegated_admitted)
+      )`)}
+    `;
 
     const cancellationSignal = (effectId: string) => {
       const existing = cancellationSignals.get(effectId);
@@ -730,6 +799,35 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             (cause) => new EffectOutboxError({ operation: "owns-wave-preparation", cause }),
           ),
         ),
+      awaitsDelegatedAdmission: (runId) =>
+        sql<{ readonly queued: number }>`
+          WITH ${delegatedAdmissionState},
+          delegated_queue AS (
+            SELECT run_id, instance_id, admission_limit,
+              ROW_NUMBER() OVER (PARTITION BY instance_id ORDER BY start_rowid) AS queue_position
+            FROM delegated_waiting
+          )
+          SELECT 1 AS queued FROM delegated_queue AS queue
+          LEFT JOIN delegated_in_flight AS flight ON flight.instance_id = queue.instance_id
+          WHERE queue.run_id = ${runId}
+            AND queue.queue_position > queue.admission_limit - COALESCE(flight.active, 0)
+          UNION ALL
+          -- A run still preparing its checkout joins the back of the queue once its start lands.
+          SELECT 1 AS queued FROM orchestration_v2_projection_runs AS run
+          LEFT JOIN delegated_in_flight AS flight ON flight.instance_id = run.provider_instance_id
+          WHERE run.run_id = ${runId} AND run.status = 'preparing'
+            AND json_type(run.payload_json, '$.delegatedAdmissionLimit') IS 'integer'
+            AND COALESCE(flight.active, 0) + (
+              SELECT COUNT(*) FROM delegated_waiting AS waiting
+              WHERE waiting.instance_id = run.provider_instance_id
+            ) >= json_extract(run.payload_json, '$.delegatedAdmissionLimit')
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(
+            (cause) => new EffectOutboxError({ operation: "read-delegated-admission", cause }),
+          ),
+        ),
       hasUnclaimedProviderStart: (threadId, runId) =>
         sql`
         SELECT 1 FROM orchestration_v2_effect_outbox
@@ -769,7 +867,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, effectTypes, reason, preserveUnclaimedQuotaStarts }) {
+        function* ({ threadId, effectTypes, reason, preserveUnclaimedHeldStarts }) {
           if (effectTypes.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* sql<{ readonly effect_id: string }>`
@@ -783,7 +881,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
-              ${preserveUnclaimedQuotaStarts ? sql`AND NOT (${unclaimedQuotaStart})` : sql``}
+              ${preserveUnclaimedHeldStarts ? sql`AND NOT (${unclaimedHeldStart})` : sql``}
             RETURNING effect_id
           `;
           return rows.map(({ effect_id }) => effect_id);
@@ -892,7 +990,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             last_error = 'Cancelled because the server process ended before the effect completed.'
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
-            AND NOT (${unclaimedQuotaStart})
+            AND NOT (${unclaimedHeldStart})
             ${sql.join(" ")(protectedEffects)}
           RETURNING effect_id
         `;
@@ -933,18 +1031,24 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               lease_owner = ${workerId},
               updated_at = ${nowIso},
               last_error = NULL
-            WHERE effect_id = (
-              SELECT candidate.effect_id
-              FROM orchestration_v2_effect_outbox AS candidate
-              WHERE ${claimableCandidatePredicate(
-                nowIso,
-                excludeRestartContinuations,
-                maxRunningTitleGenerations,
-              )}
-                AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
-              ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
-              LIMIT 1
-            )
+            WHERE effect_id = (${withDelegatedAdmission(
+              nowIso,
+              excludeRestartContinuations,
+              maxRunningTitleGenerations,
+              (gate) => sql`
+                SELECT candidate.effect_id
+                FROM orchestration_v2_effect_outbox AS candidate
+                WHERE ${claimableCandidatePredicate(
+                  nowIso,
+                  excludeRestartContinuations,
+                  maxRunningTitleGenerations,
+                )}
+                  AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
+                  AND ${gate}
+                ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
+                LIMIT 1
+              `,
+            )})
             RETURNING *
           `;
           while (true) {
@@ -978,11 +1082,19 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         function* ({
           maxRunningTitleGenerations,
         }: { readonly maxRunningTitleGenerations?: number } = {}) {
-          const rows = yield* sql<{ readonly available_at: string | null }>`
-            SELECT MIN(candidate.available_at) AS available_at
-            FROM orchestration_v2_effect_outbox AS candidate
-            WHERE ${claimableCandidatePredicate(undefined, false, maxRunningTitleGenerations)}
-          `.pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
+          const rows = yield* sql<{
+            readonly available_at: string | null;
+          }>`${withDelegatedAdmission(
+            undefined,
+            false,
+            maxRunningTitleGenerations,
+            (gate) => sql`
+              SELECT MIN(candidate.available_at) AS available_at
+              FROM orchestration_v2_effect_outbox AS candidate
+              WHERE ${claimableCandidatePredicate(undefined, false, maxRunningTitleGenerations)}
+                AND ${gate}
+            `,
+          )}`.pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
           const availableAt = rows[0]?.available_at;
           if (availableAt === undefined || availableAt === null) return Option.none();
           const parsed = DateTime.make(availableAt);

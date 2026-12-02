@@ -411,4 +411,57 @@ describe("CouncilCompare whole-round digest", () => {
     expect(digest).toContain("Missing: seat-gone (not found), seat-lost (not found)");
     expect(digest).not.toContain(seatTitle("seat-1"));
   });
+
+  it("hydrates reports and mounts portraits only for opened seats of a 60-seat council", async () => {
+    const ids = Array.from({ length: 60 }, (_, index) => `big-${String(index).padStart(2, "0")}`);
+    const subagents = ids.map((id) => ({
+      ...makeSubagent(id, null),
+      resultOmitted: true as const,
+    }));
+    const reports = subagents.map((subagent) => ({
+      ...makeTurnItem(subagent),
+      id: `report-${subagent.id}`,
+      status: "completed" as const,
+      result: seatMarkdown(subagent.id),
+    }));
+    const items = reports.map((report) => ({ ...report, resultOmitted: true as const }));
+    const getTurnItem = vi.fn((_threadId: string, itemId: string) =>
+      Promise.resolve({ item: reports.find((candidate) => candidate.id === itemId)! }),
+    );
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ids },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...makeProjection(subagents), turnItems: items },
+      },
+    });
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+
+    const strip = container.querySelector('[aria-label="Verdict strip"]')!;
+    const openKeys = Array.from(strip.querySelectorAll('button[aria-pressed="true"]')).map(
+      (button) => button.getAttribute("data-verdict-seat-key"),
+    );
+    expect(strip.querySelectorAll("button[data-verdict-seat-key]")).toHaveLength(60);
+    expect(openKeys.length).toBeGreaterThan(0);
+    expect(openKeys.length).toBeLessThan(4);
+    expect(getTurnItem.mock.calls.map(([, itemId]) => itemId).toSorted()).toEqual(
+      openKeys.map((key) => `report-${key}`).toSorted(),
+    );
+    expect(strip.querySelectorAll('[data-seat-portrait-placeholder="true"]')).toHaveLength(
+      60 - openKeys.length,
+    );
+
+    const closed = strip.querySelector<HTMLButtonElement>(
+      `button[data-verdict-seat-key="${ids[59]}"]`,
+    )!;
+    expect(closed.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => closed.click());
+    expect(closed.getAttribute("aria-pressed")).toBe("true");
+    expect(getTurnItem).toHaveBeenCalledWith(THREAD_ID, `report-${ids[59]}`);
+    expect(closed.querySelector('[data-seat-portrait-placeholder="true"]')).toBeNull();
+  });
 });

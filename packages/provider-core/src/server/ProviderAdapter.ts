@@ -74,6 +74,8 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  /** A delegated run that must not write its workspace; adapters may enforce it natively. */
+  workspaceAccess: Schema.optionalKey(Schema.Literal("read_only")),
   workspaceContext: Schema.optionalKey(
     Schema.Struct({
       projectId: Schema.String,
@@ -942,6 +944,13 @@ export class ProviderAdapterV2 extends Context.Service<
      * skips its own check, which only knows the version from the last status probe.
      */
     readonly checksVersionAtHandshake?: boolean;
+    /**
+     * In-flight delegated turns this instance admits at once; later delegated starts wait durably
+     * in the outbox. Absent uses the orchestrator default for one process per session.
+     */
+    readonly maxConcurrentDelegatedSessions?: number;
+    /** Research and review delegates run with `workspaceAccess: "read_only"` and skip checkpoints. */
+    readonly defaultReadOnlyForResearchDelegates?: boolean;
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterV2Error

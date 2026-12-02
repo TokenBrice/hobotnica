@@ -55,6 +55,7 @@ const finalizationLayer = (
   scopeId: CheckpointScopeId,
   runId: RunId,
   refresh: (typeof RunFinalization.RunFinalizationObserver)["Service"]["refresh"],
+  workspaceAccess?: "read_only",
 ) => {
   const rootScope: OrchestrationV2CheckpointScope = {
     id: scopeId,
@@ -73,7 +74,11 @@ const finalizationLayer = (
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadRecords: () => Effect.succeed({ checkpointScopes: [rootScope] } as never),
+          getThreadRecords: () =>
+            Effect.succeed({
+              checkpointScopes: [rootScope],
+              runs: [{ id: runId, ...(workspaceAccess === undefined ? {} : { workspaceAccess }) }],
+            } as never),
         }),
         Layer.succeed(RunFinalization.RunFinalizationObserver, {
           refresh,
@@ -718,3 +723,115 @@ it.effect(
     );
   },
 );
+
+it.effect("coalesces refreshes per folder and skips read-only seats", () => {
+  const threadId = ThreadId.make("thread_coalesced_refresh");
+  const scopeId = CheckpointScopeId.make("scope_coalesced_refresh");
+  const release = Deferred.makeUnsafe<void>();
+  const started = Deferred.makeUnsafe<void>();
+  const refreshed: Array<RunId> = [];
+  const settled = Deferred.makeUnsafe<void>();
+  const refresh: (typeof RunFinalization.RunFinalizationObserver)["Service"]["refresh"] = ({
+    runId,
+  }) =>
+    Effect.gen(function* () {
+      refreshed.push(runId);
+      if (refreshed.length > 1) return yield* Deferred.succeed(settled, undefined);
+      yield* Deferred.succeed(started, undefined);
+      yield* Deferred.await(release);
+    });
+  const run = (index: number) => RunId.make(`run_coalesced_${index}`);
+  return Effect.gen(function* () {
+    const service = yield* RunFinalization.RunFinalizationService;
+    // Fifty seats finish in one folder while the first refresh is still running.
+    yield* service.finalize({ threadId, runId: run(0), scopeId });
+    yield* Deferred.await(started);
+    for (let index = 1; index < 50; index++) {
+      yield* service.finalize({ threadId, runId: run(index), scopeId });
+    }
+    assert.deepEqual(refreshed, [run(0)]);
+    yield* Deferred.succeed(release, undefined);
+    yield* Deferred.await(settled);
+    assert.deepEqual(refreshed, [run(0), run(49)]);
+  }).pipe(Effect.provide(finalizationLayer(threadId, scopeId, run(0), refresh)));
+});
+
+it.effect("never refreshes the workspace after a read-only run", () => {
+  const threadId = ThreadId.make("thread_read_only_refresh");
+  const runId = RunId.make("run_read_only_refresh");
+  const scopeId = CheckpointScopeId.make("scope_read_only_refresh");
+  const captured: Array<string> = [];
+  const layer = finalizationLayer(
+    threadId,
+    scopeId,
+    runId,
+    () => Effect.sync(() => captured.push("refresh")),
+    "read_only",
+  );
+  return Effect.gen(function* () {
+    const service = yield* RunFinalization.RunFinalizationService;
+    yield* service.finalize({ threadId, runId, scopeId });
+    assert.deepEqual(captured, []);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("skips a read-only run's checkpoint without hiding overlap between its writers", () => {
+  const summaries: TurnCheckpointSummary[] = [];
+  const captured: string[] = [];
+  return Effect.gen(function* () {
+    const checkpoints = yield* TurnCheckpoint.TurnCheckpointService;
+    const sql = yield* SqlClient.SqlClient;
+    const reader = {
+      ...checkpointInput,
+      threadId: ThreadId.make("reader"),
+      runId: RunId.make("reader-run"),
+      workspaceAccess: "read_only" as const,
+    };
+    const writer = {
+      ...checkpointInput,
+      threadId: ThreadId.make("writer"),
+      runId: RunId.make("writer-run"),
+    };
+    const insertRun = (input: { readonly threadId: ThreadId; readonly runId: RunId }) => sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+      VALUES (${input.runId}, ${input.threadId}, 1, 'codex', 'codex', 'running', '2026-01-01', '{}')
+    `;
+    yield* insertRun(checkpointInput);
+    yield* checkpoints.before(checkpointInput);
+    yield* checkpoints.providerRequested(checkpointInput);
+    yield* insertRun(reader);
+    yield* checkpoints.before(reader);
+    yield* checkpoints.providerRequested(reader);
+    assert.deepEqual(captured, ["/repo"]);
+    assert.isUndefined((yield* checkpoints.pending(checkpointInput))?.sharedCheckoutOverlap);
+    assert.deepEqual(yield* checkpoints.pending(reader), {
+      state: "pending",
+      repositoryCount: 0,
+      changedRepositoryCount: 0,
+    });
+
+    // A second writer in the same checkout is still reported against the first.
+    yield* insertRun(writer);
+    yield* checkpoints.before(writer);
+    assert.isTrue((yield* checkpoints.pending(checkpointInput))?.sharedCheckoutOverlap);
+
+    yield* checkpoints.after(reader);
+    assert.deepEqual(summaries, [
+      {
+        state: "unavailable",
+        repositoryCount: 0,
+        changedRepositoryCount: 0,
+        reasonCode: "skipped_read_only",
+      },
+    ]);
+    assert.deepEqual(captured, ["/repo", "/repo"]);
+  }).pipe(
+    Effect.provide(
+      checkpointFixture(({ repository }) => {
+        captured.push(repository.cwd);
+        return Effect.succeed(snapshot("a"));
+      }, summaries),
+    ),
+  );
+});

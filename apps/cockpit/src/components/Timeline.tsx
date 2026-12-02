@@ -1522,13 +1522,15 @@ export const Timeline = memo(function Timeline({
             ? "Rolled back"
             : checkpoint.state === "pending"
               ? "Capturing turn changes"
-              : checkpoint.state === "unavailable"
-                ? "Turn diff unavailable"
-                : checkpoint.state === "partial"
-                  ? "Partial turn diff"
-                  : checkpoint.changedRepositoryCount === 0
-                    ? "No turn changes"
-                    : "View turn diff";
+              : checkpoint.reasonCode === "skipped_read_only"
+                ? "Read-only turn"
+                : checkpoint.state === "unavailable"
+                  ? "Turn diff unavailable"
+                  : checkpoint.state === "partial"
+                    ? "Partial turn diff"
+                    : checkpoint.changedRepositoryCount === 0
+                      ? "No turn changes"
+                      : "View turn diff";
         const canOpen =
           checkpoint.state === "partial" ||
           (checkpoint.state === "ready" &&

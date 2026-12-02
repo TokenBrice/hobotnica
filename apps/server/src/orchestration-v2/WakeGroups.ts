@@ -1,4 +1,10 @@
-import type { NodeId, OrchestrationV2DomainEvent, RunId, ThreadId } from "@hobotnica/contracts";
+import {
+  MAX_WAVE_SEATS,
+  type NodeId,
+  type OrchestrationV2DomainEvent,
+  type RunId,
+  type ThreadId,
+} from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -13,8 +19,8 @@ type WakeGroupRow = {
   readonly settled_notice_id: string | null;
 };
 
-export const MAX_WAKE_GROUP_MEMBERS = 20;
-export const wakeGroupAdmissionError = "Wake group is closed or already has 20 members.";
+export const MAX_WAKE_GROUP_MEMBERS = MAX_WAVE_SEATS;
+export const wakeGroupAdmissionError = `Wake group is closed or already has ${MAX_WAKE_GROUP_MEMBERS} members.`;
 
 export const isWakeGroupClearance = (event: OrchestrationV2DomainEvent) =>
   event.type === "wake-group.updated" &&

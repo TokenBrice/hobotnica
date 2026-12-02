@@ -108,6 +108,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         contextForkSource: _contextForkSource,
         workflowRun: _workflowRun,
         checkpointOperation: _checkpointOperation,
+        // A fork is a person's own thread, never bound as a delegate.
+        workspaceAccess: _workspaceAccess,
+        delegatedAdmissionLimit: _delegatedAdmissionLimit,
         ...inherited
       } = input.sourceProjection.thread;
       const targetThread: OrchestrationV2AppThread = {

@@ -345,21 +345,29 @@ export const readDelegatedForkSegments = Effect.fn("ContextHandoff.readDelegated
 export const readDelegatedForkHistory = Effect.fn("ContextHandoff.readDelegatedForkHistory")(
   function* (store: ForkHistoryStore, thread: OrchestrationV2AppThread) {
     const { segments, sourceThreadIds } = yield* readDelegatedForkSegments(store, thread);
-    const items: OrchestrationV2TurnItem[] = [];
-    let coveredRunOrdinals = { from: 1, to: 1 };
-    for (const { threadId, runs, direct } of segments) {
-      const { turnItems } = yield* store.getThreadRecords(threadId, ["turnItems"], {
-        turnItemTypes: delegatedItemTypes,
-        turnItemStatuses: ["completed"],
-        turnItemRunIds: runs.map(({ id }) => id),
-      });
-      const sanitized = turnItems.flatMap((item) => sanitizeDelegatedItem(item) ?? []);
-      items.push(...sanitized);
-      if (direct) coveredRunOrdinals = visibleDeltaRunOrdinals({ runs }, sanitized);
-    }
-    return { items, sourceThreadIds, coveredRunOrdinals };
+    return { ...(yield* readDelegatedForkItems(store, segments)), sourceThreadIds };
   },
 );
+
+/** Sanitized items of the given fork segments; the same pinned segments always read the same. */
+export const readDelegatedForkItems = Effect.fn("ContextHandoff.readDelegatedForkItems")(function* (
+  store: ForkHistoryStore,
+  segments: Effect.Success<ReturnType<typeof readDelegatedForkSegments>>["segments"],
+) {
+  const items: OrchestrationV2TurnItem[] = [];
+  let coveredRunOrdinals = { from: 1, to: 1 };
+  for (const { threadId, runs, direct } of segments) {
+    const { turnItems } = yield* store.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: delegatedItemTypes,
+      turnItemStatuses: ["completed"],
+      turnItemRunIds: runs.map(({ id }) => id),
+    });
+    const sanitized = turnItems.flatMap((item) => sanitizeDelegatedItem(item) ?? []);
+    items.push(...sanitized);
+    if (direct) coveredRunOrdinals = visibleDeltaRunOrdinals({ runs }, sanitized);
+  }
+  return { items, coveredRunOrdinals };
+});
 
 /** Visible rows of `source`'s own runs through `throughRun` since its latest `/clear` boundary. */
 const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHistoryItems")(
@@ -754,6 +762,18 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       },
     );
 
+    // Seats of one wave hand off the same pinned history (one cached items array), so the
+    // portable selection and its rendered summary are built once per array.
+    type PortableBody = {
+      readonly coverage: string;
+      readonly selected: ReturnType<typeof selectHistory>;
+      readonly summaryText: string;
+    };
+    const HANDOFF_THREAD_PLACEHOLDER = "<hobotnica-handoff-thread>";
+    const portableBodies = new WeakMap<
+      ReadonlyArray<OrchestrationV2TurnItem>,
+      Map<string, PortableBody>
+    >();
     const prepareProviderHandoff = Effect.fn(
       "orchestrationV2.contextHandoff.prepareProviderHandoff",
     )(function* (input: {
@@ -793,25 +813,50 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           ),
         );
       const runStatuses = new Map(input.runs?.map((run) => [run.id, run.status]));
-      const coverage = handoffCoverage({
-        ...input,
-        threadId: input.sourceThreadId ?? input.threadId,
-      });
-      const selected = selectHistory({
-        messages: input.items.flatMap((item) => {
-          const message = historicalMessage(item);
-          return message === null
-            ? []
-            : [
-                {
-                  ...message,
-                  ...(item.runId === null ? {} : { runStatus: runStatuses.get(item.runId) }),
-                },
-              ];
-        }),
-        coverage,
-        budget: { tokens: tokenCap, bytes: DEFAULT_HANDOFF_BYTE_CAP },
-      });
+      const sourceThreadId = input.sourceThreadId ?? input.threadId;
+      // Each seat's recovery instructions name its own thread, so the shared body is built with
+      // a placeholder at least as long as the id (keeping the byte budget honest) and each seat
+      // writes its own id in afterwards.
+      const placeholder = HANDOFF_THREAD_PLACEHOLDER.padEnd(
+        Math.ceil(Math.max(sourceThreadId.length, 1) / 16) * 16,
+        "~",
+      );
+      const bodyKey = [
+        placeholder,
+        input.coveredRunOrdinals.from,
+        input.coveredRunOrdinals.to,
+        ...[...runStatuses].flat(),
+      ].join("\n");
+      const bodies = portableBodies.get(input.items) ?? new Map<string, PortableBody>();
+      const body =
+        bodies.get(bodyKey) ??
+        (() => {
+          const coverage = handoffCoverage({ ...input, threadId: placeholder });
+          const selected = selectHistory({
+            messages: input.items.flatMap((item) => {
+              const message = historicalMessage(item);
+              return message === null
+                ? []
+                : [
+                    {
+                      ...message,
+                      ...(item.runId === null ? {} : { runStatus: runStatuses.get(item.runId) }),
+                    },
+                  ];
+            }),
+            coverage,
+            budget: { tokens: tokenCap, bytes: DEFAULT_HANDOFF_BYTE_CAP },
+          });
+          return {
+            coverage,
+            selected,
+            summaryText: renderHistory(selected.messages, selected.context),
+          };
+        })();
+      bodies.set(bodyKey, body);
+      portableBodies.set(input.items, bodies);
+      const { selected } = body;
+      const coverage = body.coverage.replaceAll(placeholder, sourceThreadId);
       return {
         id: handoffId,
         transferId: input.transferId,
@@ -823,7 +868,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         strategy: input.strategy,
         status: "ready",
         summaryMessageId: null,
-        summaryText: renderHistory(selected.messages, selected.context),
+        summaryText: body.summaryText.replaceAll(placeholder, sourceThreadId),
         history: {
           messages: selected.messages,
           coverage,

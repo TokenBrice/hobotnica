@@ -80,6 +80,62 @@ const make = Effect.gen(function* () {
   );
   const observer = yield* RunFinalizationObserver;
   const refreshes = yield* FiberSet.make<void>();
+  // Many seats can finish in one folder at once: one refresh runs per folder, and the latest
+  // finish waiting behind it runs once afterwards instead of one refresh per finished turn.
+  const trailingRefreshes = new Map<
+    string,
+    { readonly threadId: ThreadId; readonly runId: RunId } | null
+  >();
+  const refreshFolder = (
+    cwd: string,
+    target: { readonly threadId: ThreadId; readonly runId: RunId },
+  ) =>
+    observer.refresh({ cwd, ...target }).pipe(
+      Effect.catchTags({
+        RunFinalizationRefreshError: (cause) =>
+          Effect.logWarning("Failed to refresh workspace after run completion", {
+            ...target,
+            cause,
+          }),
+      }),
+    );
+  const drainFolder = (
+    cwd: string,
+    target: { readonly threadId: ThreadId; readonly runId: RunId },
+  ): Effect.Effect<void> =>
+    refreshFolder(cwd, target).pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          const next = trailingRefreshes.get(cwd);
+          if (next == null) {
+            trailingRefreshes.delete(cwd);
+            return Effect.void;
+          }
+          trailingRefreshes.set(cwd, null);
+          return drainFolder(cwd, next);
+        }),
+      ),
+    );
+  // The refresh only updates the display, so the thread's next turn must not wait for it.
+  // Never replaced by a newer one: back-to-back turns would interrupt each before it publishes.
+  const refreshCoalesced = (input: {
+    readonly cwd: string;
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+  }) =>
+    Effect.suspend(() => {
+      const { cwd, ...target } = input;
+      if (trailingRefreshes.has(cwd)) {
+        trailingRefreshes.set(cwd, target);
+        return Effect.void;
+      }
+      trailingRefreshes.set(cwd, null);
+      return drainFolder(cwd, target).pipe(
+        Effect.onError(() => Effect.sync(() => trailingRefreshes.delete(cwd))),
+        FiberSet.run(refreshes),
+        Effect.asVoid,
+      );
+    });
 
   const captureWorkspace = Effect.fn("RunFinalizationService.captureWorkspace")(function* (
     input: Parameters<RunFinalizationService["Service"]["finalize"]>[0],
@@ -202,26 +258,18 @@ const make = Effect.gen(function* () {
       ),
     );
     const projection = yield* projections
-      .getThreadRecords(input.threadId, ["checkpointScopes"])
+      .getThreadRecords(input.threadId, ["checkpointScopes", "runs"], { runIds: [input.runId] })
       .pipe(
         Effect.mapError(
           (cause) => new RunFinalizationError({ ...input, operation: "refresh-workspace", cause }),
         ),
       );
     const cwd = projection.checkpointScopes.find((scope) => scope.id === input.scopeId)?.cwd;
-    if (cwd !== undefined) {
-      // The refresh only updates the display, so the thread's next turn must not wait for it.
-      // Never replaced by a newer one: back-to-back turns would interrupt each before it publishes.
-      yield* observer.refresh({ cwd, threadId: input.threadId, runId: input.runId }).pipe(
-        Effect.catchTags({
-          RunFinalizationRefreshError: (cause) =>
-            Effect.logWarning("Failed to refresh workspace after run completion", {
-              ...input,
-              cause,
-            }),
-        }),
-        FiberSet.run(refreshes),
-      );
+    const readOnly = projection.runs.some(
+      (run) => run.id === input.runId && run.workspaceAccess === "read_only",
+    );
+    if (cwd !== undefined && !readOnly) {
+      yield* refreshCoalesced({ cwd, threadId: input.threadId, runId: input.runId });
     }
   });
   return RunFinalizationService.of({ finalize });

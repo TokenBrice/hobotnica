@@ -63,6 +63,7 @@ const EMPTY_STRINGS: ReadonlyArray<string> = [];
 const EMPTY_RECORD: Readonly<Record<string, string | null>> = {};
 const EMPTY_COLLISIONS: ReadonlyArray<WorkingSetCollision> = [];
 const CV_FEEDBACK_DURATION_MS = 2_400;
+const FLEET_WAVE_ROW_WINDOW = 16;
 
 interface WaveStopFailureBanner {
   readonly stoppedCount: number;
@@ -768,6 +769,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     Readonly<Record<string, { readonly expanded: boolean; readonly forHighlightId: string | null }>>
   >({});
   const [stoppingWaveIds, setStoppingWaveIds] = useState<Readonly<Record<string, boolean>>>({});
+  const [unwindowedWaveIds, setUnwindowedWaveIds] = useState<Readonly<Record<string, boolean>>>({});
   const [waveFailuresById, setWaveFailuresById] = useState<
     Readonly<Record<string, WaveStopFailureBanner>>
   >({});
@@ -1209,8 +1211,17 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                 .find((group) => group.waveId === wave.waveId)
                 ?.agents.map((agent) => agent.key) ?? [];
             const synthesisAgent = wave.synthesis?.agent;
-            const visibleAgents =
+            const waveAgents =
               synthesisAgent === undefined ? wave.agents : [...wave.agents, synthesisAgent];
+            const showsEveryRow =
+              unwindowedWaveIds[wave.waveId] === true || waveAgents.length <= FLEET_WAVE_ROW_WINDOW;
+            // Each row mounts a portrait fetch, so large waves render a window until asked.
+            const visibleAgents = showsEveryRow
+              ? waveAgents
+              : waveAgents.filter(
+                  (agent, index) => index < FLEET_WAVE_ROW_WINDOW || agent.key === inspectedKey,
+                );
+            const hiddenRowCount = waveAgents.length - visibleAgents.length;
             const waveDisplayLabel = deriveWaveDisplayLabel(wave);
             const showTopic = waveDisplayLabel !== wave.label;
             const waveCompletedAtMs = resolveWaveCompletedAtMs(wave);
@@ -1417,6 +1428,21 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                         />
                       );
                     })}
+                    {waveAgents.length > FLEET_WAVE_ROW_WINDOW ? (
+                      <button
+                        type="button"
+                        aria-expanded={showsEveryRow}
+                        onClick={() =>
+                          setUnwindowedWaveIds((current) => ({
+                            ...current,
+                            [wave.waveId]: !showsEveryRow,
+                          }))
+                        }
+                        className="w-full cursor-pointer rounded-[var(--radius-control)] px-2 py-1 text-left text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        {showsEveryRow ? "Show fewer" : `Show ${hiddenRowCount} more`}
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
               </section>

@@ -773,6 +773,8 @@ function extractRunIdFromWaveId(waveId: string | null | undefined): string | nul
 }
 
 const MAX_THREAD_SUBAGENT_CACHES = 64;
+// Matches the server's page ceiling so one 100-seat wave arrives in a single page.
+const THREAD_SUBAGENTS_PAGE_LIMIT = 100;
 const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 
 function mergeSubagentSummaryPages(
@@ -3353,7 +3355,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           const result = await client.callUnary("orchestration.getThreadSubagents", {
             threadId,
             ...(cursor === undefined ? {} : { cursor }),
-            ...(options?.limit === undefined ? {} : { limit: options.limit }),
+            limit: options?.limit ?? THREAD_SUBAGENTS_PAGE_LIMIT,
           });
           if (epoch !== storeEpoch || threadSubagentsRequests.get(threadId) !== request) {
             return;

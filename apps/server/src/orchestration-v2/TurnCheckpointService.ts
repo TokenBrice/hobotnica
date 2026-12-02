@@ -53,7 +53,13 @@ const Manifest = Schema.Struct({
   ),
   incomplete: Schema.optional(Schema.Boolean),
   reason: Schema.optional(
-    Schema.Literals(["deadline", "baseline_lost", "capture_failed", "finalization_failed"]),
+    Schema.Literals([
+      "deadline",
+      "baseline_lost",
+      "capture_failed",
+      "finalization_failed",
+      "skipped_read_only",
+    ]),
   ),
 });
 
@@ -73,6 +79,7 @@ interface BeforeInput extends CaptureInput {
   readonly cwd: string;
   readonly projectId: ProjectId;
   readonly adopted?: boolean;
+  readonly workspaceAccess?: "read_only" | undefined;
 }
 interface Row {
   readonly state: string;
@@ -310,6 +317,15 @@ const make = Effect.gen(function* () {
           yield* saveManifest(input, { ...manifest, reason: "baseline_lost" });
           yield* saveState(input, "before_lost");
         }
+        return;
+      }
+      // A read-only run records no repositories, so writer overlap and restores never pair with it.
+      if (input.workspaceAccess === "read_only") {
+        yield* journal(
+          input,
+          { cwd: input.cwd, repositories: [], reason: "skipped_read_only" },
+          "before_lost",
+        );
         return;
       }
       const captureBefore = Effect.gen(function* () {

@@ -59,9 +59,12 @@ interface MemberRow {
   readonly task_id: NodeId | null;
   readonly thread_id: ThreadId | null;
   readonly label: string | null;
+  readonly status: "queued" | OrchestrationV2WaveSynthesis["status"];
+}
+
+interface MemberDetailRow extends MemberRow {
   readonly resolved_target_json: string;
   readonly resolved_brief: string | null;
-  readonly status: "queued" | OrchestrationV2WaveSynthesis["status"];
 }
 
 const seatTargetJson = Schema.fromJsonString(
@@ -475,13 +478,26 @@ export const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
       Effect.map(([row]) => row?.outstanding === 1),
     );
+  // Settlement reads every member, so it skips the stored briefs and targets.
   const members = (waveId: string) =>
     sql<MemberRow>`
+    SELECT seat_index, seat_id, task_id, thread_id, label, status
+    FROM orchestration_v2_projection_wave_members
+    WHERE wave_id = ${waveId} ORDER BY seat_index
+  `.pipe(NodeSqliteClient.readOnly);
+  const memberDetails = (waveId: string) =>
+    sql<MemberDetailRow>`
     SELECT * FROM orchestration_v2_projection_wave_members
     WHERE wave_id = ${waveId} ORDER BY seat_index
   `.pipe(NodeSqliteClient.readOnly);
+  const unlaunchedTargets = (waveId: string) =>
+    sql<Pick<MemberDetailRow, "seat_index" | "resolved_target_json">>`
+    SELECT seat_index, resolved_target_json FROM orchestration_v2_projection_wave_members
+    WHERE wave_id = ${waveId} AND status IN ('queued', 'scheduled', 'waiting')
+    ORDER BY seat_index
+  `.pipe(NodeSqliteClient.readOnly);
   const seat = Effect.fn("WaveCoordinator.seat")(function* (waveId: string, seatIndex: number) {
-    const [row] = yield* sql<MemberRow>`
+    const [row] = yield* sql<MemberDetailRow>`
       SELECT * FROM orchestration_v2_projection_wave_members
       WHERE wave_id = ${waveId} AND seat_index = ${seatIndex}
     `.pipe(NodeSqliteClient.readOnly);
@@ -622,5 +638,15 @@ export const make = Effect.gen(function* () {
     yield* sql`DELETE FROM orchestration_v2_projection_wave_members WHERE parent_thread_id = ${threadId}`;
     yield* sql`DELETE FROM orchestration_v2_projection_waves WHERE thread_id = ${threadId}`;
   });
-  return { find, active, hasOutstanding, members, seat, apply, purgeDeletedThread };
+  return {
+    find,
+    active,
+    hasOutstanding,
+    members,
+    memberDetails,
+    unlaunchedTargets,
+    seat,
+    apply,
+    purgeDeletedThread,
+  };
 });

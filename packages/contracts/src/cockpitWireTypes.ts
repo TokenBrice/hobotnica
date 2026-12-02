@@ -1690,6 +1690,8 @@ export type WireOrchestrationV2ShellStreamItem =
     };
 
 export interface WireOrchestrationV2AppThread {
+  readonly workspaceAccess?: "read_only";
+  readonly delegatedAdmissionLimit?: number;
   readonly worktreeCleanupState?: WireWorktreeCleanupState;
   readonly checkpointOperation?: WireCheckpointOperation | null;
   readonly createdBy: WireOrchestrationV2Actor;
@@ -1847,10 +1849,13 @@ interface WireTurnCheckpointSummary {
     | "capture_failed"
     | "deadline"
     | "baseline_lost"
-    | "finalization_failed";
+    | "finalization_failed"
+    | "skipped_read_only";
 }
 
 export interface WireOrchestrationV2Run {
+  readonly delegatedAdmissionLimit?: number;
+  readonly workspaceAccess?: "read_only";
   readonly checkpoint?: WireTurnCheckpointSummary;
   readonly rolledBackAt?: string;
   readonly id: string;
@@ -2062,6 +2067,7 @@ export type WireOrchestrationV2SubagentStatus =
 
 export interface WireOrchestrationV2Subagent {
   readonly workspace?: WireChildWorkspaceArtifact;
+  readonly workspaceAccess?: "read_only";
   readonly structuredResult?: WireDelegatedStructuredResult;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;

@@ -5993,6 +5993,60 @@ it.effect(
     }),
 );
 
+it.effect("replaces a read-only session before a writable turn reuses it", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const backgroundWork = yield* Ref.make(false);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const projectId = yield* idAllocator.allocate.project({
+        fixtureName: "provider-session-manager-read-only",
+      });
+      const threadId = yield* idAllocator.allocate.thread({
+        fixtureName: "provider-session-manager-read-only-thread",
+        projectId,
+      });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = (policy: typeof runtimePolicy) =>
+        manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy: policy });
+      const readOnly = { ...runtimePolicy, workspaceAccess: "read_only" as const };
+
+      yield* open(readOnly);
+      yield* open(readOnly);
+      assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
+      // Background work keeps the read-only session, and the writable turn fails rather than
+      // run inside it.
+      yield* Ref.set(backgroundWork, true);
+      assert.equal((yield* open(runtimePolicy).pipe(Effect.flip))._tag, "ProviderSessionOpenError");
+      assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
+      yield* Ref.set(backgroundWork, false);
+      // A person took the delegate over: the next turn must not run in the read-only session.
+      yield* open(runtimePolicy);
+      assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      yield* open(runtimePolicy);
+      assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 1000,
+          capabilities: ExclusiveCapabilities,
+          hasPendingBackgroundWork: Ref.get(backgroundWork),
+        }),
+      ),
+    );
+  }),
+);
+
 it.effect.each(["missing", "file"] as const)(
   "rejects a %s workspace before opening a provider session",
   (workspaceState) =>

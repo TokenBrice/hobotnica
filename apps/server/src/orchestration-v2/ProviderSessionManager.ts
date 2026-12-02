@@ -342,6 +342,8 @@ interface LiveSessionEntry {
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
   readonly openedWithLinkedEnvironments: boolean | null | undefined;
+  /** A one-thread session opened read-only is replaced before a writable turn reuses it. */
+  readonly openedWorkspaceAccess: "read_only" | undefined;
   readonly linkedEnvironmentsByThread: ReadonlyMap<ThreadId, boolean | null>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
@@ -3352,6 +3354,43 @@ export const layerWithOptions = (
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
               if (live !== undefined) yield* releaseForLinkedEnvironments(live);
+              const reusable = (yield* Ref.get(sessions)).get(key);
+              if (
+                reusable !== undefined &&
+                !reusable.supportsMultipleProviderThreads &&
+                reusable.openedWorkspaceAccess !== input.runtimePolicy.workspaceAccess
+              ) {
+                // A turn must never run under the other access, so this fails rather than reuse.
+                const stillWorking =
+                  reusable.busyTurns.size > 0 ||
+                  (reusable.runtime.hasPendingBackgroundWork === undefined
+                    ? false
+                    : yield* reusable.runtime.hasPendingBackgroundWork.pipe(
+                        Effect.catchCause(() => Effect.succeed(true)),
+                      ));
+                if (stillWorking) {
+                  return yield* new ProviderSessionOpenError({
+                    instanceId: input.modelSelection.instanceId,
+                    providerSessionId: input.providerSessionId,
+                    cause:
+                      "The read-only session is still working. Wait for its background work to finish, then send again.",
+                  });
+                }
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "idle_timeout",
+                  detail: "Workspace access changed; reopening the provider session.",
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderSessionOpenError({
+                        instanceId: input.modelSelection.instanceId,
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                  ),
+                );
+              }
               const existing = (yield* Ref.get(sessions)).get(key);
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
@@ -3480,6 +3519,7 @@ export const layerWithOptions = (
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 openedWithLinkedEnvironments,
+                openedWorkspaceAccess: input.runtimePolicy.workspaceAccess,
                 linkedEnvironmentsByThread: new Map(),
                 mcpCredentialIdByThread:
                   mcpCredentialId === undefined

@@ -20,6 +20,16 @@ import { Timeline } from "./Timeline.tsx";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
+function setNativeInputValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto =
+    element instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  setter?.call(element, value);
+  element.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 function makeQuestionProjection(
   questions: Extract<WireOrchestrationV2TurnItem, { type: "user_input_request" }>["questions"],
 ): WireOrchestrationV2ThreadProjection {
@@ -389,6 +399,78 @@ describe("NeedsYouTray question box", () => {
     expect(container.innerHTML).not.toContain("max-h-[224px]");
     expect(container.innerHTML).not.toContain("max-h-[244px]");
     expect(container.textContent).toContain("Line 12: describe the rollout constraint in detail.");
+  });
+
+  it("bounds mounted cards and detail fetches in a 60-request burst and keeps typed feedback", async () => {
+    const single = makeQuestionProjection([]);
+    const request = single.runtimeRequests[0]!;
+    const indexes = Array.from({ length: 60 }, (_, index) => index);
+    const getTurnItem = vi.fn().mockResolvedValue({ item: null });
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      getTurnItem,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: {
+          ...single,
+          turnItems: [],
+          runtimeRequests: indexes.map((index) => ({
+            ...request,
+            id: `req-burst-${index}`,
+            kind: "command" as const,
+            responseCapability: {
+              type: "live" as const,
+              providerSessionId: "sess-1",
+              supportsFeedback: true,
+            },
+          })),
+        },
+      },
+    });
+    await act(async () => {
+      root.render(<NeedsYouTray threadId="thread-1" />);
+    });
+
+    const cards = () => container.querySelectorAll('[data-needs-you-card="true"]');
+    const button = (label: string) =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (candidate) =>
+          candidate.textContent === label || candidate.getAttribute("aria-label") === label,
+      )!;
+    const feedback = () =>
+      container.querySelector<HTMLInputElement>('input[aria-label="Approval feedback"]')!;
+    expect(cards()).toHaveLength(1);
+    expect(getTurnItem).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("1 of 60");
+
+    act(() => {
+      setNativeInputValue(feedback(), "Too broad");
+    });
+    await act(async () => button("Next pending action").click());
+    expect(container.textContent).toContain("2 of 60");
+    expect(cards()).toHaveLength(1);
+    expect(feedback().value).toBe("");
+    expect(getTurnItem).toHaveBeenCalledTimes(2);
+    await act(async () => button("Previous pending action").click());
+    expect(cards()).toHaveLength(1);
+    expect(feedback().value).toBe("Too broad");
+    expect(getTurnItem).toHaveBeenCalledTimes(2);
+
+    await act(async () => button("Show all").click());
+    expect(cards()).toHaveLength(10);
+    expect(getTurnItem).toHaveBeenCalledTimes(10);
+    expect(container.textContent).toContain("Page 1 of 6");
+    await act(async () => button("Next page").click());
+    expect(cards()).toHaveLength(10);
+    expect(getTurnItem).toHaveBeenCalledTimes(20);
+    expect(container.textContent).toContain("Page 2 of 6");
+    await act(async () => button("Previous page").click());
+    expect(getTurnItem).toHaveBeenCalledTimes(20);
+
+    await act(async () => button("Single").click());
+    expect(cards()).toHaveLength(1);
+    expect(feedback().value).toBe("Too broad");
   });
 
   it("keeps the tray header and action tablist rigid so answer controls stay reachable under the timeline at 450px", () => {

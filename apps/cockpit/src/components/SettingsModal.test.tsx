@@ -2189,11 +2189,11 @@ describe("SettingsModal", () => {
       setSelectValue(select("Seat 1 Reasoning"), "high");
     });
     act(() => {
-      setInputValue(input("Seat 1 count"), "21");
+      setInputValue(input("Seat 1 count"), "101");
     });
     const saveButton = () => findButtonByText(container, "Save roster")!;
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      "A roster can expand to at most 20 seats.",
+      "A roster can expand to at most 100 seats.",
     );
     expect(saveButton().disabled).toBe(true);
     act(() => {

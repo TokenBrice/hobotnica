@@ -73,7 +73,7 @@ const makeWorker = (
     getThreadRecords: () =>
       Effect.sync(() => calls.push("finalize")).pipe(
         Effect.andThen(loadScopes),
-        Effect.as({ checkpointScopes: [rootScope] } as never),
+        Effect.as({ checkpointScopes: [rootScope], runs: [] } as never),
       ),
     getThreadShell: () => Effect.succeed(null),
   });

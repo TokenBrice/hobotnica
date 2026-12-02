@@ -91,6 +91,16 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   "t3/orchestration-v2/EventSink/CurrentProviderBatch",
   { defaultValue: () => undefined },
 );
+// A run leaving `starting`/`running`, or a deleted thread, may free a delegated admission slot.
+const releasesAdmission = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
+  events.some(
+    ({ event }) =>
+      event.type === "thread.deleted" ||
+      (event.type === "run.updated" &&
+        event.payload.status !== "starting" &&
+        event.payload.status !== "running"),
+  );
+
 // Projecting `provider-thread.updated` also rewrites its app thread's row.
 const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
   events.flatMap((event) =>
@@ -134,7 +144,13 @@ export interface EventSinkV2Shape {
   readonly pausedDelegatedTasks?: ProjectionStore.ProjectionStoreV2["Service"]["listPausedDelegatedTasks"];
   readonly waves?: Pick<
     Effect.Success<typeof WaveCoordinator.make>,
-    "find" | "active" | "hasOutstanding" | "members" | "seat"
+    | "find"
+    | "active"
+    | "hasOutstanding"
+    | "members"
+    | "memberDetails"
+    | "unlaunchedTargets"
+    | "seat"
   >;
   readonly writeWithEffects: (input: {
     /**
@@ -716,7 +732,7 @@ const layerBase: Layer.Layer<
           Effect.gen(function* () {
             if (input.effects.length > 0) {
               yield* effectOutbox.notifyAvailable(input.effects.length);
-            }
+            } else if (releasesAdmission(committed)) yield* effectOutbox.notifyAvailable();
             yield* publishStoredEvents(committed, prepared);
           }),
       );
@@ -796,6 +812,8 @@ const layerBase: Layer.Layer<
               if (!result.committed) return;
               if (input.effects !== undefined && input.effects.length > 0) {
                 yield* effectOutbox.notifyAvailable(input.effects.length);
+              } else if (releasesAdmission(result.storedEvents)) {
+                yield* effectOutbox.notifyAvailable();
               }
               yield* publishStoredEvents(result.storedEvents, result.prepared);
             }),
@@ -1073,6 +1091,8 @@ const layerBase: Layer.Layer<
             yield* effectOutbox.signalCancellations(result.cancelledEffectIds);
             if (result.committed && input.effects.length > 0) {
               yield* effectOutbox.notifyAvailable(input.effects.length);
+            } else if (result.committed && releasesAdmission(result.storedEvents)) {
+              yield* effectOutbox.notifyAvailable();
             }
             if (result.committed) yield* publishStoredEvents(result.storedEvents, result.prepared);
           }),

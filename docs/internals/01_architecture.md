@@ -104,6 +104,16 @@ committed, not that provider, checkpoint, or follow-up work finished. Never put 
 command decisions or the database transaction. Effects tied to a lost provider process are retired
 on recovery rather than replayed.
 
+Every agent-driven run of a delegated child (its first turn and later continuations) carries an
+admission limit from its target driver, and its first `provider-turn.start` claim is its admission.
+The outbox claims that start only while the run's provider instance has fewer in-flight delegated
+turns (`starting` or `running`, never paused or settled) than the limit. Per instance, the oldest
+start that is otherwise claimable goes first, so a start held back by its own thread does not stall
+the instance. Waiting starts stay pending rows: they hold no worker slot, start no execution
+timeout (which arms only once the turn runs), are not admitted during a drain or counted as its
+blockers, and survive a restart. A person messaging the child clears the thread's binding; runs
+already queued or running keep theirs.
+
 The event log retains only a bounded replay window, so projections cannot be rebuilt from scratch
 from the log. Retained events must remain decodable across upgrades: schema changes affect stored
 history at startup, not just live RPC traffic.
@@ -139,6 +149,12 @@ and releases the parent.
 A turn diff compares two Git-visible workspace snapshots. Threads using the same checkout can
 contribute to each other's diffs. The checkpoint summary records observed overlap and whether the
 second snapshot was taken after server restart.
+
+A read-only delegated run (`workspaceAccess: "read_only"` on the run, set only where its target
+driver declares it) records an empty baseline and publishes `skipped_read_only` instead of capturing.
+A one-thread provider session opened read-only is replaced before a writable turn reuses it.
+With no repositories it never pairs as a shared-checkout writer; restore guards still see it by
+run status.
 
 Checkpoints use hidden Git refs so workspace snapshots never add commits to the user's branch.
 Reverting a checkpoint must coordinate workspace state with the provider conversation: if the

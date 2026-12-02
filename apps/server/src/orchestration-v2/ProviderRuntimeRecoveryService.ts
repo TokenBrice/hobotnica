@@ -276,8 +276,18 @@ export const make = Effect.gen(function* () {
               .ownsWavePreparation(projection.thread.id, run.id)
               .pipe(Effect.map((owns) => !owns)),
       );
-      const quotaStarts = yield* Effect.filter(runs, (run) =>
-        run.usageLimitContinuationOfRunId === undefined || run.status !== "starting"
+      // A delegated start still awaiting admission never began; a rewound run did, and is resent.
+      const awaitingAdmission = (run: (typeof runs)[number]) =>
+        stored.runs.some(
+          (candidate) =>
+            candidate.id === run.id &&
+            candidate.delegatedAdmissionLimit !== undefined &&
+            candidate.status === "starting" &&
+            candidate.startedAt === null,
+        );
+      const heldStarts = yield* Effect.filter(runs, (run) =>
+        (run.usageLimitContinuationOfRunId === undefined && !awaitingAdmission(run)) ||
+        run.status !== "starting"
           ? Effect.succeed(false)
           : outbox.hasUnclaimedProviderStart(projection.thread.id, run.id).pipe(
               Effect.mapError(
@@ -290,7 +300,7 @@ export const make = Effect.gen(function* () {
               ),
             ),
       );
-      runs = runs.filter((run) => !quotaStarts.includes(run));
+      runs = runs.filter((run) => !heldStarts.includes(run));
       const pendingRequests = projection.runtimeRequests.filter(
         (request) => request.status === "pending",
       );
@@ -1033,7 +1043,7 @@ export const make = Effect.gen(function* () {
       const cancelUnsettledEffects = {
         effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
         reason: detail,
-        preserveUnclaimedQuotaStarts: true,
+        preserveUnclaimedHeldStarts: true,
       };
       if (events.length === 0) {
         const retiredEffectIds = yield* outbox

@@ -1109,6 +1109,7 @@ export const layer: Layer.Layer<
               cwd: input.checkpointScope.cwd,
               projectId: input.appThread.projectId,
               adopted: true,
+              workspaceAccess: input.run.workspaceAccess,
             }) ?? Effect.void
           );
           yield* (

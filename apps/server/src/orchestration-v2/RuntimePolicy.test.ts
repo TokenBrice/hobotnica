@@ -218,6 +218,21 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       assert.notProperty(yield* resolve("/work"), "workspace");
     }),
   );
+
+  it.effect("carries a delegated thread's read-only access to the adapter", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const thread = makeThread({ now: yield* DateTime.now, worktreePath: "/work" });
+      assert.equal(
+        (yield* policy.resolve({
+          thread: { ...thread, workspaceAccess: "read_only" },
+          modelSelection,
+        })).workspaceAccess,
+        "read_only",
+      );
+      assert.notProperty(yield* policy.resolve({ thread, modelSelection }), "workspaceAccess");
+    }),
+  );
 });
 
 it.layer(layerTaskFolderPolicy)("RuntimePolicyV2 in a task folder", (it) => {

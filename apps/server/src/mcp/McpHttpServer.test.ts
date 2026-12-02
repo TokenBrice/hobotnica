@@ -1084,6 +1084,122 @@ it.effect("terminates HTTP MCP sessions with DELETE", () =>
 );
 
 it.effect(
+  "interrupts a tool whose HTTP client disconnected while a sibling call on the server completes",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const token = "providerTokenWithoutDots";
+        const scope: McpInvocationContext.McpInvocationScope = {
+          environmentId,
+          requestNamespace: "provider-session",
+          thread: {
+            threadId: ThreadId.make("thread-provider"),
+            providerSessionId: "provider-session",
+            providerInstanceId: ProviderInstanceId.make("deepseek"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const LongToolkit = Toolkit.make(
+          Tool.make("long", {
+            description: "Blocks until interrupted.",
+            success: Schema.Struct({ ok: Schema.Boolean }),
+          }),
+          Tool.make("held", {
+            description: "Answers once released.",
+            success: Schema.Struct({ ok: Schema.Boolean }),
+          }),
+        );
+        const started = yield* Deferred.make<void>();
+        const heldStarted = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const interrupted = yield* Deferred.make<void>();
+        const layerServer = McpHttpServer.layerMcpTransport(
+          McpHttpServer.toolkitRegistration(
+            LongToolkit,
+            McpToolAccess.toLayer(LongToolkit, {
+              long: McpToolAccess.reads(() =>
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+                ),
+              ),
+              held: McpToolAccess.reads(() =>
+                Deferred.succeed(heldStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as({ ok: true }),
+                ),
+              ),
+            }),
+          ),
+        ).pipe(
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(
+            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              resolve: (presented) =>
+                Effect.succeed(
+                  presented === token
+                    ? (scope as McpInvocationContext.McpThreadInvocationScope)
+                    : undefined,
+                ),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(layerServer, {
+          disableListenLog: true,
+          disableLogger: true,
+        }).pipe(Layer.build);
+        const httpClient = (yield* HttpClient.HttpClient).pipe(
+          HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+        );
+        const call = (name: "long" | "held") =>
+          httpClient
+            .post("/mcp", {
+              headers: {
+                accept: "application/json, text/event-stream",
+                "mcp-method": "tools/call",
+                "mcp-name": name,
+                "mcp-protocol-version": "2026-07-28",
+              },
+              body: HttpBody.text(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  method: "tools/call",
+                  params: {
+                    name,
+                    arguments: {},
+                    _meta: {
+                      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                      "io.modelcontextprotocol/clientCapabilities": {},
+                      "io.modelcontextprotocol/clientInfo": { name: "mcp-test", version: "1.0.0" },
+                    },
+                  },
+                }),
+                "application/json",
+              ),
+            })
+            .pipe(
+              Effect.flatMap((response) => response.json),
+              Effect.map((body) => (body as { readonly result: Record<string, unknown> }).result),
+            );
+
+        const held = yield* call("held").pipe(Effect.forkChild);
+        const long = yield* call("long").pipe(Effect.forkChild);
+        yield* Deferred.await(heldStarted);
+        yield* Deferred.await(started);
+        // Interrupting the client aborts its socket; the server must stop that tool only.
+        yield* Fiber.interrupt(long);
+        yield* Deferred.await(interrupted);
+        expect(held.pollUnsafe()).toBeUndefined();
+        yield* Deferred.succeed(release, undefined);
+        expect(yield* Fiber.join(held)).toMatchObject({ structuredContent: { ok: true } });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
   "a tool asks a sessionless client for approval and reads the answer on the next call",
   () =>
     Effect.scoped(

@@ -6485,12 +6485,12 @@ describe("ad hoc wake groups and execution timeouts", () => {
         delegate,
       } = yield* setup;
       const tasks = yield* Effect.forEach(
-        Array.from({ length: 20 }, (_, index) => index),
+        Array.from({ length: WakeGroups.MAX_WAKE_GROUP_MEMBERS }, (_, index) => index),
         (index) => delegate(request(`member-${index}`)),
       );
       const overflow = yield* orchestrator.dispatch(request("overflow")).pipe(Effect.flip);
       assert.propertyVal(overflow, "cause", WakeGroups.wakeGroupAdmissionError);
-      assert.equal((yield* group)?.member_count, 20);
+      assert.equal((yield* group)?.member_count, WakeGroups.MAX_WAKE_GROUP_MEMBERS);
       assert.isTrue(yield* groups.hasOutstandingWakeGroup(parentThreadId));
       yield* orchestrator.dispatch({
         type: "thread.stop",

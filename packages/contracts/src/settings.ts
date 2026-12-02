@@ -1339,6 +1339,12 @@ const UsageHistoryRetentionDays = Schema.Union([
 export const WaveSynthesisStartPolicy = Schema.Literals(["all_succeeded", "all_settled"]);
 export const WaveWakePolicy = Schema.Literals(["all_settled", "first_failure_or_all", "each"]);
 
+/** Primary seats in one wave or team roster; a wave stores one more member for its synthesis seat. */
+export const MAX_WAVE_SEATS = 100;
+export const MAX_WAVE_MEMBERS = MAX_WAVE_SEATS + 1;
+/** Every resolved seat brief is stored in `wave.created`, so their UTF-8 total is capped. */
+export const MAX_WAVE_TOTAL_BRIEF_BYTES = 2_000_000;
+
 export const TeamRosterSeat = Schema.Struct({
   outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   id: TrimmedNonEmptyString,
@@ -1368,14 +1374,17 @@ export const TeamRoster = Schema.Struct({
   ),
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
   keywords: Schema.Array(TrimmedNonEmptyString),
-  seats: Schema.Array(TeamRosterSeat).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  seats: Schema.Array(TeamRosterSeat).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(MAX_WAVE_SEATS),
+  ),
   maxParallel: Schema.optional(PositiveInt),
   wakePolicy: Schema.optional(WaveWakePolicy),
 }).check(
   Schema.makeFilter(
     (roster) =>
-      roster.seats.reduce((total, seat) => total + (seat.count ?? 1), 0) <= 20 ||
-      "A team roster can contain at most 20 expanded seats.",
+      roster.seats.reduce((total, seat) => total + (seat.count ?? 1), 0) <= MAX_WAVE_SEATS ||
+      `A team roster can contain at most ${MAX_WAVE_SEATS} expanded seats.`,
   ),
 );
 export type TeamRoster = typeof TeamRoster.Type;
