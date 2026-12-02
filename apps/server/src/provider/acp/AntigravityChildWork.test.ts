@@ -2,13 +2,16 @@
 import * as NodeURL from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
+  antigravityExecutedModel,
+  antigravityRequestedSubagentModel,
+  transcriptExecutedModel,
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
   readAntigravityChildrenAtWork,
@@ -17,7 +20,12 @@ import {
   readAntigravitySubagentTranscript,
   transcriptToSubagentEntries,
 } from "./AntigravityChildWork.ts";
-import { sanitizeAntigravityToolPayload } from "./AntigravityProtocol.ts";
+import { antigravitySubagentModelCatalog } from "./AntigravityAcpSupport.ts";
+import {
+  antigravitySwarmAddModel,
+  normalizeAntigravityToolCall,
+  sanitizeAntigravityToolPayload,
+} from "./AntigravityProtocol.ts";
 import {
   autoApproved,
   CHILD,
@@ -1122,14 +1130,14 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           siblings: [],
           finalize: false,
         });
-        expect(detached.map((entry) => entry.kind)).toEqual([
+        expect(detached.entries.map((entry) => entry.kind)).toEqual([
           "reasoning",
           "tool",
           "assistant_message",
         ]);
         // A lone child's ids and key already name it, so a sibling appearing later renames nothing.
-        expect(detached.every((entry) => entry.childKey === CHILD)).toBe(true);
-        expect(detached.every((entry) => entry.itemId.startsWith(`${CHILD}:`))).toBe(true);
+        expect(detached.entries.every((entry) => entry.childKey === CHILD)).toBe(true);
+        expect(detached.entries.every((entry) => entry.itemId.startsWith(`${CHILD}:`))).toBe(true);
 
         // Direct childSessionId fallback works even when no subagents/ inbox record exists (e.g. swarm worker).
         const direct = yield* readAntigravitySubagentTranscript({
@@ -1141,11 +1149,306 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           siblings: [],
           finalize: true,
         });
-        expect(direct.map((entry) => entry.kind)).toEqual([
+        expect(direct.entries.map((entry) => entry.kind)).toEqual([
           "reasoning",
           "tool",
           "assistant_message",
         ]);
       }),
+  );
+});
+
+describe("Antigravity subagent model attribution", () => {
+  const catalog = {
+    modelIds: ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"],
+    thinkingOption: () => ({ id: "thought_level" }),
+  };
+  const lines = (steps: ReadonlyArray<Record<string, unknown>>) =>
+    steps.map((step) => JSON.stringify(step)).join("\n");
+  const level = (value: string) => [{ id: "thought_level", value }];
+
+  it.each([
+    ["gemini-4-hydrogen-tiered-high", { model: "gemini-4-hydrogen", options: level("high") }],
+    ["gemini-4-neon-xhigh", { model: "gemini-4-neon", options: level("xhigh") }],
+    ["gemini-4-neon-HIGH", { model: "gemini-4-neon", options: level("high") }],
+    ["gemini-4-carbon", { model: "gemini-4-carbon" }],
+    ["gemini-4-neon-next", { model: "gemini-4-neon-next" }],
+    ["gemini-4-neon-next-low", { model: "gemini-4-neon-next", options: level("low") }],
+    ["gemini-3.8-flash-low", { model: "gemini-3.8-flash", options: level("low") }],
+    ["", undefined],
+    [null, undefined],
+    [42, undefined],
+    ["gemini 4 neon (high)", undefined],
+    ["x".repeat(129), undefined],
+  ])("reads the planner step model %j", (reported, expected) => {
+    expect(antigravityExecutedModel(reported, catalog)).toEqual(expected);
+  });
+
+  it("labels the level with the child model's own option and drops a level it does not offer", () => {
+    const configOptions = [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "gemini-4-neon",
+        options: [
+          { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+        ],
+      },
+      {
+        id: "thought_level",
+        name: "Thinking",
+        category: "thought_level",
+        type: "select",
+        currentValue: "xhigh",
+        options: [
+          { value: "high", name: "High" },
+          { value: "xhigh", name: "Extra" },
+        ],
+      },
+    ] as const;
+    const hydrogen = {
+      slug: "gemini-4-hydrogen",
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "hydrogen_thinking",
+            label: "Thinking",
+            type: "select" as const,
+            role: "reasoning" as const,
+            options: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High" },
+            ],
+          },
+        ],
+      },
+    };
+    const offered = antigravitySubagentModelCatalog(configOptions, [hydrogen]);
+    expect(antigravityExecutedModel("gemini-4-hydrogen-tiered-high", offered)).toEqual({
+      model: "gemini-4-hydrogen",
+      options: [{ id: "hydrogen_thinking", value: "high" }],
+    });
+    expect(antigravityExecutedModel("gemini-4-hydrogen-xhigh", offered)).toEqual({
+      model: "gemini-4-hydrogen",
+    });
+    // The parent's current model takes its levels from the live session.
+    expect(antigravityExecutedModel("gemini-4-neon-xhigh", offered)).toEqual({
+      model: "gemini-4-neon",
+      options: level("xhigh"),
+    });
+    expect(antigravityExecutedModel("gemini-4-neon-max", offered)).toEqual({
+      model: "gemini-4-neon",
+    });
+    // A model neither the session nor the provider describes keeps the agent's option ID.
+    expect(antigravityExecutedModel("gemini-4-carbon-low", offered)).toEqual({
+      model: "gemini-4-carbon",
+      options: level("low"),
+    });
+  });
+
+  it.each([
+    [{ TypeName: "image-generator", Role: "Meme Illustrator", Prompt: "Draw" }, null],
+    [{ Role: "Researcher", Prompt: "Read", Model: "inherit" }, null],
+    [{ Role: "Researcher", Prompt: "Read", Model: " Inherit " }, null],
+    [{ Role: "Researcher", Prompt: "Read", Model: "a b" }, null],
+    [{ Role: "Researcher", Prompt: "Read", Model: 7 }, null],
+    [{ Role: "Researcher", Prompt: "Read", Model: "flash_lite" }, "flash_lite"],
+    [
+      {
+        Subagents: [
+          { Role: "A", Prompt: "a", Model: "pro" },
+          { Role: "B", Prompt: "b", Model: "pro" },
+        ],
+      },
+      "pro",
+    ],
+    [
+      {
+        Subagents: [
+          { Role: "A", Prompt: "a", Model: "pro" },
+          { Role: "B", Prompt: "b" },
+        ],
+      },
+      null,
+    ],
+    [{ action: "add", model: "flash" }, null],
+  ])("reads the requested model of %j", (input, expected) => {
+    expect(antigravityRequestedSubagentModel(input)).toBe(expected);
+  });
+
+  it("reads a swarm launch's lowercase model only from swarm calls, validated", () => {
+    const call = (title: string, rawInput: unknown, rawOutput?: unknown) =>
+      normalizeAntigravityToolCall({
+        toolCallId: "call-1",
+        kind: "other",
+        title,
+        status: "completed",
+        data: { toolCallId: "call-1", rawInput, ...(rawOutput === undefined ? {} : { rawOutput }) },
+      });
+    expect(antigravitySwarmAddModel(call("Run swarm", { action: "add", model: "flash" }))).toBe(
+      "flash",
+    );
+    expect(
+      antigravitySwarmAddModel(
+        call("Run swarm", { action: "add", model: "flash" }, { model: "gemini-4-carbon" }),
+      ),
+    ).toBe("gemini-4-carbon");
+    expect(antigravitySwarmAddModel(call("Run swarm", { action: "add", model: "INHERIT" }))).toBe(
+      null,
+    );
+    expect(antigravitySwarmAddModel(call("Run swarm", { action: "add", model: "a b" }))).toBe(null);
+    expect(
+      antigravitySwarmAddModel(
+        call("Run invoke_subagent", { Role: "R", Prompt: "p", model: "flash" }),
+      ),
+    ).toBe(null);
+  });
+
+  it("keeps steps whose model is not a string and reads a model-only planner step", () => {
+    const transcript = lines([
+      { step_index: 1, type: "PLANNER_RESPONSE", model: null, content: "Kept." },
+      { step_index: 2, type: "PLANNER_RESPONSE", model: { id: "x" }, thinking: "Also kept." },
+      { step_index: 3, type: "PLANNER_RESPONSE", model: "gemini-4-hydrogen-tiered-high" },
+    ]);
+    expect(
+      transcriptToSubagentEntries(transcript, { prompt: "launch" }).map((entry) => entry.kind),
+    ).toEqual(["assistant_message", "reasoning"]);
+    expect(transcriptExecutedModel(transcript, catalog)).toEqual({
+      model: "gemini-4-hydrogen",
+      options: level("high"),
+    });
+  });
+
+  it("keeps an orchestrator's planner model through executor steps, even past the tail", () => {
+    const planner = {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      model: "gemini-pro-orchestrator-neon-high",
+    };
+    const executor = { step_index: 2, type: "PLANNER_RESPONSE", model: "gemini-flash-worker-agy" };
+    const orchestrator = { model: "gemini-pro-orchestrator-neon", options: level("high") };
+    expect(transcriptExecutedModel(lines([planner, executor]), catalog)).toEqual(orchestrator);
+    // The planner line scrolled out of the tail; the earlier read's attribution still holds.
+    expect(transcriptExecutedModel(lines([executor]), catalog, orchestrator)).toEqual(orchestrator);
+    expect(transcriptExecutedModel(lines([executor]), catalog)).toEqual({
+      model: "gemini-flash-worker-agy",
+    });
+  });
+});
+
+it.layer(NodeServices.layer)("Antigravity batch model attribution", (it) => {
+  const workerOne = "11111111-1111-4000-8000-111111111111";
+  const workerTwo = "22222222-2222-4000-8000-222222222222";
+  const writeWorker = Effect.fn("writeWorker")(function* (
+    profile: string,
+    index: 0 | 1,
+    model: string | undefined,
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const writeFile = (segments: ReadonlyArray<string>, body: string) => {
+      const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+      return fs
+        .makeDirectory(path.dirname(file), { recursive: true })
+        .pipe(Effect.andThen(fs.writeFileString(file, body)));
+    };
+    const args = { action: "add", name: "shard", brief: "Inspect", tasks: ["One", "Two"] };
+    const convId = index === 0 ? workerOne : workerTwo;
+    const name = `shard-${index + 1}`;
+    yield* writeFile(
+      [ROOT, ".system_generated", "subagents", `${convId}.json`],
+      JSON.stringify({
+        conversationId: convId,
+        subagentDescriptor: { typeName: "self", role: `Swarm Worker (${name})` },
+      }),
+    );
+    yield* writeFile(
+      [convId, ".system_generated", "messages", "launch.json"],
+      JSON.stringify({
+        sender: ROOT,
+        content: `Task for ${name}`,
+        sourceMetadata: {
+          tool: {
+            conversationId: ROOT,
+            toolCall: { id: "call_batch", name: "swarm", argumentsJson: JSON.stringify(args) },
+          },
+        },
+      }),
+    );
+    yield* writeFile(
+      [convId, ".system_generated", "logs", "transcript.jsonl"],
+      `${JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        content: `${name} done`,
+        ...(model === undefined ? {} : { model }),
+      })}\n`,
+    );
+  });
+  const writeBatch = Effect.fn("writeBatch")(function* (
+    models: readonly [string | undefined, string | undefined],
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-batch-model-" });
+    yield* writeWorker(profile, 0, models[0]);
+    yield* writeWorker(profile, 1, models[1]);
+    return profile;
+  });
+  const readBatch = (
+    profile: string,
+    executedModels?: ReadonlyMap<string, { readonly model: string }>,
+  ) =>
+    readAntigravitySubagentTranscript({
+      profileDirectory: profile,
+      rootSessionId: ROOT,
+      nativeTaskId: "call_batch",
+      launch: { title: null, prompt: "Inspect" },
+      siblings: [],
+      executedModels,
+    });
+
+  it.effect("names one model for a batch only once every child ran on it", () =>
+    Effect.gen(function* () {
+      const agreed = yield* readBatch(
+        yield* writeBatch(["gemini-4-neon-high", "gemini-4-neon-high"]),
+      );
+      expect(agreed.executedModel).toEqual({
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "high" }],
+      });
+
+      const mixed = yield* readBatch(
+        yield* writeBatch(["gemini-4-neon-high", "gemini-4-hydrogen-tiered-high"]),
+      );
+      expect(mixed.executedModel).toBeNull();
+      expect([...(mixed.executedModels?.keys() ?? [])].toSorted()).toEqual([workerOne, workerTwo]);
+
+      const partial = yield* readBatch(yield* writeBatch(["gemini-4-neon-high", undefined]));
+      expect(partial.executedModel).toBeUndefined();
+      // A child whose steps carry no model keeps what an earlier read saw.
+      const remembered = yield* readBatch(
+        yield* writeBatch(["gemini-4-neon", undefined]),
+        new Map([[workerTwo, { model: "gemini-4-neon" }]]),
+      );
+      expect(remembered.executedModel).toEqual({ model: "gemini-4-neon" });
+    }),
+  );
+
+  it.effect("waits for every launched worker, then takes the label back when one disagrees", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-batch-model-" });
+      yield* writeWorker(profile, 0, "gemini-4-neon-high");
+      const alone = yield* readBatch(profile);
+      expect([...(alone.executedModels?.keys() ?? [])]).toEqual([workerOne]);
+      expect(alone.executedModel).toBeUndefined();
+
+      yield* writeWorker(profile, 1, "gemini-4-hydrogen-tiered-high");
+      const disagreed = yield* readBatch(profile, alone.executedModels);
+      expect(disagreed.executedModel).toBeNull();
+    }),
   );
 });

@@ -10,7 +10,21 @@ import {
   type SubagentTokenUsage,
 } from "@hobotnica/contracts";
 
-const EFFORT_OPTION_IDS = ["effort", "thought_level", "reasoningEffort"] as const;
+const EFFORT_OPTION_IDS = [
+  "effort",
+  "thought_level",
+  "reasoningEffort",
+  "reasoning_effort",
+  "reasoning",
+  "thinking_level",
+] as const;
+const REASONING_ID_WORDS = new Set(["effort", "reasoning", "thinking", "thought"]);
+
+// An agent's own reasoning control can have any ID, such as a model's `hydrogen_thinking`.
+const namesReasoning = (optionId: string) =>
+  optionId
+    .split(/[_\-\s]+|(?<=[a-z0-9])(?=[A-Z])/u)
+    .some((word) => REASONING_ID_WORDS.has(word.toLowerCase()));
 
 export function truncateBoundedText(
   text: string | null | undefined,
@@ -28,12 +42,18 @@ export function extractEffortFromModelSelection(
 ): string | null {
   const options = modelSelection?.options;
   if (options === undefined || options.length === 0) return null;
-  for (const optionId of EFFORT_OPTION_IDS) {
-    const match = options.find((option) => option.id === optionId);
-    if (match !== undefined && typeof match.value === "string") {
-      const value = truncateBoundedText(match.value, SUBAGENT_EFFORT_MAX_CHARS);
-      if (value !== null) return value;
-    }
+  const candidates = [
+    ...EFFORT_OPTION_IDS.flatMap((optionId) => options.filter((option) => option.id === optionId)),
+    ...options.filter(
+      (option) =>
+        !(EFFORT_OPTION_IDS as ReadonlyArray<string>).includes(option.id) &&
+        namesReasoning(option.id),
+    ),
+  ];
+  for (const option of candidates) {
+    if (typeof option.value !== "string") continue;
+    const value = truncateBoundedText(option.value, SUBAGENT_EFFORT_MAX_CHARS);
+    if (value !== null) return value;
   }
   return null;
 }

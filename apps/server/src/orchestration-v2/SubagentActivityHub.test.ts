@@ -1691,6 +1691,104 @@ describe("SubagentActivityHub", () => {
       }).pipe(Effect.scoped),
   );
 
+  it.effect("labels a native child with the model and level it ran on, not the parent's", () =>
+    Effect.gen(function* () {
+      const hub = yield* SubagentActivityHub.make();
+      const driver = ProviderDriverKind.make("antigravity");
+      const instanceId = ProviderInstanceId.make("antigravity");
+      const parentId = ThreadId.make("thread-agy-parent");
+      const childId = ThreadId.make("thread-agy-native-child");
+      const subId = NodeId.make("sub-agy-native");
+      const now = DateTime.makeUnsafe("2026-12-02T00:00:00.000Z");
+      const childThread = (modelSelection: {
+        readonly model: string;
+        readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string }>;
+      }) =>
+        hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: instanceId,
+          threadId: parentId,
+          event: {
+            type: "app_thread.created",
+            driver,
+            appThread: {
+              createdBy: "agent",
+              creationSource: "provider",
+              id: childId,
+              projectId: ProjectId.make("project-agy"),
+              title: "Meme Illustrator",
+              providerInstanceId: instanceId,
+              modelSelection: { instanceId, ...modelSelection },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId: parentId,
+                relationshipToParent: "subagent",
+                rootThreadId: parentId,
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          },
+        });
+      const subagent = (executed?: { readonly model: string; readonly level: string }) =>
+        hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: instanceId,
+          threadId: parentId,
+          event: {
+            type: "subagent.updated",
+            driver,
+            subagent: {
+              ...makeSubagentRecord({
+                id: subId,
+                threadId: parentId,
+                origin: "provider_native",
+                driver,
+                providerInstanceId: instanceId,
+                childThreadId: childId,
+                title: "Meme Illustrator",
+              }),
+              model: null,
+              ...(executed === undefined
+                ? {}
+                : {
+                    executedModel: executed.model,
+                    modelSelection: {
+                      instanceId,
+                      model: executed.model,
+                      options: [{ id: "thought_level", value: executed.level }],
+                    },
+                  }),
+            },
+          },
+        });
+      const entry = () =>
+        hub.getSnapshot().pipe(Effect.map((all) => all.find((e) => e.key === childId)));
+
+      yield* childThread({ model: "gemini-4-neon" });
+      yield* subagent();
+      assert.deepInclude(yield* entry(), {
+        origin: "provider_native",
+        model: "gemini-4-neon",
+        effort: null,
+      });
+
+      // The executed selection rides on the subagent; the child thread still says the launch model.
+      yield* subagent({ model: "gemini-4-hydrogen", level: "high" });
+      assert.deepInclude(yield* entry(), { model: "gemini-4-hydrogen", effort: "high" });
+    }).pipe(Effect.scoped),
+  );
+
   it.effect(
     "enriches ProjectionStore.listThreadSubagentsPage with persisted effort, toolCallCount, failure diagnostics, planProgress.steps, and tokenUsage",
     () => {

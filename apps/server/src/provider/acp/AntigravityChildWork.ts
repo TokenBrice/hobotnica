@@ -8,7 +8,11 @@ import type {
   OrchestrationV2NativeChildStep,
   OrchestrationV2NativeChildWork,
 } from "@hobotnica/contracts";
-import type { AcpSubagentTranscriptEntry } from "@hobotnica/provider-acp/server/adapter";
+import type {
+  AcpSubagentExecutedModel,
+  AcpSubagentTranscript,
+  AcpSubagentTranscriptEntry,
+} from "@hobotnica/provider-acp/server/adapter";
 import type { AcpToolCallState } from "@hobotnica/provider-acp/server/runtimeModel";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -18,6 +22,8 @@ import * as Schema from "effect/Schema";
 
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
 import {
+  antigravityModelId,
+  antigravityRequestedModel,
   boundAntigravityToolText,
   isCutAntigravityToolText,
   sanitizeAntigravityToolPayload,
@@ -107,6 +113,108 @@ function swarmAddLaunches(input: unknown): ReadonlyArray<AntigravityChildLaunch>
   });
 }
 
+const RequestedModelInput = Schema.Struct({ Model: Schema.optional(Schema.Unknown) });
+const decodeRequestedModelInput = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({ Subagents: Schema.NonEmptyArray(RequestedModelInput) }),
+    RequestedModelInput,
+  ]),
+);
+
+/** The `Model` an `invoke_subagent` call names for all its children, if one. */
+export function antigravityRequestedSubagentModel(input: unknown): string | null {
+  const decoded = Option.getOrUndefined(decodeRequestedModelInput(input));
+  if (decoded === undefined) return null;
+  const requested = new Set(
+    ("Subagents" in decoded ? decoded.Subagents : [decoded]).map((entry) =>
+      antigravityRequestedModel(entry.Model),
+    ),
+  );
+  const [only] = requested;
+  return requested.size === 1 && only !== undefined ? only : null;
+}
+
+export interface AntigravityThinkingOption {
+  readonly id: string;
+  /** Levels the model offers, when known. */
+  readonly values?: ReadonlyArray<string> | undefined;
+}
+
+/** Model IDs the agent offers and the thinking-level option each one has, when known. */
+export interface AntigravityModelCatalog {
+  readonly modelIds: ReadonlyArray<string>;
+  readonly thinkingOption: (model: string) => AntigravityThinkingOption | undefined;
+}
+
+const ANTIGRAVITY_THINKING_OPTION_ID = "thought_level";
+const EMPTY_MODEL_CATALOG: AntigravityModelCatalog = {
+  modelIds: [],
+  thinkingOption: () => undefined,
+};
+const THINKING_SUFFIX = /-(minimal|low|medium|high|xhigh|max)$/i;
+const ROUTING_SUFFIX = /-tiered$/i;
+
+/**
+ * Planner steps record a routed slug such as `gemini-4-hydrogen-tiered-high`: the model, an
+ * optional routing variant, then the thinking level the step ran at. Other suffixes name models.
+ */
+export function antigravityExecutedModel(
+  reported: unknown,
+  catalog: AntigravityModelCatalog = EMPTY_MODEL_CATALOG,
+): AcpSubagentExecutedModel | undefined {
+  const slug = antigravityModelId(reported);
+  if (slug === undefined) return undefined;
+  if (catalog.modelIds.includes(slug)) return { model: slug };
+  const thinking = THINKING_SUFFIX.exec(slug);
+  const unthought = thinking === null ? slug : slug.slice(0, thinking.index);
+  const routed = ROUTING_SUFFIX.exec(unthought);
+  const model = routed === null ? unthought : unthought.slice(0, routed.index);
+  const level = thinking?.[1]?.toLowerCase();
+  if (level === undefined) return { model };
+  const option = catalog.thinkingOption(model) ?? { id: ANTIGRAVITY_THINKING_OPTION_ID };
+  return option.values !== undefined && !option.values.includes(level)
+    ? { model }
+    : { model, options: [{ id: option.id, value: level }] };
+}
+
+// Orchestrator mode alternates planner steps with executor steps; the card keeps the planner.
+const ORCHESTRATOR_MODEL = /(?:^|-)orchestrator(?:-|$)/i;
+const ORCHESTRATOR_WORKER_MODEL = /(?:^|-)flash-worker(?:-|$)/i;
+
+/** What a child last ran on, starting from `prior` since earlier steps can fall out of the tail. */
+function stepsExecutedModel(
+  steps: ReadonlyArray<TranscriptStep>,
+  catalog: AntigravityModelCatalog | undefined,
+  prior: AcpSubagentExecutedModel | undefined,
+): AcpSubagentExecutedModel | undefined {
+  let executed = prior;
+  for (const step of steps) {
+    if (step.type !== "PLANNER_RESPONSE") continue;
+    const reported = antigravityExecutedModel(step.model, catalog);
+    if (reported === undefined) continue;
+    const executorStep =
+      ORCHESTRATOR_WORKER_MODEL.test(reported.model) ||
+      (typeof step.model === "string" && ORCHESTRATOR_WORKER_MODEL.test(step.model));
+    if (executorStep && executed !== undefined && ORCHESTRATOR_MODEL.test(executed.model)) {
+      continue;
+    }
+    executed = reported;
+  }
+  return executed;
+}
+
+export function transcriptExecutedModel(
+  contents: string,
+  catalog?: AntigravityModelCatalog,
+  prior?: AcpSubagentExecutedModel,
+): AcpSubagentExecutedModel | undefined {
+  return stepsExecutedModel(decodeTranscriptSteps(contents), catalog, prior);
+}
+
+const sameExecutedModel = (left: AcpSubagentExecutedModel, right: AcpSubagentExecutedModel) =>
+  left.model === right.model &&
+  JSON.stringify(left.options ?? []) === JSON.stringify(right.options ?? []);
+
 /** `invoke_subagent` or native `swarm` (`action: "add"`) arguments. */
 export function antigravitySubagentLaunches(
   input: unknown,
@@ -185,6 +293,8 @@ interface InvokeRecord {
     readonly conversationId: string;
     readonly logUri?: string | undefined;
   }>;
+  /** How many children the call launched, when more may not have appeared yet. */
+  readonly expectedChildren?: number | undefined;
 }
 
 const NATIVE_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -371,12 +481,18 @@ const TranscriptLine = Schema.Struct({
   thinking: Schema.optional(Schema.String),
   content: Schema.optional(Schema.String),
   error: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.Unknown),
   tool_calls: Schema.optional(
     Schema.Array(Schema.Struct({ name: Schema.String, args: Schema.optional(Schema.Unknown) })),
   ),
 });
 type TranscriptStep = Schema.Schema.Type<typeof TranscriptLine>;
 const decodeTranscriptLine = Schema.decodeUnknownOption(Schema.fromJsonString(TranscriptLine));
+const decodeTranscriptSteps = (contents: string): ReadonlyArray<TranscriptStep> =>
+  contents.split("\n").flatMap((line) => {
+    const decoded = decodeTranscriptLine(line);
+    return Option.isSome(decoded) ? [decoded.value] : [];
+  });
 
 const REASONING_TEXT_CAP = 16_000;
 const ASSISTANT_TEXT_CAP = 32_000;
@@ -739,17 +855,22 @@ function transcriptToolCallToAcpState(input: {
  */
 export function transcriptToSubagentEntries(
   contents: string,
-  options: {
-    readonly prompt: string;
-    readonly childPrefix?: string | undefined;
-    readonly childLabel?: string | undefined;
-    readonly finalize?: boolean | undefined;
-  },
+  options: TranscriptEntryOptions,
 ): ReadonlyArray<AcpSubagentTranscriptEntry> {
-  const steps = contents.split("\n").flatMap((line) => {
-    const decoded = decodeTranscriptLine(line);
-    return Option.isSome(decoded) ? [decoded.value] : [];
-  });
+  return stepsToSubagentEntries(decodeTranscriptSteps(contents), options);
+}
+
+interface TranscriptEntryOptions {
+  readonly prompt: string;
+  readonly childPrefix?: string | undefined;
+  readonly childLabel?: string | undefined;
+  readonly finalize?: boolean | undefined;
+}
+
+function stepsToSubagentEntries(
+  steps: ReadonlyArray<TranscriptStep>,
+  options: TranscriptEntryOptions,
+): ReadonlyArray<AcpSubagentTranscriptEntry> {
   const prefix = options.childPrefix ?? "";
   const label = options.childLabel?.trim() || undefined;
   const finalize = options.finalize === true;
@@ -1059,8 +1180,9 @@ async function resolveAntigravityInvokeRecord(
 }
 
 /**
- * Reads standard timeline entries (thinking, typed tool calls, messages, errors) from the native
- * Antigravity child transcript(s) launched by a subagent call. Fails closed to an empty array.
+ * Reads standard timeline entries (thinking, typed tool calls, messages, errors) and what each
+ * child ran on from the native Antigravity child transcript(s) launched by a subagent call.
+ * Fails closed to no entries.
  */
 export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubagentTranscript")(
   function* (input: {
@@ -1071,13 +1193,16 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
     readonly launch: BatchLaunch;
     readonly siblings: ReadonlyArray<BatchLaunch & { readonly nativeTaskId: string }>;
     readonly finalize?: boolean | undefined;
-  }): Effect.fn.Return<ReadonlyArray<AcpSubagentTranscriptEntry>> {
-    if (!NATIVE_ID.test(input.rootSessionId)) return [];
-    const read = async (): Promise<ReadonlyArray<AcpSubagentTranscriptEntry>> => {
+    readonly catalog?: AntigravityModelCatalog | undefined;
+    readonly executedModels?: ReadonlyMap<string, AcpSubagentExecutedModel> | undefined;
+  }): Effect.fn.Return<AcpSubagentTranscript> {
+    const none: AcpSubagentTranscript = { entries: [] };
+    if (!NATIVE_ID.test(input.rootSessionId)) return none;
+    const read = async (): Promise<AcpSubagentTranscript> => {
       const profileRoot = await antigravityProfileRoot(input.profileDirectory);
-      if (profileRoot === undefined) return [];
+      if (profileRoot === undefined) return none;
       const record = await resolveAntigravityInvokeRecord(profileRoot, input);
-      if (record === undefined) return [];
+      if (record === undefined) return none;
       const { launches, children } = record;
       const byteCap = Math.min(
         TRANSCRIPT_BYTE_CAP,
@@ -1089,20 +1214,45 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
           const raw = await readChildTranscriptRaw(profileRoot, child, byteCap).catch(
             () => undefined,
           );
-          if (raw === undefined || raw.contents.length === 0) return [];
+          const prior = input.executedModels?.get(child.conversationId);
+          if (raw === undefined || raw.contents.length === 0) {
+            return { entries: [], executed: prior };
+          }
+          const steps = decodeTranscriptSteps(raw.contents);
           const launch = launches[index];
           // Prefix even a lone child, so its item ids hold when a sibling appears later.
-          return transcriptToSubagentEntries(raw.contents, {
+          const entries = stepsToSubagentEntries(steps, {
             prompt: launch?.prompt ?? input.launch.prompt,
             childPrefix: `${child.conversationId}:`,
             childLabel: multiChild ? launch?.role || child.conversationId : undefined,
             finalize: input.finalize,
           }).map((entry) => ({ ...entry, childKey: child.conversationId }));
+          return { entries, executed: stepsExecutedModel(steps, input.catalog, prior) };
         }),
       );
-      if (!multiChild) return perChild.flat();
+      const executedModels = new Map(
+        children.flatMap((child, index) => {
+          const executed = perChild[index]?.executed;
+          return executed === undefined ? [] : [[child.conversationId, executed] as const];
+        }),
+      );
+      // A batch is labeled only once every launched child reported, all on one model.
+      const [first, ...rest] = executedModels.values();
+      const expected = Math.max(children.length, record.expectedChildren ?? 0);
+      const executedModel =
+        first === undefined
+          ? undefined
+          : !rest.every((other) => sameExecutedModel(first, other))
+            ? null
+            : executedModels.size === expected
+              ? first
+              : undefined;
+      const attribution = { executedModels, executedModel };
+      if (!multiChild)
+        return { entries: perChild.flatMap((child) => child.entries), ...attribution };
       // Undated entries inherit their child's previous timestamp so the comparator stays total.
-      return perChild
+      const entries = perChild
+        .map((child) => child.entries)
         .flatMap((entries) => {
           let lastMs = 0;
           return entries.map((entry) => {
@@ -1114,11 +1264,12 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
         .map((keyed, position) => ({ ...keyed, position }))
         .sort((left, right) => left.ms - right.ms || left.position - right.position)
         .map(({ entry }) => entry);
+      return { entries, ...attribution };
     };
     return yield* Effect.tryPromise({
       try: read,
       catch: (cause) => new AntigravityChildWorkReadError({ cause }),
-    }).pipe(Effect.orElseSucceed((): ReadonlyArray<AcpSubagentTranscriptEntry> => []));
+    }).pipe(Effect.orElseSucceed(() => none));
   },
 );
 
@@ -1378,6 +1529,7 @@ async function findDetachedInvokeRecord(
     matches.push({
       isSwarm,
       toolCallId: nativeTaskId,
+      expectedChildren: argLaunches?.length,
       launches: [
         matchedLaunch ?? {
           role: descriptorLabel ?? subagent.subagentDescriptor?.role ?? "",
@@ -1400,6 +1552,7 @@ async function findDetachedInvokeRecord(
       toolCallId: nativeTaskId,
       launches: ordered.flatMap((entry) => entry.launches),
       children: ordered.flatMap((entry) => entry.children),
+      expectedChildren: Math.max(...ordered.map((entry) => entry.expectedChildren ?? 0)),
     };
   }
   return undefined;

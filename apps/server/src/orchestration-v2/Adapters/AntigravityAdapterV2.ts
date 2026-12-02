@@ -4,6 +4,7 @@ import {
   ProviderInstanceId,
   type OrchestrationV2ProviderCapabilities,
   type ProviderSetupError,
+  type ServerProviderModel,
 } from "@hobotnica/contracts";
 import type { SelfInvocation } from "@hobotnica/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -26,12 +27,14 @@ import {
   antigravityPermissionMode,
   antigravityRuntimeModeForSessionMode,
   antigravitySteersWithPrompt,
+  antigravitySubagentModelCatalog,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
   type AntigravityAcpRuntimeInput,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
 import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
+  antigravityRequestedSubagentModel,
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
   readAntigravityChildrenAtWork,
@@ -100,6 +103,8 @@ export interface AntigravityAdapterV2Options {
   >;
   readonly withProcess: AntigravityAuth["withProcess"];
   readonly defaultModel: Effect.Effect<string | undefined>;
+  /** The provider's models, whose thinking levels label what native subagents ran on. */
+  readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
   readonly onSessionStarted?: (
     started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
@@ -136,7 +141,9 @@ const extractAntigravitySubagentUpdate: NonNullable<AcpAdapterV2Flavor["extractS
       toolCall.title ??
       ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
     title: launch?.title ?? ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
-    model: antigravitySwarmAddModel(toolCall),
+    model:
+      antigravitySwarmAddModel(toolCall) ??
+      antigravityRequestedSubagentModel(toolCall.data.rawInput),
     status,
     childSessionId: antigravitySwarmAddChildSessionId(toolCall),
     result: status === "failed" ? (antigravitySubagentOutput(toolCall) ?? null) : null,
@@ -328,23 +335,31 @@ export function makeAntigravityAcpAdapterFlavor(
               rootSessionId: sessionId,
               toolCallIds: nativeTaskIds,
             }),
-          readSubagentTranscript: ({
-            sessionId,
-            nativeTaskId,
-            childSessionId,
-            launch,
-            siblings,
-            finalize,
-          }) =>
-            readAntigravitySubagentTranscript({
-              profileDirectory,
-              rootSessionId: sessionId,
+          readSubagentTranscript: Effect.fn("AntigravityAdapterV2.readSubagentTranscript")(
+            function* ({
+              sessionId,
               nativeTaskId,
               childSessionId,
               launch,
               siblings,
               finalize,
-            }),
+              configOptions,
+              executedModels,
+            }) {
+              const models = options.models === undefined ? [] : yield* options.models;
+              return yield* readAntigravitySubagentTranscript({
+                profileDirectory,
+                rootSessionId: sessionId,
+                nativeTaskId,
+                childSessionId,
+                launch,
+                siblings,
+                finalize,
+                catalog: antigravitySubagentModelCatalog(configOptions, models),
+                executedModels,
+              });
+            },
+          ),
           hasPendingReply: (sessionId: string) =>
             readAntigravityPendingReply({
               profileDirectory,

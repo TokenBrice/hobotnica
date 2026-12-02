@@ -47,6 +47,7 @@ import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+import * as SubagentActivityHub from "./SubagentActivityHub.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -2030,6 +2031,187 @@ layer("ProviderEventIngestorV2", (it) => {
         assert.deepEqual(yield* ingest(recovered, true), []);
         assert.deepEqual(yield* projectionStore.getThread(childThreadId), saved);
       }),
+  );
+
+  it.effect.each([
+    {
+      name: "a built-in type that routes elsewhere under an inheriting call",
+      requested: null,
+      launched: "gemini-4-neon",
+      reports: [{ model: "gemini-4-hydrogen", level: "high" }],
+    },
+    {
+      name: "a call that names its model",
+      requested: "flash",
+      launched: "flash",
+      reports: [{ model: "gemini-3.8-flash", level: "low" }],
+    },
+    {
+      name: "a later step at another level of the same model",
+      requested: null,
+      launched: "gemini-4-neon",
+      reports: [
+        { model: "gemini-4-neon", level: "xhigh" },
+        { model: "gemini-4-neon", level: "high" },
+      ],
+    },
+    {
+      name: "a model whose own option sets its reasoning level",
+      requested: null,
+      launched: "gemini-4-neon",
+      optionId: "hydrogen_thinking",
+      reports: [{ model: "gemini-4-hydrogen", level: "high" }],
+    },
+  ] as ReadonlyArray<{
+    readonly name: string;
+    readonly requested: string | null;
+    readonly launched: string;
+    readonly optionId?: string;
+    readonly reports: ReadonlyArray<{ readonly model: string; readonly level: string }>;
+  }>)(
+    "keeps a native Antigravity child's thread and Fleet card on what it ran on: $name",
+    (testCase) =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const hub = yield* SubagentActivityHub.make();
+        const driver = ProviderDriverKind.make("antigravity");
+        const rootEvent = yield* threadCreatedEvent(now);
+        if (rootEvent.type !== "thread.created") throw new Error("Expected thread fixture");
+        const childThreadId = idAllocator.derive.threadFromProviderThread({
+          driver,
+          nativeThreadId: "native-antigravity-image-generator",
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId: rootEvent.threadId,
+        });
+        const toFleet = (stored: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>) =>
+          Effect.forEach(stored, ({ event }) => hub.ingestDomainEvent(event), { discard: true });
+        // The server feeds the hub each provider event and each domain event the ingestor stores.
+        const ingest = (event: ProviderEventIngestor.ProviderEventIngestInput["event"]) =>
+          Effect.gen(function* () {
+            const input = {
+              providerSessionId,
+              providerInstanceId: modelSelection.instanceId,
+              threadId: rootEvent.threadId,
+              event,
+            };
+            yield* hub.ingestProviderEvent(input);
+            const stored = yield* ingestor.ingestNormalized(input);
+            yield* toFleet(stored);
+            return stored;
+          });
+        yield* toFleet(yield* eventSink.write({ events: [rootEvent] }));
+
+        yield* ingest({
+          type: "app_thread.created",
+          driver,
+          appThread: {
+            ...rootEvent.payload,
+            createdBy: "agent",
+            creationSource: "provider",
+            id: childThreadId,
+            title: "Meme Illustrator",
+            modelSelection: { instanceId: modelSelection.instanceId, model: testCase.launched },
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: rootEvent.threadId,
+              relationshipToParent: "subagent",
+              rootThreadId: rootEvent.threadId,
+            },
+          },
+        });
+        const launched = {
+          id: NodeId.make("node:antigravity-image-generator"),
+          threadId: rootEvent.threadId,
+          runId: null,
+          parentNodeId: NodeId.make("node:root"),
+          origin: "provider_native" as const,
+          createdBy: "agent" as const,
+          driver,
+          providerInstanceId: modelSelection.instanceId,
+          providerThreadId: null,
+          childThreadId,
+          nativeTaskRef: null,
+          prompt: "Draw the meme",
+          title: "Meme Illustrator",
+          model: testCase.requested,
+          status: "running" as const,
+          result: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        };
+        yield* ingest({ type: "subagent.updated", driver, subagent: launched });
+
+        const renamed = {
+          ...(yield* projectionStore.getThread(childThreadId)),
+          title: "Illustrator, renamed",
+        };
+        yield* toFleet(
+          yield* eventSink.write({
+            events: [
+              {
+                id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
+                type: "thread.metadata-updated",
+                threadId: childThreadId,
+                occurredAt: now,
+                payload: renamed,
+              },
+            ],
+          }),
+        );
+
+        const optionId = testCase.optionId ?? "thought_level";
+        const ranOn = (report: { readonly model: string; readonly level: string }) => ({
+          ...launched,
+          executedModel: report.model,
+          modelSelection: {
+            instanceId: modelSelection.instanceId,
+            model: report.model,
+            options: [{ id: optionId, value: report.level }],
+          },
+        });
+        for (const report of testCase.reports) {
+          const stored = yield* ingest({
+            type: "subagent.updated",
+            driver,
+            subagent: ranOn(report),
+          });
+          assert.deepEqual(
+            stored.map((entry) => entry.event.type),
+            ["subagent.updated", "thread.model-selection-updated"],
+          );
+        }
+        const last = testCase.reports.at(-1)!;
+        yield* ingest({
+          type: "subagent.updated",
+          driver,
+          subagent: { ...ranOn(last), status: "idle", completedAt: now },
+        });
+
+        const child = yield* projectionStore.getThread(childThreadId);
+        assert.equal(child.title, "Illustrator, renamed");
+        assert.deepEqual(child.modelSelection, {
+          instanceId: modelSelection.instanceId,
+          model: last.model,
+          options: [{ id: optionId, value: last.level }],
+        });
+        const card = (yield* hub.getSnapshot()).find((entry) => entry.key === childThreadId);
+        assert.deepInclude(card, {
+          origin: "provider_native",
+          model: last.model,
+          effort: last.level,
+        });
+        const { subagents } = yield* projectionStore.listThreadSubagentsPage({
+          threadId: rootEvent.threadId,
+        });
+        assert.deepInclude(subagents.at(0), { executedModel: last.model, effort: last.level });
+      }).pipe(Effect.scoped),
   );
 
   it.effect("moves a native subagent's thread to its later model through a database lock", () =>

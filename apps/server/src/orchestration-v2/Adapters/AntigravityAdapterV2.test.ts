@@ -1380,6 +1380,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   options?: {
     readonly profileDirectory?: string;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
+    /** The parent thread's thinking level; the agent then offers one. */
+    readonly thoughtLevel?: string;
   },
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1432,6 +1434,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           env: {
             T3_ACP_ANTIGRAVITY: "1",
             ...(steering === undefined ? {} : { T3_ACP_AGENT_VERSION: steering.agentVersion }),
+            ...(options?.thoughtLevel === undefined
+              ? {}
+              : { T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL: "1" }),
           },
         },
       }).pipe(
@@ -1518,7 +1523,13 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     interactionMode: "default",
     cwd: process.cwd(),
   });
-  const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+  const modelSelection = {
+    instanceId,
+    model: "gemini-test-low",
+    ...(options?.thoughtLevel === undefined
+      ? {}
+      : { options: [{ id: "thought_level", value: options.thoughtLevel }] }),
+  };
   const session = yield* adapter.openSession({
     threadId,
     providerSessionId: ProviderSessionId.make("provider-session-antigravity-wake"),
@@ -2667,6 +2678,346 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           lastSubagent?.type === "subagent.updated" ? lastSubagent.subagent.result : null,
           "Updated README.md and verified all tests pass.",
         );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([
+    {
+      name: "a built-in type that routes to another model and level under an inheriting call",
+      requested: undefined,
+      reported: "gemini-test-high-tiered-high",
+      launched: { instanceId: "antigravity-wake-test", model: "gemini-test-low" },
+      executed: {
+        instanceId: "antigravity-wake-test",
+        model: "gemini-test-high",
+        options: [{ id: "thought_level", value: "high" }],
+      },
+    },
+    {
+      name: "a call that names its model",
+      requested: "flash",
+      reported: "gemini-3.8-flash-low",
+      launched: { instanceId: "antigravity-wake-test", model: "flash" },
+      executed: {
+        instanceId: "antigravity-wake-test",
+        model: "gemini-3.8-flash",
+        options: [{ id: "thought_level", value: "low" }],
+      },
+    },
+    {
+      name: "an inheriting call that runs on the parent's model and level",
+      requested: "inherit",
+      reported: "gemini-test-low-xhigh",
+      launched: { instanceId: "antigravity-wake-test", model: "gemini-test-low" },
+      executed: {
+        instanceId: "antigravity-wake-test",
+        model: "gemini-test-low",
+        options: [{ id: "thought_level", value: "xhigh" }],
+      },
+    },
+    {
+      name: "a child whose steps report no model",
+      requested: undefined,
+      reported: undefined,
+      launched: { instanceId: "antigravity-wake-test", model: "gemini-test-low" },
+      executed: undefined,
+    },
+    {
+      name: "a model first reported by the step that finishes the child",
+      requested: undefined,
+      reported: "gemini-test-high-tiered-high",
+      reportedAtFinish: true,
+      launched: { instanceId: "antigravity-wake-test", model: "gemini-test-low" },
+      executed: {
+        instanceId: "antigravity-wake-test",
+        model: "gemini-test-high",
+        options: [{ id: "thought_level", value: "high" }],
+      },
+    },
+  ] as ReadonlyArray<{
+    readonly name: string;
+    readonly requested: string | undefined;
+    readonly reported: string | undefined;
+    readonly reportedAtFinish?: boolean;
+    readonly launched: { readonly instanceId: string; readonly model: string };
+    readonly executed:
+      | {
+          readonly instanceId: string;
+          readonly model: string;
+          readonly options: ReadonlyArray<{ readonly id: string; readonly value: string }>;
+        }
+      | undefined;
+  }>)("labels the native subagent with what it ran on: $name", (testCase) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-antigravity-subagent-model-",
+      });
+      const records = (conversationId: string, kind: string) =>
+        path.join(profile, "antigravity-acp", "brain", conversationId, ".system_generated", kind);
+      const writeJson = (directory: string, name: string, value: unknown) =>
+        fileSystem
+          .makeDirectory(directory, { recursive: true })
+          .pipe(
+            Effect.andThen(
+              fileSystem.writeFileString(path.join(directory, name), JSON.stringify(value)),
+            ),
+          );
+      const ranOn = testCase.reported === undefined ? {} : { model: testCase.reported };
+      const writeTranscript = (lines: ReadonlyArray<unknown>) => {
+        const directory = records("child-1", "logs");
+        return fileSystem
+          .makeDirectory(directory, { recursive: true })
+          .pipe(
+            Effect.andThen(
+              fileSystem.writeFileString(
+                path.join(directory, "transcript.jsonl"),
+                `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+              ),
+            ),
+          );
+      };
+      yield* writeJson(records("mock-session-1", "subagents"), "child-1.json", {
+        conversationId: "child-1",
+        subagentDescriptor: { role: "Meme Illustrator" },
+      });
+      yield* writeJson(records("child-1", "messages"), "launch.json", {
+        sender: "mock-session-1",
+        content: "Draw the meme",
+        sourceMetadata: {
+          tool: { toolCall: { id: "call_meme", name: "invoke_subagent" } },
+        },
+      });
+      const opening = {
+        step_index: 0,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: "Draw the meme",
+      };
+      const planned = {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        thinking: "Composing the scene.",
+        tool_calls: [{ name: "generate_image", args: { Prompt: '"meme"' } }],
+        ...(testCase.reportedAtFinish === true ? {} : ranOn),
+      };
+      yield* writeTranscript([opening, planned]);
+
+      const { usage, send, startTurn, until, throughPromptSettled } =
+        yield* openSessionWithRunningCommand({}, profile, undefined, {
+          profileDirectory: profile,
+          thoughtLevel: "xhigh",
+          initialToolCalls: [
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_meme",
+              kind: "other",
+              title: "Run invoke_subagent",
+              status: "completed",
+              rawInput: {
+                TypeName: "image-generator",
+                Role: "Meme Illustrator",
+                Prompt: "Draw the meme",
+                ...(testCase.requested === undefined ? {} : { Model: testCase.requested }),
+              },
+            },
+          ],
+        });
+      yield* startTurn(1, false);
+      const promptEvents = yield* throughPromptSettled;
+      const launched = promptEvents.find((event) => event.type === "app_thread.created");
+      assert.deepEqual(
+        launched?.type === "app_thread.created" ? launched.appThread.modelSelection : null,
+        testCase.launched,
+      );
+      const childThreadId =
+        launched?.type === "app_thread.created" ? launched.appThread.id : undefined;
+
+      yield* TestClock.adjust("1 second");
+      yield* writeTranscript([
+        opening,
+        planned,
+        { step_index: 2, type: "GENERIC", status: "DONE", content: "Saved meme.png" },
+        {
+          step_index: 3,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Saved the meme.",
+          ...ranOn,
+        },
+      ]);
+      yield* writeJson(records("mock-session-1", "messages"), "report.json", {
+        sender: "child-1",
+      });
+      yield* send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "The illustrator finished." },
+      });
+      yield* send(usage);
+      yield* TestClock.adjust("3 seconds");
+      const allEvents = [...promptEvents, ...(yield* until((e) => e.type === "turn.terminal"))];
+
+      // The child thread is created once; the ingestor moves it to the subagent's selection.
+      assert.lengthOf(
+        allEvents.filter(
+          (event) => event.type === "app_thread.created" && event.appThread.id === childThreadId,
+        ),
+        1,
+      );
+      const subagents = allEvents.flatMap((event) =>
+        event.type === "subagent.updated" ? [event.subagent] : [],
+      );
+      assert.equal(subagents.at(0)?.model, testCase.requested === "flash" ? "flash" : null);
+      assert.equal(subagents.at(-1)?.executedModel, testCase.executed?.model);
+      assert.deepEqual<unknown>(subagents.at(-1)?.modelSelection, testCase.executed);
+      assert.equal(subagents.at(-1)?.status, "idle");
+
+      // Idle goes out with the subagent's own node update, never early from a transcript read.
+      const firstIdle = allEvents.findIndex(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "idle",
+      );
+      const idleNode = allEvents.findIndex(
+        (event) =>
+          event.type === "node.updated" &&
+          event.node.id === subagents.at(-1)?.id &&
+          event.node.status === "idle",
+      );
+      assert.isAtLeast(idleNode, 0);
+      assert.isAbove(firstIdle, idleNode);
+      const idle = allEvents[firstIdle];
+      assert.deepEqual<unknown>(
+        idle?.type === "subagent.updated" ? idle.subagent.modelSelection : undefined,
+        testCase.executed,
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "labels a swarm only once every worker ran on one model, and takes it back when one differs",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-antigravity-swarm-model-",
+        });
+        const records = (conversationId: string, kind: string) =>
+          path.join(profile, "antigravity-acp", "brain", conversationId, ".system_generated", kind);
+        const writeFile = (directory: string, name: string, body: string) =>
+          fileSystem
+            .makeDirectory(directory, { recursive: true })
+            .pipe(Effect.andThen(fileSystem.writeFileString(path.join(directory, name), body)));
+        const args = { action: "add", name: "shard", brief: "Inspect", tasks: ["One", "Two"] };
+        const writeWorker = Effect.fn("writeWorker")(function* (
+          index: 1 | 2,
+          models: ReadonlyArray<string>,
+        ) {
+          const workerId = `worker-${index}`;
+          yield* writeFile(
+            records("mock-session-1", "subagents"),
+            `${workerId}.json`,
+            JSON.stringify({
+              conversationId: workerId,
+              subagentDescriptor: { typeName: "self", role: `Swarm Worker (shard-${index})` },
+            }),
+          );
+          yield* writeFile(
+            records(workerId, "messages"),
+            "launch.json",
+            JSON.stringify({
+              sender: "mock-session-1",
+              content: `Task for shard-${index}`,
+              sourceMetadata: {
+                tool: {
+                  conversationId: "mock-session-1",
+                  toolCall: {
+                    id: "call_swarm",
+                    name: "swarm",
+                    argumentsJson: JSON.stringify(args),
+                  },
+                },
+              },
+            }),
+          );
+          yield* writeFile(
+            records(workerId, "logs"),
+            "transcript.jsonl",
+            models
+              .map((model, step) =>
+                JSON.stringify({
+                  step_index: step + 1,
+                  type: "PLANNER_RESPONSE",
+                  status: "DONE",
+                  content: `shard-${index} step ${step + 1}`,
+                  model,
+                }),
+              )
+              .join("\n") + "\n",
+          );
+        });
+        const launched = { instanceId: "antigravity-wake-test", model: "gemini-test-low" };
+        const ranOnHigh = {
+          instanceId: "antigravity-wake-test",
+          model: "gemini-test-high",
+          options: [{ id: "thought_level", value: "high" }],
+        };
+        const swarmUpdates = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+          events.flatMap((event) =>
+            event.type === "subagent.updated" &&
+            event.subagent.nativeTaskRef?.nativeId === "call_swarm"
+              ? [event.subagent]
+              : [],
+          );
+
+        yield* writeWorker(1, ["gemini-test-high-tiered-high"]);
+        const { startTurn, until, throughPromptSettled } = yield* openSessionWithRunningCommand(
+          {},
+          profile,
+          undefined,
+          {
+            profileDirectory: profile,
+            thoughtLevel: "xhigh",
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_swarm",
+                kind: "other",
+                title: "Run swarm",
+                status: "completed",
+                rawInput: args,
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        const shows = (text: string) => (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          event.type === "turn_item.updated" && JSON.stringify(event.turnItem).includes(text);
+        const labeled = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          event.type === "subagent.updated" && event.subagent.executedModel !== undefined;
+        const seen = [...(yield* throughPromptSettled)];
+        yield* TestClock.adjust("1 second");
+        seen.push(...(yield* until(shows("shard-1 step 1"))));
+        yield* writeWorker(2, ["gemini-test-high-tiered-high"]);
+        yield* TestClock.adjust("2 seconds");
+        seen.push(...(yield* until(shows("shard-2 step 1"))));
+        // Only one worker of two had reported until now, so the swarm kept its launch selection.
+        assert.isFalse(seen.some(labeled));
+        const agreed = swarmUpdates(yield* until(labeled)).at(-1);
+        assert.equal(agreed?.executedModel, "gemini-test-high");
+        assert.deepEqual<unknown>(agreed?.modelSelection, ranOnHigh);
+
+        yield* writeWorker(2, ["gemini-test-high-tiered-high", "gemini-3.8-flash-low"]);
+        yield* TestClock.adjust("5 seconds");
+        const retracted = swarmUpdates(
+          yield* until(
+            (event) =>
+              event.type === "subagent.updated" && event.subagent.executedModel === undefined,
+          ),
+        ).at(-1);
+        assert.isUndefined(retracted?.executedModel);
+        assert.deepEqual<unknown>(retracted?.modelSelection, launched);
       }).pipe(Effect.provide(layerSession)),
   );
 

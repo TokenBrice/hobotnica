@@ -989,16 +989,31 @@ export function antigravitySwarmAddChildSessionId(toolCall: AcpToolCallState): s
   return id.length > 0 ? id : null;
 }
 
+const MAX_MODEL_ID_LENGTH = 128;
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** A model ID the agent wrote, bounded since tool payloads and transcripts are untrusted. */
+export function antigravityModelId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length <= MAX_MODEL_ID_LENGTH && MODEL_ID.test(trimmed) ? trimmed : undefined;
+}
+
+/** The model a launch names; `inherit` leaves the choice to the agent. */
+export function antigravityRequestedModel(value: unknown): string | undefined {
+  const model = antigravityModelId(value);
+  return model === undefined || model.toLowerCase() === "inherit" ? undefined : model;
+}
+
 export function antigravitySwarmAddModel(toolCall: AcpToolCallState): string | null {
+  if (identifyAntigravitySwarmToolCall(toolCall)?.tool !== "swarm") return null;
   const output = toolCall.data.rawOutput;
-  if (Predicate.isObject(output) && typeof output.model === "string" && output.model.trim()) {
-    return output.model.trim();
-  }
   const input = toolCall.data.rawInput;
-  if (Predicate.isObject(input) && typeof input.model === "string" && input.model.trim()) {
-    return input.model.trim();
-  }
-  return null;
+  return (
+    (Predicate.isObject(output) ? antigravityRequestedModel(output.model) : undefined) ??
+    (Predicate.isObject(input) ? antigravityRequestedModel(input.model) : undefined) ??
+    null
+  );
 }
 
 /** Classifies native Antigravity subagent and `swarm` worker launch tool calls. */

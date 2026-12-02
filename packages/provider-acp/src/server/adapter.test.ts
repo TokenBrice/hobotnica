@@ -1,7 +1,8 @@
 import { parsePatch } from "diff";
+import { ProviderInstanceId } from "@hobotnica/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { acpToolCallDiffPatch } from "./adapter.ts";
+import { acpToolCallDiffPatch, nativeSubagentModelSelection } from "./adapter.ts";
 
 describe("acpToolCallDiffPatch", () => {
   it("round-trips Unicode filenames in generated create and edit patches", () => {
@@ -51,5 +52,42 @@ describe("acpToolCallDiffPatch", () => {
       { oldFileName: "a/" + oldPath, newFileName: "b/" + path },
       { oldFileName: oldPath, newFileName: oldPath },
     ]);
+  });
+});
+
+describe("nativeSubagentModelSelection", () => {
+  const parent = {
+    instanceId: ProviderInstanceId.make("agent"),
+    model: "parent-model",
+    options: [
+      { id: "reasoningEffort", value: "xhigh" },
+      { id: "mode", value: "plan" },
+    ],
+  };
+
+  it("keeps the parent's options for agents that never report what a child ran on", () => {
+    expect(
+      nativeSubagentModelSelection({ parent, requestedModel: null, reportsExecutedModel: false }),
+    ).toEqual(parent);
+    expect(
+      nativeSubagentModelSelection({
+        parent,
+        requestedModel: "child-model",
+        reportsExecutedModel: false,
+      }),
+    ).toEqual({ ...parent, model: "child-model" });
+  });
+
+  it("claims no parent effort for agents that report it later", () => {
+    expect(
+      nativeSubagentModelSelection({ parent, requestedModel: null, reportsExecutedModel: true }),
+    ).toEqual({ instanceId: parent.instanceId, model: "parent-model" });
+    expect(
+      nativeSubagentModelSelection({
+        parent,
+        requestedModel: "flash",
+        reportsExecutedModel: true,
+      }),
+    ).toEqual({ instanceId: parent.instanceId, model: "flash" });
   });
 });

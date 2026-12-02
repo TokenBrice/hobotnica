@@ -5,6 +5,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ProviderSendTurnInput,
   type RuntimeMode,
+  type ServerProviderModel,
 } from "@hobotnica/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -37,6 +38,7 @@ import {
   MCP_SERVER_ID,
 } from "@hobotnica/shared/mcpIdentity";
 import packageJson from "../../../package.json" with { type: "json" };
+import type { AntigravityModelCatalog } from "./AntigravityChildWork.ts";
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
@@ -266,6 +268,46 @@ export function antigravityThinkingConfig(
 ) {
   const option = configOptions?.find((candidate) => candidate.category === "thought_level");
   return option?.type === "select" ? option : undefined;
+}
+
+/**
+ * Models a native subagent may run on and each one's thinking levels. The session reports levels
+ * only for its current model; the provider's list holds the ones it observed for the others.
+ */
+export function antigravitySubagentModelCatalog(
+  configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+  models: ReadonlyArray<Pick<ServerProviderModel, "slug" | "capabilities">>,
+): AntigravityModelCatalog {
+  const modelConfig = configOptions.find((option) => option.id === "model");
+  const currentModel = modelConfig?.type === "select" ? modelConfig.currentValue : undefined;
+  const live = antigravityThinkingConfig(configOptions);
+  return {
+    modelIds: [
+      ...new Set([
+        ...antigravityModelOptions(configOptions).map((option) => option.value),
+        ...models.map((model) => model.slug),
+      ]),
+    ],
+    thinkingOption: (model) => {
+      const offered = models
+        .find((candidate) => candidate.slug === model)
+        ?.capabilities?.optionDescriptors?.find(
+          (descriptor) => descriptor.type === "select" && descriptor.role === "reasoning",
+        );
+      if (offered?.type === "select") {
+        return { id: offered.id, values: offered.options.map((choice) => choice.id) };
+      }
+      if (live === undefined) return undefined;
+      return model === currentModel
+        ? {
+            id: live.id,
+            values: live.options.flatMap((entry) =>
+              "value" in entry ? [entry.value] : entry.options.map((option) => option.value),
+            ),
+          }
+        : { id: live.id };
+    },
+  };
 }
 
 /**

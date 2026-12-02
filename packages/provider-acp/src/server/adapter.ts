@@ -646,7 +646,11 @@ export interface AcpAdapterV2Flavor {
       readonly prompt: string;
     }>;
     readonly finalize: boolean;
-  }) => Effect.Effect<ReadonlyArray<AcpSubagentTranscriptEntry>>;
+    /** The root session's options, for mapping a reported model onto an offered one. */
+    readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+    /** What the previous read returned as `executedModels`. */
+    readonly executedModels: ReadonlyMap<string, AcpSubagentExecutedModel>;
+  }) => Effect.Effect<AcpSubagentTranscript>;
   readonly supportsCompaction?: boolean;
   /** Sends `/compact` as a prompt, only to sessions whose advertised commands include `compact`. */
   readonly compactViaAdvertisedCommand?: boolean;
@@ -880,6 +884,23 @@ export interface AcpAdapterV2SubagentUpdate {
   readonly childSessionId: string | null;
   readonly result: string | null;
   readonly suppressNormalTool?: boolean;
+}
+
+/** The model and options the agent reported a subagent step ran on. */
+export interface AcpSubagentExecutedModel {
+  readonly model: string;
+  readonly options?: ModelSelection["options"];
+}
+
+export interface AcpSubagentTranscript {
+  readonly entries: ReadonlyArray<AcpSubagentTranscriptEntry>;
+  /** What each child last ran on, by child key; a later read sees it even once its steps scroll out. */
+  readonly executedModels?: ReadonlyMap<string, AcpSubagentExecutedModel> | undefined;
+  /**
+   * What the whole subagent ran on, when the flavor can name one model for all its children;
+   * null once its children are known to disagree, which returns it to its launch selection.
+   */
+  readonly executedModel?: AcpSubagentExecutedModel | null | undefined;
 }
 
 export type AcpSubagentTranscriptEntry = (
@@ -2082,6 +2103,8 @@ interface ActiveAcpSubagent {
   readonly transcriptStartedAt: Map<string, DateTime.Utc>;
   readonly transcriptOpenEntries: Map<string, AcpSubagentTranscriptEntry>;
   readonly lastTranscriptEntryKinds: Map<string, AcpSubagentTranscriptEntry["kind"]>;
+  transcriptExecutedModels: ReadonlyMap<string, AcpSubagentExecutedModel>;
+  readonly launchModelSelection: ModelSelection;
   readonly transcriptDrainPermit: Semaphore.Semaphore;
   transcriptFollowerStop: Deferred.Deferred<void> | undefined;
   transcriptFollowerStarted: boolean;
@@ -2315,6 +2338,21 @@ function buildAcpStandardToolTurnItem(input: {
         ...(rawOutput === undefined ? {} : { output: rawOutput }),
       };
   }
+}
+
+/**
+ * When the agent reports what each child step ran on, a child does not claim the parent's options
+ * (its effort) before that report. Other agents keep the parent's selection with any named model.
+ */
+export function nativeSubagentModelSelection(input: {
+  readonly parent: ModelSelection;
+  readonly requestedModel: string | null;
+  readonly reportsExecutedModel: boolean;
+}): ModelSelection {
+  if (!input.reportsExecutedModel) {
+    return { ...input.parent, model: input.requestedModel ?? input.parent.model };
+  }
+  return { instanceId: input.parent.instanceId, model: input.requestedModel ?? input.parent.model };
 }
 
 // Every child's transcript ends in a reply, so no closing reply is still to come.
@@ -4453,6 +4491,49 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return siblings;
         });
 
+        // The ingestor moves the child thread to the subagent's model selection.
+        const recordSubagentExecutedModel = Effect.fnUntraced(function* (
+          subagent: ActiveAcpSubagent,
+          executed: AcpSubagentExecutedModel | null,
+        ) {
+          const modelSelection: ModelSelection =
+            executed === null
+              ? subagent.launchModelSelection
+              : {
+                  instanceId: subagent.task.providerInstanceId,
+                  model: executed.model,
+                  ...(executed.options === undefined || executed.options.length === 0
+                    ? {}
+                    : { options: executed.options }),
+                };
+          // Never labeled, so a disagreement has nothing to take back.
+          if (executed === null && subagent.task.executedModel === undefined) return;
+          if (
+            executed !== null &&
+            subagent.task.executedModel === executed.model &&
+            subagent.task.modelSelection !== undefined &&
+            modelSelectionsEqual(subagent.task.modelSelection, modelSelection)
+          ) {
+            return;
+          }
+          const { executedModel: _retracted, ...task } = subagent.task;
+          const now = yield* DateTime.now;
+          subagent.task = {
+            ...task,
+            ...(executed === null ? {} : { executedModel: executed.model }),
+            modelSelection,
+            updatedAt: now,
+          };
+          // A terminal status not yet projected goes out with emitSubagent, after its trailing drain starts.
+          if (
+            acpSubagentStatusIsTerminal(subagent.task.status) &&
+            !subagent.terminalStatusProjected
+          ) {
+            return;
+          }
+          yield* emitProviderEvent({ type: "subagent.updated", driver, subagent: subagent.task });
+        });
+
         const drainSubagentTranscript = Effect.fnUntraced(function* (
           subagent: ActiveAcpSubagent,
           finalize: boolean,
@@ -4464,18 +4545,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const nativeTaskId =
                 subagent.task.nativeTaskRef?.nativeId ?? String(subagent.task.id);
               const siblings = yield* subagentSiblings(subagent);
-              const entries = yield* readTranscript({
+              const transcript = yield* readTranscript({
                 sessionId: subagent.rootSessionId,
                 nativeTaskId,
                 childSessionId: subagent.childSessionId,
                 launch: { title: subagent.task.title, prompt: subagent.task.prompt },
                 siblings,
                 finalize,
+                configOptions: yield* runtime.getConfigOptions,
+                executedModels: subagent.transcriptExecutedModels,
               }).pipe(
-                Effect.catchCause(() =>
-                  Effect.succeed([] as ReadonlyArray<AcpSubagentTranscriptEntry>),
-                ),
+                Effect.catchCause(() => Effect.succeed<AcpSubagentTranscript>({ entries: [] })),
               );
+              const { entries } = transcript;
               let changed = false;
               const seenIds = new Set<string>();
               for (const entry of entries) {
@@ -4488,6 +4570,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 for (const entry of entries) {
                   subagent.lastTranscriptEntryKinds.set(entry.childKey ?? "", entry.kind);
                 }
+              }
+              if (transcript.executedModels !== undefined) {
+                subagent.transcriptExecutedModels = transcript.executedModels;
+              }
+              if (transcript.executedModel !== undefined) {
+                yield* recordSubagentExecutedModel(subagent, transcript.executedModel);
               }
               if (finalize && subagent.transcriptOpenEntries.size > 0) {
                 // Settle open entries that scrolled out of the transcript tail cap before finishing.
@@ -4705,6 +4793,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           };
           const subagent: ActiveAcpSubagent = existing ?? {
             task,
+            launchModelSelection: nativeSubagentModelSelection({
+              parent: context.input.modelSelection,
+              requestedModel: task.model,
+              reportsExecutedModel: flavor.readSubagentTranscript !== undefined,
+            }),
             rootSessionId: context.nativeThreadId,
             childThreadId,
             childRootNodeId,
@@ -4730,6 +4823,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             transcriptStartedAt: new Map(),
             transcriptOpenEntries: new Map(),
             lastTranscriptEntryKinds: new Map(),
+            transcriptExecutedModels: new Map(),
             transcriptDrainPermit: yield* Semaphore.make(1),
             transcriptFollowerStop: undefined,
             transcriptFollowerStarted: false,
@@ -4749,10 +4843,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 parentNodeId: nodeId,
                 activeProviderThreadId: null,
                 providerInstanceId: context.input.modelSelection.instanceId,
-                modelSelection: {
-                  ...context.input.modelSelection,
-                  model: task.model ?? context.input.modelSelection.model,
-                },
+                modelSelection: subagent.launchModelSelection,
                 title: subagentThreadTitle({
                   parentTitle: context.input.appThread.title,
                   title: update.title,

@@ -618,6 +618,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       makeRuntime,
       withProcess: authFlow.withProcess,
       defaultModel,
+      models: provider.snapshot.getSnapshot.pipe(Effect.map((snapshot) => snapshot.models)),
       supportsNativeGoals: provider.snapshot.getSnapshot.pipe(
         Effect.map(
           (snapshot) => snapshot.slashCommands?.some((command) => command.name === "goal") === true,
