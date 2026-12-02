@@ -11,7 +11,7 @@ vp run release:bump X.Y.Z --dry-run
 vp run release:bump X.Y.Z
 ```
 
-[`release-bump.mjs`](../../scripts/release-bump.mjs) updates every version manifest (`apps/server`, `apps/cockpit`, and `packages/contracts` `package.json`, `apps/desktop/tauri.conf.json`, `Cargo.toml`, and `Cargo.lock`), moves the **Unreleased** notes under a new `## [X.Y.Z] - YYYY-MM-DD` heading, and points the `[Unreleased]` and `[X.Y.Z]` compare links at the new version. It refuses a version older than one already listed. Rerunning it for the latest release only repairs the links.
+[`release-bump.mjs`](../../scripts/release-bump.mjs) updates every version manifest (`apps/server`, `apps/cockpit`, and `packages/contracts` `package.json`, `apps/desktop/tauri.conf.json`, `Cargo.toml`, and `Cargo.lock`), moves the **Unreleased** notes under a new `## [X.Y.Z] - YYYY-MM-DD` heading, and points the `[Unreleased]` and `[X.Y.Z]` compare links at the new version. It refuses re-bumping a version already listed below a newer release. Rerunning it for the latest release only repairs the links.
 
 ## 2. Verify locally
 

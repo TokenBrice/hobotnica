@@ -34,7 +34,7 @@ declaration:
 | `writesThreads`, `startsThreads`  | Changes to or creation of other threads within the caller's modes.       |
 | `writesOwnerWork`                 | Work run for the environment owner, such as workflow runs.               |
 | `writesEnvironment`               | Changes to the checkout or environment (worktrees, gates, repositories). |
-| `either`, `afterForwarding`       | One tool with two rules per call, or a call answered by a linked host.   |
+| `either`                          | One tool with two rules per call.                                        |
 
 - **Read-only runs and clients cannot write.** Write declarations refuse a run whose
   `workspaceAccess` is `"read_only"` and an outside client approved for read-only access.

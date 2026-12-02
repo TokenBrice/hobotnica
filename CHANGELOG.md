@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.2.8] - 2026-12-02
 
+> Upgrading from `v0.2.5` or earlier: also review the `v0.2.6` and `v0.2.7` entries below (retired MCP aliases and SQLite migrations `011` to `014`; back up `userdata/statev2.sqlite*` before upgrading).
+
 ### Added
 
 - **Remove projects from Cockpit:** Settings shows a remove button on each project row, and right-clicking a project in the sidebar switcher opens a Select/Remove menu. One confirmation states that files on disk are kept and warns when threads and their history will be deleted. The server refuses to remove the scratch workspace or a project whose clone is still running.

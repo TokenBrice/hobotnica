@@ -27,7 +27,7 @@ Remove a registered project with the trash icon on its row in **Settings → Gen
 
 - Removing a project unregisters it from Hobotnica. The project folder on disk is kept.
 - If the project still has threads, the confirmation warns that every thread in it (including archived and older ones) and its history will be deleted and any running work will stop, and the button changes to **Remove project and threads**. Clean thread worktrees may be removed if worktree cleanup on delete is enabled.
-- The built-in scratch workspace cannot be removed.
+- The built-in scratch workspace cannot be removed, and removal is refused while a repository clone is still in progress.
 - If the removed project was selected in the project switcher, the rail falls back to **All projects**.
 - From a terminal, `hobotnica project remove <project> [--force]` does the same ([CLI reference](./cli.md)).
 

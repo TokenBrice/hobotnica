@@ -17,8 +17,7 @@ Use `<id>` for the driver kind (for example `grok`).
 ## Package
 
 - [ ] Create `packages/provider-<id>/` following [provider-grok](../../../packages/provider-grok/) or [provider-deepseek](../../../packages/provider-deepseek/): `package.json`, `tsconfig.json`, `src/client.ts`, `src/server.ts`, `src/settings.ts` and `src/server/` (driver, adapter, status, tests).
-- [ ] Add `@hobotnica/provider-<id>` to [apps/server/package.json](../../../apps/server/package.json), run `vp i`, and commit the `pnpm-lock.yaml` change.
-- [ ] Add `--workspace packages/provider-<id>` to the `knip:check:exports` script in the root [package.json](../../../package.json).
+- [ ] Add `@hobotnica/provider-<id>` to [apps/server/package.json](../../../apps/server/package.json), run `vp i`, and commit the `pnpm-lock.yaml` change. (`knip:check:exports` in root [package.json](../../../package.json) already covers every workspace automatically.)
 
 ## Contracts and server
 
@@ -32,7 +31,7 @@ Use `<id>` for the driver kind (for example `grok`).
 
 ## Cockpit
 
-- [ ] Icon and `iconFor` case in [ProviderIcons.tsx](../../../apps/cockpit/src/components/ProviderIcons.tsx) (no `data:image/` URLs).
+- [ ] Icon, `resolveProviderIconKey` mapping, and `ProviderIcon` switch case in [ProviderIcons.tsx](../../../apps/cockpit/src/components/ProviderIcons.tsx) (no `data:image/` URLs).
 - [ ] Provider color token `--provider-<id>` in [tokens.css](../../../apps/cockpit/src/styles/tokens.css).
 - [ ] Canonical key, color, login command and driver aliases in [providerOptions.ts](../../../apps/cockpit/src/state/providerOptions.ts).
 - [ ] Settings card in `CANONICAL_SETTINGS_PROVIDERS` in [SettingsModal.tsx](../../../apps/cockpit/src/components/SettingsModal.tsx).

@@ -361,7 +361,7 @@ export const DOCS_AUDITS = [
   "apps/cockpit/src/components/SettingsModal.docs.test.ts",
   "packages/contracts/src/projectFile.docs.test.ts",
 ];
-const DOCS = /^(docs\/|\.agents\/|\.claude\/|[^/]+\.md$|hobotnica\.json$)/;
+const DOCS = /^(docs\/|\.agents\/|\.claude\/|hobotnica\.json$)|\.md$/;
 const VERSION_MANIFESTS = new Set([
   "apps/server/package.json",
   "apps/cockpit/package.json",

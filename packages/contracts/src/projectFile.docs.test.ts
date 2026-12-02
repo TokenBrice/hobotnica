@@ -8,8 +8,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { PersistedProjectFile, ProjectFile } from "./projectFile.ts";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../../..");
-const decodeProjectFile = Schema.decodeUnknownSync(ProjectFile);
-const decodePersistedProjectFile = Schema.decodeUnknownSync(PersistedProjectFile);
+const decodeProjectFile = Schema.decodeUnknownSync(ProjectFile, { onExcessProperty: "error" });
+const decodePersistedProjectFile = Schema.decodeUnknownSync(PersistedProjectFile, {
+  onExcessProperty: "error",
+});
 const read = (file: string) => NodeFS.readFileSync(NodePath.join(REPO_ROOT, file), "utf8");
 
 // Removed fields the guide still names so readers know Hobotnica ignores them.

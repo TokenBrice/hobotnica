@@ -29,8 +29,10 @@ and upgrade, backup, and rollback flow is in [07_server-updates.md](./07_server-
 
 1. Add `NNN_Name.ts` under `Migrations/` with the next ID and register it at the end of the manifest.
    Never renumber, rename, reorder, or edit a migration that has shipped.
-2. Keep each migration self-contained SQL. Migrations `001` and `011` import index helpers
-   (`createMessageSearchTriggers` from [`messageSearchIndex.ts`](../../apps/server/src/orchestration-v2/messageSearchIndex.ts)
+2. Keep each migration self-contained SQL. Migrations `001`, `005`, and `011` import shared helpers
+   (`createMessageSearchTriggers` from [`messageSearchIndex.ts`](../../apps/server/src/orchestration-v2/messageSearchIndex.ts),
+   `DEFERRED_COMMAND_MESSAGE_CONDITION` from [`001_HobotnicaInitial.ts`](../../apps/server/src/persistence/Migrations/001_HobotnicaInitial.ts),
+   `upsertRunLedger` from [`005_RunLedger.ts`](../../apps/server/src/persistence/Migrations/005_RunLedger.ts),
    and `extendedSearchSources` from [`extendedSearchIndex.ts`](../../apps/server/src/orchestration-v2/extendedSearchIndex.ts)),
    so those table, column, and index names are frozen schema: changing them needs a new migration.
 3. Avoid backfilling large tables at startup. Seed rows for a background backfill instead, as

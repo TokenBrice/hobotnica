@@ -25,4 +25,4 @@ disable-model-invocation: true
 
 - Flaky CI on the release commit: `gh run rerun <run-id> --failed`. A green rerun triggers Auto Release again.
 - CI passed but Auto Release failed or did not run: `gh workflow run auto-release.yml -f sha=<release-commit-sha>`.
-- Tag exists but no release was published: `gh workflow run release.yml --ref main -f tag=v<X.Y.Z>`.
+- Tag exists but no release was published: `gh workflow run auto-release.yml -f sha=<tagged-commit-sha>` (re-checks Desktop CI coverage before dispatching [release.yml](../../../.github/workflows/release.yml)); use `gh workflow run release.yml --ref main -f tag=v<X.Y.Z>` only after confirming Desktop CI already passed on that commit.

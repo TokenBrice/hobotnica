@@ -3057,6 +3057,9 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
   it("matches the committed orchestrationV2.golden.json byte-for-byte in structure", async () => {
     const generated = buildCockpitWireGoldenFixtures();
     if (process.env.UPDATE_GOLDEN === "1") {
+      if (process.env.CI) {
+        throw new Error("UPDATE_GOLDEN=1 is forbidden under CI");
+      }
       const { code, errors } = await format(
         "orchestrationV2.golden.json",
         JSON.stringify(generated, null, 2),

@@ -519,7 +519,28 @@ describe("planChecks test selection", () => {
       files: ["apps/desktop/src/main.rs"],
       tests: ["apps/server/src/security/noPhoneHome.test.ts"],
     },
-    { label: "a user doc", files: ["docs/user/install.md"], tests: [...DOCS_AUDITS].sort() },
+    {
+      label: "a user doc",
+      files: ["docs/user/install.md"],
+      tests: [
+        "apps/cockpit/src/components/SettingsModal.docs.test.ts",
+        "apps/server/src/binCli.docs.test.ts",
+        "apps/server/src/provider/builtInDrivers.docs.test.ts",
+        "packages/contracts/src/projectFile.docs.test.ts",
+        "scripts/docs-parity.test.ts",
+      ],
+    },
+    {
+      label: "a nested markdown file outside docs/",
+      files: [".github/SECURITY.md"],
+      tests: [
+        "apps/cockpit/src/components/SettingsModal.docs.test.ts",
+        "apps/server/src/binCli.docs.test.ts",
+        "apps/server/src/provider/builtInDrivers.docs.test.ts",
+        "packages/contracts/src/projectFile.docs.test.ts",
+        "scripts/docs-parity.test.ts",
+      ],
+    },
     { label: "the changelog", files: ["CHANGELOG.md"], tests: [...DOCS_AUDITS].sort() },
   ])("emits the Vitest filters for $label", async ({ files, tests }) => {
     assert.deepStrictEqual(vitestArgs(await planFor(files)), tests);
