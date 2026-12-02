@@ -40,6 +40,11 @@ Core wire invariants:
   stall the server event loop on slow disks.
 - Background awareness and settlement work must coalesce per thread and ignore high-frequency
   transcript/tool-output deltas.
+- Recurring pollers ask [`BackgroundPolicy`](../../apps/server/src/background/BackgroundPolicy.ts)
+  per scope. Without a connected Cockpit window nothing polls. A visible window satisfies only
+  subscription-scoped VCS polling; provider usage refreshes and pull request discovery sweeps need
+  the opt-in `performance` profile, which also lets hidden windows count, so an idle tab sends no
+  unrequested requests. Startup backfill, post-turn refreshes, and opted-in auto-pull skip the policy.
 
 ## Cockpit rendering and bundle invariants
 

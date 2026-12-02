@@ -610,9 +610,11 @@ export const make = Effect.gen(function* () {
         yield* worker.enqueue({ threadId: null, refresh: false, backfill: true });
         yield* worker.drain;
         yield* Effect.gen(function* () {
-          // The sweep only catches pull requests opened outside a turn, which
-          // nobody sees without a client. Thread events still refresh headless work.
-          if (!(yield* backgroundPolicy.shouldRunOpportunisticWork)) return;
+          // The sweep only catches pull requests opened outside a turn and costs a source
+          // control request per thread, so it runs only on explicit background demand.
+          // Thread events still refresh headless work.
+          if (!(yield* backgroundPolicy.shouldRunScopeWork({ type: "pull-request-discovery" })))
+            return;
           yield* worker.enqueue({ threadId: null, refresh: false });
           yield* worker.drain;
         }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.delay("1 minute"));

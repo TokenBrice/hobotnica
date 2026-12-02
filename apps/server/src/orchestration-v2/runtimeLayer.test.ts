@@ -10094,6 +10094,91 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
+  it.effect("defers a provider-switch handoff start with its workspace and selection", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-layer-deferred-provider-switch");
+      const switchedSelection = { instanceId: alternateInstanceId, model: "gpt-5.5" };
+      const deferredMessageId = MessageId.make(`${threadId}:deferred`);
+      const workspaceStrategy = { type: "worktree" as const, baseRef: "main" };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId: ProjectId.make(`${threadId}:project`),
+        createdBy: "user",
+        creationSource: "web",
+        title: "Deferred provider switch",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:first`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:first`),
+        text: "First",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const first = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make(`${threadId}:stop`),
+        threadId,
+        runId: first.id,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make(`${threadId}:select-switched`),
+        threadId,
+        modelSelection: switchedSelection,
+      });
+      // The thread's provider thread belongs to the old instance, so this start takes the
+      // provider-switch handoff path rather than the direct start path.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:deferred`),
+        threadId,
+        messageId: deferredMessageId,
+        scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
+        text: "Deferred prompt",
+        attachments: [],
+        dispatchMode: { type: "defer_start", workspaceStrategy },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const deferred = projection.runs.find((run) => run.userMessageId === deferredMessageId)!;
+      assert.equal(deferred.providerInstanceId, switchedSelection.instanceId);
+      assert.equal(deferred.status, "preparing");
+      assert.deepStrictEqual(deferred.workspacePreparation, workspaceStrategy);
+      assert.isTrue(
+        projection.messages.find((message) => message.id === deferredMessageId)
+          ?.followsThreadSelection,
+      );
+      // `prepared-run.release` creates the checkpoint scope once the workspace is ready.
+      assert.isNull(
+        projection.nodes.find((node) => node.id === deferred.rootNodeId)?.checkpointScopeId,
+      );
+      assert.isTrue(
+        projection.turnItems.some(
+          (item) =>
+            item.runId === deferred.id &&
+            item.type === "command_execution" &&
+            item.input === "Preparing workspace",
+        ),
+      );
+    }),
+  );
+
   it.effect("keeps the queue after a user interrupts the active run", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

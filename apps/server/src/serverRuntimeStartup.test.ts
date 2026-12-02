@@ -27,7 +27,6 @@ import * as Path from "effect/Path";
 
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 
-import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
@@ -121,7 +120,6 @@ it.effect.each([
             return published;
           }),
       }),
-      Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
       Layer.mock(ServerSettings.ServerSettingsService)({
         start: Effect.void,
         getSettings: Effect.succeed({
@@ -419,7 +417,6 @@ it.effect.each([false, true] as const)(
         Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
           publish: (event) => Effect.succeed({ ...event, sequence: 1 }),
         }),
-        Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
         Layer.mock(ServerSettings.ServerSettingsService)({
           start: Effect.void,
           getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),

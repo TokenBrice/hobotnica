@@ -398,6 +398,11 @@ type ExtendedHit =
   | typeof OrchestratorMcpSubagentSearchHit.Type;
 type ExtendedSearchInput = OrchestrationSearchThreadsInput & {
   readonly scope: Exclude<typeof OrchestratorMcpThreadSearchScope.Type, "messages">;
+  /**
+   * Security boundary (SECURITY.md, "Full-history MCP search"): a thread caller searches only its
+   * own thread and live local descendants, never siblings or ancestors. `null` is reserved for a
+   * verified local owner, which searches every live thread.
+   */
   readonly callerThreadId: ThreadId | null;
   readonly environmentId: EnvironmentId;
   readonly projectId?: ProjectId | undefined;

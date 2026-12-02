@@ -29,7 +29,6 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
-import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -601,7 +600,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     // remote, and awaiting it here held command readiness for that long.
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
-    const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
     const autoPullEnabledProjects = Effect.gen(function* () {
       const projects = yield* projectStore.listShells();
       const settings = yield* serverSettings.getSettings;
@@ -612,12 +610,13 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ),
     );
     // Status subscriptions only poll roots someone views, so unviewed roots are pulled here.
+    // Auto-pull is an explicit per-project opt-in, so it runs without UI presence.
     const autoPullOnFetchInterval = Effect.gen(function* () {
       const interval = yield* automaticFetchInterval;
       yield* Effect.sleep(
         Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
       );
-      if (!Duration.isZero(interval) && (yield* backgroundPolicy.shouldRunHostWork)) {
+      if (!Duration.isZero(interval)) {
         yield* autoPullEnabledProjects;
       }
     }).pipe(Effect.forever);

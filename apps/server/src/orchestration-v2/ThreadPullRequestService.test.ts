@@ -13,12 +13,14 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -28,6 +30,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -146,10 +149,9 @@ describe("ThreadPullRequestServiceV2 reads", () => {
               name: "project",
             }),
         }),
-        // No client holds an activity lease.
+        // No Cockpit window is connected.
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
           shouldRunScopeWork: () => Effect.succeed(false),
-          shouldRunOpportunisticWork: Effect.succeed(false),
         }),
         Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
         Layer.succeed(
@@ -178,6 +180,105 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         yield* service.drain;
 
         expect(lookups.slice(lookupsBeforeIdle)).toEqual([]);
+      }).pipe(Effect.provide(dependencies));
+    }),
+  );
+
+  it.effect("sweeps only for a Cockpit window under the performance profile", () =>
+    Effect.gen(function* () {
+      const thread = { ...threadShell("demand-branch-thread"), branch: "feature/demand" };
+      const project: OrchestrationProjectShell = {
+        id: thread.projectId,
+        title: "Project",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-08-01T00:00:00.000Z",
+        updatedAt: "2026-08-01T00:00:00.000Z",
+      };
+      const activation = yield* Deferred.make<void>();
+      const sweeps = yield* Queue.unbounded<void>();
+      const demandChecks = yield* Queue.unbounded<boolean>();
+      // The real policy, observed so each periodic check can be awaited.
+      const layerObservedPolicy = Layer.effect(
+        BackgroundPolicy.BackgroundPolicy,
+        Effect.map(BackgroundPolicy.make(), (policy) =>
+          BackgroundPolicy.BackgroundPolicy.of({
+            ...policy,
+            shouldRunScopeWork: (scope) =>
+              policy
+                .shouldRunScopeWork(scope)
+                .pipe(Effect.tap((shouldRun) => Queue.offer(demandChecks, shouldRun))),
+          }),
+        ),
+      );
+      const dependencies = Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.never,
+          getPullRequestSnapshot: () =>
+            Queue.offer(sweeps, undefined).pipe(
+              Effect.as({
+                schemaVersion: 2,
+                snapshotSequence: 1,
+                threads: [thread],
+                archivedThreads: [],
+              }),
+            ),
+        }),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          listShells: () => Effect.succeed([project]),
+          getShell: () => Effect.succeedSome(project),
+        }),
+        Layer.mock(GitManager.GitManager)({ branchPullRequest: () => Effect.succeed(null) }),
+        Layer.mock(PullRequestService.PullRequestService)({
+          notifyLinkedThreadsChanged: Effect.void,
+        }),
+        Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+          resolve: () => Effect.succeed(null),
+        }),
+        Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
+        Layer.succeed(
+          SecureRandom.SecureRandom,
+          SecureRandom.make((size) => new Uint8Array(size).fill(1)),
+        ),
+        FileSystem.layerNoop({}),
+        Path.layer,
+      ).pipe(
+        Layer.provideMerge(layerObservedPolicy),
+        Layer.provideMerge(ServerSettings.layerTest()),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadPullRequestService.make;
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const nextCheck = TestClock.adjust("1 minute").pipe(
+          Effect.andThen(Queue.take(demandChecks)),
+        );
+        yield* service.start();
+        yield* Deferred.succeed(activation, undefined);
+        // Startup backfill runs without any client.
+        yield* Queue.take(sweeps);
+        yield* service.drain;
+
+        // Headless.
+        expect(yield* nextCheck).toBe(false);
+
+        // A visible window alone does not ask for discovery sweeps.
+        const window = { connection: Symbol("connection"), windowId: "window-1" };
+        const windowScope = yield* Scope.make();
+        yield* policy.retainWindow(window, true).pipe(Scope.provide(windowScope));
+        expect(yield* nextCheck).toBe(false);
+
+        // The performance profile opts in, even for a hidden window.
+        yield* settings.updateSettings({ backgroundActivity: { profile: "performance" } });
+        yield* policy.markWindowVisibility(window, false);
+        expect(yield* nextCheck).toBe(true);
+        yield* Queue.take(sweeps);
+        yield* service.drain;
+
+        yield* Scope.close(windowScope, Exit.void);
+        expect(yield* nextCheck).toBe(false);
+        expect(yield* Queue.size(sweeps)).toBe(0);
       }).pipe(Effect.provide(dependencies));
     }),
   );
@@ -223,7 +324,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }),
         Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-          shouldRunOpportunisticWork: Effect.succeed(false),
+          shouldRunScopeWork: () => Effect.succeed(false),
         }),
         Layer.succeed(ServerActivation.ServerActivation, undefined),
         Layer.succeed(
@@ -357,7 +458,6 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }),
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
           shouldRunScopeWork: () => Effect.succeed(false),
-          shouldRunOpportunisticWork: Effect.succeed(false),
         }),
         Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
         Layer.succeed(
@@ -608,7 +708,6 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
             Layer.mock(BackgroundPolicy.BackgroundPolicy)({
               shouldRunScopeWork: () => Effect.succeed(false),
-              shouldRunOpportunisticWork: Effect.succeed(false),
             }),
             Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
             Layer.succeed(
@@ -753,7 +852,6 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }),
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
           shouldRunScopeWork: () => Effect.succeed(true),
-          shouldRunOpportunisticWork: Effect.succeed(true),
         }),
         Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
         Layer.succeed(
@@ -873,7 +971,6 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }),
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
           shouldRunScopeWork: () => Effect.succeed(true),
-          shouldRunOpportunisticWork: Effect.succeed(true),
         }),
         Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
         Layer.succeed(
@@ -1258,7 +1355,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }),
         // A connected client keeps the periodic sweep running.
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-          shouldRunOpportunisticWork: Effect.succeed(true),
+          shouldRunScopeWork: () => Effect.succeed(true),
         }),
         Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
         Layer.succeed(
@@ -1381,7 +1478,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-          shouldRunOpportunisticWork: Effect.succeed(true),
+          shouldRunScopeWork: () => Effect.succeed(true),
         }),
         Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
         Layer.succeed(

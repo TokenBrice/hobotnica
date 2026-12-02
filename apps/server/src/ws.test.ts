@@ -63,6 +63,7 @@ import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.t
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -1022,6 +1023,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(NativeChildWorkQuery.NativeChildWorkQuery)({}),
   Layer.mock(CommandOutputHub.CommandOutputHub)({}),
   ThreadViewers.layer,
+  Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),

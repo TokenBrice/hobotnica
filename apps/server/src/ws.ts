@@ -90,6 +90,7 @@ import {
 import { RpcSerialization, RpcServer } from "effect/rpc";
 
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -1292,6 +1293,7 @@ export const layerWsRpc = (
       const cockpitUiCommandHub = Option.getOrUndefined(
         yield* Effect.serviceOption(CockpitUiCommandHub.CockpitUiCommandHub),
       );
+      const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const secretRequests = yield* SecretRequests.SecretRequests;
       const pullRequests = yield* PullRequestService.PullRequestService;
@@ -1499,6 +1501,7 @@ export const layerWsRpc = (
       const localOwner =
         currentSession.subject === "local-owner" || currentSession.subject === "local-browser";
       const ownerConnection = localOwner ? Symbol() : undefined;
+      const presenceConnection = ownerConnection ?? Symbol();
       const checkpointOperations = Option.getOrUndefined(
         yield* Effect.serviceOption(CheckpointOperations),
       );
@@ -1934,17 +1937,38 @@ export const layerWsRpc = (
                 detail: "ClaudeVille bridge is not configured.",
               })
             : claudeVilleBridge.focus(input),
+        // A Cockpit window's UI command stream doubles as its background presence.
         [WS_METHODS.cockpitSubscribeUiCommands]: (input) =>
-          cockpitUiCommandHub?.subscribe({
-            windowId: input.windowId,
-            visible: input.visible,
-            ownerConnection,
-          }) ?? Stream.never,
+          Stream.unwrap(
+            backgroundPolicy
+              .retainWindow(
+                { connection: presenceConnection, windowId: input.windowId },
+                input.visible ?? true,
+              )
+              .pipe(
+                Effect.as(
+                  cockpitUiCommandHub?.subscribe({
+                    windowId: input.windowId,
+                    visible: input.visible,
+                    ownerConnection,
+                  }) ?? Stream.never,
+                ),
+              ),
+          ),
         [WS_METHODS.cockpitMarkWindowPresence]: (input) =>
           ownerConnection === undefined
             ? Effect.fail(localOwnerRequired())
-            : (cockpitUiCommandHub?.markWindowPresence(ownerConnection, input) ??
-              Effect.succeed(false)),
+            : backgroundPolicy
+                .markWindowVisibility(
+                  { connection: ownerConnection, windowId: input.windowId },
+                  input.visible,
+                )
+                .pipe(
+                  Effect.andThen(
+                    cockpitUiCommandHub?.markWindowPresence(ownerConnection, input) ??
+                      Effect.succeed(false),
+                  ),
+                ),
         [WS_METHODS.secretsAnswerRequest]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(secretRequests.answer(input)),

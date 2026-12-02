@@ -56,7 +56,7 @@ const PRESET_SETTINGS: Record<BackgroundActivityProfile, ResolvedBackgroundActiv
   },
 };
 
-export function getBackgroundActivityPresetSettings(
+function getBackgroundActivityPresetSettings(
   profile: BackgroundActivityProfile,
 ): ResolvedBackgroundActivitySettings {
   return PRESET_SETTINGS[profile];

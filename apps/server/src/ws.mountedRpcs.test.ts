@@ -62,6 +62,7 @@ import * as ThreadManagementService from "./orchestration-v2/ThreadManagementSer
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -580,6 +581,7 @@ describe("server.refreshProviders", () => {
       Layer.mock(NativeChildWorkQuery.NativeChildWorkQuery)({}),
       Layer.mock(CommandOutputHub.CommandOutputHub)({}),
       ThreadViewers.layer,
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
       Layer.mock(GitWorkflowService.GitWorkflowService)({}),
       Layer.mock(Orchestrator.OrchestratorV2)({}),
       Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),
