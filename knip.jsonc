@@ -16,7 +16,6 @@
         "smoke-headless-ws.ts",
         "smoke-installed-artifact.ts",
       ],
-      "ignore": [".knip-test-*/**"],
     },
     "apps/cockpit": {
       "entry": ["src/main.tsx!"],

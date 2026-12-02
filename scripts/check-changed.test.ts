@@ -21,6 +21,7 @@ import {
   gitLines,
   ignoredCheckInputs,
   runSteps,
+  snapshotChanges,
   type Step,
 } from "./check-changed.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
@@ -66,7 +67,7 @@ describe("check:changed", () => {
   });
 
   it.effect(
-    "keeps weighted steps within the budget, in order, and serial steps one at a time",
+    "keeps weighted steps within the budget, in order, and steps sharing a lock one at a time",
     () =>
       Effect.gen(function* () {
         const startedAt: Record<string, number> = {};
@@ -76,7 +77,7 @@ describe("check:changed", () => {
         let maxSerial = 0;
         const step = (
           name: string,
-          options: { weight?: number; serial?: boolean } = {},
+          options: { weight?: number; lock?: "vitest" | "cargo" } = {},
         ): Step<never> => {
           const slots = Math.min(options.weight ?? 1, 3);
           return {
@@ -86,10 +87,10 @@ describe("check:changed", () => {
               startedAt[name] = (yield* Clock.currentTimeMillis) / 1000;
               active += slots;
               maxActive = Math.max(maxActive, active);
-              if (options.serial) maxSerial = Math.max(maxSerial, ++serialActive);
+              if (options.lock === "vitest") maxSerial = Math.max(maxSerial, ++serialActive);
               yield* Effect.sleep("1 second");
               active -= slots;
-              if (options.serial) serialActive--;
+              if (options.lock === "vitest") serialActive--;
               return { ok: true, output: "" };
             }),
           };
@@ -101,8 +102,10 @@ describe("check:changed", () => {
             step("heavy", { weight: 5 }),
             step("pair", { weight: 2 }),
             step("light 2"),
-            step("test 1", { serial: true }),
-            step("test 2", { serial: true }),
+            step("test 1", { lock: "vitest" }),
+            step("test 2", { lock: "vitest" }),
+            // Cargo's lock is its own, so it runs beside the Vitest steps.
+            step("cargo", { lock: "cargo" }),
           ],
           { concurrency: 3, timeoutSeconds: 60 },
         ).pipe(Effect.forkChild);
@@ -111,7 +114,7 @@ describe("check:changed", () => {
 
         assert.deepStrictEqual(
           results.map((result) => result.outcome),
-          ["pass", "pass", "pass", "pass", "pass", "pass"],
+          ["pass", "pass", "pass", "pass", "pass", "pass", "pass"],
         );
         assert.strictEqual(maxActive, 3);
         // Lighter steps queued behind the heavy one never start ahead of it.
@@ -122,6 +125,7 @@ describe("check:changed", () => {
           "light 2": 2,
           "test 1": 3,
           "test 2": 4,
+          cargo: 3,
         });
         assert.strictEqual(maxSerial, 1);
       }),
@@ -159,6 +163,48 @@ describe("check:changed", () => {
       );
     }),
   );
+
+  it.effect("kills a running step at the total timeout and skips steps still queued", () =>
+    Effect.gen(function* () {
+      const started: Array<string> = [];
+      const sleeps = (name: string, seconds: number): Step<never> => ({
+        name,
+        run: Effect.sync(() => started.push(name)).pipe(
+          Effect.andThen(Effect.sleep(`${seconds} seconds`)),
+          Effect.as({ ok: true, output: "" }),
+        ),
+      });
+      const fiber = yield* runSteps(
+        [sleeps("first", 20), sleeps("second", 20), sleeps("third", 1)],
+        { concurrency: 1, timeoutSeconds: 60, deadline: 30_000 },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("60 seconds");
+      const results = yield* Fiber.join(fiber);
+      assert.deepStrictEqual(started, ["first", "second"]);
+      assert.deepStrictEqual(
+        results.map(({ name, outcome, time }) => [name, outcome, time]),
+        [
+          ["first", "pass", "20.0s"],
+          ["second", "TIMEOUT", "killed at the total timeout after 10.0s"],
+          ["third", "TIMEOUT", "not started before the total timeout"],
+        ],
+      );
+    }),
+  );
+
+  it("reports files added, removed, and changed between two snapshots", () => {
+    const snapshot = (digests: Record<string, string>) => ({
+      key: JSON.stringify(digests),
+      digests: new Map(Object.entries(digests)),
+    });
+    assert.deepStrictEqual(
+      snapshotChanges(
+        snapshot({ "kept.ts": "1", "edited.ts": "1", "gone.ts": "1" }),
+        snapshot({ "kept.ts": "1", "edited.ts": "2", "new.ts": "1" }),
+      ),
+      { added: ["new.ts"], removed: ["gone.ts"], changed: ["edited.ts"] },
+    );
+  });
 
   it.effect("fails instead of returning an empty file list when git exits nonzero", () => {
     const spawner = (exitCode: number) =>
@@ -465,9 +511,19 @@ function launcherFixture(extraCommittedFiles: ReadonlyArray<readonly [string, st
     import path from 'node:path';
     const args = process.argv.slice(2);
     fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
-    console.log('fixture stdout: ' + args[0]);
-    console.error('fixture stderr: ' + args[0]);
-    process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
+    const mutate = process.env.MUTATE ? JSON.parse(process.env.MUTATE) : undefined;
+    if (mutate && args[0] === mutate.step) {
+      if (mutate.action === 'create') fs.writeFileSync(mutate.path, 'created\\n');
+      if (mutate.action === 'delete') fs.rmSync(mutate.path);
+      if (mutate.action === 'rename') fs.renameSync(mutate.path, mutate.to);
+      if (mutate.action === 'edit') fs.appendFileSync(mutate.path, '// edited\\n');
+    }
+    if (args[0] === process.env.HANG_STEP) setInterval(() => {}, 1000);
+    else {
+      console.log('fixture stdout: ' + args[0]);
+      console.error('fixture stderr: ' + args[0]);
+      process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
+    }
   `,
   );
   // Select the Windows launcher without changing the Effect runtime's host platform.
@@ -513,17 +569,29 @@ function launcherFixture(extraCommittedFiles: ReadonlyArray<readonly [string, st
     root,
     source,
     write,
-    run(failStep = "") {
-      return NodeChildProcess.spawnSync(process.execPath, ["scripts/check-changed.ts", "HEAD"], {
-        cwd: root,
-        encoding: "utf8",
-        env: {
-          ...env,
-          TEMP: NodeOS.tmpdir(),
-          RECORDS: records,
-          FAIL_STEP: failStep,
+    run(
+      failStep = "",
+      options: { args?: ReadonlyArray<string>; env?: Record<string, string> } = {},
+    ) {
+      return NodeChildProcess.spawnSync(
+        process.execPath,
+        ["scripts/check-changed.ts", "HEAD", ...(options.args ?? [])],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...env,
+            TEMP: NodeOS.tmpdir(),
+            RECORDS: records,
+            FAIL_STEP: failStep,
+            ...options.env,
+          },
         },
-      });
+      );
+    },
+    cached: () => NodeFS.existsSync(NodePath.join(root, "node_modules/.cache/check-changed.json")),
+    clearCalls() {
+      for (const file of NodeFS.readdirSync(records)) NodeFS.rmSync(NodePath.join(records, file));
     },
     calls: (): Array<{ args: Array<string>; cwd: string }> =>
       NodeFS.readdirSync(records).map((file) =>
@@ -621,4 +689,70 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
+});
+
+it.each([
+  { action: "create", path: "packages/example/created.ts", reported: ["added"] },
+  { action: "delete", path: "packages/example/other.ts", reported: ["added"] },
+  { action: "edit", path: "SOURCE", reported: ["changed"] },
+  {
+    action: "rename",
+    path: "SOURCE",
+    to: "packages/example/renamed.ts",
+    reported: ["changed", "added"],
+  },
+])(
+  "exits 2 without caching when a $action lands during the run",
+  ({ action, path, to, reported }) => {
+    using project = launcherFixture([["packages/example/other.ts", "export const other = 1;\n"]]);
+    project.write(project.source, "export const value = 2;\n");
+    const target = path === "SOURCE" ? project.source : path;
+    const result = project.run("", {
+      env: { MUTATE: JSON.stringify({ step: "lint", action, path: target, to }) },
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(2);
+    expect(result.stdout).toContain("files changed during the run");
+    const paths = to === undefined ? [target] : [target, to];
+    for (const [index, file] of paths.entries()) {
+      expect(result.stdout).toContain(`${reported[index]}  ${file}`);
+    }
+    expect(project.cached()).toBe(false);
+  },
+);
+
+it("caches a pass and invalidates it when a configured browser is installed", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  const browser = NodePath.join(project.root, "stub-bin", "chromium");
+  const options = { env: { HOBOTNICA_BROWSER_EXECUTABLE: browser } };
+
+  const first = project.run("", options);
+  expect(first.status, first.stdout + first.stderr).toBe(0);
+  expect(project.cached()).toBe(true);
+  project.clearCalls();
+
+  const again = project.run("", options);
+  expect(again.status, again.stdout + again.stderr).toBe(0);
+  expect(again.stdout).toContain("Nothing changed since the last passing run.");
+  expect(project.calls()).toEqual([]);
+
+  project.write("stub-bin/chromium", "#!/bin/sh\n");
+  const installed = project.run("", options);
+  expect(installed.status, installed.stdout + installed.stderr).toBe(0);
+  expect(installed.stdout).not.toContain("Nothing changed since the last passing run.");
+  expect(project.calls().length).toBeGreaterThan(0);
+  project.clearCalls();
+
+  const reconfigured = project.run("", { env: { HOBOTNICA_TEST_HEADLESS_SHELL: browser } });
+  expect(reconfigured.stdout).not.toContain("Nothing changed since the last passing run.");
+  expect(project.calls().length).toBeGreaterThan(0);
+});
+
+it("kills a hanging step at --total-timeout and fails the run", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  const result = project.run("", { args: ["--total-timeout", "1"], env: { HANG_STEP: "lint" } });
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stdout).toMatch(/> vp lint .*TIMEOUT {2}killed at the total timeout/);
+  expect(project.cached()).toBe(false);
 });

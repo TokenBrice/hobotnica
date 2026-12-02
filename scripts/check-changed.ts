@@ -14,8 +14,9 @@
 // The steps run side by side within a budget derived from the machine's cores
 // and available memory, and each prints its output when it finishes. A step
 // running past the timeout is killed with its process group and reported as
-// TIMEOUT. A rerun on exactly the files of the last passing run prints that
-// run's summary.
+// TIMEOUT; --total-timeout bounds the whole run the same way. A rerun on exactly
+// the files of the last passing run prints that run's summary. Exit codes: 0 pass,
+// 1 fail, 2 files changed during the run (not cached; rerun to check them).
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 
@@ -25,6 +26,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -53,36 +55,51 @@ export interface Step<R> {
   readonly run: Effect.Effect<{ readonly ok: boolean; readonly output: string }, never, R>;
   // Budget slots the step holds: one per worker it runs in parallel.
   readonly weight?: number;
-  // Vitest runs started together race to rebuild node_modules/.vitest-cache (ENOTEMPTY).
-  readonly serial?: boolean;
+  // Steps sharing a lock run one at a time. Vitest runs started together race to
+  // rebuild node_modules/.vitest-cache (ENOTEMPTY); Cargo runs block on apps/desktop/target.
+  readonly lock?: "vitest" | "cargo";
 }
 
 // Interrupting a step at its timeout closes the scopes of the processes it
-// spawned, which kills each one's process group.
+// spawned, which kills each one's process group. No step runs past the deadline,
+// an epoch time in milliseconds; one still queued then is reported as TIMEOUT.
 export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
   steps: ReadonlyArray<Step<R>>,
-  options: { readonly concurrency: number; readonly timeoutSeconds: number },
+  options: {
+    readonly concurrency: number;
+    readonly timeoutSeconds: number;
+    readonly deadline?: number;
+  },
 ) {
   const budget = yield* Semaphore.make(options.concurrency);
   // Steps claim budget one at a time, in order: Semaphore lets a light request
   // take free slots ahead of a waiting heavier one, which would delay typecheck.
   const admission = yield* Semaphore.make(1);
-  const serial = yield* Semaphore.make(1);
+  const locks = { vitest: yield* Semaphore.make(1), cargo: yield* Semaphore.make(1) };
   return yield* Effect.forEach(
     steps,
     (step) => {
       const timed = Effect.gen(function* () {
         const started = yield* Clock.currentTimeMillis;
-        const result = yield* Effect.timeoutOption(step.run, `${options.timeoutSeconds} seconds`);
+        const stepLimit = options.timeoutSeconds * 1000;
+        const limit = Math.min(stepLimit, (options.deadline ?? Infinity) - started);
+        const result =
+          limit > 0
+            ? yield* Effect.timeoutOption(step.run, Duration.millis(limit))
+            : Option.none<Effect.Success<typeof step.run>>();
         const seconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
         const outcome: Outcome = Option.match(result, {
           onNone: () => "TIMEOUT",
           onSome: ({ ok }) => (ok ? "pass" : "FAIL"),
         });
         const time =
-          outcome === "TIMEOUT"
-            ? `killed after ${options.timeoutSeconds}s`
-            : `${seconds.toFixed(1)}s`;
+          outcome !== "TIMEOUT"
+            ? `${seconds.toFixed(1)}s`
+            : limit < stepLimit
+              ? limit > 0
+                ? `killed at the total timeout after ${seconds.toFixed(1)}s`
+                : "not started before the total timeout"
+              : `killed after ${options.timeoutSeconds}s`;
         yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
         const output = Option.getOrUndefined(result)?.output.trimEnd();
         if (output) yield* Console.log(output);
@@ -94,7 +111,7 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
         () => timed,
         () => budget.release(slots),
       );
-      return step.serial ? serial.withPermit(limited) : limited;
+      return step.lock ? locks[step.lock].withPermit(limited) : limited;
     },
     { concurrency: "unbounded" },
   );
@@ -209,7 +226,32 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
 });
 
 const CODE = /\.[cm]?[jt]sx?$/;
-const TEST = /\.test\.[cm]?[jt]sx?$/;
+const TEST = /\.test\.(?:ts|tsx|mts|mjs|js|cjs)$/;
+
+// Server browser tests skip without a browser, so a pass from before one was
+// configured or installed must not stand. Mirrors PreviewBrowser's system candidates.
+const BROWSER_ENV = ["HOBOTNICA_TEST_HEADLESS_SHELL", "HOBOTNICA_BROWSER_EXECUTABLE"];
+const SYSTEM_BROWSERS = [
+  "/usr/bin/chromium",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/chromium-browser",
+  "/usr/bin/google-chrome",
+];
+
+export interface Snapshot {
+  readonly key: string;
+  // Content digest of each changed, untracked, and ignored input file.
+  readonly digests: ReadonlyMap<string, string>;
+}
+
+export const snapshotChanges = (before: Snapshot, after: Snapshot) => ({
+  added: [...after.digests.keys()].filter((file) => !before.digests.has(file)).sort(),
+  removed: [...before.digests.keys()].filter((file) => !after.digests.has(file)).sort(),
+  changed: [...after.digests]
+    .filter(([file, digest]) => before.digests.has(file) && before.digests.get(file) !== digest)
+    .map(([file]) => file)
+    .sort(),
+});
 
 // A flag wins over its environment variable; either must be a positive integer.
 const override = Effect.fn("checkChanged.override")(function* (
@@ -230,7 +272,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
   readonly timeout: Option.Option<number>;
+  readonly totalTimeout: Option.Option<number>;
 }) {
+  const startedAt = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -252,29 +296,68 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT"),
     () => 900,
   );
+  if (Option.isSome(input.totalTimeout) && input.totalTimeout.value < 1) {
+    return yield* Effect.fail("check:changed: --total-timeout must be a positive integer.");
+  }
 
   const lines = (...args: Array<string>) => gitLines(root, args);
 
   const { ref, base } = yield* comparisonBase(root, input.ref);
   // --no-renames lists a rename as its old and new path, as CI does.
-  const changedFiles = lines("diff", "--name-only", "--no-renames", base, "--");
-  const untrackedFiles = lines("ls-files", "--others", "--exclude-standard");
-  const files = [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
+  const inventory = Effect.gen(function* () {
+    const [changed, untracked] = yield* Effect.all(
+      [
+        lines("diff", "--name-only", "--no-renames", base, "--"),
+        lines("ls-files", "--others", "--exclude-standard"),
+      ],
+      { concurrency: 2 },
+    );
+    return { changed, untracked, files: [...new Set([...changed, ...untracked])].sort() };
+  });
+  // Plan and key the run from one listing, so a file created between two listings is never
+  // checked without being keyed, or keyed without being checked.
+  const listed = yield* inventory;
+  const files = listed.files;
 
   if (files.length === 0) {
     yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
-    return true;
+    return 0;
   }
   yield* Console.log(`check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref})`);
 
   // Ignored generated sources, declarations, env files, and install state affect check results.
   // Include them in the key, but skip large ignored folders that no check reads.
-  // Recompute after a passing run so edits made during it are never cached as passing.
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
-  const inputKey = Effect.gen(function* () {
+  const browserEnv: Array<string> = [];
+  for (const name of BROWSER_ENV) {
+    browserEnv.push(Option.getOrElse(yield* Config.option(Config.String(name)), () => ""));
+  }
+  const fileDigest = Effect.fnUntraced(function* (file: string) {
+    const info = yield* Effect.option(fs.stat(file));
+    if (Option.isNone(info)) return "missing";
+    // Untracked nested repositories are listed as directories.
+    if (info.value.type !== "File") return info.value.type;
+    return NodeCrypto.createHash("sha256")
+      .update(yield* fs.readFile(file))
+      .digest("hex");
+  });
+  const snapshot = Effect.fnUntraced(function* (changes: typeof listed) {
     const hash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
     hash.update(`${process.version}\0${base}\0${ci}\0`);
+    for (const [index, name] of BROWSER_ENV.entries()) {
+      hash.update(`${name}=${browserEnv[index]}\0`);
+    }
+    for (const browser of [...browserEnv.filter(Boolean), ...SYSTEM_BROWSERS]) {
+      const info = yield* Effect.option(fs.stat(browser));
+      hash.update(
+        `${browser}\0${Option.match(info, {
+          onNone: () => "missing",
+          onSome: ({ type, size, mtime }) =>
+            `${type} ${size} ${Option.getOrUndefined(mtime)?.getTime()}`,
+        })}\0`,
+      );
+    }
     hash.update(
       yield* git(root, [
         "diff",
@@ -286,26 +369,24 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         "--",
       ]),
     );
-    const ignored = yield* ignoredCheckInputs(root);
+    const digests = new Map<string, string>();
+    // Raw bytes of changed files too: .gitattributes normalizes line endings in
+    // the diff, but the formatter reads the file as it is on disk.
     for (const file of [
-      // Raw bytes of changed files too: .gitattributes normalizes line endings in
-      // the diff, but the formatter reads the file as it is on disk.
-      ...(yield* changedFiles),
-      ...(yield* untrackedFiles),
-      ...ignored,
+      ...changes.changed,
+      ...changes.untracked,
+      ...(yield* ignoredCheckInputs(root)),
       "node_modules/.modules.yaml",
       "node_modules/.pnpm/lock.yaml",
     ]) {
-      hash.update(`\0${file}\0`);
-      // Untracked nested repositories are listed as directories.
-      const info = yield* Effect.option(fs.stat(inRoot(file)));
-      if (Option.isSome(info) && info.value.type === "File") {
-        hash.update(yield* fs.readFile(inRoot(file)));
-      }
+      const digest = yield* fileDigest(inRoot(file));
+      digests.set(file, digest);
+      hash.update(`\0${file}\0${digest}`);
     }
-    return hash.digest("hex");
+    return { key: hash.digest("hex"), digests } satisfies Snapshot;
   });
-  const key = yield* inputKey;
+  const before = yield* snapshot(listed);
+  const key = before.key;
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
   // A missing or unreadable cache is a miss, never a failure.
   const cached = yield* fs
@@ -314,7 +395,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (Option.isSome(cached) && cached.value.key === key) {
     yield* Console.log("Nothing changed since the last passing run.\n");
     for (const line of cached.value.summary) yield* Console.log(line);
-    return true;
+    return 0;
   }
 
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
@@ -475,20 +556,26 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
               "--maxWorkers=4",
               ...tests,
             ]),
-            serial: true,
+            lock: "vitest" as const,
           },
         ]
       : []),
     ...(files.some((file) => file.startsWith("apps/desktop/"))
       ? [
           command("desktop fmt", ["run", "desktop:fmt:check"]),
-          { ...command("test desktop", ["run", "desktop:test"]), serial: true },
-          { ...command("desktop clippy", ["run", "desktop:clippy"]), serial: true },
+          { ...command("test desktop", ["run", "desktop:test"]), lock: "cargo" as const },
+          { ...command("desktop clippy", ["run", "desktop:clippy"]), lock: "cargo" as const },
         ]
       : []),
   ];
 
-  const results = yield* runSteps(steps, { concurrency, timeoutSeconds });
+  const results = yield* runSteps(steps, {
+    concurrency,
+    timeoutSeconds,
+    ...(Option.isSome(input.totalTimeout)
+      ? { deadline: startedAt + input.totalTimeout.value * 1000 }
+      : {}),
+  });
 
   const summary = ["check:changed summary"];
   for (const result of results) {
@@ -496,8 +583,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   }
   if (results.some((result) => result.outcome === "TIMEOUT")) {
     summary.push(
-      `  TIMEOUT: ran past ${timeoutSeconds}s and was killed; this is not a check failure. ` +
-        "Raise --timeout or lower --concurrency.",
+      "  TIMEOUT: ran past --timeout or --total-timeout and was killed; this is not a check " +
+        "failure. Raise the timeout or lower --concurrency.",
     );
   }
   const ciOnly = Object.entries({
@@ -510,11 +597,17 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
   yield* Console.log(`\n${summary.join("\n")}`);
 
-  if (results.some((result) => result.outcome !== "pass")) return false;
-  if ((yield* inputKey) !== key) {
-    yield* Console.log("  pass not cached: files changed during the run");
-    return true;
+  // List afresh: a file created during the run is in no earlier listing.
+  const after = yield* snapshot(yield* inventory);
+  if (after.key !== key) {
+    const moved = snapshotChanges(before, after);
+    yield* Console.log("  files changed during the run, so its result is not cached; rerun:");
+    for (const [label, paths] of Object.entries(moved)) {
+      for (const file of paths) yield* Console.log(`    ${label}  ${file}`);
+    }
+    return 2;
   }
+  if (results.some((result) => result.outcome !== "pass")) return 1;
   // Write then rename, so a concurrent run never reads half a file.
   const temp = `${cachePath}.${process.pid}`;
   yield* Effect.gen(function* () {
@@ -522,7 +615,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     yield* fs.writeFileString(temp, yield* encodeCacheEntry({ key, summary }));
     yield* fs.rename(temp, cachePath);
   }).pipe(Effect.catch((error) => Console.warn(`  pass not cached: ${error.message}`)));
-  return true;
+  return 0;
 });
 
 export const checkChangedCommand = Command.make(
@@ -544,15 +637,21 @@ export const checkChangedCommand = Command.make(
       ),
       Flag.optional,
     ),
+    totalTimeout: Flag.Int("total-timeout").pipe(
+      Flag.withDescription(
+        "Seconds the whole run may take; steps still running then are killed and steps not yet started are skipped, both reported as TIMEOUT.",
+      ),
+      Flag.optional,
+    ),
   },
   (input) =>
     checkChanged(input).pipe(
-      Effect.catch((message) => Console.error(message).pipe(Effect.as(false))),
+      Effect.catch((message) => Console.error(message).pipe(Effect.as(1))),
       // exitCode, not a failed exit: runMain calls process.exit() on failure, and
       // piped stdout is asynchronous on macOS, so it would cut off step output.
-      Effect.flatMap((ok) =>
+      Effect.flatMap((code) =>
         Effect.sync(() => {
-          if (!ok) process.exitCode = 1;
+          if (code !== 0) process.exitCode = code;
         }),
       ),
     ),
