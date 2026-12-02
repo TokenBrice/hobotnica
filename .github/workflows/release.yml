@@ -10,6 +10,11 @@ on:
         description: "Existing release tag. Leave empty when running from a tag ref."
         type: string
         required: false
+      latest:
+        description: "Mark the release as the repository's latest release."
+        type: boolean
+        required: false
+        default: true
 
 permissions: {}
 
@@ -118,6 +123,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ inputs.latest }}
         run: |
           if draft_state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             if [[ "$draft_state" == "false" ]]; then
@@ -131,4 +137,5 @@ jobs:
           CORE_AND_PRE="${VERSION%%+*}"
           flags=()
           if [[ "$CORE_AND_PRE" == *-* ]]; then flags+=(--prerelease); fi
+          if [[ "$LATEST" == "false" ]]; then flags+=(--latest=false); fi
           gh release create "$TAG" --verify-tag --title "Hobotnica $TAG" --notes-file "$RUNNER_TEMP/hobotnica-release-notes.md" "${flags[@]}"

@@ -1,0 +1,120 @@
+name: Auto Release
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit on main to tag and release once its CI passed."
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check Release Eligibility
+    # Mirrors the trigger checks in auto-release.mjs so no other run checks out
+    # or executes candidate code.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      should_release: ${{ steps.decide.outputs.should_release }}
+      should_create_tag: ${{ steps.decide.outputs.should_create_tag }}
+      tag: ${{ steps.decide.outputs.tag }}
+      sha: ${{ steps.decide.outputs.sha }}
+      latest: ${{ steps.decide.outputs.latest }}
+    steps:
+      # The decision code always comes from main; the candidate checkout only
+      # supplies the versions it declares.
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout candidate commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Decide release
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SHA: ${{ inputs.sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          MAIN_DIR: .
+          CANDIDATE_DIR: candidate
+        run: node .github/scripts/auto-release.mjs
+
+  tag-and-dispatch:
+    name: Tag and Dispatch Release
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.check.outputs.tag }}
+      SHA: ${{ needs.check.outputs.sha }}
+      CREATE_TAG: ${{ needs.check.outputs.should_create_tag }}
+      LATEST: ${{ needs.check.outputs.latest }}
+    steps:
+      # Read-only tokens cannot list draft releases, so recheck with write access
+      # before creating a tag that the release-tag ruleset will never let us delete.
+      - name: Refuse a stray draft release
+        run: |
+          drafts=$(gh api --paginate --slurp "repos/${GH_REPO}/releases?per_page=100" \
+            | jq --arg tag "$TAG" '[.[][] | select(.draft and .tag_name == $tag)] | length')
+          if [[ "$drafts" != "0" ]]; then
+            echo "Release $TAG exists as a draft; publish or delete it before releasing." >&2
+            exit 1
+          fi
+
+      - name: Create release tag
+        if: env.CREATE_TAG == 'true'
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z._+-]+$ || ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Refusing to tag $SHA as $TAG." >&2
+            exit 1
+          fi
+          gh api -X POST "repos/${GH_REPO}/git/refs" -f "ref=refs/tags/${TAG}" -f "sha=${SHA}"
+
+      # GITHUB_TOKEN tag pushes start no workflows, so dispatch the single publisher.
+      - name: Dispatch release workflow
+        run: gh workflow run release.yml --ref main -f "tag=${TAG}" -f "latest=${LATEST}"
