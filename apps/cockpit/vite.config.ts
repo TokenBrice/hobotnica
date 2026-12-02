@@ -1,5 +1,6 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { sharedTestDefaults } from "@hobotnica/shared/testing/vitestDefaults";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 
@@ -63,7 +64,9 @@ export default defineConfig({
     },
   },
   test: {
+    ...sharedTestDefaults,
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx,mts,mjs,js,cjs}"],
+    setupFiles: [...sharedTestDefaults.setupFiles, "./src/testSetup.ts"],
   },
 });

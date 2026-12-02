@@ -144,8 +144,6 @@ it("streams 200 assistant frames without navigation commits or fleet re-derivati
   const original = useCockpitStore.getState();
   const container = document.createElement("div");
   const root = createRoot(container);
-  const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
-  actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   document.body.appendChild(container);
   const thread = makeThread("active");
@@ -287,7 +285,6 @@ it("streams 200 assistant frames without navigation commits or fleet re-derivati
     container.remove();
     useCockpitStore.setState(original, true);
     vi.useRealTimers();
-    delete actEnvironment.IS_REACT_ACT_ENVIRONMENT;
   }
 });
 

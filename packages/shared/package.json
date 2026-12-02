@@ -297,6 +297,10 @@
       "types": "./src/testing/symlinks.ts",
       "import": "./src/testing/symlinks.ts"
     },
+    "./testing/vitestDefaults": {
+      "types": "./src/testing/vitestDefaults.ts",
+      "import": "./src/testing/vitestDefaults.ts"
+    },
     "./databaseMigrationLog": {
       "types": "./src/databaseMigrationLog.ts",
       "import": "./src/databaseMigrationLog.ts"
