@@ -38,7 +38,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { windowsSystem32Path } from "@hobotnica/shared/windowsSystem";
 
 import { signalProcessGroup } from "@hobotnica/provider-core/server/processGroup";
-import type { AcpSharedPoolConnection } from "./AcpSharedProcessPool.ts";
+import type { AcpSharedPoolConnection, AcpSidebandPromptUsage } from "./AcpSharedProcessPool.ts";
 import { appendAcpStderrTail, sanitizeAcpStderrExcerpt } from "./stderr.ts";
 import {
   collectSessionConfigOptionValues,
@@ -1223,8 +1223,10 @@ export class AcpSessionRuntime extends Context.Service<
       options?: {
         readonly dispatched?: Deferred.Deferred<void>;
         readonly released?: Deferred.Deferred<void>;
+        readonly onUsage?: (sample: AcpSidebandPromptUsage) => void;
       },
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
+    readonly flushPromptUsage?: () => void;
     readonly cancel: Effect.Effect<void, EffectAcpErrors.AcpError>;
     readonly terminateProcessGroup?: Effect.Effect<void, AcpProcessGroupTerminationError>;
     readonly setMode: (
@@ -1302,6 +1304,8 @@ interface AcpActivePrompt {
 // A fiber stopped before its call began never settles queued, so its end counts too.
 const awaitPromptQueued = (prompt: AcpActivePrompt) =>
   Effect.raceFirst(Deferred.await(prompt.queued), Fiber.await(prompt.fiber).pipe(Effect.asVoid));
+
+export const ACP_USAGE_PROMPT_META_KEY = "hobotnica/usagePromptId";
 
 type AcpProcessOptions = { readonly spawn: AcpSpawnInput } & Pick<
   AcpSessionOptions,
@@ -1931,6 +1935,8 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       ) ?? Effect.undefined
   );
   const acp = pooled?.client ?? privateProcess!.acp;
+  const pendingPromptUsage = new Set<(joined: boolean) => void>();
+  let promptUsageSequence = 0;
 
   // Counts applied `config_option_update`s; see setConfigOption.
   const configOptionUpdates = yield* Ref.make(0);
@@ -3062,6 +3068,13 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       ),
       Effect.andThen(runLoggedRequest("logout", {}, acp.agent.logout({}))),
     ),
+    ...(pooled?.beginPromptUsage === undefined
+      ? {}
+      : {
+          flushPromptUsage: () => {
+            for (const finish of pendingPromptUsage) finish(false);
+          },
+        }),
     prompt: (payload, promptOptions?) =>
       promptSerializationSemaphore
         .withPermit(
@@ -3080,12 +3093,45 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
                 const fiber = yield* runLoggedRequest(
                   "session/prompt",
                   requestPayload,
-                  acp.agent
-                    .prompt(requestPayload)
-                    .pipe(
-                      Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
-                      Effect.ensuring(Deferred.succeed(queued, undefined)),
-                    ),
+                  Effect.suspend(() => {
+                    const onUsage = promptOptions?.onUsage;
+                    const begin = onUsage === undefined ? undefined : pooled?.beginPromptUsage;
+                    const promptId =
+                      begin === undefined
+                        ? undefined
+                        : `${assistantItemRuntimeId}:${++promptUsageSequence}`;
+                    const tracker =
+                      promptId === undefined ? undefined : begin?.(started.sessionId, promptId);
+                    const prompt = acp.agent
+                      .prompt(
+                        tracker === undefined || promptId === undefined
+                          ? requestPayload
+                          : {
+                              ...requestPayload,
+                              _meta: {
+                                ...requestPayload._meta,
+                                [ACP_USAGE_PROMPT_META_KEY]: promptId,
+                              },
+                            },
+                      )
+                      .pipe(
+                        Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
+                        Effect.ensuring(Deferred.succeed(queued, undefined)),
+                      );
+                    if (tracker === undefined || onUsage === undefined) return prompt;
+                    const finish = (joined: boolean) => {
+                      if (!pendingPromptUsage.delete(finish)) return;
+                      const sample = tracker.finish(joined);
+                      if (sample !== undefined) onUsage(sample);
+                    };
+                    pendingPromptUsage.add(finish);
+                    const collect = tracker.awaitEnd.pipe(Effect.map((joined) => finish(joined)));
+                    return prompt.pipe(
+                      Effect.tap(() => collect),
+                      Effect.tapError(() => collect),
+                      Effect.ensuring(Effect.sync(() => finish(false))),
+                    );
+                  }),
                 ).pipe(Effect.forkIn(runtimeScope));
                 const active = { fiber, completed, queued } satisfies AcpActivePrompt;
                 yield* Ref.set(activePromptRef, Option.some(active));

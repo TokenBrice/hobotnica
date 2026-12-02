@@ -11,6 +11,7 @@ import { fromYaml } from "@hobotnica/shared/schemaYaml";
 import * as Digest from "effect/crypto/Digest";
 import * as Schema from "effect/Schema";
 import { DEEPSEEK_API_KEY } from "./acpSupport.ts";
+import { usagePatchSource } from "./usage.ts";
 
 const POLICIES = {
   supervised: {
@@ -36,7 +37,18 @@ const POLICIES = {
 export type DeepSeekPolicy = keyof typeof POLICIES;
 export const deepSeekPolicy = (policy: DeepSeekPolicy) => POLICIES[policy];
 
-const pluginSource = (policy: DeepSeekPolicy) => `import { writeSync } from "node:fs";
+const pluginSource = (
+  policy: DeepSeekPolicy,
+  enableUsagePatchPlugin: boolean,
+) => `import { writeSync } from "node:fs";
+${
+  enableUsagePatchPlugin
+    ? `import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { Readable, Writable } from "node:stream";`
+    : ""
+}
 
 export const inject = ["tools", "approval", "sandboxPolicy", "permissionPresets"];
 const { preset: slotTargetPreset, gateActive } = ${JSON.stringify(POLICIES[policy])};
@@ -44,6 +56,7 @@ const isAllowlisted = (name) =>
   ["read", "read_image", "glob", "grep", "todo_write", "web_search"].includes(name) ||
   name.startsWith("mcp__hobotnica__");
 const emit = (frame) => writeSync(3, JSON.stringify(frame) + "\\n");
+${enableUsagePatchPlugin ? usagePatchSource : ""}
 
 export function apply(ctx) {
   if (gateActive) {
@@ -72,7 +85,17 @@ export function apply(ctx) {
     });
   });
 
-  emit(${JSON.stringify({ kind: "slot_ready", version: 1, policy, preset: POLICIES[policy].preset, gateActive: POLICIES[policy].gateActive })});
+  const ready = ${JSON.stringify({ kind: "slot_ready", version: 1, policy, preset: POLICIES[policy].preset, gateActive: POLICIES[policy].gateActive })};
+  ${
+    enableUsagePatchPlugin
+      ? `try {
+    ready.incarnation = installUsage(ctx);
+  } catch {
+    // An unavailable usage hook must not prevent policy admission.
+  }`
+      : ""
+  }
+  emit(ready);
   ctx.provide("hobotnicaPolicy", { ready: true });
 }
 `;
@@ -165,6 +188,7 @@ const readProviderCredentials = Effect.fn("DeepSeek.readProviderCredentials")(fu
 export const materializeDeepSeekOverlay = Effect.fn("DeepSeek.materializeOverlay")(function* (
   home: string,
   policy: DeepSeekPolicy,
+  enableUsagePatchPlugin = false,
 ) {
   const path = yield* Path.Path;
   const runtime = yield* ensurePrivateDirectory(
@@ -173,7 +197,7 @@ export const materializeDeepSeekOverlay = Effect.fn("DeepSeek.materializeOverlay
   );
   const digest = yield* Digest.Digest;
   const encoder = new TextEncoder();
-  const source = pluginSource(policy);
+  const source = pluginSource(policy, enableUsagePatchPlugin);
   const pluginHash = yield* digest.digestHex(Digest.sha256, encoder.encode(source));
   const pluginPath = path.join(runtime, `policy-${pluginHash}.mjs`);
   const credentialsPath = path.join(runtime, "credentials.yaml");

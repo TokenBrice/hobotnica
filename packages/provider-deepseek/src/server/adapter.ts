@@ -78,6 +78,7 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
   readonly environment: NodeJS.ProcessEnv;
   readonly location: { readonly home: string; readonly cwd: string } | undefined;
   readonly maxSessionsPerProcess: number;
+  readonly enableUsagePatchPlugin: boolean;
   readonly nativeLogging?: Parameters<typeof makeAcpAdapterV2>[0]["nativeLogging"];
   readonly onSessionConfigurationUpdate: NonNullable<
     AcpAdapterV2Flavor["onSessionConfigurationUpdate"]
@@ -98,7 +99,9 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
   const selfInvocation = yield* resolveSelfInvocation();
   const materialize = Effect.fnUntraced(function* (policy: DeepSeekPolicy) {
     const overlay =
-      location === undefined ? undefined : yield* materializeDeepSeekOverlay(location.home, policy);
+      location === undefined
+        ? undefined
+        : yield* materializeDeepSeekOverlay(location.home, policy, input.enableUsagePatchPlugin);
     return {
       pool,
       key: {
@@ -114,7 +117,7 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
         credentialsGeneration: 0,
         permissionPolicyKey: policy,
         overlayHash: overlay?.hash ?? "",
-        sideband: deepSeekAdmission(policy),
+        sideband: deepSeekAdmission(policy, input.enableUsagePatchPlugin),
       },
     } satisfies AcpSharedProcessPool.AcpSharedPoolConnection;
   });

@@ -11,6 +11,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Fiber from "effect/Fiber";
 import { deepSeekAdmission } from "./admission.ts";
 import { materializeDeepSeekOverlay } from "./overlays.ts";
+import { makeDeepSeekUsage } from "./usage.ts";
 
 const slotReady = {
   kind: "slot_ready",
@@ -69,6 +70,13 @@ it.effect(
       yield* fs.symlink(realHome, homeAlias);
       const home = homeAlias + "/deepseek";
       const first = yield* materializeDeepSeekOverlay(home, "read_only");
+      const withUsage = yield* materializeDeepSeekOverlay(home, "read_only", true);
+      assert.notEqual(withUsage.hash, first.hash);
+      assert.notEqual(withUsage.pluginPath, first.pluginPath);
+      assert.notEqual(
+        deepSeekAdmission("read_only", true).compatibilityKey,
+        deepSeekAdmission("read_only").compatibilityKey,
+      );
       const expected = yield* fs.readFileString(first.overlayPath);
       assert.include(expected, "inject: [acpAppStartup, hobotnicaPolicy]");
       assert.include(expected, "defaultPreset: read-only-never");
@@ -109,13 +117,17 @@ it.effect(
     }).pipe(Effect.provide([NodeServices.layer, NodeCrypto.layer])),
 );
 
-it.live("executes the generated supervised plugin against Cordis services", () =>
+const runPlugin = (fixture: string, enableUsagePatchPlugin = false) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const home = yield* fs.makeTempDirectoryScoped();
     const cwd = home + "/cwd";
     yield* fs.makeDirectory(cwd);
-    const { overlayPath } = yield* materializeDeepSeekOverlay(home, "supervised");
+    const { overlayPath } = yield* materializeDeepSeekOverlay(
+      home,
+      "supervised",
+      enableUsagePatchPlugin,
+    );
     const child = yield* (yield* ChildProcessSpawner.ChildProcessSpawner).spawn(
       ChildProcess.make(
         yield* HostProcess.ExecutablePath,
@@ -128,7 +140,7 @@ it.live("executes the generated supervised plugin against Cordis services", () =
         ],
         {
           cwd,
-          env: { DSH_HOME: home, DSH_TELEMETRY_DISABLED: "1", DSH_FIXTURE: "test-plugin" },
+          env: { DSH_HOME: home, DSH_TELEMETRY_DISABLED: "1", DSH_FIXTURE: fixture },
           extendEnv: false,
           additionalFds: { fd3: { type: "output" } },
         },
@@ -143,12 +155,79 @@ it.live("executes the generated supervised plugin against Cordis services", () =
       { concurrency: "unbounded" },
     );
     assert.equal(code, 0, stderr);
-    assert.deepEqual(
-      frames
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line)),
-      [slotReady, { ...confirmed, sessionId: "resumed" }],
-    );
-  }).pipe(Effect.provide([NodeServices.layer, NodeCrypto.layer])),
+    return frames
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  }).pipe(Effect.provide([NodeServices.layer, NodeCrypto.layer]));
+
+it.live("executes the generated supervised plugin against Cordis services", () =>
+  Effect.gen(function* () {
+    assert.deepEqual(yield* runPlugin("test-plugin"), [
+      slotReady,
+      { ...confirmed, sessionId: "resumed" },
+    ]);
+  }),
+);
+
+it.live(
+  "counts missing and retried steps, contains FD 3 write errors, and excludes bash children",
+  () =>
+    Effect.gen(function* () {
+      const frames = yield* runPlugin("test-usage-plugin", true);
+      const incarnation = frames[0].incarnation;
+      assert.match(incarnation, /^[0-9a-f-]{36}$/);
+      assert.notEqual((yield* runPlugin("test-usage-plugin", true))[0].incarnation, incarnation);
+      const identity = { incarnation, sessionId: "usage-fixture", promptId: "prompt-1" };
+      const turn = { ...identity, turn: 1 };
+      const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 20, cacheWriteTokens: 3 };
+      assert.deepEqual(frames, [
+        { ...slotReady, incarnation },
+        { ...confirmed, sessionId: identity.sessionId },
+        { ...turn, kind: "turn_start" },
+        { ...turn, kind: "step", step: 1, interrupted: false, usage },
+        { ...turn, kind: "step", step: 3, interrupted: true, usage },
+        {
+          ...turn,
+          kind: "turn_end",
+          reason: { kind: "aborted" },
+          expectedSteps: 4,
+          measuredSteps: 2,
+          missingUsageSteps: 2,
+        },
+        { ...identity, kind: "prompt_end", turns: 1, ambiguous: false },
+      ]);
+    }),
+);
+
+it.live("preserves transport config and discards usage when prompt ownership is ambiguous", () =>
+  Effect.gen(function* () {
+    const [ready, , ...frames] = yield* runPlugin("test-usage-ownership", true);
+    for (const [promptId, measuredInput] of [
+      ["prompt-1", 100],
+      ["prompt-2", 10],
+    ] as const) {
+      const promptFrames = frames.filter((frame) => frame.promptId === promptId);
+      assert.deepEqual(
+        promptFrames
+          .filter((frame) => frame.kind === "step")
+          .map((frame) => frame.usage.inputTokens),
+        [measuredInput],
+      );
+      assert.deepEqual(
+        promptFrames.slice(-2).map(({ kind }) => kind),
+        ["prompt_ambiguous", "prompt_end"],
+      );
+      assert.equal(promptFrames.at(-1).ambiguous, true);
+      for (const settled of [false, true]) {
+        const receiver = makeDeepSeekUsage();
+        receiver.setIncarnation(ready.incarnation);
+        const tracked = receiver.beginPrompt("usage-fixture", promptId)!;
+        for (const frame of promptFrames) {
+          if (settled || frame.kind !== "prompt_end") receiver.onFrame(frame);
+        }
+        assert.isUndefined(tracked.finish(settled && (yield* tracked.awaitEnd)));
+      }
+    }
+  }),
 );

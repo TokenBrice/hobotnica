@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -75,7 +76,137 @@ async function run() {
   const missingSlot = process.env.DSH_FIXTURE === "missing-slot";
   if (!missingSlot) apply(ctx);
 
-  if (process.env.DSH_FIXTURE === "test-plugin") {
+  const incoming = new TransformStream();
+  const input = incoming.writable.getWriter();
+  const usageProbe = ["test-usage-plugin", "test-usage-ownership"].includes(
+    process.env.DSH_FIXTURE,
+  );
+  let lateCancellation;
+  let blockedWrite;
+  const original = {
+    readable: incoming.readable,
+    writable: new WritableStream({
+      write: (message) => {
+        if (message.id === "sibling" && blockedWrite) {
+          blockedWrite.entered.resolve();
+          return blockedWrite.release.promise;
+        }
+        if (!usageProbe && lateCancellation?.response !== message)
+          process.stdout.write(JSON.stringify(message) + "\n");
+      },
+    }),
+  };
+  const configure = events.get("internal/config");
+  const acpFiber = { entry: { options: { id: "acp", name: "@deepseek-ai/dsh-acp" } } };
+  const config = { provider: "test-provider", model: "test-model", stream: original };
+  const wire = configure?.(acpFiber, () => config);
+  if (wire) {
+    NodeAssert.equal(wire.provider, "test-provider");
+    NodeAssert.equal(wire.model, "test-model");
+  }
+  const reader = wire?.stream.readable.getReader();
+  const writer = wire?.stream.writable.getWriter();
+  const receive = async (message) => {
+    if (!reader) return message;
+    const [, observed] = await Promise.all([input.write(message), reader.read()]);
+    return observed.value;
+  };
+  const send = async (payload) => {
+    const message = { jsonrpc: "2.0", ...payload };
+    if (writer) await writer.write(message);
+    else process.stdout.write(JSON.stringify(message) + "\n");
+  };
+  const report = (session, type, data) => events.get("session/event")?.(session, { type, data });
+  const startUserTurn = (session, turn) => {
+    const agent = { session };
+    const message = { id: "user-" + turn, source: { kind: "user" } };
+    events.get("agent/inbox/inserted")?.({ agent, message });
+    report(session, "turn/start", { turn });
+    events.get("agent/inbox/claimed")?.({ agent, message, turn });
+  };
+  const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 20, cacheWriteTokens: 3 };
+  if (process.env.DSH_FIXTURE === "test-usage-ownership") {
+    NodeAssert.equal(configure(acpFiber, () => config).stream, wire.stream);
+    NodeAssert.equal(configure(acpFiber, () => wire).stream, wire.stream);
+    const locked = { readable: new ReadableStream(), writable: new WritableStream() };
+    const lock = locked.writable.getWriter();
+    const lockedConfig = { ...config, stream: locked };
+    NodeAssert.equal(
+      configure(acpFiber, () => lockedConfig),
+      lockedConfig,
+    );
+    NodeAssert.equal(locked.readable.locked, false);
+    lock.releaseLock();
+
+    const session = { id: "usage-fixture", cwd: home, preset };
+    events.get("agent/created")({ agent: { session } });
+    const request = (id) => ({
+      id,
+      method: "session/prompt",
+      params: { sessionId: session.id, _meta: { "hobotnica/usagePromptId": "prompt-" + id } },
+    });
+    const measured = (turn, inputTokens) => {
+      report(session, "assistant/message", {
+        turn,
+        step: 1,
+        usage: { inputTokens, outputTokens: 5 },
+      });
+      report(session, "turn/end", { turn, reason: { kind: "completed" } });
+    };
+    await receive(request(1));
+    startUserTurn(session, 1);
+    measured(1, 100);
+    startUserTurn(session, 2);
+    measured(2, 10);
+    await send({ id: 1, result: { stopReason: "end_turn" } });
+
+    await receive(request(2));
+    startUserTurn(session, 3);
+    measured(3, 10);
+    events.get("agent/status")?.({ agent: { session }, status: "idle" });
+    blockedWrite = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    const sibling = send({ id: "sibling", result: { stopReason: "end_turn" } });
+    await blockedWrite.entered.promise;
+    const queuedReply = send({ id: 2, result: { stopReason: "end_turn" } });
+    report(session, "turn/start", { turn: 4 });
+    measured(4, 100);
+    blockedWrite.release.resolve();
+    await Promise.all([sibling, queuedReply]);
+    return;
+  }
+  if (process.env.DSH_FIXTURE === "test-usage-plugin") {
+    NodeAssert.equal(NodeFS.statSync(plugin).mode & 0o777, 0o600);
+    const shell = NodeChildProcess.spawnSync(
+      "bash",
+      ["--noprofile", "--norc", "-c", "printf forged >&3"],
+      { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
+    );
+    NodeAssert.equal(shell.status, 1);
+    NodeAssert.match(shell.stderr, /Bad file descriptor/);
+    const session = { id: "usage-fixture", cwd: home, preset };
+    const turn = 1;
+    events.get("agent/created")({ agent: { session } });
+    const request = (id) => ({
+      id,
+      method: "session/prompt",
+      params: { sessionId: session.id, _meta: { "hobotnica/usagePromptId": "prompt-" + id } },
+    });
+    await receive(request(1));
+    startUserTurn(session, turn);
+    report(session, "assistant/message", { turn, step: 1, usage });
+    report(session, "assistant/message", { turn, step: 2 });
+    report(session, "assistant/attempt", { turn, step: 3 });
+    report(session, "assistant/message", { turn, step: 3, usage, interrupted: true });
+    report(session, "turn/end", { turn, reason: { kind: "aborted", detail: "private" } });
+    await send({ id: 1, result: { stopReason: "cancelled" } });
+    NodeFS.closeSync(3);
+    await receive(request(2));
+    startUserTurn(session, 2);
+    report(session, "assistant/message", { turn: 2, step: 1, usage });
+    report(session, "turn/end", { turn: 2 });
+    await send({ id: 2, result: { stopReason: "end_turn" } });
+    return;
+  } else if (process.env.DSH_FIXTURE === "test-plugin") {
     NodeAssert.deepEqual(inject, ["tools", "approval", "sandboxPolicy", "permissionPresets"]);
     NodeAssert.throws(() => apply({ ...ctx, tools: {} }), /does not support tool guards/);
     const intercept = events.get("tools/pre-execute");
@@ -170,16 +301,27 @@ async function run() {
             ],
     },
   ];
-  const send = (payload) =>
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...payload }) + "\n");
   let pendingPrompt;
+  const usagePrompts = [];
   for await (const line of NodeReadline.createInterface({ input: process.stdin })) {
-    const { id, method, params } = JSON.parse(line);
+    const request = JSON.parse(line);
+    if (
+      lateCancellation &&
+      request.method === "session/prompt" &&
+      request.params.sessionId === lateCancellation.session.id
+    ) {
+      const { session, response } = lateCancellation;
+      report(session, "assistant/message", { turn: 1, step: 2, usage });
+      report(session, "turn/end", { turn: 1, reason: { kind: "aborted" } });
+      await writer.write(response);
+      lateCancellation = undefined;
+    }
+    const { id, method, params } = await receive(request);
     if (id === "dsh-permission") {
       NodeAssert.deepEqual(JSON.parse(line).result, {
         outcome: { outcome: "selected", optionId: "reject-once" },
       });
-      send({ id: pendingPrompt, result: { stopReason: "end_turn" } });
+      await send({ id: pendingPrompt, result: { stopReason: "end_turn" } });
       continue;
     }
     if (typeof method !== "string") continue;
@@ -210,7 +352,7 @@ async function run() {
       case "session/new":
       case "session/resume": {
         if (process.env.DSH_FIXTURE === "mcp-outage" && params.mcpServers.length > 0) {
-          send({
+          await send({
             id,
             error: {
               code: -32603,
@@ -231,14 +373,17 @@ async function run() {
               NodeFS.readFileSync(NodePath.join(home, sessionId + ".json"), "utf8"),
             );
           } catch {
-            send({
+            await send({
               id,
               error: { code: -32602, message: "session is not resumable: " + sessionId },
             });
             continue;
           }
           if (cwd !== session.cwd) {
-            send({ id, error: { code: -32602, message: "session cwd does not match: " + cwd } });
+            await send({
+              id,
+              error: { code: -32602, message: "session cwd does not match: " + cwd },
+            });
             continue;
           }
         }
@@ -263,7 +408,7 @@ async function run() {
           events.get("agent/created")({ agent: { session } });
         }
         if (process.env.DSH_FIXTURE === "config-notification" && configId === "model") {
-          send({
+          await send({
             method: "session/update",
             params: {
               sessionId,
@@ -280,6 +425,77 @@ async function run() {
         break;
       }
       case "session/prompt":
+        if (process.env.DSH_FIXTURE === "usage") {
+          usagePrompts.push({ id, session: sessions.get(sessionId) });
+          if (usagePrompts.length < 2) continue;
+          const [first, second] = usagePrompts.toSorted((left, right) =>
+            left.session.cwd.localeCompare(right.session.cwd),
+          );
+          for (const prompt of [first, second]) {
+            const session = prompt.session;
+            report(session, "turn/start", { turn: 41 });
+            events.get("agent/inbox/claimed")({
+              agent: { session },
+              message: { id: "replayed-user", source: { kind: "user" } },
+              turn: 41,
+            });
+            report(session, "assistant/message", { turn: 41, step: 1, usage });
+            report(session, "turn/end", { turn: 41, reason: { kind: "completed" } });
+            startUserTurn(session, 42);
+            report(session, "assistant/message", { turn: 42, step: 1, usage });
+          }
+          NodeFS.writeSync(3, "{invalid json}\n");
+          NodeFS.writeSync(3, Buffer.from([0xff, 0x0a]));
+          for (let chunk = 0; chunk < 17; chunk++) NodeFS.writeSync(3, "x".repeat(4096));
+          NodeFS.writeSync(3, "\n");
+          report(second.session, "assistant/message", {
+            turn: 42,
+            step: 2,
+            usage: { ...usage, inputTokens: -1 },
+          });
+          report(first.session, "turn/end", { turn: 42, reason: { kind: "completed" } });
+          report(first.session, "turn/start", { turn: 43 });
+          report(first.session, "assistant/message", {
+            turn: 43,
+            step: 1,
+            usage: { inputTokens: 2, outputTokens: 3, reasoningTokens: 1 },
+          });
+          report(second.session, "turn/end", { turn: 42, reason: { kind: "completed" } });
+          report(first.session, "turn/end", { turn: 43, reason: { kind: "completed" } });
+          for (const prompt of [second, first])
+            await send({ id: prompt.id, result: { stopReason: "end_turn" } });
+          continue;
+        }
+        if (
+          process.env.DSH_FIXTURE === "usage-cancel" ||
+          process.env.DSH_FIXTURE === "usage-prestart"
+        ) {
+          const session = sessions.get(sessionId);
+          const turn = (session.nextTurn = (session.nextTurn ?? 0) + 1);
+          if (turn === 1 && process.env.DSH_FIXTURE === "usage-prestart") {
+            await send({ id, result: { stopReason: "cancelled" } });
+            continue;
+          }
+          startUserTurn(session, turn);
+          report(session, "assistant/message", { turn, step: 1, usage });
+          if (turn === 1) {
+            pendingPrompt = id;
+            await send({
+              method: "session/update",
+              params: {
+                sessionId,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Measured." },
+                },
+              },
+            });
+            continue;
+          }
+          report(session, "turn/end", { turn, reason: { kind: "completed" } });
+          await send({ id, result: { stopReason: "end_turn" } });
+          continue;
+        }
         if (process.env.DSH_FIXTURE === "approval") {
           pendingPrompt = id;
           const toolCall = {
@@ -289,11 +505,11 @@ async function run() {
             status: "pending",
             rawInput: { command: "pwd" },
           };
-          send({
+          await send({
             method: "session/update",
             params: { sessionId, update: { sessionUpdate: "tool_call", ...toolCall } },
           });
-          send({
+          await send({
             id: "dsh-permission",
             method: "session/request_permission",
             params: {
@@ -307,7 +523,7 @@ async function run() {
           });
           continue;
         }
-        send({
+        await send({
           method: "session/update",
           params: {
             sessionId,
@@ -317,11 +533,22 @@ async function run() {
             },
           },
         });
-        send({
+        await send({
           method: "session/update",
           params: { sessionId, update: { sessionUpdate: "usage_update", used: 18, size: 1234 } },
         });
         result = { stopReason: "end_turn" };
+        break;
+      case "session/cancel":
+        if (process.env.DSH_FIXTURE === "usage-cancel") {
+          const response = {
+            jsonrpc: "2.0",
+            id: pendingPrompt,
+            result: { stopReason: "cancelled" },
+          };
+          lateCancellation = { session: sessions.get(sessionId), response };
+          process.stdout.write(JSON.stringify(response) + "\n");
+        }
         break;
       case "session/close":
         sessions.delete(sessionId);
@@ -330,6 +557,6 @@ async function run() {
       default:
         result = {};
     }
-    if (id !== undefined) send({ id, result });
+    if (id !== undefined) await send({ id, result });
   }
 }

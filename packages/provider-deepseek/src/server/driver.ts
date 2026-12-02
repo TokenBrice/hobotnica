@@ -90,6 +90,7 @@ const create = Effect.fn("DeepSeekDriver.create")(
       environment,
       location,
       maxSessionsPerProcess: config.maxSessionsPerProcess,
+      enableUsagePatchPlugin: config.enableUsagePatchPlugin,
       nativeLogging: (threadId) =>
         makeNativeLogger({
           nativeEventLogger: providerEventLoggers.native,

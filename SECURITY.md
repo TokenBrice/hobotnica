@@ -132,6 +132,12 @@ unintercepted calls outside that list. The server requires confirmation on FD 3 
 slot and before admitting each session. The plugin reapplies and confirms the pool's actual preset,
 sandbox, and approval policy for every new or resumed session.
 
+Optional DeepSeek token accounting uses the same local FD 3 pipe. The plugin keeps the slot
+incarnation in memory and writes only prompt, session and turn identifiers, counters, and an
+end-reason kind. It correlates the newly claimed inbox message and uses the ACP response boundary
+to account for every native turn in the prompt. Agent bash subprocesses do not inherit FD 3.
+Malformed usage frames cannot satisfy policy admission.
+
 Read-only delegates can run shell commands without approval and have network access. On Linux,
 DSH's `bwrap` read-only profile confines local filesystem writes. Hobotnica also denies write-capable
 MCP tools for read-only runs and credentials, including in-place verification gates.

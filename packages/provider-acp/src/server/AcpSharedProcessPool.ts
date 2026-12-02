@@ -38,8 +38,24 @@ const earlyMaxCount = 256;
 const earlyMaxBytes = 256 * 1024;
 const maxSidebandLineBytes = 64 * 1024;
 
+export interface AcpSidebandPromptUsage {
+  readonly usage: Wire.Usage;
+  readonly complete: boolean;
+}
+
+interface AcpPromptUsageTracker {
+  readonly awaitEnd: Effect.Effect<boolean>;
+  readonly finish: (joined: boolean) => AcpSidebandPromptUsage | undefined;
+}
+
 interface AcpPoolSideband {
   readonly onFrame: (frame: unknown) => Effect.Effect<void, Errors.AcpError>;
+  /** A dropped frame cannot satisfy readiness or admission. */
+  readonly skipMalformedFrames?: boolean;
+  readonly beginPromptUsage?: (
+    sessionId: string,
+    promptId: string,
+  ) => AcpPromptUsageTracker | undefined;
   readonly awaitSlotReady?: Effect.Effect<void, Errors.AcpError>;
   readonly awaitSessionAdmitted?: (sessionId: string) => Effect.Effect<void, Errors.AcpError>;
   readonly canResume?: (sessionId: string) => boolean;
@@ -92,6 +108,7 @@ interface LeaseInput {
 
 export interface PooledAcpSessionLease {
   readonly client: Client;
+  readonly beginPromptUsage?: NonNullable<AcpPoolSideband["beginPromptUsage"]>;
   readonly retire: (error: Errors.AcpError) => Effect.Effect<void>;
   readonly closeSession: (
     sessionId?: string,
@@ -198,11 +215,12 @@ const deadline = <A>(
 
 const readSideband = (
   bytes: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
-  onFrame: AcpPoolSideband["onFrame"],
+  sideband: AcpPoolSideband,
 ) =>
   Effect.suspend(() => {
     const line = new Uint8Array(maxSidebandLineBytes);
     let used = 0;
+    let discarding = false;
     const decoder = new TextDecoder("utf-8", { fatal: true });
     return bytes.pipe(
       Stream.runForEach((chunk) =>
@@ -211,21 +229,34 @@ const readSideband = (
           while (start < chunk.length) {
             const end = chunk.indexOf(10, start);
             const segment = chunk.subarray(start, end < 0 ? chunk.length : end);
-            if (used + segment.length > line.length) {
-              return yield* transportError("An ACP sideband frame exceeded its byte limit.");
+            if (!discarding && used + segment.length > line.length) {
+              if (!sideband.skipMalformedFrames)
+                return yield* transportError("An ACP sideband frame exceeded its byte limit.");
+              discarding = true;
             }
-            line.set(segment, used);
-            used += segment.length;
+            if (!discarding) {
+              line.set(segment, used);
+              used += segment.length;
+            }
             if (end < 0) break;
-            const text = yield* Effect.try({
-              try: () => decoder.decode(line.subarray(0, used)),
-              catch: () => transportError("Invalid UTF-8 on the ACP sideband."),
-            });
-            const frame = yield* decodeSideband(text).pipe(
-              Effect.mapError(() => transportError("Invalid JSON on the ACP sideband.")),
-            );
+            if (!discarding) {
+              const decoded = Effect.try({
+                try: () => decoder.decode(line.subarray(0, used)),
+                catch: () => transportError("Invalid UTF-8 on the ACP sideband."),
+              }).pipe(
+                Effect.flatMap((text) =>
+                  decodeSideband(text).pipe(
+                    Effect.mapError(() => transportError("Invalid JSON on the ACP sideband.")),
+                  ),
+                ),
+              );
+              const frame = yield* sideband.skipMalformedFrames
+                ? Effect.option(decoded)
+                : Effect.asSome(decoded);
+              if (Option.isSome(frame)) yield* sideband.onFrame(frame.value);
+            }
             used = 0;
-            yield* onFrame(frame);
+            discarding = false;
             start = end + 1;
           }
         }),
@@ -233,7 +264,7 @@ const readSideband = (
       Effect.andThen(
         Effect.failSync(() =>
           transportError(
-            used === 0
+            used === 0 && !discarding
               ? "The ACP sideband ended unexpectedly."
               : "The ACP sideband ended mid-frame.",
           ),
@@ -564,7 +595,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
       Effect.forkIn(slot.scope),
     );
     if (slot.sideband !== undefined) {
-      yield* readSideband(child.getOutputFd(3), slot.sideband.onFrame).pipe(
+      yield* readSideband(child.getOutputFd(3), slot.sideband).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
@@ -1301,6 +1332,14 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
         };
         return {
           client: pooledClient,
+          ...(physical.sideband?.beginPromptUsage === undefined
+            ? {}
+            : {
+                beginPromptUsage: (sessionId, promptId) =>
+                  lease.admitted && !lease.closing && sessionId === lease.sessionId
+                    ? physical.sideband?.beginPromptUsage?.(sessionId, promptId)
+                    : undefined,
+              }),
           closeSession,
           retire: (error) => Effect.sync(() => failLease(lease, error)),
         } satisfies PooledAcpSessionLease;

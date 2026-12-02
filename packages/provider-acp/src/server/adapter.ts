@@ -142,7 +142,7 @@ import {
   ACP_SESSION_MODE_OPTION_ID,
   flattenSelectChoices,
 } from "./sessionConfig.ts";
-import type { AcpSharedPoolConnection } from "./AcpSharedProcessPool.ts";
+import type { AcpSharedPoolConnection, AcpSidebandPromptUsage } from "./AcpSharedProcessPool.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
   hobotnicaAcpPromptWithInstructions,
@@ -9570,8 +9570,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           ...(status === "running" || status === "pending"
             ? {}
             : {
-                // The prompt tap only captures usage for flavors that declared
-                // per-turn counters, so undeclared agents stay unavailable here.
+                // Prompt usage comes from declared per-turn wire counters or a pooled sideband.
                 turnTokenUsage: acpPerTurnPromptUsage(
                   context.promptUsage,
                   context.subagents.size > 0,
@@ -9713,6 +9712,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
+          runtime.flushPromptUsage?.();
           const settledStatus = context.interrupted ? "interrupted" : status;
           const threadDisposition = options?.threadDisposition ?? "reusable";
           context.finalizedStatus = settledStatus;
@@ -10338,6 +10338,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
         });
 
+        const recordPromptUsage = (context: ActiveAcpTurn, sample: AcpSidebandPromptUsage) => {
+          if (context.finalized) return;
+          if (sample.complete) context.reportedPromptUsageSegments++;
+          context.promptUsage = addAcpUsage(context.promptUsage, sample.usage);
+        };
+
         /** Follows a turn's `session/prompt`; a prompt-steer's prompt supersedes the one before. */
         const followPrompt = (
           context: ActiveAcpTurn,
@@ -10378,13 +10384,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // response must not flip a settled turn.
             Effect.tap((result) =>
               Effect.suspend(() => {
-                if (
-                  flavor.reportsPerTurnPromptUsage === true &&
-                  !context.finalized &&
-                  result.usage != null
-                ) {
-                  context.reportedPromptUsageSegments++;
-                  context.promptUsage = addAcpUsage(context.promptUsage, result.usage);
+                if (flavor.reportsPerTurnPromptUsage === true && result.usage != null) {
+                  recordPromptUsage(context, { usage: result.usage, complete: true });
                 }
                 return superseded()
                   ? Effect.void
@@ -10987,6 +10988,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const promptOptions = {
               dispatched: context.promptDispatched,
               released: context.foregroundIdle,
+              onUsage: (sample: AcpSidebandPromptUsage) => recordPromptUsage(context, sample),
             };
             context.promptSentAt = yield* Clock.currentTimeMillis;
             if (promptInactivityTimeoutMillis !== undefined) {
@@ -11166,7 +11168,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         () =>
                           runtime.prompt(
                             { prompt: steerPrompt },
-                            { dispatched, released: releasedForSteer },
+                            {
+                              dispatched,
+                              released: releasedForSteer,
+                              onUsage: (sample) => recordPromptUsage(context, sample),
+                            },
                           ),
                         superseded,
                       ),

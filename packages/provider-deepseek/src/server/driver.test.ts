@@ -23,10 +23,12 @@ import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderE
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { DeepSeekDriver } from "../server.ts";
 
@@ -122,7 +124,10 @@ const startMockTurn = Effect.fn("DeepSeekTest.startMockTurn")(function* (
 const homeCredentials =
   "version: 1\nrefs:\n  DEEPSEEK_API_KEY: other\n  OTHER_PROVIDER_KEY: retained\n";
 
-const makeFixture = Effect.fn("DeepSeekTest.fixture")(function* (mode = "") {
+const makeFixture = Effect.fn("DeepSeekTest.fixture")(function* (
+  mode = "",
+  enableUsagePatchPlugin = false,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const base = yield* fs.makeTempDirectoryScoped();
@@ -155,6 +160,7 @@ const makeFixture = Effect.fn("DeepSeekTest.fixture")(function* (mode = "") {
     config: {
       ...DeepSeekDriver.defaultConfig(),
       binaryPath: cli,
+      enableUsagePatchPlugin,
       ...(!gitState ? { dshHomePath: home } : {}),
     },
     environment: [
@@ -346,10 +352,18 @@ it.live("accepts duplicate policy reports during model changes with a sibling se
     ] as const) {
       yield* startMockTurn(runtime, input, thread, ordinal);
       const terminal = yield* runtime.events.pipe(
-        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.filter(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        ),
         Stream.runHead,
       );
-      assert.equal(terminal._tag === "Some" ? terminal.value.status : undefined, "completed");
+      assert.equal(
+        terminal._tag === "Some" && terminal.value.type === "provider_turn.updated"
+          ? terminal.value.providerTurn.turnTokenUsage?.usageStatus
+          : undefined,
+        "unavailable",
+      );
     }
     const requests = (yield* log)
       .trim()
@@ -363,6 +377,179 @@ it.live("accepts duplicate policy reports during model changes with a sibling se
       requests.filter(({ method }) => method === "session/set_config_option"),
       3,
     );
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live(
+  "accounts for interleaved multi-turn prompts without charging a resumed autonomous turn",
+  () =>
+    Effect.gen(function* () {
+      const { instance, cwd, home, log } = yield* makeFixture("usage", true);
+      const fs = yield* FileSystem.FileSystem;
+      const siblingCwd = cwd + "-sibling";
+      yield* fs.makeDirectory(siblingCwd);
+      const first = openInput(cwd);
+      const second = {
+        ...openInput(siblingCwd),
+        threadId: ThreadId.make("usage-sibling"),
+        providerSessionId: ProviderSessionId.make("usage-sibling"),
+      };
+      const nativeThreadId = "usage-resumed";
+      yield* fs.writeFileString(
+        home + "/" + nativeThreadId + ".json",
+        JSON.stringify({
+          id: nativeThreadId,
+          cwd,
+          model: JSON.stringify(["deepseek-official", "model-one"]),
+          effort: "",
+        }),
+      );
+      const a = yield* instance.orchestrationAdapter.openSession({
+        ...first,
+        initialNativeThreadId: nativeThreadId,
+        requireInitialNativeThread: true,
+      });
+      const b = yield* instance.orchestrationAdapter.openSession(second);
+      const aThread = yield* a.ensureThread(first);
+      const bThread = yield* b.ensureThread(second);
+      yield* startMockTurn(a, first, aThread, 1);
+      yield* startMockTurn(b, second, bThread, 1);
+      const [complete, partial] = yield* Effect.forEach(
+        [a, b],
+        (runtime) =>
+          runtime.events.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+            ),
+            Stream.runHead,
+            Effect.map((terminal) =>
+              terminal._tag === "Some" && terminal.value.type === "provider_turn.updated"
+                ? terminal.value.providerTurn.turnTokenUsage
+                : undefined,
+            ),
+          ),
+        { concurrency: "unbounded" },
+      );
+      assert.deepEqual(complete, {
+        hasSubagents: false,
+        usageScope: "main_agent",
+        usageStatus: "complete",
+        inputTokens: 35,
+        outputTokens: 8,
+        cachedInputTokens: 20,
+        cacheCreationTokens: 3,
+        reasoningTokens: 1,
+      });
+      assert.deepEqual(partial, {
+        hasSubagents: false,
+        usageScope: "main_agent",
+        usageStatus: "partial",
+        inputTokens: 33,
+        outputTokens: 5,
+        cachedInputTokens: 20,
+        cacheCreationTokens: 3,
+      });
+      const requests = (yield* log)
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const prompts = requests.filter(({ method }) => method === "session/prompt");
+      assert.lengthOf(prompts, 2);
+      assert.equal(prompts[0].pid, prompts[1].pid);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+const readUsageTurn = (
+  runtime: ProviderAdapterV2SessionRuntime,
+  status: "running" | "completed" | "interrupted" | "cancelled",
+) =>
+  runtime.events.pipe(
+    Stream.filter((event) => event.type === "provider_turn.updated"),
+    Stream.map((event) => event.providerTurn),
+    Stream.filter((turn) => turn.status === status),
+    Stream.runHead,
+    Effect.map((turn) =>
+      turn._tag === "Some" ? turn.value : assert.fail("Missing provider turn"),
+    ),
+  );
+
+it.live.each(["cancel", "release"] as const)(
+  "retains accepted FD 3 steps when a prompt ends through %s",
+  (stop) =>
+    Effect.gen(function* () {
+      const { instance, cwd, log } = yield* makeFixture("usage-cancel", true);
+      const input = openInput(cwd);
+      const scope = yield* Scope.fork(yield* Effect.scope);
+      const runtime = yield* instance.orchestrationAdapter
+        .openSession(input)
+        .pipe(Effect.provideService(Scope.Scope, scope));
+      const providerThread = yield* runtime.ensureThread(input);
+      yield* startMockTurn(runtime, input, providerThread, 1);
+      const started = yield* readUsageTurn(runtime, "running");
+      yield* runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+        ),
+        Stream.runHead,
+      );
+      // Admission of the sibling proves the earlier step was processed on the same FD 3 stream.
+      const sibling = {
+        ...input,
+        threadId: ThreadId.make("usage-sibling"),
+        providerSessionId: ProviderSessionId.make("usage-sibling"),
+      };
+      const other = yield* instance.orchestrationAdapter.openSession(sibling);
+      yield* other.ensureThread(sibling);
+      if (stop === "release") yield* Scope.close(scope, Exit.void);
+      else yield* runtime.interruptTurn({ providerThread, providerTurnId: started.id });
+
+      const stopped = yield* readUsageTurn(runtime, "interrupted");
+      assert.equal(stopped.turnTokenUsage?.usageStatus, "partial");
+      assert.equal(stopped.turnTokenUsage?.inputTokens, 33);
+      assert.equal(stopped.turnTokenUsage?.outputTokens, 5);
+      const requests = (yield* log)
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.lengthOf(
+        requests.filter(({ method }) => method === "initialize"),
+        1,
+      );
+      if (stop === "cancel") {
+        assert.lengthOf(
+          requests.filter(({ method }) => method === "session/cancel"),
+          1,
+        );
+        yield* startMockTurn(runtime, input, providerThread, 2);
+        const next = yield* readUsageTurn(runtime, "completed");
+        assert.equal(next.turnTokenUsage?.usageStatus, "complete");
+        assert.equal(next.turnTokenUsage?.inputTokens, 33);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("accounts for the next prompt after cancellation before native admission", () =>
+  Effect.gen(function* () {
+    const { instance, cwd, log } = yield* makeFixture("usage-prestart", true);
+    const input = openInput(cwd);
+    const runtime = yield* instance.orchestrationAdapter.openSession(input);
+    const thread = yield* runtime.ensureThread(input);
+    yield* startMockTurn(runtime, input, thread, 1);
+    const cancelled = yield* readUsageTurn(runtime, "cancelled");
+    assert.equal(cancelled.turnTokenUsage?.usageStatus, "unavailable");
+    yield* startMockTurn(runtime, input, thread, 2);
+    const next = yield* readUsageTurn(runtime, "completed");
+    assert.equal(next.turnTokenUsage?.usageStatus, "complete");
+    assert.equal(next.turnTokenUsage?.inputTokens, 33);
+    const requests = (yield* log)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const prompts = requests.filter(({ method }) => method === "session/prompt");
+    assert.lengthOf(prompts, 2);
+    assert.equal(prompts[0].sessionId, prompts[1].sessionId);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 

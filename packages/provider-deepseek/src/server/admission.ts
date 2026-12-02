@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AcpTransportError } from "effect-acp/errors";
 import { deepSeekPolicy, type DeepSeekPolicy } from "./overlays.ts";
+import { isUsageId, makeDeepSeekUsage } from "./usage.ts";
 
 const isSlotReady = Schema.is(
   Schema.Struct({
@@ -13,6 +14,7 @@ const isSlotReady = Schema.is(
     policy: Schema.String,
     preset: Schema.String,
     gateActive: Schema.Boolean,
+    incarnation: Schema.optionalKey(Schema.Unknown),
   }),
 );
 const SessionPolicyFrame = Schema.Struct({
@@ -31,11 +33,13 @@ const policyError = (detail: string) => new AcpTransportError({ detail, cause: u
 
 export function deepSeekAdmission(
   policy: DeepSeekPolicy,
+  enableUsagePatchPlugin = false,
 ): NonNullable<AcpSharedPoolKey["sideband"]> {
   const expected = deepSeekPolicy(policy);
   return {
-    compatibilityKey: "deepseek-policy-v3",
+    compatibilityKey: enableUsagePatchPlugin ? "deepseek-policy-v3+usage-v3" : "deepseek-policy-v3",
     make: () => {
+      const usage = enableUsagePatchPlugin ? makeDeepSeekUsage() : undefined;
       const ready = Deferred.makeUnsafe<void, AcpTransportError>();
       const pending = new Map<
         string,
@@ -76,6 +80,9 @@ export function deepSeekAdmission(
         );
 
       return {
+        ...(usage === undefined
+          ? {}
+          : { skipMalformedFrames: true, beginPromptUsage: usage.beginPrompt }),
         onFrame: Effect.fn("DeepSeek.policyFrame")(function* (frame) {
           if (
             isSlotReady(frame) &&
@@ -85,8 +92,19 @@ export function deepSeekAdmission(
             frame.gateActive === expected.gateActive
           ) {
             readyReceived = true;
+            if (isUsageId(frame.incarnation)) usage?.setIncarnation(frame.incarnation);
             yield* Deferred.succeed(ready, undefined);
             return;
+          }
+          if (usage !== undefined) {
+            const kind =
+              typeof frame === "object" && frame !== null && "kind" in frame
+                ? frame.kind
+                : undefined;
+            if (kind !== "slot_ready" && kind !== "session_policy") {
+              usage.onFrame(frame);
+              return;
+            }
           }
           if (!readyReceived || !isSessionPolicy(frame) || frame.sessionId.length === 0) {
             return yield* policyError("DeepSeek sent an invalid policy sideband frame.");
@@ -135,6 +153,7 @@ export function deepSeekAdmission(
             pending.delete(sessionId);
             admitted.delete(sessionId);
             abandoned.add(sessionId);
+            usage?.abandon(sessionId);
             return abandoned.size >= maxTrackedSessions;
           }),
       };
