@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-02
+
+### Added
+
+- **Remove projects from Cockpit:** Settings shows a remove button on each project row, and right-clicking a project in the sidebar switcher opens a Select/Remove menu. One confirmation states that files on disk are kept and warns when threads and their history will be deleted. The server refuses to remove the scratch workspace or a project whose clone is still running.
+- **Pre-push `check:changed` gate for `main`:** `.vite-hooks/pre-push` runs `check:changed` against the remote's old commit and refuses unless the pushed commit is a clean `HEAD`. The repo's `hobotnica.json` proposes `check:changed` as a verify gate.
+- **Automatic releases after green CI:** `auto-release.yml` runs on `workflow_run`, tags an eligible `main` commit whose desktop CI covers it, and dispatches `release.yml`. `release:bump` now writes the release section and compare links, and `check:versions` requires release notes and valid links.
+- **Repo agent skills and docs parity gates:** Adds the `add-provider`, `wire-contract-change` and `release` skills (shared with Claude Code through `.claude/skills`), new internals docs for the cockpit, orchestration, MCP tools, persistence and workspaces, and DeepSeek and verify-gate user guides. Five parity tests check links, anchors, doc indexes, skills, providers, CLI commands, Settings tabs, shortcuts and `hobotnica.json` fields against the code, in CI and `check:changed`.
+
+### Changed
+
+- **Faster, exact `check:changed`:** Selects affected package suites and cross-cutting audits instead of Vitest's import graph, takes exact snapshots, hardens deadlines and caching, and skips real-Chromium tests when no local browser exists.
+- **Real-Chromium tests split out:** The 47 real-Chromium cases moved into `*.browser.test.ts` files that run offline, so the mocked cases run in the sharded server jobs. Cockpit and provider tests share thread, projection, render and driver fixtures.
+- **Desktop CI:** The repo root pins the Rust toolchain in `rust-toolchain.toml`, CI caches builds with `Swatinem/rust-cache`, and Test Desktop is skipped on unrelated `main` pushes.
+- **Lint and dead code:** `@effect-diagnostics` directives require a reason, effects that only pair a subscription with its cleanup no longer need a state-sync reason, and 423 unused exports were removed. CI now fails on new unused exports and stale knip config.
+- **User and contributor docs:** The user guides, `AGENTS.md`, `SECURITY.md`, runbooks and internals match the current Settings tabs, shortcuts, CLI, providers and `hobotnica.json` fields.
+
+### Fixed
+
+- **Exact workspace context identifiers:** First-turn workspace context keeps thread ids, project ids, branches and verify gate lists whole instead of cutting them to 48-byte labels, so long delegated thread ids no longer collide.
+- **`.repos` in linked worktrees:** `sync:repos` refuses to sync through a shared link, and `.repos` is no longer committed.
+- **Commit prompts with an `AGENTS.md` import:** A `CLAUDE.md` that only imports `AGENTS.md` is skipped in commit prompts.
+
 ## [0.2.7] - 2026-12-02
 
 ### Added
@@ -275,7 +298,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/TokenBrice/hobotnica/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/TokenBrice/hobotnica/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/TokenBrice/hobotnica/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/TokenBrice/hobotnica/compare/v0.2.4...v0.2.5
