@@ -45,12 +45,17 @@ const SERVICE_ENV = [
 
 for (const key of SERVICE_ENV) delete process.env[key];
 
+// Windows environment names are case-insensitive, so Anthropic_Api_Key is still a credential.
+// oxlint-disable-next-line hobotnica/no-global-process-runtime -- Setup file for every package, the zero-Effect cockpit included, so it cannot import HostProcess.
+const envName = (key: string) => (process.platform === "win32" ? key.toUpperCase() : key);
+
 if (process.env.HOBOTNICA_TEST_KEEP_PROVIDER_ENV !== "1") {
   for (const key of Object.keys(process.env)) {
-    if (KEPT_ENV.has(key)) continue;
+    const name = envName(key);
+    if (KEPT_ENV.has(name)) continue;
     if (
-      PROVIDER_ENV.includes(key) ||
-      PROVIDER_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))
+      PROVIDER_ENV.includes(name) ||
+      PROVIDER_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))
     ) {
       delete process.env[key];
     }

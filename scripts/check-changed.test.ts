@@ -409,6 +409,7 @@ describe("check:changed", () => {
     "packages/shared/src/testing/providerEnv.ts",
     "packages/shared/src/testing/gitEnv.ts",
     "packages/shared/src/testing/gitRepositoryEnv.ts",
+    "packages/shared/src/testing/vitestDefaults.ts",
   ])("tests every package when the shared test setup file %s changes", (file) => {
     assert.strictEqual(decide([file], readWorkspace(), false).outputs.test_packages, "");
   });
@@ -524,6 +525,34 @@ describe("planChecks test selection", () => {
       assert.isFalse(args.some((arg) => arg.startsWith("scripts/")));
     },
   );
+
+  it("leaves out real-Chromium tests when no local browser can run them", async () => {
+    const files = ["apps/server/src/htmlRender/HtmlRender.ts"];
+    const browserTest = "apps/server/src/htmlRender/HtmlRender.browser.test.ts";
+    const withBrowser = await planFor(files);
+    assert.include(vitestArgs(withBrowser)!, browserTest);
+    assert.isFalse(withBrowser.browserTestsSkipped);
+
+    const withoutBrowser = await planChecks(repoRoot, files, readWorkspace(), 4, false).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.runPromise,
+    );
+    assert.notInclude(vitestArgs(withoutBrowser)!, browserTest);
+    assert.include(vitestArgs(withoutBrowser)!, "apps/server/src/htmlRender/HtmlRender.test.ts");
+    assert.isTrue(withoutBrowser.browserTestsSkipped);
+  });
+
+  it("runs the server CI job audit when its excludes or shard weights change", async () => {
+    for (const file of [
+      "apps/server/src/testUtils/serverCiExcludes.ts",
+      "apps/server/src/testUtils/shardWeights.json",
+    ]) {
+      assert.include(
+        vitestArgs(await planFor([file]))!,
+        "apps/server/src/testUtils/serverCiJobs.test.ts",
+      );
+    }
+  });
 
   it("bounds Vitest workers by the budget and charges a slot per worker", async () => {
     const plan = await planChecks(

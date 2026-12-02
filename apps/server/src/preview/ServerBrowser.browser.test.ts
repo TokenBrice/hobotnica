@@ -18,7 +18,11 @@ import { beforeEach, expect, vi } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
-import { testBrowserLaunchOptions } from "../testUtils/testBrowser.ts";
+import {
+  MISSING_TEST_BROWSER,
+  testBrowserExecutable,
+  testBrowserLaunchOptions,
+} from "../testUtils/testBrowser.ts";
 import * as Manager from "./Manager.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
@@ -90,7 +94,11 @@ const viewerInput = (tabId: string, canOperate: boolean) => ({
   quality: 70,
 });
 
-beforeEach(() => {
+// Every case drives a real Chromium; without one they skip locally, and CI fails instead.
+const executable = testBrowserExecutable();
+
+beforeEach((ctx) => {
+  if (!executable) ctx.skip(MISSING_TEST_BROWSER);
   realContext = undefined;
 });
 

@@ -65,7 +65,11 @@ const jobs = {
 
 describe("server CI test jobs", () => {
   it("excludes from the shards exactly the files the shared list names", () => {
-    expect(shardCommand).toMatch(/^--shard \S+ /);
+    // Each matrix entry takes its own shard of as many as the matrix has, never a fixed one.
+    expect(shardCommand).toMatch(
+      /^--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} /,
+    );
+    expect(workflow).toMatch(/\n {8}shard: \[1, 2, 3, 4\]\n/);
     expect(shardExcludes).toEqual(SERVER_CI_EXCLUDES);
     expect(browserFilters).toEqual([SERVER_BROWSER_TEST_FILTER]);
     expect(transferFilters).toEqual([SERVER_TRANSFER_BUDGET_TEST]);
@@ -81,6 +85,15 @@ describe("server CI test jobs", () => {
     }));
 
     expect(owners.filter((owner) => owner.jobs.length !== 1)).toEqual([]);
+    // Filters and globs match case-sensitively on Linux but not on every filesystem.
+    expect(
+      files.filter(
+        (file) =>
+          file.toLowerCase().includes(SERVER_BROWSER_TEST_FILTER) &&
+          !file.includes(SERVER_BROWSER_TEST_FILTER),
+      ),
+      `name real-Chromium files *${SERVER_BROWSER_TEST_FILTER} in lowercase`,
+    ).toEqual([]);
     for (const job of Object.keys(jobs)) {
       expect(
         owners.some((owner) => owner.jobs[0] === job),

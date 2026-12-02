@@ -27,9 +27,29 @@ import * as HtmlRender from "./HtmlRender.ts";
 
 // Real-Chromium cases; CI runs them in the test_server_browser job (see serverCiExcludes.ts).
 // The fake-browser cases live in HtmlRender.test.ts.
+// A public address the proxy lets through; its connection then reaches a local server, so the
+// test never leaves this machine.
+const publicFixture = vi.hoisted(() => ({
+  host: "public.preview.test",
+  port: 0,
+  connections: [] as Array<string>,
+}));
+vi.mock("node:net", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeNet>();
+  const connect = (options: unknown, ...rest: Array<unknown>) => {
+    const target = options as Partial<NodeNet.TcpNetConnectOpts> | null;
+    if (typeof target !== "object" || target?.host !== publicFixture.host) {
+      return (actual.connect as (...args: Array<unknown>) => NodeNet.Socket)(options, ...rest);
+    }
+    publicFixture.connections.push(`${target.host}:${target.port}`);
+    return actual.connect({ host: "127.0.0.1", port: publicFixture.port });
+  };
+  return { ...actual, connect };
+});
 vi.mock("node:dns/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeDnsPromises>();
   const fixtures: Record<string, string> = {
+    "public.preview.test": "203.0.113.10",
     "rebind.preview.test": "127.0.0.1",
     "private.preview.test": "10.1.2.3",
     "fake-ip.preview.test": "198.18.0.1",
@@ -146,6 +166,27 @@ describe("HtmlRender in a real browser", () => {
       Effect.gen(function* () {
         const executable = yield* Effect.sync(() => testBrowserExecutable());
         if (!executable) return ctx.skip(MISSING_TEST_BROWSER);
+        const image = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+          "base64",
+        );
+        const imageServer = yield* Effect.acquireRelease(
+          Effect.callback<NodeHttp.Server>((resume) => {
+            const listening = NodeHttp.createServer((_request, response) => {
+              response.writeHead(200, { "content-type": "image/png" }).end(image);
+            });
+            listening.listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
+          }),
+          (listening) =>
+            Effect.callback<void>((resume) => {
+              listening.closeAllConnections();
+              listening.close(() => resume(Effect.void));
+            }),
+        );
+        const imageAddress = imageServer.address();
+        publicFixture.port =
+          typeof imageAddress === "object" && imageAddress ? imageAddress.port : 0;
+        publicFixture.connections.length = 0;
         const listen = yield* Effect.acquireRelease(
           Effect.sync(() => vi.spyOn(NodeNet.Server.prototype, "listen")),
           (spy) => Effect.sync(() => spy.mockRestore()),
@@ -157,7 +198,7 @@ describe("HtmlRender in a real browser", () => {
         expect(listen).not.toHaveBeenCalled();
         const screenshot = yield* captureHtmlScreenshot(browser, {
           html: [
-            `<img src="https://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png" onload="console.log('public loaded')">`,
+            `<img src="http://${publicFixture.host}/image.png" onload="console.log('public loaded')">`,
             ...[
               "127.0.0.1",
               "10.1.2.3",
@@ -189,8 +230,9 @@ describe("HtmlRender in a real browser", () => {
             expect.stringContaining("Affected host: fake-ip.preview.test (198.18.0.1)"),
           ]),
         );
+        expect(publicFixture.connections).toEqual([`${publicFixture.host}:80`]);
         for (const host of [
-          "www.google.com",
+          publicFixture.host,
           "rebind.preview.test",
           "private.preview.test",
           "fake-ip.preview.test",

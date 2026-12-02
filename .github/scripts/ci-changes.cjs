@@ -20,7 +20,7 @@ const INERT = [
 
 // Shared test setup and vendored cockpit dependencies affect every package.
 const RUNS_EVERYTHING = [
-  /^packages\/shared\/src\/(HostProcess|testing\/(longTempDir|providerEnv|gitEnv|gitRepositoryEnv))\.ts$/,
+  /^packages\/shared\/src\/(HostProcess|testing\/(longTempDir|providerEnv|gitEnv|gitRepositoryEnv|vitestDefaults))\.ts$/,
   /^apps\/cockpit\/deps\//,
 ];
 

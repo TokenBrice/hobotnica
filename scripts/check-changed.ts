@@ -239,6 +239,7 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
 
 const CODE = /\.[cm]?[jt]sx?$/;
 const TEST = /\.test\.(?:ts|tsx|mts|mjs|js|cjs)$/;
+const BROWSER_TEST = /\.browser\.test\.(?:ts|tsx|mts|mjs|js|cjs)$/;
 
 // Server browser tests skip without a browser, so a pass from before one was
 // configured or installed must not stand. Mirrors PreviewBrowser's system candidates.
@@ -333,6 +334,10 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     ],
   ],
   [/^\.github\/scripts\/ci-changes\.cjs$/, ["scripts/check-changed.test.ts"]],
+  [
+    /^apps\/server\/src\/testUtils\/(?:serverCiExcludes\.ts|shardWeights\.json)$/,
+    ["apps/server/src/testUtils/serverCiJobs.test.ts"],
+  ],
   [/^\.github\/scripts\/release-gate\.mjs$/, ["scripts/release-gate.test.mjs"]],
   [/^packaging\/linux\//, ["apps/server/src/bridge/LinuxPackaging.test.ts"]],
 ];
@@ -368,6 +373,8 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
   files: ReadonlyArray<string>,
   packages: ReturnType<typeof readWorkspace>,
   concurrency: number,
+  // Without a local Chromium the real-browser tests would only skip, so they are left out.
+  browser = true,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -410,6 +417,8 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
   for (const test of selected) {
     if (yield* fs.exists(inRoot(test))) tests.add(test);
   }
+  const browserTests = browser ? [] : [...tests].filter((file) => BROWSER_TEST.test(file));
+  for (const file of browserTests) tests.delete(file);
 
   // Every affected package but the server runs its whole suite, as CI does; the
   // server's would take too long. One Vitest run covers them all: absolute directory
@@ -522,7 +531,13 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
     build: outputs.build,
     "desktop:build": outputs.test_desktop,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
-  return { commands, runPatchCheck, runKnip, ciOnly };
+  return {
+    commands,
+    runPatchCheck,
+    runKnip,
+    ciOnly,
+    browserTestsSkipped: browserTests.length > 0,
+  };
 });
 
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
@@ -635,6 +650,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     return found;
   });
+  const knownBrowsers = Effect.fnUntraced(function* () {
+    const discovered: Array<string> = [];
+    for (const dir of playwrightDirs) discovered.push(...(yield* playwrightBrowsers(dir)));
+    return [...browserEnv.filter(Boolean), ...SYSTEM_BROWSERS, ...discovered];
+  });
   // The mode catches a browser that lost its execute bit, which the tests then skip.
   const browserState = Effect.fnUntraced(function* (file: string) {
     const info = yield* Effect.option(fs.stat(file));
@@ -669,15 +689,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       hash.update(`${name}=${browserEnv[index]}\0`);
     }
     hash.update(`playwright=${playwrightDirs.join(",")}\0`);
-    const discoveredPlaywrightBrowsers: Array<string> = [];
-    for (const dir of playwrightDirs) {
-      discoveredPlaywrightBrowsers.push(...(yield* playwrightBrowsers(dir)));
-    }
-    for (const browser of [
-      ...browserEnv.filter(Boolean),
-      ...SYSTEM_BROWSERS,
-      ...discoveredPlaywrightBrowsers,
-    ]) {
+    for (const browser of yield* knownBrowsers()) {
       hash.update(`${browser}\0${yield* browserState(browser)}\0`);
     }
     hash.update(
@@ -720,8 +732,20 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     return 0;
   }
 
+  // CI must run them, and a configured browser that is broken should fail its tests, not skip them.
+  let browser = ci !== "" || browserEnv.some(Boolean);
+  for (const file of browser ? [] : yield* knownBrowsers()) {
+    const info = yield* Effect.option(fs.stat(file));
+    browser ||= Option.exists(
+      info,
+      ({ type, mode }) =>
+        (type === "File" && (platform === "win32" || (mode & 0o111) !== 0)) ||
+        (type === "Directory" && file.endsWith(".app")),
+    );
+  }
+
   const packages = readWorkspace();
-  const plan = yield* planChecks(root, files, packages, concurrency).pipe(
+  const plan = yield* planChecks(root, files, packages, concurrency, browser).pipe(
     bounded("planning the checks"),
   );
 
@@ -801,6 +825,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     );
   }
   if (plan.ciOnly.length > 0) summary.push(`  CI also runs: ${plan.ciOnly.join(", ")}`);
+  if (plan.browserTestsSkipped) summary.push("  browser tests skipped: no local Chromium found");
   if (!plan.runPatchCheck)
     summary.push("  unused patch check skipped: no dependency files changed");
   if (!plan.runKnip) summary.push("  knip skipped: no code or manifest changed");

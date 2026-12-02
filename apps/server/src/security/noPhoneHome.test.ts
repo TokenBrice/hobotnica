@@ -197,6 +197,8 @@ describe("Stage 1c-4 zero-phone-home audit", () => {
         yield* fs.writeFileString(nonExecutableCandidate, "", { mode: 0o644 });
         yield* fs.writeFileString(firstExecutableCandidate, "", { mode: 0o755 });
         yield* fs.writeFileString(laterExecutableCandidate, "", { mode: 0o755 });
+        // NTFS cannot enforce POSIX modes, so only other hosts can skip a non-executable file.
+        const hostPlatform = HostProcess.Platform.defaultValue() === "win32" ? "win32" : "linux";
         const systemBrowser = yield* PreviewBrowser.makePreviewBrowser({
           baseDir,
           env: {},
@@ -206,14 +208,19 @@ describe("Stage 1c-4 zero-phone-home audit", () => {
             firstExecutableCandidate,
             laterExecutableCandidate,
           ],
-        }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
-        expect(yield* systemBrowser.executable).toBe(firstExecutableCandidate);
+        }).pipe(Effect.provideService(HostProcess.Platform, hostPlatform));
+        expect(yield* systemBrowser.executable).toBe(
+          hostPlatform === "win32" ? nonExecutableCandidate : firstExecutableCandidate,
+        );
 
         const noSystemBrowser = yield* PreviewBrowser.makePreviewBrowser({
           baseDir,
           env: {},
-          systemCandidates: [missingCandidate, nonExecutableCandidate],
-        }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+          systemCandidates:
+            hostPlatform === "win32"
+              ? [missingCandidate]
+              : [missingCandidate, nonExecutableCandidate],
+        }).pipe(Effect.provideService(HostProcess.Platform, hostPlatform));
         const notFound = yield* noSystemBrowser.executable.pipe(Effect.flip);
         expect(notFound._tag).toBe("PreviewBrowserInstallError");
         expect(notFound.message).toContain(missingCandidate);
@@ -225,14 +232,14 @@ describe("Stage 1c-4 zero-phone-home audit", () => {
         const overrideBrowser = yield* PreviewBrowser.makePreviewBrowser({
           baseDir,
           env: { HOBOTNICA_BROWSER_EXECUTABLE: customBinary },
-        }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+        }).pipe(Effect.provideService(HostProcess.Platform, hostPlatform));
         expect(yield* overrideBrowser.executable).toBe(customBinary);
 
         const missingPath = NodePath.join(baseDir, "nonexistent-browser-binary");
         const missingBrowser = yield* PreviewBrowser.makePreviewBrowser({
           baseDir,
           env: { HOBOTNICA_BROWSER_EXECUTABLE: missingPath },
-        }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+        }).pipe(Effect.provideService(HostProcess.Platform, hostPlatform));
         const error = yield* missingBrowser.executable.pipe(Effect.flip);
         expect(error._tag).toBe("PreviewBrowserInstallError");
         expect(error.message).toContain(missingPath);

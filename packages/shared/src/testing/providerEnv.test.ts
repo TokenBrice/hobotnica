@@ -21,6 +21,7 @@ const loadWith = async (env: Record<string, string>) => {
 describe("provider test env", () => {
   it("scrubs provider credentials and keeps the configured test browser", async () => {
     await loadWith({
+      HOBOTNICA_TEST_KEEP_PROVIDER_ENV: "0",
       DEEPSEEK_API_KEY: "deepseek",
       DSH_TOKEN: "dsh",
       GEMINI_API_KEY: "gemini",
@@ -47,6 +48,24 @@ describe("provider test env", () => {
     expect(process.env.HOBOTNICA_BROWSER_EXECUTABLE).toBe("/opt/chromium");
     expect(process.env.HOBOTNICA_TEST_HEADLESS_SHELL).toBe("/opt/headless-shell");
     expect(process.env.GOOGLE_CLOUD_PROJECT).toBe("unrelated");
+  });
+
+  it("matches provider names case-insensitively on Windows", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    onTestFinished(() => {
+      Object.defineProperty(process, "platform", platform);
+    });
+    await loadWith({
+      HOBOTNICA_TEST_KEEP_PROVIDER_ENV: "0",
+      Anthropic_Auth_Token: "anthropic",
+      Google_Api_Key: "google",
+      Hobotnica_Browser_Executable: "/opt/chromium",
+    });
+
+    expect(process.env).not.toHaveProperty("Anthropic_Auth_Token");
+    expect(process.env).not.toHaveProperty("Google_Api_Key");
+    expect(process.env.Hobotnica_Browser_Executable).toBe("/opt/chromium");
   });
 
   it("isolates tests from a managed service even when provider env is kept", async () => {

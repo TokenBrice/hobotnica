@@ -63,6 +63,16 @@ try {
 const durations = new Map(
   report.testResults.map(({ name, startTime, endTime }) => [name, endTime - startTime]),
 );
+// Vitest runs whatever the other filters match, so a mistyped or excluded one would pass unseen.
+const measured = [...durations.keys()].map((file) => file.replaceAll("\\", "/"));
+const unmatched = only.filter((filter) => {
+  const pattern = filter.replaceAll("\\", "/").replace(/^\.\//, "");
+  return !measured.some((file) => file.includes(pattern));
+});
+if (unmatched.length > 0) {
+  throw new Error(`No sharded test file measured for: ${unmatched.join(", ")}.`);
+}
+
 const weights = Object.fromEntries(
   discovered
     .flatMap(({ file }) => {

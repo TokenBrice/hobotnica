@@ -29,21 +29,51 @@ const workerExits = vi.hoisted(() => new WeakMap<NodeWorkerThreads.Worker, Promi
 const silentWorkers = vi.hoisted(() => ({ on: false, readyOnTerminate: false }));
 const failingWorkers = vi.hoisted(() => ({ message: undefined as string | undefined }));
 const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
-// Set, it hears from each worker that starts its open-stage journal_mode read.
-const journalModeProbe = vi.hoisted(() => ({ reached: undefined as (() => void) | undefined }));
+// Armed, it hears from each open-stage worker just before its journal_mode read, or that the
+// read it looks for is gone from the worker source.
+const journalModeProbe = vi.hoisted(() => ({
+  armed: undefined as
+    | {
+        readonly reached: (contention: { busyTimeout: number; locked: boolean }) => void;
+        readonly missed: (error: Error) => void;
+      }
+    | undefined,
+}));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
   const journalModeRead = 'next.prepare("PRAGMA journal_mode")';
   const probeMessage = "journalModeProbe";
+  // A zero-timeout connection reports whether the lock is held at the read, and the opener's
+  // own busy_timeout is what must carry it across that lock.
+  const contention = `({
+    type: "${probeMessage}",
+    busyTimeout: next.prepare("PRAGMA busy_timeout").get().timeout,
+    locked: (() => {
+      const check = new DatabaseSync(workerData.filename);
+      try {
+        check.prepare("PRAGMA journal_mode").get();
+        return false;
+      } catch (error) {
+        return /database is locked/.test(String(error && error.message));
+      } finally {
+        check.close();
+      }
+    })(),
+  })`;
   const probed = (args: ConstructorParameters<typeof actual.Worker>) => {
-    const [source] = args;
-    if (journalModeProbe.reached === undefined || typeof source !== "string") return args;
-    if (!source.includes(journalModeRead)) return args;
-    // Posted before the read blocks, so it arrives while the worker waits on a lock.
+    const [source, options] = args;
+    const armed = journalModeProbe.armed;
+    if (armed === undefined || typeof source !== "string") return args;
+    if (options?.workerData?.frames !== undefined) return args;
+    if (!source.includes(journalModeRead)) {
+      armed.missed(new Error(`The worker source no longer contains ${journalModeRead}.`));
+      return args;
+    }
+    // Posted with nothing between it and the read that could yield, so the read runs locked.
     const announced = source.replace(
       journalModeRead,
-      `(parentPort.postMessage({ type: "${probeMessage}" }), ${journalModeRead})`,
+      `(parentPort.postMessage(${contention}), ${journalModeRead})`,
     );
     return [announced, ...args.slice(1)] as ConstructorParameters<typeof actual.Worker>;
   };
@@ -63,7 +93,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
     // The client reads any typed message as its startup outcome, so the probe stays here.
     override emit(event: string | symbol, ...args: Array<any>): boolean {
       if (event === "message" && args[0]?.type === probeMessage) {
-        journalModeProbe.reached?.();
+        journalModeProbe.armed?.reached(args[0]);
         return true;
       }
       return super.emit(event, ...args);
@@ -410,15 +440,25 @@ it.effect("waits for another process's lock while the database opens", () =>
       ]),
     );
     yield* Stream.runHead(holder.stdout);
-    const reached = Promise.withResolvers<void>();
-    journalModeProbe.reached = reached.resolve;
-    yield* Effect.addFinalizer(() => Effect.sync(() => (journalModeProbe.reached = undefined)));
+    const reached = Promise.withResolvers<{ busyTimeout: number; locked: boolean }>();
+    journalModeProbe.armed = { reached: reached.resolve, missed: reached.reject };
+    yield* Effect.addFinalizer(() => Effect.sync(() => (journalModeProbe.armed = undefined)));
     // Opening waits on the lock, so the query runs beside the release rather than before it.
     const opened = yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       return yield* sql`SELECT COUNT(*) FROM entries`.values;
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })), Effect.forkChild);
-    yield* Effect.promise(() => reached.promise);
+    // A worker that fails, or opens without the probe, ends the test instead of hanging it.
+    const contention = yield* Effect.raceFirst(
+      Effect.promise(() => reached.promise),
+      Fiber.await(opened).pipe(
+        Effect.flatMap((exit) =>
+          Effect.die(new Error(`The database settled before its journal_mode read: ${exit}`)),
+        ),
+      ),
+    );
+    assert.isTrue(contention.locked, "the journal_mode read did not meet the held lock");
+    assert.isAbove(contention.busyTimeout, 0, "the opener would fail on the lock, not wait");
     assert.isUndefined(opened.pollUnsafe());
     yield* Stream.make(new TextEncoder().encode("release\n")).pipe(Stream.run(holder.stdin));
     assert.deepEqual(yield* Fiber.join(opened), [[0]]);

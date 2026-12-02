@@ -39,12 +39,14 @@ beforeEach(() => {
   launches.rm.mockClear();
 });
 
-describe("ServerBrowserContexts", () => {
+// Without a local Chromium this skips; testBrowserExecutable fails CI instead.
+const executablePath = testBrowserExecutable();
+
+describe.skipIf(executablePath === undefined)("ServerBrowserContexts", () => {
   const sendsOneChromeIdentity = async (host: {
     readonly platform: NodeJS.Platform;
     readonly arch: string;
   }) => {
-    const executablePath = testBrowserExecutable();
     // The pool's own launch options, on the local system Chrome (or Playwright's browser).
     launches.launch.mockImplementation((launch = {}) => {
       const { executablePath: _installed, ...bundled } = launch;

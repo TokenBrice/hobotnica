@@ -19,12 +19,14 @@ import {
   vi,
 } from "vite-plus/test";
 
-import { testBrowserLaunchOptions } from "../testUtils/testBrowser.ts";
+import { testBrowserExecutable, testBrowserLaunchOptions } from "../testUtils/testBrowser.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 
 const decodeEvaluateInput = Schema.decodeUnknownSync(PreviewAutomationEvaluateInput);
+// Without a local Chromium these skip; testBrowserExecutable fails CI instead.
+const missingBrowser = testBrowserExecutable() === undefined;
 
-describe("server browser element refs", () => {
+describe.skipIf(missingBrowser)("server browser element refs", () => {
   let browser: Browser;
   let context: BrowserContext;
   let page: Page;
@@ -461,7 +463,7 @@ describe("server browser element refs", () => {
   });
 });
 
-describe("server browser snapshot screenshot", () => {
+describe.skipIf(missingBrowser)("server browser snapshot screenshot", () => {
   let browser: Browser;
   let context: BrowserContext;
 
@@ -645,7 +647,7 @@ describe("server browser snapshot screenshot", () => {
   });
 });
 
-describe("server browser drag", () => {
+describe.skipIf(missingBrowser)("server browser drag", () => {
   it("moves the mouse after dragstart, so pages that track a drag with mousemove see it", async () => {
     const browser = await chromium.launch({ ...testBrowserLaunchOptions(), headless: true });
     try {
