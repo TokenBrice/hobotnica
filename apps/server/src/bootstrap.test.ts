@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- mocks node:fs and feeds PassThrough streams to the bootstrap reader
 import * as NodeFS from "node:fs";
 import * as NodeStream from "node:stream";
 import * as Fiber from "effect/Fiber";

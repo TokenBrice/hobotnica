@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- joins the transcript path synchronously
 /** Workflow members appear only in transcripts, not provider events. */
 import * as NodePath from "node:path";
 

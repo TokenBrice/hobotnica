@@ -1,4 +1,4 @@
-// @effect-diagnostics globalJsonInEffect:off
+// @effect-diagnostics globalJsonInEffect:off -- measures the serialized message size before sending
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

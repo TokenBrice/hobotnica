@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- readdir with file types drives the cleanup scan
 import * as NodeFSP from "node:fs/promises";
 import {
   GitCommandError,

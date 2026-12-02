@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- statfs detects btrfs and chattr marks the directory No_COW
 // The service launcher shares this and runs without an Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";

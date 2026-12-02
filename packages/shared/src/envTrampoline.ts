@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- probes whether /usr/bin/env takes -C with one child process
 import * as NodeChildProcess from "node:child_process";
 
 const ENV = "/usr/bin/env";

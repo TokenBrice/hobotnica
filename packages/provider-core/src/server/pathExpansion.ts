@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- joins the home directory into expanded paths synchronously
 import * as NodePath from "node:path";
 
 // Spawned processes lack shell expansion and would treat literal ~/ paths as relative.

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- readdir and stat surface errno codes for workspace listing
 import * as NodeFSP from "node:fs/promises";
 
 import * as Context from "effect/Context";

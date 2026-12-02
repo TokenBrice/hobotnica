@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- O_NOFOLLOW opens and realpath checks keep file access inside the workspace
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 

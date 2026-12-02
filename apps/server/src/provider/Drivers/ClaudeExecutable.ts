@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- stats candidate executables and parses Windows paths
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

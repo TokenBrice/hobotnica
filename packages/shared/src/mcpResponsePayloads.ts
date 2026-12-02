@@ -1,4 +1,4 @@
-// @effect-diagnostics globalJsonInEffect:off
+// @effect-diagnostics globalJsonInEffect:off -- parses MCP JSON and SSE payloads inside Effect.try
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 

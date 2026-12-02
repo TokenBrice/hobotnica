@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- resolves this script's path from import.meta.url
 import * as NodeURL from "node:url";
 
 export function vitePlusCommand(

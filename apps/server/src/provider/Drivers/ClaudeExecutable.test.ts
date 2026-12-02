@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- creates executable and symlink fixtures on disk
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

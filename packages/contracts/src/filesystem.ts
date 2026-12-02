@@ -72,7 +72,7 @@ export class FilesystemBrowseError extends Schema.TaggedError<FilesystemBrowseEr
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
-  // @effect-diagnostics-next-line overriddenSchemaConstructor:off
+  // @effect-diagnostics-next-line overriddenSchemaConstructor:off -- derives the message from the failure context before calling super
   constructor(props: {
     readonly partialPath: string;
     readonly cwd?: string | undefined;

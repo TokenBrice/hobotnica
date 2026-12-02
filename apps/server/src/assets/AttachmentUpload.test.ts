@@ -1,6 +1,6 @@
 import * as AssetSigner from "./AssetSigner.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- asserts on the attachment files the upload writes to disk
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

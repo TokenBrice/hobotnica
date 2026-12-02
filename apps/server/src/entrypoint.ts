@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- resolves the real entry script path to compare with import.meta.url
 import * as NodeFS from "node:fs";
 import * as NodeURL from "node:url";
 

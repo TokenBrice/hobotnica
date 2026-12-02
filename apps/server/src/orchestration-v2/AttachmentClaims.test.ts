@@ -1,5 +1,5 @@
 import * as DocumentText from "../provider/DocumentText.ts";
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- inspects claimed attachment files on disk
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- classifies import specifiers with isBuiltin
 import * as NodeModule from "node:module";
 import ts from "typescript-legacy";
 

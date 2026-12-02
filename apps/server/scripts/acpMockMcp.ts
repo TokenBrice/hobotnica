@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off globalFetchInEffect:off
+// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off globalFetchInEffect:off -- standalone mock drives the MCP server over a raw child stdio pipe and fetch with plain JSON
 import * as NodeChildProcess from "node:child_process";
 import * as NodeReadline from "node:readline";
 
