@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 
 import { useViewportClampX } from "../state/useViewportClampX.ts";
@@ -23,6 +24,11 @@ export interface ProjectSwitcherProps {
   readonly selectedProjectId: string | null;
   readonly onSelectProject: (projectId: string | null) => void;
   readonly onAddProject: () => void;
+  /** Right-click on a project row; the popover stays open behind the menu. */
+  readonly onProjectContextMenu?: (
+    project: ProjectSwitcherItem,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => void;
   /** "filter" shows "All projects" (for NavRail); "draft" shows "No project" / "Scratch workspace" (for NewThreadDraft). */
   readonly mode: "filter" | "draft";
   readonly variant?: "default" | "inline-hero" | "icon-trigger" | undefined;
@@ -53,6 +59,7 @@ export function ProjectSwitcher({
   selectedProjectId,
   onSelectProject,
   onAddProject,
+  onProjectContextMenu,
   mode,
   variant = "default",
   scratchProjectId = null,
@@ -446,6 +453,14 @@ export function ProjectSwitcher({
                       data-highlighted={isHighlighted ? "true" : undefined}
                       onMouseEnter={() => setActiveIndex(rowIndex)}
                       onClick={() => executeRow(rows[rowIndex])}
+                      onContextMenu={
+                        onProjectContextMenu === undefined
+                          ? undefined
+                          : (event) => {
+                              setActiveIndex(rowIndex);
+                              onProjectContextMenu(project, event);
+                            }
+                      }
                       className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors ${
                         isHighlighted
                           ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"

@@ -60,6 +60,7 @@ import {
   type ThreadMenuMove,
 } from "../state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
+import { isScratchProject } from "../state/projectRemoval.ts";
 import { getOptionValue, resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import {
   createSettledNavSummaryFromAppThread,
@@ -90,6 +91,11 @@ import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
 const ProjectSwitcher = retryableLazy(() =>
   import("./ProjectSwitcher.tsx").then((mod) => ({ default: mod.ProjectSwitcher })),
 );
+const RemoveProjectDialog = retryableLazy(() =>
+  import("./RemoveProjectConfirm.tsx").then((mod) => ({ default: mod.RemoveProjectDialog })),
+);
+
+type NavProjectRef = Pick<WireOrchestrationProjectShell, "id" | "title" | "workspaceRoot">;
 
 const MINUTE_TICK_MS = 60_000;
 const NAV_SEARCH_DEBOUNCE_MS = 180;
@@ -1191,6 +1197,9 @@ export const NavRail = memo(function NavRail({
     return thread && isThreadSettled(thread) ? thread : null;
   });
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
+  const scratchWorkspaceRoot = useCockpitStore(
+    (state) => state.serverConfig.config?.scratchWorkspaceRoot ?? null,
+  );
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const pendingGitHobotnicaDrafts = useCockpitStore((state) => state.pendingGitHobotnicaDrafts);
   const lastVisitedAtByThreadId = useCockpitStore((state) => state.lastVisitedAtByThreadId);
@@ -1225,6 +1234,7 @@ export const NavRail = memo(function NavRail({
   const [remoteSearch, setRemoteSearch] = useState<RemoteNavSearchState | null>(null);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmDeleteThreadId, setConfirmDeleteThreadId] = useState<string | null>(null);
+  const [removeProjectTarget, setRemoveProjectTarget] = useState<NavProjectRef | null>(null);
   const [dragState, setDragState] = useState<ActiveThreadDragState | null>(null);
   const [pendingOrderOverrides, setPendingOrderOverrides] = useState<
     Readonly<Record<string, PendingThreadOrderOverride>>
@@ -1421,6 +1431,44 @@ export const NavRail = memo(function NavRail({
   const handleOpenAddProject = () => {
     openAddProjectModal();
     if (isOverlay) onCloseOverlay?.();
+  };
+
+  const handleProjectContextMenu = (
+    project: NavProjectRef,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => {
+    if (prefersNativeContextMenu(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { x, y } = resolveContextMenuCoords(event, event.currentTarget);
+    const builtIn = isScratchProject(project, scratchWorkspaceRoot);
+    openContextMenu(
+      x,
+      y,
+      {
+        kind: "custom",
+        label: `Project ${project.title}`,
+        items: [
+          {
+            kind: "action",
+            id: "select-project",
+            label: "Select project",
+            checked: selectedProjectFilterId === project.id,
+            onSelect: () => setSelectedProjectFilterId(project.id),
+          },
+          { kind: "separator", id: "project-separator" },
+          {
+            kind: "action",
+            id: "remove-project",
+            label: builtIn ? "Built-in workspace cannot be removed" : "Remove project",
+            danger: !builtIn,
+            disabled: builtIn,
+            onSelect: () => setRemoveProjectTarget(project),
+          },
+        ],
+      },
+      { returnFocusTo: event.currentTarget },
+    );
   };
 
   const handleTogglePin = useCallback(
@@ -2347,6 +2395,7 @@ export const NavRail = memo(function NavRail({
               selectedProjectId={effectiveSelectedProjectId}
               onSelectProject={(projectId) => setSelectedProjectFilterId(projectId)}
               onAddProject={handleOpenAddProject}
+              onProjectContextMenu={handleProjectContextMenu}
               mode="filter"
               variant="icon-trigger"
               className="shrink-0"
@@ -2591,6 +2640,16 @@ export const NavRail = memo(function NavRail({
           </button>
         </div>
       </div>
+      {removeProjectTarget !== null ? (
+        <PanelErrorBoundary panelName="Remove project" inline={true}>
+          <Suspense fallback={null}>
+            <RemoveProjectDialog
+              project={removeProjectTarget}
+              onClose={() => setRemoveProjectTarget(null)}
+            />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
     </aside>
   );
 

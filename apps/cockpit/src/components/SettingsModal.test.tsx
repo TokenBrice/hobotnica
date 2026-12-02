@@ -2492,6 +2492,120 @@ describe("SettingsModal", () => {
     expect(container.textContent).toContain("hobotnica");
   });
 
+  it("removes a registered project after confirming that files on disk are kept, escalating to force when the server reports threads", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const settings = makeSettings();
+    const project = (id: string, title: string, workspaceRoot: string) => ({
+      id,
+      title,
+      workspaceRoot,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: T0,
+      updatedAt: T0,
+    });
+    const deleteProject = vi
+      .fn<(projectId: string, options?: { readonly force?: boolean }) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("Project proj-old is not empty."))
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Failed to mutate project."));
+    useCockpitStore.setState({
+      providers: [],
+      settings,
+      serverConfig: makeServerConfigState(settings, [], {
+        scratchWorkspaceRoot: "/home/dev/.hobotnica/scratch/",
+      }),
+      shell: {
+        ...useCockpitStore.getState().shell,
+        projectsById: {
+          "proj-old": project("proj-old", "old-repo", "/home/dev/git/old-repo"),
+          "proj-busy": project("proj-busy", "busy-repo", "/home/dev/git/busy-repo"),
+          "proj-scratch": project("proj-scratch", "Scratch", "/home/dev/.hobotnica/scratch"),
+        },
+        threadsById: {
+          "thread-1": {
+            id: "thread-1",
+            projectId: "proj-busy",
+            deletedAt: null,
+          } as unknown as ReturnType<
+            typeof useCockpitStore.getState
+          >["shell"]["threadsById"][string],
+        },
+      },
+      deleteProject,
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    await act(async () => {
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    const scratchRemove = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Built-in scratch workspace cannot be removed"]',
+    );
+    expect(scratchRemove?.disabled).toBe(true);
+
+    const removeOld = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove project old-repo"]',
+    )!;
+    expect(removeOld.disabled).toBe(false);
+    act(() => {
+      removeOld.click();
+    });
+    const confirm = () =>
+      container.querySelector<HTMLElement>('[role="alertdialog"][aria-label^="Remove project"]');
+    expect(confirm()?.getAttribute("aria-label")).toBe("Remove project old-repo");
+    expect(confirm()?.textContent).toContain("Files on disk are kept");
+    expect(confirm()?.textContent).toContain("~/git/old-repo");
+    expect(confirm()?.textContent).not.toContain("deleted");
+    expect(document.activeElement?.textContent).toBe("Cancel");
+
+    await act(async () => {
+      findButtonByText(confirm()!, /^Remove project$/)!.click();
+      await Promise.resolve();
+    });
+    expect(deleteProject).toHaveBeenNthCalledWith(1, "proj-old", undefined);
+    expect(confirm()?.textContent).toContain("This project still has threads");
+    expect(confirm()?.querySelector('[role="alert"]')).toBeNull();
+
+    await act(async () => {
+      findButtonByText(confirm()!, "Remove project and threads")!.click();
+      await Promise.resolve();
+    });
+    expect(deleteProject).toHaveBeenNthCalledWith(2, "proj-old", { force: true });
+    expect(confirm()).toBeNull();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Remove project busy-repo"]')!
+        .click();
+    });
+    expect(confirm()?.textContent).toContain("Its 1 thread and its history will be deleted.");
+    await act(async () => {
+      findButtonByText(confirm()!, "Remove project and threads")!.click();
+      await Promise.resolve();
+    });
+    expect(deleteProject).toHaveBeenNthCalledWith(3, "proj-busy", { force: true });
+    expect(confirm()?.querySelector('[role="alert"]')?.textContent).toBe(
+      "Failed to mutate project.",
+    );
+
+    act(() => {
+      findButtonByText(confirm()!, "Cancel")!.click();
+    });
+    expect(confirm()).toBeNull();
+    expect(deleteProject).toHaveBeenCalledTimes(3);
+  });
+
   it("closes on backdrop mousedown only, disables clean Save buttons with inline Saved/validation feedback, and lists Ctrl+B and Alt+T in Keybindings", async () => {
     const settings = makeSettings({
       addProjectBaseDirectory: "/home/dev/git",

@@ -600,6 +600,11 @@ export interface CockpitStoreState {
   readonly openInEditor: (input: WireLaunchEditorInput) => Promise<void>;
   readonly openExternal: (url: string) => Promise<void>;
   readonly mutateProject: (mutation: WireProjectMutation) => Promise<WireProject>;
+  /** Unregisters a project; the folder on disk is kept. `force` also deletes its threads. */
+  readonly deleteProject: (
+    projectId: string,
+    options?: { readonly force?: boolean },
+  ) => Promise<void>;
   readonly ensureScratchProject: () => Promise<WireProjectEnsureScratchResult>;
   readonly createNewProject: (
     input: WireProjectCreateNewInput,
@@ -2170,6 +2175,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           const cursor = readShellCursor(current);
           let shell = cursor === current.cursor ? current : { ...current, cursor };
           let threadSubagents = state.threadSubagentsByThreadId;
+          let projectFilter: { selectedProjectFilterId: null } | null = null;
           for (const item of frames) {
             if (
               item.kind === "project.updated" ||
@@ -2177,6 +2183,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               item.kind === "snapshot"
             ) {
               knownProjectIdentitiesSequence = null;
+            }
+            if (
+              item.kind === "project.removed" &&
+              item.projectId === state.selectedProjectFilterId
+            ) {
+              projectFilter = { selectedProjectFilterId: null };
             }
             shell = applyShellStreamItem(shell, item);
             const removedId =
@@ -2197,11 +2209,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               shell.cursor === null || shell.cursor === current.cursor
                 ? null
                 : { base: current.cursor, sequence: shell.cursor };
-            return threadSubagents === state.threadSubagentsByThreadId && !recovered
+            return threadSubagents === state.threadSubagentsByThreadId &&
+              !recovered &&
+              projectFilter === null
               ? state
               : {
                   threadSubagentsByThreadId: threadSubagents,
                   ...(recovered ? { lastError: null } : {}),
+                  ...projectFilter,
                 };
           }
           shellCursor = null;
@@ -2209,6 +2224,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ...syncShellDerived(shell),
             threadSubagentsByThreadId: threadSubagents,
             ...(recovered ? { lastError: null } : {}),
+            ...projectFilter,
           };
         });
         if (frames.some((item) => item.kind === "snapshot-required")) {
@@ -4684,6 +4700,19 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       mutateProject: async (mutation) => {
         const client = requireConnectedClient();
         return await client.callUnary("projects.mutate", mutation);
+      },
+
+      deleteProject: async (projectId, options) => {
+        const client = requireConnectedClient();
+        await client.callUnary("projects.mutate", {
+          type: "project.delete",
+          commandId: newClientId("cmd"),
+          projectId,
+          ...(options?.force === true ? { force: true } : {}),
+        });
+        set((state) =>
+          state.selectedProjectFilterId === projectId ? { selectedProjectFilterId: null } : state,
+        );
       },
 
       ensureScratchProject: async () => {

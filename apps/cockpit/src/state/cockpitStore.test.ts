@@ -5425,6 +5425,91 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     expect(store.getState().serverConfig.config?.drainState?.draining).toBe(false);
   });
 
+  it("deletes a project with optional force, surfaces not-empty refusals, and drops a removed project filter", async () => {
+    const { store, ws } = await connectedStore();
+    store.getState().setSelectedProjectFilterId("proj-a");
+
+    const refused = store.getState().deleteProject("proj-a");
+    const refusedReq = ws.findRequests("projects.mutate")[0]!;
+    expect(refusedReq.payload).toEqual({
+      type: "project.delete",
+      commandId: expect.any(String),
+      projectId: "proj-a",
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: refusedReq.id,
+      exit: {
+        _tag: "Failure",
+        cause: [
+          {
+            _tag: "Fail",
+            error: {
+              _tag: "ProjectMutationError",
+              commandId: "cmd-1",
+              message: "Project proj-a is not empty.",
+            },
+          },
+        ],
+      },
+    });
+    await expect(refused).rejects.toThrow("Project proj-a is not empty.");
+    expect(store.getState().selectedProjectFilterId).toBe("proj-a");
+
+    const forced = store.getState().deleteProject("proj-a", { force: true });
+    const forcedReq = ws.findRequests("projects.mutate")[1]!;
+    expect(forcedReq.payload).toMatchObject({
+      type: "project.delete",
+      projectId: "proj-a",
+      force: true,
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: forcedReq.id,
+      exit: { _tag: "Success", value: { id: "proj-a" } },
+    });
+    await forced;
+    expect(store.getState().selectedProjectFilterId).toBeNull();
+
+    // Another client removing the filtered project also falls back to All projects.
+    const shellReq = ws.findRequests("orchestration.subscribeShell")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 10,
+            projects: [
+              {
+                id: "proj-b",
+                title: "b",
+                workspaceRoot: "/repo/b",
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: T0,
+                updatedAt: T0,
+              },
+            ],
+            threads: [],
+            archivedThreads: [],
+          },
+        },
+        { kind: "synchronized" },
+      ],
+    });
+    store.getState().setSelectedProjectFilterId("proj-b");
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellReq.id,
+      values: [{ kind: "project.removed", projectId: "proj-b", sequence: 11 }],
+    });
+    expect(store.getState().shell.projectsById["proj-b"]).toBeUndefined();
+    expect(store.getState().selectedProjectFilterId).toBeNull();
+  });
+
   it("requests the read-only verification diff with the green tree and base commit", async () => {
     const { store, ws } = await connectedStore();
     const pending = store.getState().fetchVerifyGateDiff({

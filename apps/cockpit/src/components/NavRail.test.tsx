@@ -598,6 +598,139 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(container.querySelector('[role="dialog"][aria-label="Filter by project"]')).toBeNull();
   });
 
+  it("opens a project context menu on switcher row right-click and removes the project through the safe confirmation", async () => {
+    await import("./ProjectSwitcher.tsx");
+    await import("./RemoveProjectConfirm.tsx");
+    const deleteProject = vi
+      .fn<(projectId: string, options?: { readonly force?: boolean }) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-alpha": makeProject("proj-alpha", "Alpha Repo"),
+          "proj-beta": makeProject("proj-beta", "Beta Repo"),
+          "proj-scratch": makeProject("proj-scratch", "Scratch"),
+        },
+        threadsById: { "t-a1": makeThread("t-a1", "proj-alpha", { title: "Alpha Thread" }) },
+      },
+      serverConfig: {
+        ...useCockpitStore.getState().serverConfig,
+        config: {
+          ...useCockpitStore.getState().serverConfig.config,
+          scratchWorkspaceRoot: "/workspace/proj-scratch",
+        } as NonNullable<ReturnType<typeof useCockpitStore.getState>["serverConfig"]["config"]>,
+      },
+      selectedProjectFilterId: null,
+      deleteProject,
+    });
+    const appContextMenu = vi.fn();
+    document.body.addEventListener("contextmenu", appContextMenu);
+
+    const searchRef = createRef<HTMLInputElement>();
+    await act(async () => {
+      root.render(<NavRailWithContextMenu searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const openSwitcher = () => {
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>('button[aria-label="Filter by project"]')!
+          .click();
+      });
+    };
+    const rightClickProject = (title: string) => {
+      const option = Array.from(container.querySelectorAll<HTMLElement>('[role="option"]')).find(
+        (el) => el.textContent?.includes(title),
+      )!;
+      const event = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+        clientX: 120,
+        clientY: 80,
+      });
+      act(() => {
+        option.dispatchEvent(event);
+      });
+      return event;
+    };
+    const menu = () => container.querySelector<HTMLElement>('[data-context-menu="primary"]');
+    const menuItem = (label: string) =>
+      Array.from(menu()?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? []).find(
+        (item) => item.textContent?.trim() === label,
+      );
+    const removeDialog = () =>
+      document.body.querySelector<HTMLElement>('[role="dialog"][aria-label="Remove project"]');
+
+    openSwitcher();
+    const scratchEvent = rightClickProject("Scratch");
+    expect(scratchEvent.defaultPrevented).toBe(true);
+    expect(menuItem("Built-in workspace cannot be removed")?.disabled).toBe(true);
+    expect(menuItem("Remove project")).toBeUndefined();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(menu()).toBeNull();
+
+    // Without App's Escape arbiter the switcher closes with the menu; reopen it.
+    if (container.querySelector('[role="dialog"][aria-label="Filter by project"]') === null) {
+      openSwitcher();
+    }
+    const alphaEvent = rightClickProject("Alpha Repo");
+    expect(alphaEvent.defaultPrevented).toBe(true);
+    expect(appContextMenu).not.toHaveBeenCalled();
+    expect(menu()?.textContent).not.toContain("Command palette");
+    expect(menuItem("Select project")).toBeDefined();
+    expect(
+      container.querySelector('[role="dialog"][aria-label="Filter by project"]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      const item = menuItem("Remove project")!;
+      item.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      item.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(menu()).toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="Filter by project"]')).toBeNull();
+    const dialog = removeDialog()!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain("Remove Alpha Repo from Hobotnica?");
+    expect(dialog.textContent).toContain("Files on disk are kept");
+    expect(dialog.textContent).toContain("Its 1 thread and its history will be deleted.");
+
+    await act(async () => {
+      Array.from(dialog.querySelectorAll("button"))
+        .find((button) => button.textContent === "Remove project and threads")!
+        .click();
+      await Promise.resolve();
+    });
+    expect(deleteProject).toHaveBeenCalledWith("proj-alpha", { force: true });
+    expect(removeDialog()).toBeNull();
+
+    openSwitcher();
+    rightClickProject("Beta Repo");
+    await act(async () => {
+      const item = menuItem("Remove project")!;
+      item.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      item.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(removeDialog()?.textContent).not.toContain("deleted");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(removeDialog()).toBeNull();
+    expect(deleteProject).toHaveBeenCalledTimes(1);
+    document.body.removeEventListener("contextmenu", appContextMenu);
+  });
+
   it("manages collapsible Settled shelf, Show 25 more pagination, and active settled thread visibility", () => {
     const loadOlderSettledThreads = vi.fn().mockResolvedValue(undefined);
     const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });

@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Server,
   SlidersHorizontal,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -46,6 +47,7 @@ import { findProviderForCanonicalKey, resolvePreferredEditor } from "../state/co
 import { useCockpitStore, type SettingsModalTab } from "../state/cockpitStore.ts";
 import type { CockpitStreamWidth } from "../state/localPersistence.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
+import { isScratchProject } from "../state/projectRemoval.ts";
 import { formatResetCountdown } from "../state/providerOptions.ts";
 import {
   CANONICAL_PROVIDER_META,
@@ -58,6 +60,7 @@ import { readViewportWidth } from "../state/workspaceLayout.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
 import { QuotaMicroBars } from "./QuotaMicroBars.tsx";
+import { RemoveProjectConfirm } from "./RemoveProjectConfirm.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 import { ServerRuntimeSection } from "./ServerRuntimeSection.tsx";
 import { TeamsSettingsTab } from "./TeamsSettingsTab.tsx";
@@ -2150,6 +2153,7 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
   const [savedField, setSavedField] = useState<string | null>(null);
   const [baseDirError, setBaseDirError] = useState<string | null>(null);
   const [autoSettleError, setAutoSettleError] = useState<string | null>(null);
+  const [removingProjectId, setRemovingProjectId] = useState<string | null>(null);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears inline Saved feedback timer on unmount
@@ -2178,6 +2182,10 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
         .toSorted((left, right) => left.title.localeCompare(right.title)),
     [projectsById],
   );
+  const removingProject =
+    removingProjectId === null
+      ? null
+      : (registeredProjects.find((project) => project.id === removingProjectId) ?? null);
 
   const enabledProvidersWithModels = useMemo(
     () => providers.filter((provider) => provider.enabled && provider.models.length > 0),
@@ -2565,23 +2573,56 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
                 Projects ({registeredProjects.length})
               </div>
               <ul className="max-h-36 space-y-1 overflow-x-hidden overflow-y-auto">
-                {registeredProjects.map((project) => (
-                  <li
-                    key={project.id}
-                    className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2.5 py-1.5"
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <ProjectFavicon project={project} size="sm" />
-                      <span className="truncate font-medium text-[var(--ink-primary)]">
-                        {project.title}
+                {registeredProjects.map((project) => {
+                  const builtIn = isScratchProject(
+                    project,
+                    serverConfig?.scratchWorkspaceRoot ?? null,
+                  );
+                  const removeLabel = builtIn
+                    ? "Built-in scratch workspace cannot be removed"
+                    : `Remove project ${project.title}`;
+                  return (
+                    <li
+                      key={project.id}
+                      className={`flex items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--surface-subtle)] py-1.5 pr-1 pl-2.5 ${
+                        removingProjectId === project.id
+                          ? "ring-1 ring-[var(--status-failed)]/40"
+                          : ""
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <ProjectFavicon project={project} size="sm" />
+                        <span className="truncate font-medium text-[var(--ink-primary)]">
+                          {project.title}
+                        </span>
                       </span>
-                    </span>
-                    <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-                      {shortenHomePath(project.workspaceRoot)}
-                    </span>
-                  </li>
-                ))}
+                      <span className="flex min-w-0 items-center gap-1">
+                        <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
+                          {shortenHomePath(project.workspaceRoot)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={builtIn}
+                          onClick={() => setRemovingProjectId(project.id)}
+                          aria-label={removeLabel}
+                          title={builtIn ? removeLabel : "Remove project (files on disk are kept)"}
+                          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--ink-muted)]"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
+              {removingProject !== null ? (
+                <RemoveProjectConfirm
+                  key={removingProject.id}
+                  project={removingProject}
+                  onCancel={() => setRemovingProjectId(null)}
+                  onRemoved={() => setRemovingProjectId(null)}
+                />
+              ) : null}
             </div>
           ) : null}
         </div>
