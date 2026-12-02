@@ -268,6 +268,221 @@ const override = Effect.fn("checkChanged.override")(function* (
   return value;
 });
 
+export interface PlannedCommand {
+  readonly name: string;
+  readonly args: ReadonlyArray<string>;
+  readonly weight?: number;
+  readonly lock?: "vitest" | "cargo";
+}
+
+// Tests of a changed file that no test beside it covers.
+const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string>]> = [
+  [
+    /^apps\/server\/src\/security\/localAuthHttp\.ts$/,
+    [
+      "apps/server/src/security/LocalAuth.test.ts",
+      "apps/server/src/security/Stage1c2Integration.test.ts",
+    ],
+  ],
+  [
+    /^packages\/contracts\/src\/__fixtures__\/orchestrationV2\.golden\.json$/,
+    [
+      "packages/contracts/src/cockpitWireTypes.test.ts",
+      "packages/contracts/src/cockpitWireFixtures.test.ts",
+      "apps/cockpit/src/state/orchestrationV2Projection.test.ts",
+    ],
+  ],
+  [/^\.github\/scripts\/ci-changes\.cjs$/, ["scripts/check-changed.test.ts"]],
+  [/^\.github\/scripts\/release-gate\.mjs$/, ["scripts/release-gate.test.mjs"]],
+  [/^packaging\/linux\//, ["apps/server/src/bridge/LinuxPackaging.test.ts"]],
+];
+
+// These audit tests read files across packages, so no changed file beside them selects them.
+const SERVER_AUDITS = [
+  "apps/server/src/provider/AgentContextBudget.test.ts",
+  "apps/server/src/provider/AgentInstructionsSmoke.test.ts",
+  "apps/server/src/mcp/mcpIdentityGate.test.ts",
+  "apps/server/src/bridge/LinuxPackaging.test.ts",
+];
+const COCKPIT_AUDITS = [
+  "apps/cockpit/src/styles/cssAudit.test.ts",
+  "apps/cockpit/src/components/ProviderIcons.test.tsx",
+];
+const DOCS_AUDIT = "scripts/docs-parity.test.ts";
+const DOCS = /^(docs\/|\.agents\/|\.claude\/|[^/]+\.md$|hobotnica\.json$)/;
+const VERSION_MANIFESTS = new Set([
+  "apps/server/package.json",
+  "apps/cockpit/package.json",
+  "packages/contracts/package.json",
+  "apps/desktop/tauri.conf.json",
+  "apps/desktop/Cargo.toml",
+  "apps/desktop/Cargo.lock",
+  "CHANGELOG.md",
+]);
+// Lint rules and the root config apply to every file, not just the changed ones.
+const WHOLE_REPO_LINT = /^(oxlint-plugin-hobotnica\/|vite\.config\.ts$)/;
+const VITEST_WORKERS = 4;
+
+export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
+  root: string,
+  files: ReadonlyArray<string>,
+  packages: ReturnType<typeof readWorkspace>,
+  concurrency: number,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const inRoot = (file: string) => path.join(root, file);
+  const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
+  const code = present.filter((file) => CODE.test(file));
+  const { affected, outputs } = decide(files, packages, false);
+
+  // Changed test files, and the test files beside a changed source file
+  // (foo.ts -> foo.test.ts, foo.browser.test.tsx). Vitest's import-graph
+  // `related` reaches most of a package: one leaf server file pulled in 252 of
+  // 406 server test files and took 7 minutes. CI runs the rest.
+  const tests = new Set(code.filter((file) => TEST.test(file)));
+  for (const file of code) {
+    const dir = path.dirname(file);
+    const prefix = `${path.basename(file).replace(CODE, "")}.`;
+    for (const entry of yield* fs.readDirectory(inRoot(dir))) {
+      if (entry.startsWith(prefix) && TEST.test(entry)) tests.add(path.join(dir, entry));
+    }
+  }
+  const selected: Array<string> = [];
+  for (const [pattern, related] of RELATED_TESTS) {
+    if (files.some((file) => pattern.test(file))) selected.push(...related);
+  }
+  if (affected.includes("hobotnica")) selected.push(...SERVER_AUDITS);
+  if (affected.includes("@hobotnica/cockpit")) selected.push(...COCKPIT_AUDITS);
+  if (
+    affected.includes("hobotnica") ||
+    affected.includes("@hobotnica/cockpit") ||
+    files.some(
+      (file) =>
+        /^(?:apps\/|packages\/|packaging\/linux\/|scripts\/)/.test(file) && !TEST.test(file),
+    )
+  ) {
+    selected.push("apps/server/src/security/noPhoneHome.test.ts");
+  }
+  if (files.some((file) => DOCS.test(file))) selected.push(DOCS_AUDIT);
+  for (const test of selected) {
+    if (yield* fs.exists(inRoot(test))) tests.add(test);
+  }
+
+  // Every affected package but the server runs its whole suite, as CI does; the
+  // server's would take too long. One Vitest run covers them all: absolute directory
+  // filters match only their own files, where scripts/ would also match the server's.
+  const suites = packages
+    .filter((pkg) => pkg.hasTest && pkg.name !== "hobotnica" && affected.includes(pkg.name))
+    .map((pkg) => pkg.dir)
+    .sort();
+  const testArgs = [
+    ...suites.map((dir) => `${inRoot(dir)}/`),
+    ...[...tests].filter((file) => !suites.some((dir) => file.startsWith(`${dir}/`))).sort(),
+  ];
+
+  const runKnip = files.some(
+    (file) => CODE.test(file) || path.basename(file) === "package.json" || file === "knip.jsonc",
+  );
+
+  // A version bump can leave a patch unused, causing pnpm to reject the install.
+  const runPatchCheck = files.some(
+    (file) =>
+      file === "pnpm-workspace.yaml" ||
+      file === "pnpm-lock.yaml" ||
+      file === ".pnpmfile.cjs" ||
+      file.startsWith("patches/") ||
+      file.startsWith("apps/cockpit/deps/") ||
+      path.basename(file) === "package.json",
+  );
+
+  const graphql = ["packages/source-control-github"].filter((dir) =>
+    files.some((file) => file.startsWith(`${dir}/`)),
+  );
+  const wholeRepo = files.some((file) => WHOLE_REPO_LINT.test(file));
+  const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
+  const typecheckWorkers = Math.min(concurrency, affected.length);
+  // Vitest's workers each take a budget slot, so it never oversubscribes the machine.
+  const testWorkers = Math.min(concurrency, VITEST_WORKERS);
+  const desktop = files.some((file) => file.startsWith("apps/desktop/"));
+
+  const commands: Array<PlannedCommand> = [
+    ...(wholeRepo
+      ? [{ name: "format (all files)", args: ["fmt", "--check"] }]
+      : present.length > 0
+        ? [
+            {
+              name: "format",
+              args: ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present],
+            },
+          ]
+        : []),
+    ...(wholeRepo
+      ? [{ name: "lint (all files)", args: ["run", "lint"] }]
+      : code.length > 0
+        ? [{ name: "lint", args: ["lint", "--no-error-on-unmatched-pattern", ...code] }]
+        : []),
+    ...(runKnip ? [{ name: "knip", args: ["run", "knip:check:files"] }] : []),
+    ...graphql.map((dir) => ({
+      name: `graphql (${dir})`,
+      args: ["run", "--filter", `./${dir}`, "generate", "--check"],
+    })),
+    ...(files.some((file) => VERSION_MANIFESTS.has(file))
+      ? [{ name: "versions", args: ["run", "check:versions"] }]
+      : []),
+    ...(affected.length > 0
+      ? [
+          {
+            // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so dependency order
+            // only made dependents wait: --parallel cut a contracts change from 13 s to 9 s.
+            name: `typecheck (${affected.length} packages)`,
+            args: [
+              "run",
+              "--cache",
+              "--parallel",
+              "--concurrency-limit",
+              String(typecheckWorkers),
+              ...filters(affected),
+              "typecheck",
+            ],
+            weight: typecheckWorkers,
+          },
+        ]
+      : []),
+    // From the repo root, the root vite.config.ts hands each file to its package's config.
+    ...(testArgs.length > 0
+      ? [
+          {
+            name: `test (${[
+              ...(suites.length > 0 ? [`${suites.length} suites`] : []),
+              ...(testArgs.length > suites.length
+                ? [`${testArgs.length - suites.length} files`]
+                : []),
+            ].join(", ")})`,
+            args: ["test", "run", "--passWithNoTests", `--maxWorkers=${testWorkers}`, ...testArgs],
+            weight: testWorkers,
+            lock: "vitest" as const,
+          },
+        ]
+      : []),
+    ...(desktop
+      ? [
+          { name: "desktop fmt", args: ["run", "desktop:fmt:check"] },
+          { name: "test desktop", args: ["run", "desktop:test"], lock: "cargo" as const },
+          { name: "desktop clippy", args: ["run", "desktop:clippy"], lock: "cargo" as const },
+        ]
+      : []),
+  ];
+
+  const ciOnly = Object.entries({
+    "server test suite": outputs.test_server,
+    "server browser tests": outputs.test_server,
+    build: outputs.build,
+    "desktop:build": outputs.test_desktop,
+  }).flatMap(([job, runs]) => (runs ? [job] : []));
+  return { commands, runPatchCheck, runKnip, ciOnly };
+});
+
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
@@ -398,61 +613,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     return 0;
   }
 
-  const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
-  const code = present.filter((file) => CODE.test(file));
   const packages = readWorkspace();
-  const { affected, outputs } = decide(files, packages, false);
-
-  // Changed test files, and the test files beside a changed source file
-  // (foo.ts -> foo.test.ts, foo.browser.test.tsx). Vitest's import-graph
-  // `related` reaches most of a package: one leaf server file pulled in 252 of
-  // 406 server test files and took 7 minutes. CI runs the rest.
-  const tests = new Set(code.filter((file) => TEST.test(file)));
-  for (const file of code) {
-    const dir = path.dirname(file);
-    const prefix = `${path.basename(file).replace(CODE, "")}.`;
-    for (const entry of yield* fs.readDirectory(inRoot(dir))) {
-      if (entry.startsWith(prefix) && TEST.test(entry)) tests.add(path.join(dir, entry));
-    }
-  }
-  // These audit tests read files across packages, so no changed file beside them selects them.
-  const auditTests: Array<string> = [];
-  if (affected.includes("hobotnica")) {
-    auditTests.push("apps/server/src/provider/AgentContextBudget.test.ts");
-  }
-  if (affected.includes("@hobotnica/cockpit")) {
-    auditTests.push("apps/cockpit/src/styles/cssAudit.test.ts");
-  }
-  if (
-    affected.includes("hobotnica") ||
-    affected.includes("@hobotnica/cockpit") ||
-    files.some(
-      (file) =>
-        /^(?:apps\/|packages\/|packaging\/linux\/|scripts\/)/.test(file) &&
-        !TEST.test(file) &&
-        file !== "packaging/linux/README.md",
-    )
-  ) {
-    auditTests.push("apps/server/src/security/noPhoneHome.test.ts");
-  }
-  for (const auditTest of auditTests) {
-    if (yield* fs.exists(inRoot(auditTest))) tests.add(auditTest);
-  }
-
-  const runKnip = files.some(
-    (file) => CODE.test(file) || path.basename(file) === "package.json" || file === "knip.jsonc",
-  );
-
-  // A version bump can leave a patch unused, causing pnpm to reject the install.
-  const runPatchCheck = files.some(
-    (file) =>
-      file === "pnpm-workspace.yaml" ||
-      file === "pnpm-lock.yaml" ||
-      file === ".pnpmfile.cjs" ||
-      file.startsWith("patches/") ||
-      file.startsWith("apps/cockpit/deps/") ||
-      path.basename(file) === "package.json",
-  );
+  const plan = yield* planChecks(root, files, packages, concurrency);
 
   // Output is piped, so keep the colors a terminal would get.
   const env = process.stdout.isTTY ? { FORCE_COLOR: "1" } : {};
@@ -508,65 +670,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }),
   ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
 
-  const graphql = ["packages/source-control-github"].filter((dir) =>
-    files.some((file) => file.startsWith(`${dir}/`)),
-  );
-  const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
-  const typecheckWorkers = Math.min(concurrency, affected.length);
-  const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
-
   const steps: Array<Step<never>> = [
-    ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
-    ...(present.length > 0
-      ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
-      : []),
-    ...(code.length > 0
-      ? [command("lint", ["lint", "--no-error-on-unmatched-pattern", ...code])]
-      : []),
-    ...(runKnip ? [command("knip", ["run", "knip:check:files"])] : []),
-    ...graphql.map((dir) =>
-      command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
-    ),
-    ...(affected.length > 0
-      ? [
-          {
-            // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so dependency order
-            // only made dependents wait: --parallel cut a contracts change from 13 s to 9 s.
-            ...command(`typecheck (${affected.length} packages)`, [
-              "run",
-              "--cache",
-              "--parallel",
-              "--concurrency-limit",
-              String(typecheckWorkers),
-              ...filters(affected),
-              "typecheck",
-            ]),
-            weight: typecheckWorkers,
-          },
-        ]
-      : []),
-    // From the repo root, the root vite.config.ts hands each file to its package's config.
-    ...(tests.size > 0
-      ? [
-          {
-            ...command(`test (${tests.size} files)`, [
-              "test",
-              "run",
-              "--passWithNoTests",
-              "--maxWorkers=4",
-              ...tests,
-            ]),
-            lock: "vitest" as const,
-          },
-        ]
-      : []),
-    ...(files.some((file) => file.startsWith("apps/desktop/"))
-      ? [
-          command("desktop fmt", ["run", "desktop:fmt:check"]),
-          { ...command("test desktop", ["run", "desktop:test"]), lock: "cargo" as const },
-          { ...command("desktop clippy", ["run", "desktop:clippy"]), lock: "cargo" as const },
-        ]
-      : []),
+    ...(plan.runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
+    ...plan.commands.map(({ args, ...command }) => ({ ...command, run: vp(args) })),
   ];
 
   const results = yield* runSteps(steps, {
@@ -587,14 +693,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         "failure. Raise the timeout or lower --concurrency.",
     );
   }
-  const ciOnly = Object.entries({
-    "full test suites": outputs.test || outputs.test_cockpit || outputs.test_server,
-    "server browser tests": outputs.test_server,
-    build: outputs.build,
-  }).flatMap(([job, runs]) => (runs ? [job] : []));
-  if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
-  if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
-  if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
+  if (plan.ciOnly.length > 0) summary.push(`  CI also runs: ${plan.ciOnly.join(", ")}`);
+  if (!plan.runPatchCheck)
+    summary.push("  unused patch check skipped: no dependency files changed");
+  if (!plan.runKnip) summary.push("  knip skipped: no code or manifest changed");
   yield* Console.log(`\n${summary.join("\n")}`);
 
   // List afresh: a file created during the run is in no earlier listing.

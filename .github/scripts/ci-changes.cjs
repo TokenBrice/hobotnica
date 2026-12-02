@@ -7,12 +7,14 @@ const root = path.resolve(__dirname, "../..");
 
 const INERT = [
   /^docs\//,
-  /^\.(agents|cursor|vscode|devcontainer|repos)\//,
+  /^\.(agents|claude|cursor|vscode|devcontainer)\//,
+  // A worktree may link .repos instead of holding the directory.
+  /^\.repos(\/|$)/,
   /^\.github\/ISSUE_TEMPLATE\//,
   /^\.github\/pull_request_template\.md$/,
   /^\.github\/SECURITY\.md$/,
-  /^packaging\/linux\/README\.md$/,
   /^[^/]+\.md$/,
+  /^hobotnica\.json$/,
   /^LICENSE$/,
 ];
 
@@ -27,8 +29,16 @@ const EXTRA_OWNERS = [
   // Vite configs and tsconfigs of these apps import scripts/lib directly.
   [/^scripts\/lib\//, ["@hobotnica/cockpit", "hobotnica"]],
   [/^scripts\/smoke-installed-artifact\.ts$/, ["@hobotnica/cockpit", "hobotnica"]],
-  [/^packaging\/linux\/(?!README\.md$)/, ["hobotnica"]],
+  // LinuxPackaging.test.ts asserts on the packaging README too.
+  [/^packaging\/linux\//, ["hobotnica"]],
+  [/^apps\/desktop\/icons\/128x128\.png$/, ["@hobotnica/cockpit", "hobotnica"]],
 ];
+
+// A test file nothing imports affects only its own package. Shared test helpers,
+// setup files, and testing packages are imported, so they still reach dependents.
+const LEAF_TEST = /\.test\.(ts|tsx|mts|mjs|js|cjs)$/;
+const SHARED_TEST_CODE =
+  /(^|\/)(testkit|testUtils|testFixtures)\/|\.setup\.|^packages\/[^/]+-testing\//;
 
 // These tests read other packages without declaring runtime dependencies.
 const TEST_ONLY_DEPS = {
@@ -100,6 +110,7 @@ function ownersOf(file, packages) {
 function decide(files, packages, full) {
   const all = new Set(packages.map((pkg) => pkg.name));
   let affected = new Set();
+  const leafOwners = new Set();
   let failOpen = files === null;
   let allJs = false;
 
@@ -117,7 +128,8 @@ function decide(files, packages, full) {
       failOpen = true;
       console.error(`Runs everything: ${file}`);
     } else {
-      for (const owner of owners) affected.add(owner);
+      const leaf = LEAF_TEST.test(file) && !SHARED_TEST_CODE.test(file);
+      for (const owner of owners) (leaf ? leafOwners : affected).add(owner);
     }
   }
 
@@ -138,6 +150,7 @@ function decide(files, packages, full) {
     for (const [name, deps] of Object.entries(TEST_ONLY_DEPS)) {
       if (deps.some((dep) => affected.has(dep))) affected.add(name);
     }
+    for (const owner of leafOwners) affected.add(owner);
   }
 
   const tested = packages.filter(

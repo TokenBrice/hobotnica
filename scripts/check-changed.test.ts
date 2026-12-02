@@ -20,6 +20,7 @@ import {
   defaultConcurrency,
   gitLines,
   ignoredCheckInputs,
+  planChecks,
   runSteps,
   snapshotChanges,
   type Step,
@@ -44,12 +45,48 @@ describe("check:changed", () => {
       ".github/ISSUE_TEMPLATE/bug_report.yml",
       ".github/pull_request_template.md",
       ".github/SECURITY.md",
-      "packaging/linux/README.md",
+      ".claude/settings.json",
+      ".repos",
+      ".repos/effect/LLMS.md",
+      "hobotnica.json",
       "CHANGELOG.md",
       "CODE_OF_CONDUCT.md",
     ]) {
       assert.deepStrictEqual(decide([file], packages, false).affected, [], file);
     }
+  });
+
+  it("maps the packaging README and the desktop icon the apps read to their owners", () => {
+    const packages = readWorkspace();
+    assert.deepStrictEqual(decide(["packaging/linux/README.md"], packages, false).affected, [
+      "@hobotnica/scripts",
+      "hobotnica",
+    ]);
+    assert.includeMembers(decide(["apps/desktop/icons/128x128.png"], packages, false).affected, [
+      "@hobotnica/cockpit",
+      "hobotnica",
+    ]);
+  });
+
+  it("keeps a leaf test edit to its own package but fans out shared test code and source", () => {
+    const packages = readWorkspace();
+    const affected = (files: Array<string>) => decide(files, packages, false).affected;
+    assert.deepStrictEqual(affected(["packages/shared/src/HostProcess.test.ts"]), [
+      "@hobotnica/shared",
+    ]);
+    assert.deepStrictEqual(affected(["apps/server/src/security/LocalAuth.test.ts"]), ["hobotnica"]);
+    const dependents = affected(["packages/shared/src/agentAwareness.ts"]).length;
+    assert.isAbove(dependents, 10);
+    for (const files of [
+      ["packages/shared/src/agentAwareness.test.ts", "packages/shared/src/agentAwareness.ts"],
+      ["packages/shared/src/testUtils/fixture.test.ts"],
+      ["packages/shared/src/testkit/fixture.test.ts"],
+      ["packages/shared/src/testFixtures/fixture.test.ts"],
+      ["packages/shared/src/server.setup.test.ts"],
+    ]) {
+      assert.strictEqual(affected(files).length, dependents, files.join(", "));
+    }
+    assert.isAbove(affected(["packages/provider-testing/src/fake.test.ts"]).length, 1);
   });
 
   it("maps smoke-installed-artifact and Linux packaging scripts to their owning apps", () => {
@@ -346,6 +383,138 @@ describe("check:changed", () => {
   });
 });
 
+const repoRoot = NodePath.resolve(import.meta.dirname, "..");
+const suite = (dir: string) => `${NodePath.join(repoRoot, dir)}/`;
+const SERVER_AUDITS = [
+  "apps/server/src/bridge/LinuxPackaging.test.ts",
+  "apps/server/src/mcp/mcpIdentityGate.test.ts",
+  "apps/server/src/provider/AgentContextBudget.test.ts",
+  "apps/server/src/provider/AgentInstructionsSmoke.test.ts",
+  "apps/server/src/security/noPhoneHome.test.ts",
+];
+const planFor = (files: ReadonlyArray<string>) =>
+  planChecks(repoRoot, files, readWorkspace(), 4).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.runPromise,
+  );
+const vitestArgs = (plan: Awaited<ReturnType<typeof planFor>>) =>
+  plan.commands.find(({ args }) => args[0] === "test")?.args.slice(4);
+
+describe("planChecks test selection", () => {
+  it.each([
+    {
+      label: "the local auth HTTP routes",
+      files: ["apps/server/src/security/localAuthHttp.ts"],
+      tests: [
+        suite("scripts"),
+        ...SERVER_AUDITS.slice(0, 4),
+        "apps/server/src/security/LocalAuth.test.ts",
+        "apps/server/src/security/Stage1c2Integration.test.ts",
+        SERVER_AUDITS[4],
+      ],
+    },
+    {
+      label: "Linux packaging",
+      files: ["packaging/linux/hobotnica.service"],
+      tests: [suite("scripts"), ...SERVER_AUDITS],
+    },
+    {
+      label: "a cockpit source file",
+      files: ["apps/cockpit/src/App.tsx"],
+      tests: [suite("apps/cockpit"), suite("scripts"), ...SERVER_AUDITS],
+    },
+    {
+      label: "a leaf package test",
+      files: ["packages/shared/src/HostProcess.test.ts"],
+      tests: [suite("packages/shared")],
+    },
+    {
+      label: "the lint plugin",
+      files: ["oxlint-plugin-hobotnica/index.ts"],
+      tests: [suite("oxlint-plugin-hobotnica")],
+    },
+    {
+      label: "a Rust-only desktop change",
+      files: ["apps/desktop/src/main.rs"],
+      tests: ["apps/server/src/security/noPhoneHome.test.ts"],
+    },
+    { label: "a user doc", files: ["docs/user/install.md"], tests: undefined },
+    { label: "the changelog", files: ["CHANGELOG.md"], tests: undefined },
+  ])("emits the Vitest filters for $label", async ({ files, tests }) => {
+    assert.deepStrictEqual(vitestArgs(await planFor(files)), tests);
+  });
+
+  it("runs each golden fixture test once, inside the suites that cover it", async () => {
+    const args = vitestArgs(
+      await planFor(["packages/contracts/src/__fixtures__/orchestrationV2.golden.json"]),
+    )!;
+    assert.includeMembers(args, [suite("apps/cockpit"), suite("packages/contracts")]);
+    assert.isFalse(args.some((arg) => arg.includes("cockpitWire")));
+    assert.isFalse(args.some((arg) => arg.includes("orchestrationV2Projection")));
+  });
+
+  it.each([".github/scripts/ci-changes.cjs", ".github/scripts/release-gate.mjs"])(
+    "runs the scripts suite, not a second copy of its test, for %s",
+    async (file) => {
+      const args = vitestArgs(await planFor([file]))!;
+      assert.include(args, suite("scripts"));
+      assert.isFalse(args.some((arg) => arg.startsWith("scripts/")));
+    },
+  );
+
+  it("bounds Vitest workers by the budget and charges a slot per worker", async () => {
+    const plan = await planChecks(
+      repoRoot,
+      ["packages/shared/src/HostProcess.test.ts"],
+      readWorkspace(),
+      2,
+    ).pipe(Effect.provide(NodeServices.layer), Effect.runPromise);
+    const test = plan.commands.find(({ args }) => args[0] === "test")!;
+    assert.include(test.args, "--maxWorkers=2");
+    assert.strictEqual(test.weight, 2);
+    assert.strictEqual(test.lock, "vitest");
+  });
+
+  it("lints and formats the whole repo when lint rules or the root config change", async () => {
+    for (const file of ["oxlint-plugin-hobotnica/index.ts", "vite.config.ts"]) {
+      const plan = await planFor([file]);
+      assert.deepStrictEqual(
+        plan.commands.filter(({ name }) => /^(format|lint)\b/.test(name)).map(({ args }) => args),
+        [
+          ["fmt", "--check"],
+          ["run", "lint"],
+        ],
+        file,
+      );
+    }
+  });
+
+  it.each([
+    "apps/server/package.json",
+    "apps/cockpit/package.json",
+    "packages/contracts/package.json",
+    "apps/desktop/tauri.conf.json",
+    "apps/desktop/Cargo.toml",
+    "apps/desktop/Cargo.lock",
+    "CHANGELOG.md",
+  ])("checks versions when %s changes", async (file) => {
+    const plan = await planFor([file]);
+    assert.deepStrictEqual(plan.commands.find(({ name }) => name === "versions")?.args, [
+      "run",
+      "check:versions",
+    ]);
+  });
+
+  it("lists the jobs only CI runs, desktop build included", async () => {
+    assert.deepStrictEqual((await planFor(["apps/desktop/src/main.rs"])).ciOnly, ["desktop:build"]);
+    assert.deepStrictEqual((await planFor(["apps/server/src/security/localAuthHttp.ts"])).ciOnly, [
+      "server test suite",
+      "server browser tests",
+      "build",
+    ]);
+  });
+});
+
 // Hooks export GIT_DIR and GIT_INDEX_FILE, and user config or the default
 // ~/.config/git/ignore can ignore or sign fixture files.
 // Git for Windows rejects the null device as a config path, so use an empty file.
@@ -584,6 +753,7 @@ function launcherFixture(extraCommittedFiles: ReadonlyArray<readonly [string, st
             TEMP: NodeOS.tmpdir(),
             RECORDS: records,
             FAIL_STEP: failStep,
+            CHECK_CHANGED_CONCURRENCY: "4",
             ...options.env,
           },
         },
