@@ -550,7 +550,6 @@ function LiveChildInspectorBody({
     inspectorRef?.current?.focus();
   }, [inspectorRef, pendingSiblingFocusRef]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks viewport width for narrow/quarter-tile navigation controls
   useEffect(() => {
     if (showNavToggle !== undefined && onBack !== undefined) return;
     const handleResize = () => {
@@ -571,7 +570,6 @@ function LiveChildInspectorBody({
     };
   }, []);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes the header More menu on outside pointerdown or Escape
   useEffect(() => {
     if (!moreMenuOpen) return;
     const handlePointerDown = (event: PointerEvent) => {

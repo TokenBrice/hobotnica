@@ -61,7 +61,6 @@ function OverlayErrorShell({ panelName, onDismiss, children }: OverlayErrorShell
 
   useRestoreFocus(true, dialogRef);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- traps Tab focus and binds Escape dismiss while overlay error dialog is mounted
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (

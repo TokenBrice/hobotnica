@@ -148,7 +148,6 @@ export function RemoveProjectDialog({ project, onClose }: RemoveProjectDialogPro
   const pendingRef = useRef(false);
   useRestoreFocus(true);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- window capture Escape closes this dialog before the app panel cascade closes the nav drawer underneath
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;

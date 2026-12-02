@@ -182,7 +182,6 @@ export function ProjectSwitcher({
     setOpen(true);
   }, [computeDefaultIndex, mode, selectableProjects]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses popover search input and closes popover on outside click or capture-phase Escape
   useEffect(() => {
     if (!open) return;
     searchInputRef.current?.focus();

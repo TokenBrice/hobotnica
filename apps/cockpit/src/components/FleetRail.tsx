@@ -214,7 +214,6 @@ const FleetAgentRow = memo(function FleetAgentRow({
     };
   }, []);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes the row action menu on outside pointerdown or Escape
   useEffect(() => {
     if (!menuOpen) return;
     const handlePointerDown = (event: PointerEvent) => {

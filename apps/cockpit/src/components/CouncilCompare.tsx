@@ -471,7 +471,6 @@ export function CouncilCompare({
 
   const latestSeatsRef = useRef(seats);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes Council Compare takeover when Escape is pressed
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (

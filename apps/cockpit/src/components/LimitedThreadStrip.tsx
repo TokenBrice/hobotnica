@@ -12,7 +12,6 @@ const pill =
 
 function ResetCountdown({ resetAt }: { readonly resetAt: string }) {
   const [now, setNow] = useState(Date.now);
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- ticks the visible reset countdown against the clock
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);

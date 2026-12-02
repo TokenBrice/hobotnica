@@ -84,7 +84,6 @@ function formatCountdown(remainingMs: number): string {
 function DrainDeadline({ drain }: { readonly drain: WireServerDrainState }) {
   const deadlineMs = drain.deadlineAt === null ? null : Date.parse(drain.deadlineAt);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- ticks the wall clock once a second for the drain deadline countdown
   useEffect(() => {
     if (deadlineMs === null || drain.reason !== null) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);

@@ -200,7 +200,6 @@ interface RemoteNavSearchRow {
 function useNowMinute(): number {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- refreshes relative age labels once per minute with a single shared timer
   useEffect(() => {
     const timerId = setInterval(() => {
       setNowMs(Date.now());
@@ -1256,7 +1255,6 @@ export const NavRail = memo(function NavRail({
     [],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes overlay navigation drawer on Escape in half-tile mode
   useEffect(() => {
     if (!isOverlay || !onCloseOverlay) return;
     const handleKeyDown = (event: KeyboardEvent) => {

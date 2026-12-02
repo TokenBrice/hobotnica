@@ -169,7 +169,6 @@ export function ContextMenu({ menu }: ContextMenuProps) {
     }
   }, [openSubmenu]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- dismisses floating context menu on outside mousedown, capture-phase Escape/Tab, scroll, resize, or window blur
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;

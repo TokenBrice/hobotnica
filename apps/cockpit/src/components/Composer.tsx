@@ -289,7 +289,6 @@ function PermissionsPill({
   const label = activeOption?.label ?? runtimeMode;
   const isElevated = runtimeMode === "full-access";
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes permissions popover on outside click or Escape
   useEffect(() => {
     if (!menuOpen) return;
     const handleMouseDown = (event: MouseEvent) => {
@@ -591,7 +590,6 @@ export const Composer = memo(function Composer({
   const inspectedRoster = matchedRosters.find((roster) => roster.id === inspectedRosterId) ?? null;
   const rosterPopoverOpen = inspectedRoster !== null;
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- dismisses the seat popover on pointer presses outside it and its chips
   useEffect(() => {
     if (!rosterPopoverOpen) return;
     const handlePointerDown = (event: MouseEvent) => {

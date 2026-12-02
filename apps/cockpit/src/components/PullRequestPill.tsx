@@ -174,7 +174,6 @@ export function PullRequestPill({ thread, verificationStatus }: PullRequestPillP
     setLivePrimary(snapshot);
   }, []);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes PR popover on outside click or capture-phase Escape without cascading to panels underneath
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: MouseEvent) => {

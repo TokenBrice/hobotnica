@@ -180,7 +180,6 @@ export const RunControlBar = memo(function RunControlBar({
     triggerRef.current?.focus();
   }, [setRunControlBarExpanded, threadId]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- dismisses expanded RunControlBar overlay drawer on document-level Escape or outside click
   useEffect(() => {
     if (!isBarVisible || !expanded) return;
     const handlePointerDown = (event: MouseEvent) => {

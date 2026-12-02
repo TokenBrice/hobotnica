@@ -34,7 +34,6 @@ export function ImageLightbox({
 
   useRestoreFocus(true, closeButtonRef);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- handles Tab focus trap and arrow keys on window while lightbox modal is open; Escape is owned by the App capture-phase arbiter
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Tab") {

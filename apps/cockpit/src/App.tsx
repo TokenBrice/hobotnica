@@ -355,7 +355,6 @@ function CockpitWorkspace() {
     globalThis.document.documentElement.dataset.streamWidth = streamWidth;
   }, [streamWidth]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks browser viewport width for responsive spatial grid presets
   useEffect(() => {
     const handleResize = () => {
       setViewportWidth(readViewportWidth());
@@ -842,7 +841,6 @@ function CockpitWorkspace() {
     [],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers once at mount so this window capture listener runs before layer-local Escape handlers and closes only the topmost overlay
   useEffect(() => {
     const handleEscapeCapture = (event: KeyboardEvent) => {
       if (
@@ -866,7 +864,6 @@ function CockpitWorkspace() {
     };
   }, [arbitrateEscape]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers global keyboard shortcuts (event.code for digits, event.key for letters/punctuation) and the bubble-phase panel Escape cascade on window
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;

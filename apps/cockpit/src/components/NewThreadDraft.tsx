@@ -304,7 +304,6 @@ export function NewThreadDraft({
     return spaceBelow < 280 && spaceAbove > spaceBelow;
   }, []);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-evaluates upward popover flip when viewport resizes while workspace strategy dialog is open
   useEffect(() => {
     if (!workspaceMenuOpen) return;
     const handleResize = () => {
@@ -394,7 +393,6 @@ export function NewThreadDraft({
     };
   }, [activeRefsFetchKey, effectiveProject?.workspaceRoot, listVcsRefs]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes workspace popover on outside click or capture-phase Escape restoring trigger focus
   useEffect(() => {
     if (!workspaceMenuOpen) return;
     const handleMouseDown = (event: MouseEvent) => {

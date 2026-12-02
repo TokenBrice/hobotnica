@@ -125,7 +125,6 @@ export function ModelPicker({
     [onChangeModelSelection, onSelectModel],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes popover on outside click (without stealing focus) or capture-phase Escape
   useEffect(() => {
     if (!isOpen) return;
     const handleMouseDown = (event: MouseEvent) => {

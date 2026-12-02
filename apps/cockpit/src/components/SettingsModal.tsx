@@ -3257,7 +3257,6 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
     };
   }, [open]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- traps Tab focus and intercepts Escape in capture phase while modal is open
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {

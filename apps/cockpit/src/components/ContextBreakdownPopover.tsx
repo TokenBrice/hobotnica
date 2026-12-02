@@ -32,7 +32,6 @@ export function ContextBreakdownPopover({
     `${usage.usedTokens}:${usage.maxTokens ?? "none"}`,
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- dismisses context breakdown popover on outside click or capture-phase Escape restoring trigger focus
   useEffect(() => {
     const handleMouseDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
