@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-02
+
+### Added
+
+- **First-party DeepSeek ACP driver (`packages/provider-deepseek`):** Adds native DeepSeek support over `@deepseek-ai/dsh` (`dsh acp`) with per-instance private `DSH_HOME` isolation, three-layer fail-closed Supervised mode (`approval-required` + `full-access`, allowing read-only tools and `mcp__hobotnica__*` while gating writes/exec via ACP permission prompts with `Allow once` / `Reject`), headless `read-only-never` policy pools for delegated research/review seats, per-session MCP bearer credentials bound to `workspaceAccess: "read_only"` and rotated on human takeover, and disabled native DSH subagent/team/workflow tools.
+- **Reusable multi-session `AcpSharedProcessPool` (`packages/provider-acp`):** Multiplexes up to 32 concurrent ACP sessions per pooled child process (configurable `1..128`), routing per-session `session/update` and `session/request_permission` traffic with dedicated FD 3 sideband framing (`slot_ready` / `session_policy`), compatibility-key isolation, per-slot concurrency permits, and clean process retirement.
+- **100-seat wave fan-out, admission control, and paged wave `task_status`:** Scales `delegate_wave` and team rosters up to 100 seats with bounded per-root admission queues, `workspaceAccess: "read_only"` checkpoints for shared read-only waves, fair-share wake summaries (`wakePolicy: "each"` rejected above 20 seats), `<= 30,000 B` wire-capped cursor pagination on `task_status({ waveId, cursor? })`, shared `fork_latest_stable` snapshot caching, and lazy `NeedsYouTray` / `CouncilCompare` hydration.
+- **Cockpit DeepSeek identity, Settings card, and ClaudeVille bridge mapping:** Adds the DeepSeek whale SVG icon, `#6b8afd` accent token (with Caelestia theme sync), DeepSeek Model Picker branding, Settings provider card (`DEEPSEEK_API_KEY` redacted secret storage, `binaryPath`, `dshHomePath`, `maxSessionsPerProcess`, `enableUsagePatchPlugin` toggle, ID-collision and pending-mutation guards), and token-bounded `deepseek` provider normalization in `ClaudeVilleBridge`.
+- **Opt-in FD 3 DeepSeek usage plugin (`enableUsagePatchPlugin`):** Default-off local Cordis `--patch` plugin emitting prompt-scoped per-step token telemetry over FD 3 into a separate pool slot (`compatibilityKey` isolated), with multi-turn reconciliation, disjoint cache-token normalization, interruption/cancel `partial` flushing, and fail-closed `unavailable` handling on ambiguous turn ownership.
+
+### Fixed
+
+- **Antigravity native subagent model and effort attribution:** Reads capitalized `Model` from `invoke_subagent` (ignoring `inherit`), stops stamping the parent thread's effort onto Antigravity native subagents at launch, parses `PLANNER_RESPONSE.model` and effort suffixes from child `transcript.jsonl` into `subagent.task.modelSelection` through `ProviderEventIngestor` without overwriting renamed child titles, clears batch labels on multi-worker disagreement, and resolves custom reasoning option IDs in Fleet diagnostics.
+- **Settings `Quotas & Failover` typography and card alignment:** Adds the standard `text-xs` tab scale, uppercase `text-2xs` section headers, and bordered Settings card styling to `Providers & Auth > Quotas & Failover` so it matches `General`, `Teams & Rosters`, and `Keybindings`.
+- **GitHub pull request base commit reads:** Passes `baseOid` explicitly when reading pull requests so diff base resolution stays accurate.
+
 ## [0.2.6] - 2026-12-02
 
 ### Added
