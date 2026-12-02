@@ -26,7 +26,7 @@
     "desktop:clippy": "cargo clippy --locked --workspace --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings",
     "desktop:fmt:check": "cargo fmt --all --manifest-path apps/desktop/Cargo.toml --check",
     "smoke:artifact": "node scripts/smoke-installed-artifact.ts",
-    "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
+    "typecheck": "vp run -r --parallel --cache --concurrency-limit 4 typecheck",
     "tc": "vp run -r --cache --concurrency-limit 4 typecheck",
     "check:versions": "node scripts/check-versions.ts",
     "release:bump": "node scripts/release-bump.mjs",
