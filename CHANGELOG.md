@@ -275,7 +275,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/TokenBrice/hobotnica/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/TokenBrice/hobotnica/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/TokenBrice/hobotnica/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/TokenBrice/hobotnica/compare/v0.2.3...v0.2.4

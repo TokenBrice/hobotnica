@@ -25,10 +25,75 @@ export function isSemver(version: unknown): version is string {
   return match !== null && !match[4]?.split(".").some((identifier) => /^0\d+$/.test(identifier));
 }
 
-export function readChangelogVersion() {
+export function changelogReleaseVersions(changelog: string) {
   return Array.from(
-    readSource("CHANGELOG.md").matchAll(/^## \[([^\]\r\n]+)\](?=[ \t\r]|$)/gm),
-  ).find((match) => match[1] !== "Unreleased")?.[1];
+    changelog.matchAll(/^## \[([^\]\r\n]+)\](?=[ \t\r]|$)/gm),
+    (match) => match[1]!,
+  ).filter((version) => version !== "Unreleased");
+}
+
+export function readChangelogVersion() {
+  return changelogReleaseVersions(readSource("CHANGELOG.md"))[0];
+}
+
+export function changelogLinks(changelog: string) {
+  return new Map(
+    Array.from(
+      changelog.matchAll(/^\[([^\]\r\n]+)\]:[ \t]*(\S+)[ \t]*\r?$/gm),
+      (match) => [match[1]!, match[2]!] as const,
+    ),
+  );
+}
+
+const unreleasedLink = /^(\S+)\/compare\/v(\S+?)\.\.\.HEAD$/;
+
+export function unreleasedLinkBase(changelog: string) {
+  return unreleasedLink.exec(changelogLinks(changelog).get("Unreleased") ?? "")?.[2];
+}
+
+export function releaseLinkVersion(changelog: string, version: string) {
+  const releases = changelogReleaseVersions(changelog);
+  const index = releases.indexOf(version);
+  const target = changelogLinks(changelog).get(version);
+  if (index === -1 || target === undefined) return undefined;
+  const previous = releases[index + 1];
+  const compare = /\/compare\/v(\S+?)\.\.\.v(\S+)$/.exec(target);
+  if (compare) return compare[1] === previous ? compare[2] : undefined;
+  return previous === undefined ? /\/releases\/tag\/v(\S+)$/.exec(target)?.[1] : undefined;
+}
+
+// Moves the [Unreleased] notes under a new release heading and points the
+// compare links at it. Re-running for the latest release only repairs links.
+export function releaseChangelog(changelog: string, version: string, date: string) {
+  const heading = /^## \[Unreleased\][ \t]*\r?$/m;
+  if (!heading.test(changelog)) throw new Error("CHANGELOG.md has no ## [Unreleased] heading");
+  const links = changelogLinks(changelog);
+  const repo = unreleasedLink.exec(links.get("Unreleased") ?? "")?.[1];
+  if (!repo)
+    throw new Error("CHANGELOG.md has no [Unreleased]: <repo>/compare/v<version>...HEAD link");
+
+  const existing = changelogReleaseVersions(changelog);
+  if (existing.includes(version) && existing[0] !== version)
+    throw new Error(`CHANGELOG.md already lists ${version} below a newer release`);
+  let updated = existing.includes(version)
+    ? changelog
+    : changelog.replace(heading, (line) => `${line}\n\n## [${version}] - ${date}`);
+  const previous = changelogReleaseVersions(updated)[1];
+
+  updated = updated.replace(
+    /^(\[Unreleased\]:[ \t]*)\S+/m,
+    (_match, label: string) => `${label}${repo}/compare/v${version}...HEAD`,
+  );
+  if (!links.has(version)) {
+    const target = previous
+      ? `${repo}/compare/v${previous}...v${version}`
+      : `${repo}/releases/tag/v${version}`;
+    updated = updated.replace(
+      /^\[Unreleased\]:[^\r\n]*/m,
+      (line) => `${line}\n[${version}]: ${target}`,
+    );
+  }
+  return updated;
 }
 
 if (import.meta.main) {
@@ -46,6 +111,14 @@ if (import.meta.main) {
   ];
   const [tagVersion, ...extra] = process.argv.slice(2);
   const expected = tagVersion ?? rows[0]?.version;
+  const changelog = readSource("CHANGELOG.md");
+  rows.push(
+    {
+      file: `CHANGELOG.md ([${String(expected)}] compare link)`,
+      version: isSemver(expected) ? releaseLinkVersion(changelog, expected) : undefined,
+    },
+    { file: "CHANGELOG.md ([Unreleased] compare base)", version: unreleasedLinkBase(changelog) },
+  );
   if (extra.length > 0 || !isSemver(expected) || rows.some(({ version }) => version !== expected)) {
     console.error(
       `Expected every release version to match ${String(expected)} and be valid SemVer.`,

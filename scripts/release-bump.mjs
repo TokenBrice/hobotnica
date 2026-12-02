@@ -6,8 +6,8 @@ import {
   cargoManifestVersion,
   isSemver,
   jsonManifests,
-  readChangelogVersion,
   readSource,
+  releaseChangelog,
 } from "./check-versions.ts";
 
 const args = process.argv.slice(2);
@@ -16,6 +16,15 @@ const [version, ...extra] = args.filter((arg) => arg !== "--dry-run");
 if (!isSemver(version) || extra.length > 0) {
   console.error("Usage: node scripts/release-bump.mjs <semver> [--dry-run]");
   process.exit(1);
+}
+
+const today = new Date().toISOString().slice(0, 10);
+
+function hasReleaseNotes(changelog, release) {
+  const lines = changelog.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.startsWith(`## [${release}]`));
+  const end = lines.findIndex((line, index) => index > start && line.startsWith("## "));
+  return lines.slice(start + 1, end === -1 ? undefined : end).some((line) => /\S/.test(line));
 }
 
 function bumpCargoVersion(file, pattern) {
@@ -40,8 +49,8 @@ const updates = [
   }),
   [cargoManifest, bumpCargoVersion(cargoManifest, cargoManifestVersion)],
   [cargoLock, bumpCargoVersion(cargoLock, cargoLockVersion)],
+  ["CHANGELOG.md", releaseChangelog(readSource("CHANGELOG.md"), version, today)],
 ];
-const changelogVersion = readChangelogVersion();
 
 for (const [file, contents] of updates) {
   if (contents === readSource(file)) continue;
@@ -49,8 +58,8 @@ for (const [file, contents] of updates) {
   console.log(`${dryRun ? "Would update" : "Updated"} ${file} to ${version}`);
 }
 
-if (changelogVersion !== version) {
+if (!hasReleaseNotes(updates.at(-1)[1], version)) {
   console.log(
-    `Add ## [${version}] - YYYY-MM-DD as the latest release in CHANGELOG.md, then run vp run check:versions.`,
+    `CHANGELOG.md has no notes under ## [${version}]; add them before tagging v${version}.`,
   );
 }
