@@ -280,6 +280,7 @@ describe("CodexAdapterV2 runtime policy", () => {
     Effect.gen(function* () {
       const cwd = `/x/${"界".repeat(1_323)}`;
       assert.equal(Buffer.byteLength(cwd, "utf8"), 3_972);
+      const threadId = "thread:delegated-task:command%3Awave%3Acommand%3A".padEnd(76, "7");
       const input = {
         nativeThreadId: "native-workspace-budget",
         codexInput: [{ type: "text", text: "test" }],
@@ -289,7 +290,7 @@ describe("CodexAdapterV2 runtime policy", () => {
           cwd,
           workspaceContext: {
             projectId: "p",
-            threadId: "t",
+            threadId,
             branch: "界".repeat(2000),
             worktree: true,
             defaultBranch: "main",
@@ -314,7 +315,8 @@ describe("CodexAdapterV2 runtime policy", () => {
       });
       const context = turn.additionalContext ?? {};
       const workspace = context["hobotnica_workspace"]?.value;
-      assert.include(workspace, '<workspace_context>projectId="p" threadId="t"');
+      assert.include(workspace, `<workspace_context>projectId="p" threadId="${threadId}"`);
+      assert.include(workspace, " omitted=branch (read them with hobotnica_worktree_status)");
       assert.include(workspace, "- Your working directory: /x/");
       const second = yield* CodexAdapterV2.buildCodexTurnStartParams({
         ...input,

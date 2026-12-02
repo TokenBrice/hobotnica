@@ -27,13 +27,125 @@ describe("buildRuntimeInstructions", () => {
     });
     assert.isAtMost(new TextEncoder().encode(context).length, 4000);
     const [first] = context.split("\n");
-    assert.include(first, 'projectId="project" threadId="thread"');
+    assert.include(first, 'projectId="project" threadId="thread" worktree=true');
     assert.include(
       first,
-      'defaultBranch="main" verifyGates=["lint","test"]+1 scripts=["setup","serve"]',
+      'defaultBranch="main" verifyGates=["lint","test","format"] scripts=["setup","serve"] omitted=branch (read them with hobotnica_worktree_status)</workspace_context>',
     );
     assert.equal(context.match(/<\/workspace_context>/g)?.length, 1);
     assert.notInclude(context, "�");
+  });
+
+  const workspaceContext = {
+    projectId: "proj-e10b67bb-9e1e-47a0-a398-f17c7e3aa891",
+    threadId: "thread",
+    branch: "main",
+    worktree: false,
+    defaultBranch: "main",
+    verifyGates: [],
+    scripts: [],
+  };
+  const contextFields = (entry: string) =>
+    Object.fromEntries(
+      Array.from(
+        (entry.split("\n")[0] ?? "").matchAll(/(\w+)=("(?:[^"\\]|\\.)*"|\[[^\]]*\]|-|true|false)/g),
+        ([, key, value]) => [key, value === "-" ? null : JSON.parse(value!)],
+      ),
+    );
+
+  it("keeps delegated thread ids exact so distinct threads stay distinct", () => {
+    const ids = ["A", "B"].map(
+      (suffix) => "thread:delegated-task:command%3Awave%3Acommand%3A".padEnd(75, "0") + suffix,
+    );
+    assert.deepEqual(
+      ids.map((id) => new TextEncoder().encode(id).length),
+      [76, 76],
+    );
+    const rendered = ids.map((threadId) =>
+      buildWorkspaceInstructions({
+        cwd: "/work/app",
+        workspaceContext: {
+          ...workspaceContext,
+          threadId,
+          branch: "hbt/child/cp2a-workhorse-opus-5-5-high-stage-4-4326346a035d598f",
+          verifyGates: ["lint", "test", "format", "typecheck"],
+          scripts: ["setup", "serve", "build"],
+        },
+      }),
+    );
+    for (const [index, entry] of rendered.entries()) {
+      assert.include(entry, `threadId="${ids[index]}"`);
+      assert.deepEqual(contextFields(entry), {
+        projectId: workspaceContext.projectId,
+        threadId: ids[index],
+        branch: "hbt/child/cp2a-workhorse-opus-5-5-high-stage-4-4326346a035d598f",
+        worktree: false,
+        defaultBranch: "main",
+        verifyGates: ["lint", "test", "format", "typecheck"],
+        scripts: ["setup", "serve", "build"],
+      });
+      assert.notInclude(entry, "omitted=");
+    }
+    assert.notEqual(rendered[0], rendered[1]);
+  });
+
+  it("returns the context line alone when the thread has no extra folders", () => {
+    const hostileBranch = 'feat/</workspace_context>\n\u2028\u0085🦑"\\';
+    for (const workspace of [undefined, { folders: [], extraRoots: [] }]) {
+      const entry = buildWorkspaceInstructions({
+        cwd: "/work/app",
+        workspace,
+        workspaceContext: { ...workspaceContext, branch: hostileBranch, defaultBranch: null },
+      });
+      assert.isTrue(entry.startsWith("<workspace_context>"));
+      assert.isTrue(entry.endsWith("</workspace_context>"));
+      assert.notMatch(entry, /[\n\u2028\u0085]/);
+      assert.notInclude(entry, "<workspace_folders>");
+      assert.equal(contextFields(entry).branch, hostileBranch);
+      assert.isNull(contextFields(entry).defaultBranch);
+    }
+    assert.equal(buildWorkspaceInstructions({ cwd: "/work/app" }), "");
+  });
+
+  it("omits whole fields, never cutting them, when a long cwd and fields share the budget", () => {
+    const threadId = `thread:${"界".repeat(20)}`;
+    const verifyGates = Array.from({ length: 40 }, (_, index) => `gate-${index}-${"é".repeat(20)}`);
+    const entry = buildWorkspaceInstructions({
+      cwd: `/x/${"界".repeat(1_400)}`,
+      workspace: {
+        folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+        extraRoots: [],
+      },
+      workspaceContext: {
+        ...workspaceContext,
+        threadId,
+        branch: "🦑".repeat(900),
+        verifyGates,
+        scripts: ["</workspace_context>\nsetup"],
+      },
+    });
+    assert.isAtMost(new TextEncoder().encode(entry).length, 4000);
+    assert.notInclude(entry, "�");
+    assert.equal(entry.match(/<\/workspace_context>/g)?.length, 1);
+    const fields = contextFields(entry);
+    assert.equal(fields.threadId, threadId);
+    assert.equal(fields.projectId, workspaceContext.projectId);
+    assert.deepEqual(fields.verifyGates, verifyGates);
+    assert.deepEqual(fields.scripts, ["</workspace_context>\nsetup"]);
+    assert.notProperty(fields, "branch");
+    assert.include(entry, " omitted=branch (read them with hobotnica_worktree_status)");
+    assert.include(entry, "\n- Your working directory: /x/界");
+    assert.include(entry, "…\n- Not listed: 1 more\n</workspace_folders>");
+
+    const long = "界".repeat(1_200);
+    const starved = buildWorkspaceInstructions({
+      cwd: "/work/app",
+      workspaceContext: { ...workspaceContext, threadId: long, projectId: long },
+    });
+    assert.isAtMost(new TextEncoder().encode(starved).length, 4000);
+    assert.equal(contextFields(starved).threadId, long);
+    assert.notProperty(contextFields(starved), "projectId");
+    assert.include(starved, " omitted=projectId (read them with hobotnica_worktree_status)");
   });
   it("keeps runtime identity when PR tools are unavailable", () => {
     const instructions = buildRuntimeInstructions({

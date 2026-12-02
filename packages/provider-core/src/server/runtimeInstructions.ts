@@ -90,49 +90,109 @@ function folderLabel(name: string): string {
 const folderPath = (value: string) =>
   value.replaceAll(LINE_BREAKING, "?").replaceAll("<", "‹").replaceAll(">", "›");
 
+// JSON escapes C0 controls; also escape what could end a line or the block, so JSON.parse restores the exact value.
+const JSON_UNSAFE = /[\p{Cc}\p{Zl}\p{Zp}<>]/gu;
+const serializeField = (value: unknown) =>
+  JSON.stringify(value).replaceAll(
+    JSON_UNSAFE,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
+type WorkspaceContext = NonNullable<ProviderAdapterV2RuntimePolicy["workspaceContext"]>;
+type WorkspaceContextField = Exclude<keyof WorkspaceContext, "worktree">;
+
+// Admission order when the entry budget is short: identifiers agents act on come first.
+const CONTEXT_FIELD_PRIORITY = [
+  "threadId",
+  "projectId",
+  "branch",
+  "defaultBranch",
+  "verifyGates",
+  "scripts",
+] as const satisfies ReadonlyArray<WorkspaceContextField>;
+const CONTEXT_FIELD_DISPLAY: ReadonlyArray<WorkspaceContextField | "worktree"> = [
+  "projectId",
+  "threadId",
+  "branch",
+  "worktree",
+  "defaultBranch",
+  "verifyGates",
+  "scripts",
+];
+const contextOmission = (keys: ReadonlyArray<string>) =>
+  `omitted=${keys.join(",")} (read them with hobotnica_worktree_status)`;
+
+/** Each field is shown whole or named as omitted, so no identifier is ever cut short. */
+function workspaceContextLine(context: WorkspaceContext, maxBytes: number): string {
+  const open = "<workspace_context>";
+  const close = "</workspace_context>";
+  const worktree = `worktree=${context.worktree}`;
+  const value = (key: WorkspaceContextField) => {
+    const field = context[key];
+    return field === null ? "-" : serializeField(field);
+  };
+  let remaining =
+    maxBytes -
+    byteLength(open + worktree + close) -
+    byteLength(contextOmission(CONTEXT_FIELD_PRIORITY)) -
+    1;
+  const admitted = new Map<string, string>([["worktree", worktree]]);
+  const omitted: Array<string> = [];
+  for (const key of CONTEXT_FIELD_PRIORITY) {
+    const entry = `${key}=${value(key)}`;
+    const cost = byteLength(entry) + 1;
+    if (cost <= remaining) {
+      admitted.set(key, entry);
+      remaining -= cost;
+    } else {
+      omitted.push(key);
+    }
+  }
+  const fields = CONTEXT_FIELD_DISPLAY.flatMap((key) => admitted.get(key) ?? []);
+  if (omitted.length > 0) fields.push(contextOmission(omitted));
+  return `${open}${fields.join(" ")}${close}`;
+}
+
 /** Formats the first turn summary and any additional workspace folders within one context entry. */
 export function buildWorkspaceInstructions(
   runtimePolicy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace" | "workspaceContext">,
 ): string {
-  const { workspace, workspaceContext } = runtimePolicy;
-  const label = (value: string | null) =>
-    value === null
-      ? "-"
-      : JSON.stringify(
-          new TextDecoder().decode(textEncoder.encode(folderPath(value)).subarray(0, 48), {
-            stream: true,
-          }),
-        );
-  const names = (values: ReadonlyArray<string>) =>
-    `[${values.slice(0, 2).map(label).join(",")}]${values.length > 2 ? "+" + (values.length - 2) : ""}`;
-  const context =
-    workspaceContext === undefined
+  const { workspaceContext } = runtimePolicy;
+  const folders = runtimePolicy.workspace?.folders ?? [];
+  if (folders.length === 0) {
+    return workspaceContext === undefined
       ? ""
-      : `<workspace_context>projectId=${label(workspaceContext.projectId)} threadId=${label(workspaceContext.threadId)} branch=${label(workspaceContext.branch)} worktree=${workspaceContext.worktree} defaultBranch=${label(workspaceContext.defaultBranch)} verifyGates=${names(workspaceContext.verifyGates)} scripts=${names(workspaceContext.scripts)}</workspace_context>`;
-  if (workspace === undefined || workspace.folders.length === 0) return context;
+      : workspaceContextLine(workspaceContext, WORKSPACE_INSTRUCTIONS_MAX_BYTES);
+  }
   const cwdPrefix = "- Your working directory: ";
+  const ellipsis = "…";
+  const cwd = runtimePolicy.cwd === null ? null : folderPath(runtimePolicy.cwd);
   const head = [
-    ...(context === "" ? [] : [context]),
     "<workspace_folders>",
     "This project spans several folders. Each Git repository has its own history and branches: run Git commands inside the repository you change, and commit each one separately.",
   ];
   const tail = ["</workspace_folders>"];
   const omitted = (count: number) => `- Not listed: ${count} more`;
+  // Reserve the block's fixed lines and a truncated cwd first, so nothing later can overrun them.
   let budget =
     WORKSPACE_INSTRUCTIONS_MAX_BYTES -
-    byteLength([...head, omitted(workspace.folders.length), ...tail].join("\n"));
-  if (runtimePolicy.cwd !== null) {
-    const cwd = folderPath(runtimePolicy.cwd);
-    const bytes = textEncoder.encode(cwd);
-    const limit = budget - byteLength(cwdPrefix) - 1;
-    const path =
-      bytes.length <= limit
-        ? cwd
-        : `${new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, limit - byteLength("…")), { stream: true })}…`;
-    head.push(cwdPrefix + path);
-    budget -= byteLength(cwdPrefix + path) + 1;
+    byteLength([...head, omitted(folders.length), ...tail].join("\n")) -
+    (cwd === null ? 0 : byteLength(cwdPrefix + ellipsis) + 1);
+  if (workspaceContext !== undefined) {
+    const context = workspaceContextLine(workspaceContext, budget - 1);
+    head.unshift(context);
+    budget -= byteLength(context) + 1;
   }
-  const entries = workspace.folders.map(
+  if (cwd !== null) {
+    const bytes = textEncoder.encode(cwd);
+    const path =
+      bytes.length <= budget + byteLength(ellipsis)
+        ? cwd
+        : `${new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, budget), { stream: true })}${ellipsis}`;
+    head.push(cwdPrefix + path);
+    budget -= byteLength(path) - byteLength(ellipsis);
+  }
+  const entries = folders.map(
     (folder) =>
       `- ${folderLabel(folder.name)} (${folder.isGitRepository ? "Git repository" : "folder"}): ${folderPath(folder.path)}`,
   );
