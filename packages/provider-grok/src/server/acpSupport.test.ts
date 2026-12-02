@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { execScriptSource, writeFakeCli } from "@hobotnica/provider-testing/fakeCli";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 
@@ -123,10 +124,15 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const cwd = yield* fs.makeTempDirectoryScoped();
-      const binaryPath = path.join(cwd, "grok");
       const requestLogPath = path.join(cwd, "requests.ndjson");
-      yield* fs.writeFileString(binaryPath, '#!/bin/sh\nexec "$TEST_NODE" "$TEST_AGENT"\n');
-      yield* fs.chmod(binaryPath, 0o755);
+      const agentPath = yield* path.fromFileUrl(
+        new URL("./testFixtures/grok-model-selection-agent.mjs", import.meta.url),
+      );
+      const binaryPath = writeFakeCli({
+        directory: cwd,
+        name: "grok",
+        source: execScriptSource({ scriptPath: agentPath }),
+      });
       const runtime = yield* makeGrokAcpRuntime({
         grokSettings: { binaryPath, customModels: [] },
         cwd,
@@ -135,10 +141,6 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           HOME: cwd,
           GROK_HOME: cwd,
           XAI_API_KEY: "test-key",
-          TEST_NODE: yield* HostProcess.ExecutablePath,
-          TEST_AGENT: yield* path.fromFileUrl(
-            new URL("./testFixtures/grok-model-selection-agent.mjs", import.meta.url),
-          ),
           HOBOTNICA_ACP_REQUEST_LOG_PATH: requestLogPath,
         },
       });

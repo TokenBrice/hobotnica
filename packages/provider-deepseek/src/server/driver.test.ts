@@ -1,26 +1,18 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
-  MessageId,
   type ModelSelection,
-  NodeId,
-  ProjectId,
-  RunAttemptId,
-  RunId,
   ProviderInstanceEnvironmentVariableName,
   ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
 } from "@hobotnica/contracts";
-import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ModelCatalog from "@hobotnica/provider-core/server/ModelCatalog";
 import type { ProviderAdapterV2SessionRuntime } from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
-import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
-import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
+import { layerDriverTest, makeTestTurnInput } from "@hobotnica/provider-testing/driverTest";
+import { execScriptSource, writeFakeCli } from "@hobotnica/provider-testing/fakeCli";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -49,18 +41,7 @@ const catalogLayer = Layer.succeed(ModelCatalog.ModelCatalog, {
   }),
   refreshInBackground: Effect.void,
 });
-const layerTest = Layer.mergeAll(
-  NodeServices.layer,
-  NodeCrypto.layer,
-  IdAllocator.layer,
-  McpProviderSessions.layer,
-  catalogLayer,
-  TestProviderHost.layer({ runBackgroundWork: false }).pipe(Layer.provide(NodeServices.layer)),
-  Layer.succeed(
-    ProviderEventLoggers.ProviderEventLoggers,
-    ProviderEventLoggers.NoOpProviderEventLoggers,
-  ),
-);
+const layerTest = Layer.merge(layerDriverTest(), catalogLayer);
 
 const instanceId = ProviderInstanceId.make("deepseek-test");
 const threadId = ThreadId.make("deepseek-test");
@@ -78,47 +59,17 @@ const startMockTurn = Effect.fn("DeepSeekTest.startMockTurn")(function* (
   providerThread: Effect.Success<ReturnType<ProviderAdapterV2SessionRuntime["ensureThread"]>>,
   ordinal: number,
 ) {
-  const id = input.threadId + "-" + ordinal;
-  const now = yield* DateTime.now;
-  return yield* runtime.startTurn({
-    ...input,
-    providerThread,
-    appThread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: input.threadId,
-      projectId: ProjectId.make("deepseek"),
+  return yield* runtime.startTurn(
+    makeTestTurnInput({
+      ...input,
+      providerThread,
+      id: input.threadId + "-" + ordinal,
+      ordinal,
+      now: yield* DateTime.now,
+      projectId: "deepseek",
       title: "Check permissions",
-      providerInstanceId: instanceId,
-      modelSelection: input.modelSelection,
-      runtimeMode: "approval-required",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: providerThread.id,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: input.threadId },
-      forkedFrom: null,
-      createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
-    runId: RunId.make(id),
-    runOrdinal: ordinal,
-    providerTurnOrdinal: ordinal,
-    attemptId: RunAttemptId.make(id),
-    rootNodeId: NodeId.make(id),
-    message: {
-      createdBy: "user",
-      creationSource: "web",
-      messageId: MessageId.make(id),
-      text: "Check permissions",
-      attachments: [],
-    },
-  });
+    }),
+  );
 });
 
 const homeCredentials =
@@ -145,13 +96,14 @@ const makeFixture = Effect.fn("DeepSeekTest.fixture")(function* (
     yield* fs.writeFileString(path.join(home, ".credentials.yaml"), homeCredentials);
   }
   const cwd = path.join(base, "workspace");
-  const cli = path.join(base, "mock-dsh");
   yield* fs.makeDirectory(cwd);
-  yield* fs.copyFile(
-    yield* path.fromFileUrl(new URL("./testFixtures/dsh.mjs", import.meta.url)),
-    cli,
-  );
-  yield* fs.chmod(cli, 0o700);
+  const cli = writeFakeCli({
+    directory: base,
+    name: "mock-dsh",
+    source: execScriptSource({
+      scriptPath: yield* path.fromFileUrl(new URL("./testFixtures/dsh.mjs", import.meta.url)),
+    }),
+  });
   const host = yield* ProviderHost.ProviderHost;
   const instance = yield* DeepSeekDriver.create({
     instanceId,

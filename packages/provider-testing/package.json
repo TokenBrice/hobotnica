@@ -9,6 +9,10 @@
   },
   "type": "module",
   "exports": {
+    "./driverTest": {
+      "types": "./src/driverTest.ts",
+      "import": "./src/driverTest.ts"
+    },
     "./fakeCli": {
       "types": "./src/fakeCli.ts",
       "import": "./src/fakeCli.ts"

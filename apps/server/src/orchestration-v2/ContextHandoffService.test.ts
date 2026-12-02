@@ -2,7 +2,6 @@ import { assert, it } from "@effect/vitest";
 import {
   ContextTransferId,
   MessageId,
-  ProjectId,
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
@@ -17,6 +16,7 @@ import * as Layer from "effect/Layer";
 
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import { makeTestAppThread } from "@hobotnica/provider-testing/driverTest";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 
 const layerTest = ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer));
@@ -263,33 +263,21 @@ it.effect("inherited history stops at a missing fork ancestor", () =>
     const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
     const threadId = ThreadId.make("thread:fork-of-missing");
     const thread: OrchestrationV2AppThread = {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: ProjectId.make("project:fork-of-missing"),
-      title: "Fork of a missing thread",
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      ...makeTestAppThread({
+        threadId,
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimePolicy: { runtimeMode: "full-access", interactionMode: "default" },
+        now,
+        projectId: "project:fork-of-missing",
+        title: "Fork of a missing thread",
+      }),
       forkedFrom: {
         type: "run",
         threadId: ThreadId.make("thread:missing-ancestor"),
         runId: RunId.make("run:missing-ancestor"),
       },
-      createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
       snoozedUntil: null,
       snoozedAt: null,
-      deletedAt: null,
     };
     const items = yield* ContextHandoffService.readInheritedHandoffItems(
       {
@@ -351,29 +339,18 @@ function clearThread(
   forkedFrom: OrchestrationV2AppThread["forkedFrom"],
 ): OrchestrationV2AppThread {
   return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: ProjectId.make("project:clear-fork"),
-    title: id,
-    providerInstanceId: ProviderInstanceId.make("codex"),
-    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
+    ...makeTestAppThread({
+      threadId: id,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimePolicy: { runtimeMode: "full-access", interactionMode: "default" },
+      now: clearNow,
+      projectId: "project:clear-fork",
+      title: id,
+    }),
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: clearAncestorId },
     forkedFrom,
-    createdAt: clearNow,
-    updatedAt: clearNow,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
     snoozedUntil: null,
     snoozedAt: null,
-    deletedAt: null,
   };
 }
 

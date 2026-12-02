@@ -1,19 +1,12 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
-  MessageId,
   type ModelSelection,
-  NodeId,
-  ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
-  RunAttemptId,
-  RunId,
   ThreadId,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { resolveSelfInvocation } from "@hobotnica/shared/nodeRuntime";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -23,21 +16,13 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
-import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
-import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
+import { layerDriverTest, makeTestTurnInput } from "@hobotnica/provider-testing/driverTest";
 import { GrokSettings } from "../settings.ts";
 import { makeGrokAdapterV2 } from "./adapter.ts";
 import { grokSteering } from "./xaiAcpExtension.ts";
 
-const layerTest = Layer.mergeAll(
-  NodeServices.layer,
-  IdAllocator.layer,
-  McpProviderSessions.layer,
-  SecureRandom.layerWebCrypto,
-  TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
-);
+const layerTest = layerDriverTest({ runBackgroundWork: true });
 
 const DEFAULT_GROK_SETTINGS = Schema.decodeSync(GrokSettings)({});
 const instanceId = ProviderInstanceId.make("grok");
@@ -154,49 +139,21 @@ const writesPerSelection = (
     const now = yield* DateTime.now;
     for (const [index, modelSelection] of rest.entries()) {
       const ordinal = index + 1;
-      const suffix = `${threadId}:${ordinal}`;
       yield* step(
-        runtime.startTurn({
-          appThread: {
-            createdBy: "user",
-            creationSource: "web",
-            id: threadId,
-            projectId: ProjectId.make("grok-effort-project"),
-            title: "Grok effort",
-            providerInstanceId: instanceId,
+        runtime.startTurn(
+          makeTestTurnInput({
+            threadId,
+            id: `${threadId}:${ordinal}`,
+            ordinal,
+            providerThread,
             modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: providerThread.id,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
-            createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
-          threadId,
-          runId: RunId.make(`run:${suffix}`),
-          runOrdinal: ordinal,
-          providerTurnOrdinal: ordinal,
-          attemptId: RunAttemptId.make(`attempt:${suffix}`),
-          rootNodeId: NodeId.make(`node:${suffix}`),
-          providerThread,
-          message: {
-            createdBy: "user",
-            creationSource: "web",
-            messageId: MessageId.make(`message:${suffix}`),
+            runtimePolicy,
+            now,
+            projectId: "grok-effort-project",
+            title: "Grok effort",
             text: "hello",
-            attachments: [],
-          },
-          modelSelection,
-          runtimePolicy,
-        }),
+          }),
+        ),
       );
       yield* runtime.events.pipe(
         Stream.filter((event) => event.type === "turn.terminal"),

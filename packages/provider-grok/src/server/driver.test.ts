@@ -1,4 +1,3 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
@@ -6,17 +5,12 @@ import {
   ProviderSessionId,
   ThreadId,
 } from "@hobotnica/contracts";
-import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
-import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
-import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
+import { layerDriverTest } from "@hobotnica/provider-testing/driverTest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -24,17 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { GrokDriver } from "../server.ts";
 
-const layerTest = Layer.mergeAll(
-  NodeServices.layer,
-  SecureRandom.layerWebCrypto,
-  IdAllocator.layer,
-  McpProviderSessions.layer,
-  TestProviderHost.layer({ runBackgroundWork: false }).pipe(Layer.provide(NodeServices.layer)),
-  Layer.succeed(
-    ProviderEventLoggers.ProviderEventLoggers,
-    ProviderEventLoggers.NoOpProviderEventLoggers,
-  ),
-);
+const layerTest = layerDriverTest();
 const instanceId = ProviderInstanceId.make("grok-test");
 const defaultConfig = GrokDriver.defaultConfig();
 
