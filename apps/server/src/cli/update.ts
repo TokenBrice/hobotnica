@@ -129,6 +129,16 @@ const setPointer = (dir: string, name: ReleasePointerName, sha: string | null) =
 
 const unstampedBaselineId = (sha: string) => `baseline-${sha}-unstamped`;
 
+const activateHint = (sha: string) => `Run \`hobotnica update activate ${sha}\` to switch to it.`;
+
+/** Names the active release and, when another release waits staged, the command that selects it. */
+const selectionReport = (active: string | null, staged: string | null) => [
+  `Active release: ${active ?? "none"}.`,
+  ...(staged === null || staged === active
+    ? []
+    : [`Staged release: ${staged}.`, activateHint(staged)]),
+];
+
 const releaseMetadata = (dir: string, sha: string) => {
   const release = releasePath(dir, sha);
   const metadata = readJson(safePath(release, "release.json"), Metadata);
@@ -570,7 +580,19 @@ export const stage = Effect.fn("ReleaseUpdate.stage")(function* (from: string | 
     setPointer(dir, "staged", pointer(dir, "current") === sha ? null : sha);
     prune(dir, sha, retired);
   });
-  yield* Console.log(`Staged ${sha} in ${dir}.`);
+  const active = yield* io(() => pointer(dir, "current"));
+  const requested = fromCheckout ? `HEAD of ${repo}` : (from ?? "HEAD");
+  yield* Console.log(
+    [
+      `Resolved ${requested} to commit ${sha}.`,
+      existing === undefined
+        ? `Built and staged ${sha} in ${dir}.`
+        : `Staged ${sha} from the release already built in ${dir}.`,
+      ...(active === sha
+        ? [`${sha} is already the active release. Nothing to activate.`]
+        : selectionReport(active, sha)),
+    ].join("\n"),
+  );
 }, Effect.scoped);
 
 const databasePath = (config: ServerConfig.ServerConfig["Service"]) => {
@@ -1031,7 +1053,12 @@ export const activate = Effect.fn("ReleaseUpdate.activate")(function* (sha: stri
     Effect.gen(function* () {
       yield* io(() => releaseMetadata(dir, sha));
       const current = yield* io(() => pointer(dir, "current"));
-      if (current === sha) return;
+      if (current === sha) {
+        const staged = yield* io(() => pointer(dir, "staged"));
+        return yield* Console.log(
+          [`${sha} is already the active release.`, ...selectionReport(current, staged)].join("\n"),
+        );
+      }
       const existing = yield* io(() => readActivation(dir));
       if (existing !== undefined && existing.pending !== "ready") {
         return yield* failure(
@@ -1066,7 +1093,13 @@ export const activate = Effect.fn("ReleaseUpdate.activate")(function* (sha: stri
         );
       }
       yield* io(() => writeActivation(dir, { ...activation, pending: "ready" }));
-      yield* Console.log(`Activated ${sha}.`);
+      const staged = yield* io(() => pointer(dir, "staged"));
+      yield* Console.log(
+        [
+          `Activated ${sha} (previously ${current ?? "none"}).`,
+          ...selectionReport(sha, staged),
+        ].join("\n"),
+      );
     }),
   );
 });

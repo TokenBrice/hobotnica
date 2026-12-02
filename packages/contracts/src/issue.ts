@@ -557,8 +557,16 @@ export const ThreadIssueLink = Schema.Struct({
 });
 export type ThreadIssueLink = typeof ThreadIssueLink.Type;
 
+/**
+ * A key as a tracker stores it: GitHub and GitLab number issues `#1234` in prose, but no
+ * tracker's key starts with `#`, so a leading one (and the space after it) is dropped.
+ */
+export function normalizeIssueKey(key: string): string {
+  return key.trim().replace(/^#\s*/, "");
+}
+
 export function threadIssueKeyOf(key: ThreadIssueKey): string {
-  return `${key.tracker}\u0000${key.host.trim().toLowerCase()}\u0000${key.scope.trim().toLowerCase()}\u0000${key.key.trim()}`;
+  return `${key.tracker}\u0000${key.host.trim().toLowerCase()}\u0000${key.scope.trim().toLowerCase()}\u0000${normalizeIssueKey(key.key)}`;
 }
 
 export function threadIssueKeysEqual(left: ThreadIssueKey, right: ThreadIssueKey): boolean {

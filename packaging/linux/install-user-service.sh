@@ -175,6 +175,50 @@ if [[ ! -f "$HOBOTNICA_BIN" ]]; then
   exit 1
 fi
 
+# The build stamps dist/build-info.json with the commit it was built from.
+read_build_commit() {
+  local info="$1/build-info.json"
+  if [[ -f "$info" ]]; then
+    sed -n 's/.*"commitSha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$info" | head -n 1
+  fi
+}
+
+BUILT_SHA="$(read_build_commit "$(dirname -- "$HOBOTNICA_BIN")")"
+SELECTED_SHA=""
+SELECTED_FROM=""
+STAGED_RELEASE=""
+if ((STAGED == 1)); then
+  SELECTED_SHA="$CURRENT_RELEASE"
+  SELECTED_FROM="$RELEASE_DIR/current"
+  STAGED_RELEASE="$(readlink -- "$RELEASE_DIR/staged" 2>/dev/null || true)"
+  if [[ ! "$STAGED_RELEASE" =~ ^[0-9a-f]{40}$ || "$STAGED_RELEASE" == "$CURRENT_RELEASE" ]]; then
+    STAGED_RELEASE=""
+  fi
+elif [[ -z "$HOBOTNICA_CUSTOM_BIN" ]]; then
+  SELECTED_FROM="checkout $REPO_ROOT"
+  if command -v git >/dev/null 2>&1; then
+    SELECTED_SHA="$(git -C "$REPO_ROOT" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+  fi
+fi
+
+print_release_selection() {
+  printf 'Server build:\n'
+  if [[ -z "$SELECTED_FROM" ]]; then
+    printf '  Selected: custom HOBOTNICA_BIN\n'
+  else
+    printf '  Selected: %s (%s)\n' "${SELECTED_SHA:-unknown}" "$SELECTED_FROM"
+  fi
+  printf '  Built:    %s (%s)\n' "${BUILT_SHA:-unknown, no build-info.json}" "$HOBOTNICA_BIN"
+  if ((STAGED == 0)) && [[ -n "$SELECTED_SHA" && -n "$BUILT_SHA" && "$SELECTED_SHA" != "$BUILT_SHA" ]]; then
+    printf 'Warning: the server bundle was built from %s, but the checkout is at %s. Rebuild with: vp run --filter hobotnica build\n' \
+      "$BUILT_SHA" "$SELECTED_SHA" >&2
+  fi
+  if [[ -n "$STAGED_RELEASE" ]]; then
+    printf 'Release %s is staged but not active. Run `hobotnica update activate %s` to switch to it.\n' \
+      "$STAGED_RELEASE" "$STAGED_RELEASE"
+  fi
+}
+
 XDG_CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}"
 XDG_DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}"
 reject_control_chars "XDG_CONFIG_HOME" "$XDG_CONFIG_DIR"
@@ -547,10 +591,12 @@ if ((DRY_RUN == 1)); then
     printf 'Target focus helper: %s (from %s)\n' "$TARGET_FOCUS_PEER_BIN" "$HOBOTNICA_FOCUS_PEER_BIN"
   fi
   if ((HAS_DESKTOP_BIN == 1)); then
-    printf 'Target shell:    %s (from %s)\n\n' "$TARGET_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
+    printf 'Target shell:    %s (from %s)\n' "$TARGET_DESKTOP_BIN" "$HOBOTNICA_DESKTOP_BIN"
   else
-    printf 'Target shell:    not built (%s); hobotnica-open will fall back to Chrome --app\n\n' "$HOBOTNICA_DESKTOP_BIN"
+    printf 'Target shell:    not built (%s); hobotnica-open will fall back to Chrome --app\n' "$HOBOTNICA_DESKTOP_BIN"
   fi
+  print_release_selection
+  printf '\n'
   printf -- '--- %s ---\n%s\n\n' "$TARGET_SERVICE" "$RENDERED_SERVICE"
   printf -- '--- %s ---\n%s\n' "$TARGET_DESKTOP" "$RENDERED_DESKTOP"
   print_glm_diagnostic
@@ -654,6 +700,8 @@ if ((HAS_DESKTOP_BIN == 1)); then
 else
   printf '\nNote: desktop shell not built (%s); hobotnica-open will fall back to Chrome --app (build with: vp run desktop:build).\n\n' "$HOBOTNICA_DESKTOP_BIN"
 fi
+print_release_selection
+printf '\n'
 
 if ((NO_ENABLE == 1)); then
   printf 'Skipping service reload and restart (--no-enable). When ready, run:\n'

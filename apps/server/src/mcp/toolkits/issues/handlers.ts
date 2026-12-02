@@ -1,4 +1,5 @@
 import {
+  normalizeIssueKey,
   OrchestratorMcpFailure,
   threadIssueKeysEqual,
   type IssueDetail,
@@ -115,16 +116,19 @@ const make = Effect.gen(function* () {
     input: IssueTargetInput,
   ) {
     yield* McpInvocationContext.requireMcpCapability("issues");
-    if (input.url !== undefined) {
+    const key = input.key === undefined ? undefined : normalizeIssueKey(input.key);
+    // Agents paste an issue's URL as its key as often as they write `#1234` for `1234`.
+    const url = input.url ?? (key !== undefined && /^https?:\/\//i.test(key) ? key : undefined);
+    if (url !== undefined) {
       const preferred = input.projectId ?? (yield* callerThread())?.projectId;
-      const resolved = yield* issues.resolveUrl(input.url, preferred);
-      return { ...resolved, url: input.url } satisfies ResolvedTarget;
+      const resolved = yield* issues.resolveUrl(url, preferred);
+      return { ...resolved, url } satisfies ResolvedTarget;
     }
-    if (input.key === undefined) return yield* new IssueTargetIncompleteError();
-    const scope = yield* requireProjectScope(input.projectId, { key: input.key });
+    if (key === undefined || key.length === 0) return yield* new IssueTargetIncompleteError();
+    const scope = yield* requireProjectScope(input.projectId, { key });
     return {
       ...scope,
-      key: input.key,
+      key,
       url: null,
       writable: true,
     } satisfies ResolvedTarget;
@@ -383,8 +387,9 @@ const make = Effect.gen(function* () {
         });
         const existing = (thread.issues ?? []).find((link) => threadIssueKeysEqual(link, target));
         if (existing === undefined) return { ...identityOf(target), wasLinked: false };
+        // The stored link's own key, so a link written before keys were normalized still matches.
         const { wasLinked } = yield* threadIssues
-          .unlink({ threadId: thread.id, key: target })
+          .unlink({ threadId: thread.id, key: existing })
           .pipe(Effect.catchCause(linkFailure));
         return { ...identityOf(target), url: existing.url, wasLinked };
       }),

@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { GraphQLClient, GraphQLClientError, GraphQLGroup } from "effect/graphql";
 import {
   IssueTrackerKind,
+  normalizeIssueKey,
   type IssueCapabilities,
   type IssueActor,
   type IssueInvolvement,
@@ -183,8 +184,9 @@ export const make = Effect.gen(function* () {
     operation: string,
   ) {
     const repo = yield* repository(input.scope, operation);
-    const number = Number(input.key);
-    if (!/^[1-9]\d*$/.test(input.key) || !Number.isSafeInteger(number) || number > 2_147_483_647) {
+    const key = normalizeIssueKey(input.key);
+    const number = Number(key);
+    if (!/^[1-9]\d*$/.test(key) || !Number.isSafeInteger(number) || number > 2_147_483_647) {
       return yield* notFound(operation);
     }
     return { ...repo, number, path: `repos/${repo.owner}/${repo.name}/issues/${number}` };

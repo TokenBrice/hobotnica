@@ -263,6 +263,27 @@ describe("GitHubIssueTracker", () => {
     }),
   );
 
+  it.effect("reads an issue named `#42` or ` # 42 ` as issue 42 and refuses a bare `#`", () =>
+    Effect.gen(function* () {
+      const requests: unknown[] = [];
+      const url = "https://github.com/acme/web/issues/42";
+      const found = yield* tracker((input) => requests.push(input), {
+        issue: { number: 42, title: "Fixture issue", url },
+      });
+      const target = { cwd: "/w", host: "github.com", scope: "acme/web" };
+      for (const key of ["#42", " # 42 "]) {
+        expect(yield* found.getIssueLink({ ...target, key })).toMatchObject({ url });
+      }
+      expect(yield* Effect.flip(found.getIssueLink({ ...target, key: "#" }))).toMatchObject({
+        reason: "not-found",
+      });
+      expect(requests).toEqual([
+        { owner: "acme", name: "web", number: 42 },
+        { owner: "acme", name: "web", number: 42 },
+      ]);
+    }),
+  );
+
   it.effect("writes an issue lifecycle without mutating pull requests or foreign comments", () =>
     Effect.gen(function* () {
       const writes: unknown[] = [];

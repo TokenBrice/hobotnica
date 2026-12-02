@@ -7,6 +7,7 @@ import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Console from "effect/Console";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -431,6 +432,75 @@ it.effect("refuses to publish a cached artifact pruned by a concurrent stage", (
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("names the resolved, staged and active SHAs and the command that activates them", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-stage-report-" });
+    const releases = NodePath.join(home, "releases");
+    seedRelease(releases, oldSha, 6);
+    seedRelease(releases, newSha, 6);
+    NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
+    const refs: Record<string, string> = { "v0.2.9": newSha, HEAD: oldSha };
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.sync(() => {
+        if (!ChildProcess.isStandardCommand(command)) throw new Error("Expected Git command");
+        assert.equal(command.command, "git");
+        assert.equal(command.args[0], "rev-parse");
+        const target = String(command.args.at(-1));
+        if (!target.endsWith("^{commit}")) return makeHandle({ stdout: home });
+        return makeHandle({ stdout: refs[target.slice(0, -9)] ?? target.slice(0, -9) });
+      }),
+    );
+    const output: Array<string> = [];
+    const capture = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.sync(() => output.splice(0)).pipe(
+        Effect.andThen(
+          effect.pipe(
+            Effect.provideService(Console.Console, {
+              ...globalThis.console,
+              log: (...args: ReadonlyArray<unknown>) => {
+                output.push(...args.join(" ").split("\n"));
+              },
+            }),
+          ),
+        ),
+        Effect.andThen(Effect.sync(() => [...output])),
+      );
+    yield* Effect.gen(function* () {
+      assert.deepEqual(yield* capture(stage("v0.2.9")), [
+        `Resolved v0.2.9 to commit ${newSha}.`,
+        `Staged ${newSha} from the release already built in ${releases}.`,
+        `Active release: ${oldSha}.`,
+        `Staged release: ${newSha}.`,
+        `Run \`hobotnica update activate ${newSha}\` to switch to it.`,
+      ]);
+      assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "staged")), newSha);
+
+      // Activating what already runs changes nothing but still points at the waiting release.
+      assert.deepEqual(yield* capture(activate(oldSha)), [
+        `${oldSha} is already the active release.`,
+        `Active release: ${oldSha}.`,
+        `Staged release: ${newSha}.`,
+        `Run \`hobotnica update activate ${newSha}\` to switch to it.`,
+      ]);
+
+      assert.deepEqual(yield* capture(stage(undefined)), [
+        `Resolved HEAD to commit ${oldSha}.`,
+        `Staged ${oldSha} from the release already built in ${releases}.`,
+        `${oldSha} is already the active release. Nothing to activate.`,
+      ]);
+      assert.isFalse(yield* fs.exists(NodePath.join(releases, "staged")));
+      assert.deepEqual(yield* capture(activate(oldSha)), [
+        `${oldSha} is already the active release.`,
+        `Active release: ${oldSha}.`,
+      ]);
+    }).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(ServerConfig.layerTest(home, home)),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect.each(["activate", "handoff", "crash"] as const)(
   "handles managed migration readiness for %s",
   (mode) =>
@@ -452,6 +522,12 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
         seedRelease(releases, newSha, 6, bin);
         seedSchema(config.dbPath, 5);
         NodeFS.symlinkSync(mode === "handoff" ? newSha : oldSha, current);
+        const waiting = "c".repeat(40);
+        if (mode === "activate") {
+          seedRelease(releases, waiting, 6, bin);
+          NodeFS.symlinkSync(waiting, NodePath.join(releases, "staged"));
+        }
+        const output: Array<string> = [];
         const activation = NodePath.join(releases, "activation.json");
         const marker = NodePath.join(releases, "handoff.pending");
         if (mode === "handoff") {
@@ -521,6 +597,12 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
         });
         const wait = yield* (mode === "handoff" ? checkHandoff(false) : activate(newSha)).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(Console.Console, {
+            ...globalThis.console,
+            log: (...args: ReadonlyArray<unknown>) => {
+              output.push(...args.join(" ").split("\n"));
+            },
+          }),
           Effect.result,
           Effect.forkChild,
         );
@@ -570,6 +652,14 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
         assert.equal(NodeFS.readlinkSync(current), newSha);
         assert.include(yield* fs.readFileString(activation), '"pending":"ready"');
         assert.isFalse(yield* fs.exists(marker));
+        if (mode === "activate") {
+          assert.deepEqual(output, [
+            `Activated ${newSha} (previously ${oldSha}).`,
+            `Active release: ${newSha}.`,
+            `Staged release: ${waiting}.`,
+            `Run \`hobotnica update activate ${waiting}\` to switch to it.`,
+          ]);
+        }
       }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
     }).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -6,8 +6,10 @@ import {
   ThreadId,
   type IssueDetail,
   type OrchestrationProjectShell,
+  type ThreadIssueKey,
   type ThreadIssueLink,
   SourceControlProviderKind,
+  threadIssueKeysEqual,
 } from "@hobotnica/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -532,6 +534,127 @@ describe("issue toolkit handlers", () => {
       const unlinked = yield* harness.call("unlink_issue", { key: "7" });
       expect(unlinked).toMatchObject({ key: "7", wasLinked: false });
       expect(unlinked).not.toHaveProperty("url");
+    }),
+  );
+
+  it.effect("reads, comments on and sets the state of `#7`, ` 7 ` and its URL as issue 7", () =>
+    Effect.gen(function* () {
+      const reads: Array<unknown> = [];
+      const writes: Array<unknown> = [];
+      const scopeKeys: Array<string | undefined> = [];
+      const layer = Layer.mock(IssueService.IssueService)({
+        projectScope: (projectId, select) =>
+          Effect.sync(() => {
+            scopeKeys.push(select?.key);
+            return { projectId, tracker: GITHUB, host: "github.com", scope: "t3tools/t3code" };
+          }),
+        resolveUrl: (url) =>
+          Effect.succeed({
+            projectId: PROJECT_ID,
+            tracker: GITHUB,
+            host: "github.com",
+            scope: "t3tools/t3code",
+            key: url.split("/").at(-1)!,
+            writable: true,
+          }),
+        detail: (ref) => Effect.sync(() => (reads.push(ref.key), detail)),
+        comment: (ref) => Effect.sync(() => void writes.push(["comment", ref.key])),
+        setState: (ref) => Effect.sync(() => void writes.push(["state", ref.key])),
+      });
+      const harness = yield* makeHarness([], layer);
+      for (const target of [{ key: "#7" }, { key: " # 7 " }, { key: "7" }, { url: detail.url }]) {
+        expect(yield* harness.call("read_issue", target)).toMatchObject({ key: "7" });
+        expect(yield* harness.call("comment_on_issue", { ...target, body: "Seen." })).toMatchObject(
+          { key: "7" },
+        );
+        expect(
+          yield* harness.call("set_issue_state", { ...target, state: "closed" }),
+        ).toMatchObject({ key: "7" });
+      }
+      // A URL handed over as the key reads like one handed over as the URL.
+      expect(yield* harness.call("read_issue", { key: detail.url })).toMatchObject({
+        key: "7",
+        url: detail.url,
+      });
+      expect(reads).toEqual(["7", "7", "7", "7", "7"]);
+      expect(writes).toEqual(
+        Array.from({ length: 4 }, () => [
+          ["comment", "7"],
+          ["state", "7"],
+        ]).flat(),
+      );
+      expect(scopeKeys.every((key) => key === "7")).toBe(true);
+      const bare = yield* harness.call("read_issue", { key: "#" }).pipe(Effect.flip);
+      expect(bare._tag).toBe("IssueTargetIncompleteError");
+    }),
+  );
+
+  it.effect("links `#7`, `7` and its URL to the thread once", () =>
+    Effect.gen(function* () {
+      const linked = yield* Ref.make<ReadonlyArray<ThreadIssueKey>>([]);
+      const harness = yield* makeHarness([], undefined, {
+        link: (input) =>
+          Effect.gen(function* () {
+            const keys = yield* Ref.get(linked);
+            if (keys.some((key) => threadIssueKeysEqual(key, input.ref))) {
+              return { alreadyLinked: true };
+            }
+            yield* Ref.set(linked, [...keys, input.ref]);
+            return { alreadyLinked: false };
+          }),
+      });
+      const results = [];
+      for (const target of [{ key: "#7" }, { key: "7" }, { url: detail.url }, { key: " #7" }]) {
+        results.push(yield* harness.call("link_issue", target));
+      }
+      expect(results.map((result) => [result.key, result.alreadyLinked])).toEqual([
+        ["7", false],
+        ["7", true],
+        ["7", true],
+        ["7", true],
+      ]);
+      expect(yield* Ref.get(linked)).toMatchObject([{ key: "7" }]);
+    }),
+  );
+
+  it.effect("unlinks a linked issue named `#7`, `7` or its URL, and a link stored as `#9`", () =>
+    Effect.gen(function* () {
+      const link = (key: string): ThreadIssueLink => ({
+        tracker: GITHUB,
+        host: "github.com",
+        scope: "t3tools/t3code",
+        key,
+        projectId: PROJECT_ID,
+        url: `https://github.com/T3Tools/T3Code/issues/${key.replace("#", "")}`,
+        source: "manual",
+        linkedAt: "2026-08-10T00:00:00.000Z",
+        displayKey: `#${key.replace("#", "")}`,
+        title: "Linked",
+      });
+      const unlinked: Array<string> = [];
+      const harness = yield* makeHarness([link("7"), link("#9")], undefined, {
+        unlink: (input) =>
+          Effect.sync(() => {
+            unlinked.push(input.key.key);
+            return { wasLinked: true };
+          }),
+      });
+      for (const target of [{ key: "#7" }, { key: "7" }, { url: detail.url }]) {
+        expect(yield* harness.call("unlink_issue", target)).toMatchObject({
+          key: "7",
+          url: detail.url,
+          wasLinked: true,
+        });
+      }
+      expect(yield* harness.call("unlink_issue", { key: "9" })).toMatchObject({
+        key: "9",
+        wasLinked: true,
+      });
+      expect(yield* harness.call("unlink_issue", { key: "#8" })).toMatchObject({
+        key: "8",
+        wasLinked: false,
+      });
+      expect(unlinked).toEqual(["7", "7", "7", "#9"]);
     }),
   );
 

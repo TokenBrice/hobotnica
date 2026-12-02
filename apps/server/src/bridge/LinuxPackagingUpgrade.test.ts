@@ -251,3 +251,97 @@ if [ "$1" = "-p" ]; then printf '%s\n' '${realNodePath}'; else exec '${realNodeP
     NodeFS.rmSync(home, { recursive: true, force: true });
   }
 });
+
+it("names the commit an install selects and the commit its server bundle was built from", () => {
+  const home = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-install-sha-")),
+  );
+  try {
+    const repo = NodePath.resolve(import.meta.dirname, "../../../..");
+    const tools = NodePath.join(home, "tools");
+    NodeFS.mkdirSync(tools);
+    // A dry run only resolves node's path, and must not ask a real user manager anything.
+    for (const tool of ["systemctl", "node"]) {
+      NodeFS.writeFileSync(NodePath.join(tools, tool), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    }
+    const installer = NodePath.join(home, "installer");
+    for (const file of ["apps/cockpit/public/favicon.svg", "apps/desktop/icons/128x128.png"]) {
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(installer, file)), { recursive: true });
+      NodeFS.copyFileSync(NodePath.join(repo, file), NodePath.join(installer, file));
+    }
+    NodeFS.cpSync(
+      NodePath.join(repo, "packaging/linux"),
+      NodePath.join(installer, "packaging/linux"),
+      { recursive: true },
+    );
+    const env = { HOME: home, PATH: `${tools}:/usr/bin:/bin` };
+    const git = (...args: string[]) =>
+      NodeChildProcess.execFileSync(
+        "git",
+        ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args],
+        { cwd: installer, encoding: "utf8", env },
+      ).trim();
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "Installer fixture");
+    const head = git("rev-parse", "HEAD");
+    const dist = NodePath.join(installer, "apps/server/dist");
+    NodeFS.mkdirSync(dist, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dist, "bin.mjs"), "");
+    const stamp = (directory: string, commitSha: string) =>
+      NodeFS.writeFileSync(
+        NodePath.join(directory, "build-info.json"),
+        JSON.stringify({ commitSha, artifactId: "fixture", builtAt: "", schemaVersion: 1 }),
+      );
+    const install = (extra: Record<string, string>, ...args: string[]) =>
+      NodeChildProcess.spawnSync(
+        "bash",
+        [NodePath.join(installer, "packaging/linux/install-user-service.sh"), "--dry-run", ...args],
+        { encoding: "utf8", env: { ...env, HOBOTNICA_DESKTOP_BIN: `${home}/unbuilt`, ...extra } },
+      );
+
+    const stale = "b".repeat(40);
+    stamp(dist, stale);
+    const behind = install({});
+    expect(behind.status, behind.stderr).toBe(0);
+    expect(behind.stdout).toContain(`  Selected: ${head} (checkout ${installer})\n`);
+    expect(behind.stdout).toContain(`  Built:    ${stale} (${dist}/bin.mjs)\n`);
+    expect(behind.stderr).toContain(
+      `Warning: the server bundle was built from ${stale}, but the checkout is at ${head}.`,
+    );
+
+    stamp(dist, head);
+    const current = install({});
+    expect(current.status, current.stderr).toBe(0);
+    expect(current.stdout).toContain(`  Built:    ${head} (${dist}/bin.mjs)\n`);
+    expect(current.stderr).not.toContain("the server bundle was built from");
+    expect(current.stdout).not.toContain("hobotnica update activate");
+
+    const custom = install({ HOBOTNICA_BIN: NodePath.join(dist, "bin.mjs") });
+    expect(custom.stdout).toContain("  Selected: custom HOBOTNICA_BIN\n");
+
+    const stagedHome = NodePath.join(home, "staged-home");
+    const releases = NodePath.join(stagedHome, "releases");
+    const active = "a".repeat(40);
+    const waiting = "c".repeat(40);
+    const release = NodePath.join(releases, active, "dist");
+    NodeFS.mkdirSync(NodePath.join(release, "client"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(release, "bin.mjs"), "");
+    NodeFS.copyFileSync(
+      NodePath.join(repo, "apps/desktop/icons/128x128.png"),
+      NodePath.join(release, "client/hobotnica-128.png"),
+    );
+    stamp(release, active);
+    NodeFS.symlinkSync(active, NodePath.join(releases, "current"));
+    NodeFS.symlinkSync(waiting, NodePath.join(releases, "staged"));
+    const staged = install({ HOBOTNICA_HOME: stagedHome }, "--staged");
+    expect(staged.status, staged.stderr).toBe(0);
+    expect(staged.stdout).toContain(`  Selected: ${active} (${releases}/current)\n`);
+    expect(staged.stdout).toContain(`  Built:    ${active} (${releases}/current/dist/bin.mjs)\n`);
+    expect(staged.stdout).toContain(
+      `Release ${waiting} is staged but not active. Run \`hobotnica update activate ${waiting}\` to switch to it.\n`,
+    );
+  } finally {
+    NodeFS.rmSync(home, { recursive: true, force: true });
+  }
+});

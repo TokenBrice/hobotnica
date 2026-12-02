@@ -112,7 +112,7 @@ hobotnica update activate <sha>
 hobotnica update rollback              # back to the previous release and database
 ```
 
-`--staged` renders the unit against `releases/current/dist/bin.mjs`; the installer also picks staged mode when `releases/current` exists and `HOBOTNICA_BIN` is not set. `activate` stops the service, backs up `statev2.sqlite` when the release adds migrations, and restores the previous release and database if the new one does not become ready. [Restarts and crash recovery](../../docs/internals/07_server-updates.md) covers the readiness and rollback rules.
+`--staged` renders the unit against `releases/current/dist/bin.mjs`; the installer also picks staged mode when `releases/current` exists and `HOBOTNICA_BIN` is not set. `stage` and the installer print the selected commit, the commit the bundle was built from, and the `hobotnica update activate <sha>` command while a staged release is not yet active. `activate` stops the service, backs up `statev2.sqlite` when the release adds migrations, and restores the previous release and database if the new one does not become ready. [Restarts and crash recovery](../../docs/internals/07_server-updates.md) covers the readiness and rollback rules.
 
 The unit records the absolute Node.js path in `ExecStart`. Node.js 26.13.1 or newer is required. With a version manager such as mise, nvm, or Volta, keep that path available or rerun the installer after changing Node versions. A stable system Node path avoids this dependency.
 
