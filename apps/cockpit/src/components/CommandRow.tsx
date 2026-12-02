@@ -45,6 +45,7 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { formatDurationMs } from "../state/elapsedTimer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { MessageAttachments } from "./MessageAttachments.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
@@ -1658,6 +1659,10 @@ export const CommandRow = memo(function CommandRow({
     );
   }
 
+  const questionAttachments =
+    item.type === "user_input_request" && item.questionAnswer !== undefined
+      ? Object.values(item.questionAnswer.attachmentsByQuestionId).flat()
+      : [];
   let compactText = item.title || item.type;
   if (item.type === "notification") compactText = item.summary;
   else if (item.type === "handoff") compactText = `Context handoff (${item.strategy})`;
@@ -1675,25 +1680,34 @@ export const CommandRow = memo(function CommandRow({
   const running = item.status === "running" || item.status === "pending";
 
   return (
-    <div
-      className={`flex min-h-[26px] items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-ui ${
-        failed
-          ? "text-[var(--ink-secondary)]"
-          : running
-            ? "text-[var(--ink-primary)]"
-            : "text-[var(--ink-muted)]"
-      }`}
-    >
-      {running ? (
-        <RunningDot />
-      ) : failed ? (
-        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-failed)]" />
-      ) : (
-        <Info className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-      )}
-      <span className="min-w-0 flex-1 truncate">{compactText}</span>
-      <ItemDurationMeta item={item} running={running} />
-      {failed ? <span className={FAILED_BADGE_CLASS}>{item.status}</span> : null}
-    </div>
+    <>
+      <div
+        className={`flex min-h-[26px] items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-ui ${
+          failed
+            ? "text-[var(--ink-secondary)]"
+            : running
+              ? "text-[var(--ink-primary)]"
+              : "text-[var(--ink-muted)]"
+        }`}
+      >
+        {running ? (
+          <RunningDot />
+        ) : failed ? (
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-failed)]" />
+        ) : (
+          <Info className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+        )}
+        <span className="min-w-0 flex-1 truncate">{compactText}</span>
+        <ItemDurationMeta item={item} running={running} />
+        {failed ? <span className={FAILED_BADGE_CLASS}>{item.status}</span> : null}
+      </div>
+      {questionAttachments.length > 0 ? (
+        <MessageAttachments
+          attachments={questionAttachments}
+          onOpenImage={onOpenImage}
+          downloadFiles
+        />
+      ) : null}
+    </>
   );
 });

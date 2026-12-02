@@ -724,6 +724,9 @@ export const layerExecutor: Layer.Layer<
                 ...(effect.request.answers === undefined
                   ? {}
                   : { answers: effect.request.answers }),
+                ...(effect.request.attachmentsByQuestionId === undefined
+                  ? {}
+                  : { attachmentsByQuestionId: effect.request.attachmentsByQuestionId }),
               })
               .pipe(
                 Effect.tapCause((cause) =>

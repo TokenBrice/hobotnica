@@ -1,4 +1,6 @@
 import type {
+  WireChatAttachment,
+  WireSendableChatAttachment,
   WireOrchestrationV2ApprovalRequestTurnItem,
   WireOrchestrationV2PendingRuntimeRequestSummary,
   WireOrchestrationV2RuntimeRequest,
@@ -10,6 +12,7 @@ import type {
   WireProviderApprovalOption,
   WireSecretReference,
   WireSecretRequestAnswer,
+  WireUserInputAttachments,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
@@ -22,6 +25,7 @@ import {
   EyeOff,
   KeyRound,
   Lock,
+  Paperclip,
   RefreshCw,
   ShieldAlert,
 } from "lucide-react";
@@ -41,9 +45,15 @@ import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.t
 import {
   buildSecretRequestAnswerPayload,
   buildUserInputAnswersPayload,
+  clearQuestionDraft,
   createInitialQuestionDrafts,
+  deleteQuestionUpload,
+  updateQuestionDraft,
+  updateQuestionUploads,
+  useQuestionDraft,
   validateQuestionDrafts,
   type QuestionDraftAnswer,
+  type QuestionUpload,
 } from "../state/questionDrafts.ts";
 import {
   isLiveShellThread,
@@ -221,6 +231,12 @@ function formatCollapsedSummary(cards: ReadonlyArray<TrayCardDescriptor>): strin
   const namesSuffix =
     overflow > 0 ? `${visibleNames.join(", ")}, +${overflow}` : visibleNames.join(", ");
   return `${countsText} (${namesSuffix})`;
+}
+
+function isQuestionUpload(
+  attachment: WireChatAttachment,
+): attachment is WireSendableChatAttachment {
+  return attachment.type === "image" || attachment.type === "file";
 }
 
 function isQuestionAnswered(draft: QuestionDraftAnswer | undefined): boolean {
@@ -576,61 +592,179 @@ function QuestionCard({
 }) {
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const questions = item?.questions ?? [];
-  const [drafts, setDrafts] = useState<Readonly<Record<string, QuestionDraftAnswer>>>(() =>
-    createInitialQuestionDrafts(questions),
-  );
   const [questionIndex, setQuestionIndex] = useState(0);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const safeIndex = Math.min(questionIndex, Math.max(0, questions.length - 1));
   const currentQuestion = questions[safeIndex] ?? null;
-  const isMessageMode =
-    item?.responseMode === "message" || request.responseCapability.type === "message";
+  const responseMode = request.responseCapability.type;
+  const isMessageMode = responseMode === "message";
+
+  const draftKey = JSON.stringify([threadId, request.id]);
+  const draftItemId = item?.id ?? deriveRuntimeRequestTurnItemId(request.id);
+  const { answers: savedAnswers, attempt, uploads } = useQuestionDraft(draftKey);
+  const drafts = savedAnswers ?? createInitialQuestionDrafts(questions);
+  const picker = useRef<HTMLInputElement>(null);
+  const [dragOverQuestionId, setDragOverQuestionId] = useState<string | null>(null);
+  const eligibleQuestions = questions.filter((question) =>
+    isMessageMode
+      ? question.attachmentsAllowedInMessage === true
+      : responseMode === "live" && question.attachmentsAllowed === true,
+  );
+  const attachmentsByQuestionId: WireUserInputAttachments = Object.fromEntries(
+    eligibleQuestions.flatMap(({ id }) => {
+      const files = uploads.flatMap((upload) =>
+        upload.questionId === id && upload.status === "ready" ? [upload.attachment] : [],
+      );
+      return files.length > 0 ? [[id, files]] : [];
+    }),
+  );
+  const attachmentAnswerIds = new Set(Object.keys(attachmentsByQuestionId));
+  const hasUnfinishedUploads = uploads.some(
+    (upload) =>
+      upload.status !== "ready" &&
+      eligibleQuestions.some((question) => question.id === upload.questionId),
+  );
+
+  const removeUpload = (id: string) => {
+    const upload = uploads.find((entry) => entry.id === id);
+    updateQuestionUploads(
+      draftKey,
+      (current) => current.filter((entry) => entry.id !== id),
+      draftItemId,
+    );
+    if (upload?.status === "ready") deleteQuestionUpload(upload.attachment.id);
+  };
+
+  const uploadFile = async (upload: QuestionUpload) => {
+    const pending = { ...upload, status: "uploading" } as const;
+    updateQuestionUploads(
+      draftKey,
+      (current) =>
+        current.some(({ id }) => id === upload.id)
+          ? current.map((entry) => (entry.id === upload.id ? pending : entry))
+          : [...current, pending],
+      draftItemId,
+    );
+    try {
+      const attachment = await useCockpitStore.getState().uploadAttachment(threadId, upload.file);
+      if (!isQuestionUpload(attachment)) {
+        deleteQuestionUpload(attachment.id);
+        throw new Error("Unsupported attachment.");
+      }
+      const ready: QuestionUpload = {
+        ...pending,
+        status: "ready",
+        attachment,
+      };
+      updateQuestionUploads(
+        draftKey,
+        (current) => {
+          if (!current.includes(pending)) {
+            deleteQuestionUpload(attachment.id);
+            return current;
+          }
+          return current.map((entry) => (entry === pending ? ready : entry));
+        },
+        draftItemId,
+      );
+    } catch (error) {
+      updateQuestionUploads(
+        draftKey,
+        (current) =>
+          !current.includes(pending)
+            ? current
+            : current.map((entry) =>
+                entry === pending
+                  ? {
+                      ...pending,
+                      status: "failed",
+                      error: error instanceof Error ? error.message : String(error),
+                    }
+                  : entry,
+              ),
+        draftItemId,
+      );
+    }
+  };
+
+  const canAttach = currentQuestion !== null && eligibleQuestions.includes(currentQuestion);
+
+  const addFiles = (files: FileList | readonly File[]) => {
+    if (busy || !canAttach) return;
+    for (const file of Array.from(files)) {
+      void uploadFile({
+        id: newClientId("question-upload"),
+        questionId: currentQuestion.id,
+        file,
+        status: "uploading",
+      });
+    }
+  };
+
+  const questionAnswered = (id: string) =>
+    isQuestionAnswered(drafts[id]) || attachmentAnswerIds.has(id);
 
   const toggleOption = (questionId: string, optionValue: string, multiSelect: boolean) => {
     setValidationError(null);
-    setDrafts((prev) => {
-      const existing = prev[questionId] ?? { selected: [], customText: "" };
-      if (multiSelect) {
-        const already = existing.selected.includes(optionValue);
-        const nextSelected = already
-          ? existing.selected.filter((entry) => entry !== optionValue)
-          : [...existing.selected, optionValue];
+    updateQuestionDraft(
+      draftKey,
+      (draft) => {
+        const prev = draft.answers ?? drafts;
+        const existing = prev[questionId] ?? { selected: [], customText: "" };
+        if (multiSelect) {
+          const already = existing.selected.includes(optionValue);
+          const nextSelected = already
+            ? existing.selected.filter((entry) => entry !== optionValue)
+            : [...existing.selected, optionValue];
+          return {
+            ...draft,
+            answers: { ...prev, [questionId]: { ...existing, selected: nextSelected } },
+          };
+        }
         return {
-          ...prev,
-          [questionId]: { ...existing, selected: nextSelected },
+          ...draft,
+          answers: {
+            ...prev,
+            [questionId]: { ...existing, selected: [optionValue], customText: "" },
+          },
         };
-      }
-      return {
-        ...prev,
-        [questionId]: { ...existing, selected: [optionValue], customText: "" },
-      };
-    });
+      },
+      draftItemId,
+    );
   };
 
   const setCustomText = (questionId: string, text: string, multiSelect: boolean) => {
     setValidationError(null);
-    setDrafts((prev) => {
-      const existing = prev[questionId] ?? { selected: [], customText: "" };
-      return {
-        ...prev,
-        [questionId]: {
-          selected: multiSelect
-            ? existing.selected
-            : text.trim().length > 0
-              ? []
-              : existing.selected,
-          customText: text,
-        },
-      };
-    });
+    updateQuestionDraft(
+      draftKey,
+      (draft) => {
+        const prev = draft.answers ?? drafts;
+        const existing = prev[questionId] ?? { selected: [], customText: "" };
+        return {
+          ...draft,
+          answers: {
+            ...prev,
+            [questionId]: {
+              selected: multiSelect
+                ? existing.selected
+                : text.trim().length > 0
+                  ? []
+                  : existing.selected,
+              customText: text,
+            },
+          },
+        };
+      },
+      draftItemId,
+    );
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy) return;
-    const missing = validateQuestionDrafts(questions, drafts);
+    if (busy || hasUnfinishedUploads) return;
+    const missing = validateQuestionDrafts(questions, drafts, attachmentAnswerIds);
     if (missing.length > 0) {
       const firstMissingIndex = questions.findIndex((q) => q.id === missing[0]);
       if (firstMissingIndex !== -1) setQuestionIndex(firstMissingIndex);
@@ -639,17 +773,27 @@ function QuestionCard({
     }
     setBusy(true);
     setValidationError(null);
+    const answers = buildUserInputAnswersPayload(questions, drafts, {
+      responseMode: isMessageMode ? "message" : "live",
+    });
+    const attachmentPayload = attachmentAnswerIds.size > 0 ? { attachmentsByQuestionId } : {};
+    const payload = JSON.stringify({ answers, ...attachmentPayload });
+    const commandId = attempt?.payload === payload ? attempt.commandId : newClientId("cmd");
+    updateQuestionDraft(
+      draftKey,
+      (draft) => ({ ...draft, attempt: { payload, commandId } }),
+      draftItemId,
+    );
     try {
-      const answers = buildUserInputAnswersPayload(questions, drafts, {
-        responseMode: isMessageMode ? "message" : "live",
-      });
       await dispatchCommand({
         type: "runtime-request.respond",
-        commandId: newClientId("cmd"),
+        commandId,
         threadId,
         requestId: request.id,
         answers,
+        ...attachmentPayload,
       });
+      clearQuestionDraft(draftKey);
     } catch (error) {
       setValidationError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -668,6 +812,7 @@ function QuestionCard({
         threadId,
         requestId: request.id,
       });
+      clearQuestionDraft(draftKey);
     } catch (error) {
       setValidationError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -720,7 +865,7 @@ function QuestionCard({
     currentQuestion.allowCustomAnswer !== false || currentQuestion.options.length === 0;
   const hasRemainingUnansweredRequired = questions.some(
     (question, idx) =>
-      idx > safeIndex && (question.required ?? true) && !isQuestionAnswered(drafts[question.id]),
+      idx > safeIndex && (question.required ?? true) && !questionAnswered(question.id),
   );
   const promoteNext = safeIndex < questions.length - 1 && hasRemainingUnansweredRequired;
 
@@ -763,7 +908,7 @@ function QuestionCard({
               <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             {questions.map((question, idx) => {
-              const answered = isQuestionAnswered(drafts[question.id]);
+              const answered = questionAnswered(question.id);
               const isCurrent = idx === safeIndex;
               return (
                 <button
@@ -890,6 +1035,81 @@ function QuestionCard({
         />
       ) : null}
 
+      {canAttach ? (
+        <div className="space-y-1">
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            onChange={(event) => {
+              if (event.currentTarget.files) addFiles(event.currentTarget.files);
+              event.currentTarget.value = "";
+            }}
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => picker.current?.click()}
+            onDragOver={(event) => {
+              event.preventDefault();
+              if (event.dataTransfer.types.includes("Files")) {
+                event.dataTransfer.dropEffect = "copy";
+                setDragOverQuestionId(currentQuestion.id);
+              }
+            }}
+            onDragLeave={(event) => {
+              if (
+                !(event.relatedTarget instanceof Node) ||
+                !event.currentTarget.contains(event.relatedTarget)
+              ) {
+                setDragOverQuestionId(null);
+              }
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setDragOverQuestionId(null);
+              addFiles(event.dataTransfer.files);
+            }}
+            data-drag-over={dragOverQuestionId === currentQuestion.id ? "true" : undefined}
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-control)] border border-dashed border-[var(--hairline-strong)] px-3 py-2 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] data-[drag-over=true]:border-[var(--accent-brand)] data-[drag-over=true]:bg-[var(--surface-hover)] disabled:opacity-50"
+          >
+            <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+            Drop files or choose files
+          </button>
+          {uploads
+            .filter((upload) => upload.questionId === currentQuestion.id)
+            .map((upload) => (
+              <div
+                key={upload.id}
+                className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-secondary)]"
+              >
+                <span className="min-w-0 break-all">{upload.file.name}</span>
+                {upload.status === "uploading" ? <span role="status">Uploading…</span> : null}
+                {upload.status === "failed" ? (
+                  <>
+                    <span role="alert" className="text-[var(--status-failed)]">
+                      {upload.error}
+                    </span>
+                    <button type="button" disabled={busy} onClick={() => void uploadFile(upload)}>
+                      Retry
+                    </button>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`Remove ${upload.file.name}`}
+                  onClick={() => removeUpload(upload.id)}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+        </div>
+      ) : null}
+
       {validationError ? (
         <p role="alert" className="text-2xs text-[var(--status-failed)]">
           {validationError}
@@ -922,7 +1142,7 @@ function QuestionCard({
           ) : null}
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || hasUnfinishedUploads}
             className={`cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
               promoteNext
                 ? "border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
@@ -1857,6 +2077,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
         const loadInfo = resolveLoadInfo(key, action.item !== null);
         return (
           <QuestionCard
+            key={action.requestId}
             threadId={threadId}
             request={action.runtimeRequest}
             item={action.item}
@@ -1900,6 +2121,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
       const loadInfo = resolveLoadInfo(key, questionItem !== null);
       return (
         <QuestionCard
+          key={card.cardId}
           threadId={child.threadId}
           request={cardRequest}
           item={questionItem}

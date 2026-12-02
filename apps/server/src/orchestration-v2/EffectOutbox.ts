@@ -11,6 +11,7 @@ import {
   RunAttemptId,
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
+  UserInputAttachments,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
@@ -115,6 +116,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     decision: Schema.optional(ProviderApprovalDecision),
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
+    attachmentsByQuestionId: Schema.optional(UserInputAttachments),
   }),
   Schema.Struct({
     type: Schema.Literal("run.finalize"),

@@ -1,6 +1,8 @@
 import type {
+  WireChatFileAttachment,
   WireOrchestrationV2SecretRequestTurnItem,
   WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2ThreadShell,
   WireOrchestrationV2TurnItem,
   WireServerConfig,
   WireServerSettings,
@@ -11,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import { CockpitRpcError } from "../wire/rpcClient.ts";
+import { CommandRow } from "./CommandRow.tsx";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { Timeline } from "./Timeline.tsx";
 
@@ -114,6 +118,7 @@ describe("NeedsYouTray question box", () => {
     container.remove();
     useCockpitStore.getState().reset();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it.each([false, true])(
@@ -450,6 +455,499 @@ describe("NeedsYouTray question box", () => {
     );
     expect(submit).toBeDefined();
     expect(visibleCard.querySelectorAll("label")).toHaveLength(2);
+  });
+
+  it("preserves the full answer and command ID after an ambiguous submit and remount", async () => {
+    const file = new File(["report"], "report.txt", { type: "text/plain" });
+    const abandoned = new File(["later"], "later.txt", { type: "text/plain" });
+    const attachment = {
+      type: "file",
+      id: "pending-report",
+      name: file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+    } as const;
+    const late = Promise.withResolvers<WireChatFileAttachment>();
+    const uploadAttachment = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Upload failed"))
+      .mockResolvedValueOnce(attachment)
+      .mockImplementationOnce(() => late.promise);
+    const deletePendingAttachment = vi.fn().mockResolvedValue(undefined);
+    const dispatchCommand = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValue({ sequence: 1 });
+    const question = { header: "Details", question: "What happened?", options: [] };
+    useCockpitStore.setState({
+      uploadAttachment,
+      deletePendingAttachment,
+      dispatchCommand,
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: {
+          ...makeQuestionProjection([]),
+          runtimeRequests: makeQuestionProjection([]).runtimeRequests.map((request) => ({
+            ...request,
+            responseCapability: { type: "message" },
+          })),
+          turnItems: makeQuestionProjection([
+            {
+              ...question,
+              id: "allowed",
+              attachmentsAllowed: false,
+              attachmentsAllowedInMessage: true,
+            },
+            {
+              ...question,
+              id: "denied",
+              required: false,
+              attachmentsAllowed: false,
+              options: [{ label: "One", description: "" }],
+            },
+            { ...question, id: "old", required: false, attachmentsAllowed: true },
+          ]).turnItems,
+        },
+      },
+    });
+
+    const render = (visible: boolean) =>
+      act(() => root.render(visible ? <NeedsYouTray threadId="thread-1" /> : null));
+    const button = (text: string) =>
+      Array.from(container.querySelectorAll("button")).find(
+        (el) => el.textContent?.trim() === text,
+      );
+    const step = (name: string) =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+    const drop = (upload: File) => {
+      const event = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", { value: { files: [upload] } });
+      button("Drop files or choose files")!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    };
+
+    render(true);
+    act(() => step("Question 2").click());
+    expect(button("Drop files or choose files")).toBeUndefined();
+    act(() => container.querySelector<HTMLInputElement>('input[type="radio"]')!.click());
+    act(() => step("Question 3").click());
+    expect(button("Drop files or choose files")).toBeUndefined();
+    act(() => step("Question 1").click());
+
+    await act(async () => drop(file));
+    expect(container.textContent).toContain("Upload failed");
+    expect(button("Send Answer")?.disabled).toBe(true);
+    await act(async () => button("Retry")!.click());
+    expect(uploadAttachment).toHaveBeenLastCalledWith("thread-1", file);
+    act(() => step("Question 2 (answered)").click());
+    act(() => step("Question 1 (answered)").click());
+    render(false);
+    render(true);
+    expect(container.textContent).toContain(file.name);
+
+    const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const pickerClick = vi.spyOn(picker, "click");
+    act(() => button("Drop files or choose files")!.click());
+    expect(pickerClick).toHaveBeenCalledOnce();
+    Object.defineProperty(picker, "files", { value: [abandoned] });
+    act(() => picker.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(button("Send Answer")?.disabled).toBe(true);
+    act(() => step("Remove later.txt").click());
+    await act(async () => late.resolve({ ...attachment, id: "pending-late" }));
+    expect(deletePendingAttachment).toHaveBeenCalledWith("pending-late");
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Custom answer for Details"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "Stack trace attached",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => button("Send Answer")!.click());
+    expect(container.textContent).toContain("Connection lost");
+    expect(container.textContent).toContain(file.name);
+    const answer = dispatchCommand.mock.calls[0]?.[0];
+    expect(answer).toMatchObject({
+      answers: { allowed: "Stack trace attached", denied: "One" },
+      attachmentsByQuestionId: { allowed: [attachment] },
+    });
+    render(false);
+    render(true);
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Custom answer for Details"]')
+        ?.value,
+    ).toBe("Stack trace attached");
+    act(() => step("Question 2 (answered)").click());
+    expect(container.querySelector<HTMLInputElement>('input[type="radio"]')?.checked).toBe(true);
+    await act(async () => button("Send Answer")!.click());
+    expect(dispatchCommand.mock.calls[1]?.[0]).toEqual(answer);
+    expect(deletePendingAttachment).toHaveBeenCalledWith("pending-report");
+    expect(container.textContent).not.toContain(file.name);
+
+    const dismissed = Promise.withResolvers<WireChatFileAttachment>();
+    uploadAttachment.mockImplementationOnce(() => dismissed.promise);
+    act(() => step("Question 1").click());
+    act(() => drop(file));
+    await act(async () => button("Dismiss")!.click());
+    await act(async () => dismissed.resolve({ ...attachment, id: "pending-dismissed" }));
+    expect(deletePendingAttachment).toHaveBeenCalledWith("pending-dismissed");
+    expect(container.textContent).not.toContain(file.name);
+  });
+
+  it.each(["resolved", "dismissed", "thread deleted"] as const)(
+    "clears staged and in-flight files when the question is externally %s",
+    async (terminal) => {
+      const file = new File(["report"], "report.txt", { type: "text/plain" });
+      const attachment = {
+        type: "file",
+        id: "pending-ready",
+        name: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+      } as const;
+      const late = Promise.withResolvers<WireChatFileAttachment>();
+      const uploadAttachment = vi
+        .fn()
+        .mockResolvedValueOnce(attachment)
+        .mockImplementationOnce(() => late.promise);
+      const deletePendingAttachment = vi.fn().mockResolvedValue(undefined);
+      const projection = makeQuestionProjection([
+        {
+          id: "details",
+          header: "Details",
+          question: "What happened?",
+          options: [],
+          attachmentsAllowed: true,
+        },
+      ]);
+      const activeThread = {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      };
+      useCockpitStore.setState({
+        activeThreadId: "thread-1",
+        activeThread,
+        uploadAttachment,
+        deletePendingAttachment,
+      });
+      act(() => root.render(<NeedsYouTray threadId="thread-1" />));
+      const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+      Object.defineProperty(picker, "files", { value: [file] });
+      const chooseFile = () => picker.dispatchEvent(new Event("change", { bubbles: true }));
+      await act(async () => chooseFile());
+      act(() => chooseFile());
+      expect(container.textContent).toContain(file.name);
+
+      act(() =>
+        useCockpitStore.setState({
+          activeThread: {
+            ...activeThread,
+            projection:
+              terminal === "thread deleted"
+                ? { ...projection, thread: { ...projection.thread, deletedAt: T0 } }
+                : {
+                    ...projection,
+                    runtimeRequests: projection.runtimeRequests.map((request) => ({
+                      ...request,
+                      status: terminal === "resolved" ? "resolved" : "cancelled",
+                      resolvedAt: T0,
+                    })),
+                  },
+          },
+        }),
+      );
+      expect(deletePendingAttachment).toHaveBeenCalledExactlyOnceWith("pending-ready");
+      await act(async () => late.resolve({ ...attachment, id: "pending-late" }));
+      expect(deletePendingAttachment.mock.calls).toEqual([["pending-ready"], ["pending-late"]]);
+
+      act(() => root.render(null));
+      act(() => useCockpitStore.setState({ activeThread }));
+      act(() => root.render(<NeedsYouTray threadId="thread-1" />));
+      expect(container.textContent).not.toContain(file.name);
+    },
+  );
+
+  it("reconciles switched-away drafts when the shell summary is truncated or later completes", async () => {
+    const file = new File(["report"], "report.txt", { type: "text/plain" });
+    const attachment = {
+      type: "file",
+      id: "pending-truncated",
+      name: file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+    } as const;
+    const late = Promise.withResolvers<WireChatFileAttachment>();
+    const uploadAttachment = vi
+      .fn()
+      .mockResolvedValueOnce(attachment)
+      .mockImplementationOnce(() => late.promise);
+    const deletePendingAttachment = vi.fn().mockResolvedValue(undefined);
+    const projection = makeQuestionProjection([
+      {
+        id: "details",
+        header: "Details",
+        question: "What happened?",
+        options: [],
+        attachmentsAllowed: true,
+      },
+    ]);
+    const item = projection.turnItems[0]!;
+    const makeActions = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        kind: "question" as const,
+        id: `req-other-${idx + 1}`,
+        summary: `Other ${idx + 1}`,
+        createdAt: T0,
+      }));
+    const makeShellThread = (
+      pendingOperatorActionCount: number,
+      listedCount: number,
+    ): WireOrchestrationV2ThreadShell => ({
+      ...projection.thread,
+      latestRunId: "run-1",
+      activeRunId: "run-1",
+      status: "waiting",
+      pendingRuntimeRequest: null,
+      pendingOperatorActionCount,
+      pendingOperatorActions: makeActions(listedCount),
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      hasActionableProposedPlan: false,
+      itemCount: 1,
+      visibleItemCount: 1,
+    });
+    const getTurnItem = vi
+      .fn()
+      .mockResolvedValueOnce({ item: { ...item, status: "completed", completedAt: T0 } });
+
+    useCockpitStore.setState((state) => ({
+      activeThreadId: "thread-1",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+      shell: {
+        ...state.shell,
+        threadsById: { ...state.shell.threadsById, "thread-1": makeShellThread(10, 8) },
+      },
+      uploadAttachment,
+      deletePendingAttachment,
+      getTurnItem,
+    }));
+
+    act(() => root.render(<NeedsYouTray threadId="thread-1" />));
+    const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(picker, "files", { value: [file] });
+    await act(async () => picker.dispatchEvent(new Event("change", { bubbles: true })));
+    act(() => picker.dispatchEvent(new Event("change", { bubbles: true })));
+
+    // Switch away to another thread, then receive a truncated shell summary (9 pending, 8 listed).
+    act(() => root.render(null));
+    act(() =>
+      useCockpitStore.setState({
+        activeThreadId: "thread-2",
+        activeThread: { ...createInitialActiveThreadState(), threadId: "thread-2" },
+      }),
+    );
+    await act(async () => {
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: { ...state.shell.threadsById, "thread-1": makeShellThread(9, 8) },
+        },
+      }));
+    });
+    expect(getTurnItem).toHaveBeenCalledWith("thread-1", "item-q-1");
+    expect(deletePendingAttachment).toHaveBeenCalledWith("pending-truncated");
+    await act(async () => late.resolve({ ...attachment, id: "pending-truncated-late" }));
+    expect(deletePendingAttachment).toHaveBeenCalledWith("pending-truncated-late");
+
+    // Also verify complete shell cleanup (8 of 8) even if previousThread already omitted the request.
+    deletePendingAttachment.mockClear();
+    uploadAttachment.mockResolvedValueOnce({ ...attachment, id: "pending-second" });
+    getTurnItem.mockRejectedValueOnce(new Error("offline"));
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        activeThreadId: "thread-1",
+        activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+        shell: {
+          ...state.shell,
+          threadsById: { ...state.shell.threadsById, "thread-1": makeShellThread(10, 8) },
+        },
+      })),
+    );
+    act(() => root.render(<NeedsYouTray threadId="thread-1" />));
+    const picker2 = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(picker2, "files", { value: [file] });
+    await act(async () => picker2.dispatchEvent(new Event("change", { bubbles: true })));
+
+    act(() => root.render(null));
+    act(() =>
+      useCockpitStore.setState({
+        activeThreadId: "thread-2",
+        activeThread: { ...createInitialActiveThreadState(), threadId: "thread-2" },
+      }),
+    );
+    await act(async () => {
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: { ...state.shell.threadsById, "thread-1": makeShellThread(9, 8) },
+        },
+      }));
+    });
+    expect(deletePendingAttachment).not.toHaveBeenCalled();
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: { ...state.shell.threadsById, "thread-1": makeShellThread(8, 8) },
+        },
+      })),
+    );
+    expect(deletePendingAttachment).toHaveBeenCalledWith("pending-second");
+  });
+
+  it("keeps the retry command ID across ambiguous RPC fail responses until payload changes", async () => {
+    const dispatchCommand = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new CockpitRpcError({
+          kind: "fail",
+          message: "Failed to dispatch orchestration V2 command",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new CockpitRpcError({
+          kind: "fail",
+          message: "Failed to dispatch orchestration V2 command",
+        }),
+      )
+      .mockResolvedValue({ sequence: 1 });
+    useCockpitStore.setState({
+      dispatchCommand,
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: makeQuestionProjection([
+          { id: "details", header: "Details", question: "What happened?", options: [] },
+        ]),
+      },
+    });
+    const render = (visible: boolean) =>
+      act(() => root.render(visible ? <NeedsYouTray threadId="thread-1" /> : null));
+    const button = (text: string) =>
+      Array.from(container.querySelectorAll("button")).find(
+        (el) => el.textContent?.trim() === text,
+      );
+    const setAnswer = (value: string) => {
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Custom answer for Details"]',
+      )!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+
+    render(true);
+    setAnswer("First explanation");
+    await act(async () => button("Submit")!.click());
+    const first = dispatchCommand.mock.calls[0]?.[0];
+
+    render(false);
+    render(true);
+    await act(async () => button("Submit")!.click());
+    expect(dispatchCommand.mock.calls[1]?.[0]).toEqual(first);
+
+    setAnswer("Updated explanation");
+    await act(async () => button("Submit")!.click());
+    const updated = dispatchCommand.mock.calls[2]?.[0];
+    expect(updated.commandId).not.toBe(first.commandId);
+    expect(updated.answers).toEqual({ details: "Updated explanation" });
+  });
+
+  it("renders resolved question attachments through signed previews and downloads", async () => {
+    const projection = makeQuestionProjection([]);
+    const item = projection.turnItems[0];
+    if (item?.type !== "user_input_request") throw new Error("Expected a question");
+    const attachment = {
+      type: "image",
+      id: "claimed-image",
+      name: "screen.png",
+      mimeType: "image/png",
+      sizeBytes: 3,
+    } as const;
+    const file = {
+      type: "file",
+      id: "claimed-file",
+      name: "report.txt",
+      mimeType: "text/plain",
+      sizeBytes: 4,
+    } as const;
+    const hour = 60 * 60 * 1000;
+    vi.setSystemTime(new Date(T0));
+    const mintAssetUrl = vi.fn(async () => ({
+      relativeUrl: `/api/assets/signed-${Date.now()}`,
+      expiresAt: Date.now() + hour,
+    }));
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      expect(this.download).toBe(file.name);
+      downloads.push(this.getAttribute("href")!);
+    });
+    useCockpitStore.setState({ mintAssetUrl });
+    const onOpenImage = vi.fn();
+    await act(async () =>
+      root.render(
+        <CommandRow
+          threadId="thread-1"
+          item={{
+            ...item,
+            status: "completed",
+            questionAnswer: {
+              requestId: item.requestId,
+              answers: {},
+              attachmentsByQuestionId: { image: [attachment], document: [file] },
+            },
+          }}
+          onOpenImage={onOpenImage}
+        />,
+      ),
+    );
+    const image = container.querySelector("img");
+    const firstUrl = `/api/assets/signed-${Date.parse(T0)}`;
+    expect(image?.getAttribute("src")).toBe(firstUrl);
+    expect(image?.alt).toBe(attachment.name);
+    const download = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === file.name,
+    )!;
+    await act(async () => download.click());
+    const afterExpiry = Date.parse(T0) + hour + 1;
+    vi.setSystemTime(afterExpiry);
+    await act(async () => download.click());
+    expect(downloads).toEqual([firstUrl, `/api/assets/signed-${afterExpiry}`]);
+    expect(mintAssetUrl).toHaveBeenCalledWith({
+      resource: {
+        _tag: "attachment",
+        attachmentId: file.id,
+        fileName: file.name,
+        mimeType: file.mimeType,
+        disposition: "attachment",
+      },
+    });
+    act(() => image?.closest("button")?.click());
+    expect(onOpenImage).toHaveBeenCalledWith([{ src: firstUrl, name: attachment.name }], 0);
   });
 
   it("renders an option description only when it adds text beyond the label", () => {

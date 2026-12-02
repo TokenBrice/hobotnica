@@ -1,9 +1,205 @@
+import { create } from "zustand";
+import { useCockpitStore } from "./cockpitStore.ts";
 import type {
+  WireSendableChatAttachment,
   WireOrchestrationV2SecretRequestTurnItem,
+  WireOrchestrationV2TurnItem,
   WireOrchestrationV2UserInputQuestion,
   WireProviderUserInputAnswers,
   WireSecretRequestAnswer,
 } from "@hobotnica/contracts/cockpitWireTypes";
+
+export type QuestionUpload = {
+  readonly id: string;
+  readonly questionId: string;
+  readonly file: File;
+} & (
+  | { readonly status: "uploading" }
+  | { readonly status: "failed"; readonly error: string }
+  | { readonly status: "ready"; readonly attachment: WireSendableChatAttachment }
+);
+
+interface QuestionDraft {
+  readonly uploads: readonly QuestionUpload[];
+  readonly itemId?: string | undefined;
+  readonly answers?: Readonly<Record<string, QuestionDraftAnswer>>;
+  readonly attempt?: { readonly payload: string; readonly commandId: string } | undefined;
+}
+
+const emptyDraft: QuestionDraft = { uploads: [] };
+const questionDrafts = create<Readonly<Record<string, QuestionDraft>>>(() => ({}));
+const reconcilingDrafts = new Map<string, boolean>();
+
+export function useQuestionDraft(key: string) {
+  return questionDrafts((state) => state[key] ?? emptyDraft);
+}
+
+export function updateQuestionDraft(
+  key: string,
+  update: (draft: QuestionDraft) => QuestionDraft,
+  itemId?: string,
+) {
+  questionDrafts.setState((state) => {
+    const current = state[key] ?? emptyDraft;
+    const updated = update(current);
+    if (updated === current) return state;
+    const next =
+      itemId !== undefined && updated.itemId !== itemId ? { ...updated, itemId } : updated;
+    return { ...state, [key]: next };
+  });
+}
+
+export function updateQuestionUploads(
+  key: string,
+  update: (uploads: readonly QuestionUpload[]) => readonly QuestionUpload[],
+  itemId?: string,
+) {
+  updateQuestionDraft(
+    key,
+    (draft) => {
+      const uploads = update(draft.uploads);
+      return uploads === draft.uploads ? draft : { ...draft, uploads };
+    },
+    itemId,
+  );
+}
+
+export function deleteQuestionUpload(attachmentId: string) {
+  void useCockpitStore
+    .getState()
+    .deletePendingAttachment(attachmentId)
+    .catch(() => undefined);
+}
+
+export function clearQuestionDraft(key: string) {
+  const state = questionDrafts.getState();
+  const draft = state[key];
+  if (draft === undefined) return;
+  const { [key]: _removed, ...rest } = state;
+  questionDrafts.setState(rest, true);
+  for (const upload of draft.uploads) {
+    if (upload.status === "ready") deleteQuestionUpload(upload.attachment.id);
+  }
+}
+
+function isTerminalTurnItem(item: WireOrchestrationV2TurnItem | null): boolean {
+  return (
+    item === null ||
+    item.completedAt !== null ||
+    item.status === "completed" ||
+    item.status === "failed" ||
+    item.status === "cancelled" ||
+    item.status === "interrupted" ||
+    (item.type === "user_input_request" && item.questionAnswer !== undefined)
+  );
+}
+
+function projectionRequestStatus(
+  state: ReturnType<typeof useCockpitStore.getState>,
+  threadId: string,
+  requestId: string,
+): "pending" | "closed" | "unloaded" {
+  const projections = [state.activeThread.projection, state.inspectedChild.activeThread.projection];
+  let matched = false;
+  for (const projection of projections) {
+    if (projection === null || projection.thread.id !== threadId) continue;
+    matched = true;
+    if (
+      projection.thread.deletedAt !== null ||
+      !projection.runtimeRequests.some(
+        (request) => request.id === requestId && request.status === "pending",
+      )
+    ) {
+      return "closed";
+    }
+  }
+  return matched ? "pending" : "unloaded";
+}
+
+function reconcileDraftFromServer(key: string, threadId: string, requestId: string) {
+  if (reconcilingDrafts.has(key)) {
+    reconcilingDrafts.set(key, true);
+    return;
+  }
+  reconcilingDrafts.set(key, false);
+  const draft = questionDrafts.getState()[key];
+  const itemId = draft?.itemId ?? `turn-item:runtime-request:${encodeURIComponent(requestId)}`;
+  void useCockpitStore
+    .getState()
+    .getTurnItem(threadId, itemId)
+    .then(
+      (result) => {
+        if (questionDrafts.getState()[key] === undefined) return;
+        if (isTerminalTurnItem(result.item)) {
+          clearQuestionDraft(key);
+        }
+      },
+      () => undefined,
+    )
+    .finally(() => {
+      const rerun = reconcilingDrafts.get(key) === true;
+      reconcilingDrafts.delete(key);
+      if (!rerun || questionDrafts.getState()[key] === undefined) return;
+      const latest = useCockpitStore.getState();
+      const status = projectionRequestStatus(latest, threadId, requestId);
+      if (status === "closed") {
+        clearQuestionDraft(key);
+        return;
+      }
+      if (status === "pending") return;
+      const thread = latest.shell.threadsById[threadId];
+      if (thread === undefined || thread.deletedAt !== null) {
+        clearQuestionDraft(key);
+        return;
+      }
+      const actions = thread.pendingOperatorActions ?? [];
+      const listed =
+        thread.pendingRuntimeRequest?.id === requestId ||
+        actions.some((action) => action.id === requestId);
+      if (listed) return;
+      if ((thread.pendingOperatorActionCount ?? actions.length) <= actions.length) {
+        clearQuestionDraft(key);
+        return;
+      }
+      reconcileDraftFromServer(key, threadId, requestId);
+    });
+}
+
+useCockpitStore.subscribe((state, previous) => {
+  const shellChanged = state.shell !== previous.shell;
+  const projections = [
+    [state.activeThread.projection, previous.activeThread.projection],
+    [state.inspectedChild.activeThread.projection, previous.inspectedChild.activeThread.projection],
+  ] as const;
+  if (!shellChanged && projections.every(([next, prior]) => next === prior)) return;
+
+  for (const key of Object.keys(questionDrafts.getState())) {
+    const [threadId, requestId]: [string, string] = JSON.parse(key);
+    const projectionStatus = projectionRequestStatus(state, threadId, requestId);
+    if (projectionStatus === "closed") {
+      clearQuestionDraft(key);
+      continue;
+    }
+    if (projectionStatus === "pending") continue;
+    const thread = state.shell.threadsById[threadId];
+    const previousThread = previous.shell.threadsById[threadId];
+    if (thread === previousThread) continue;
+    if (thread === undefined || thread.deletedAt !== null) {
+      clearQuestionDraft(key);
+      continue;
+    }
+    const actions = thread.pendingOperatorActions ?? [];
+    const listed =
+      thread.pendingRuntimeRequest?.id === requestId ||
+      actions.some((action) => action.id === requestId);
+    if (listed) continue;
+    if ((thread.pendingOperatorActionCount ?? actions.length) <= actions.length) {
+      clearQuestionDraft(key);
+    } else {
+      reconcileDraftFromServer(key, threadId, requestId);
+    }
+  }
+});
 
 export interface QuestionDraftAnswer {
   readonly selected: ReadonlyArray<string>;
@@ -38,6 +234,7 @@ export function createInitialQuestionDrafts(
 export function validateQuestionDrafts(
   questions: ReadonlyArray<WireOrchestrationV2UserInputQuestion>,
   drafts: Readonly<Record<string, QuestionDraftAnswer>>,
+  attachmentAnswerIds?: ReadonlySet<string>,
 ): ReadonlyArray<string> {
   const missingIds: string[] = [];
   for (const question of questions) {
@@ -46,7 +243,7 @@ export function validateQuestionDrafts(
     const draft = drafts[question.id];
     const hasSelected = (draft?.selected.length ?? 0) > 0;
     const hasCustom = (draft?.customText.trim().length ?? 0) > 0;
-    if (!hasSelected && !hasCustom) {
+    if (!hasSelected && !hasCustom && !attachmentAnswerIds?.has(question.id)) {
       missingIds.push(question.id);
     }
   }

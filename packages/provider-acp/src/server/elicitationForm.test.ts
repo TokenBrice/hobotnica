@@ -3,6 +3,38 @@ import { assert, describe, it } from "@effect/vitest";
 import { parseElicitationForm, withOptionalChoices } from "./elicitationForm.ts";
 
 describe("parseElicitationForm", () => {
+  it("separates native free text from typed and constrained fields before applying readability", () => {
+    const form = {
+      type: "object",
+      properties: {
+        note: { type: "string" },
+        count: { type: "integer" },
+        color: { type: "string", enum: ["blue"] },
+        address: { type: "string", format: "email" },
+        code: { type: "string", pattern: "^[0-9]+$" },
+        confirmed: { type: "boolean" },
+      },
+    };
+    assert.deepEqual(
+      parseElicitationForm(form, "Answer")?.questions.map(
+        (question) => question.attachmentsAllowed,
+      ),
+      [false, false, false, false, false, false],
+    );
+    assert.deepEqual(
+      parseElicitationForm(form, "Answer")?.questions.map(
+        (question) => question.attachmentsAllowedInMessage,
+      ),
+      [true, undefined, undefined, undefined, undefined, undefined],
+    );
+    assert.deepEqual(
+      parseElicitationForm(form, "Answer", { localAttachmentPathsReadable: true })?.questions.map(
+        (question) => question.attachmentsAllowed,
+      ),
+      [true, false, false, false, false, false],
+    );
+  });
+
   for (const type of ["string", "array"] as const) {
     it.each([
       { values: [" padded ", "", "plain"], labels: ["padded", '""', "plain"] },

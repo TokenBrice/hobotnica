@@ -582,6 +582,7 @@ export interface CockpitStoreState {
   readonly subscribeCommandOutput: (threadId: string, itemId: string) => void;
   readonly unsubscribeCommandOutput: (itemId: string) => void;
   readonly answerSecretRequest: (input: WireSecretRequestAnswerInput) => Promise<void>;
+  readonly deletePendingAttachment: (attachmentId: string) => Promise<void>;
   readonly uploadAttachment: (threadId: string, file: File) => Promise<WireChatAttachment>;
   readonly mintMarkdownMediaUrls: (
     input: WireAssetCreateMarkdownMediaUrlsInput,
@@ -4481,6 +4482,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       answerSecretRequest: async (input) => {
         const client = requireConnectedClient();
         await client.callUnary("secrets.answerRequest", input);
+      },
+
+      deletePendingAttachment: async (attachmentId) => {
+        await requireConnectedClient().callUnary("attachments.delete", { attachmentId });
       },
 
       uploadAttachment: async (_threadId, file) => {

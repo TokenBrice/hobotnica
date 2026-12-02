@@ -1,3 +1,4 @@
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as Exit from "effect/Exit";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -7,6 +8,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it, vi } from "@effect/vitest";
 import {
+  ChatAttachmentId,
   CommandId,
   EventId,
   MessageId,
@@ -132,6 +134,7 @@ const layerTest = Layer.mergeAll(
   EffectOutbox.layer,
 ).pipe(
   Layer.provideMerge(RuntimeLayer.layerProjectService),
+  Layer.provide(DocumentText.layer.pipe(Layer.provide(NodeServices.layer))),
   Layer.provide(
     Layer.mock(WorkspacePaths.WorkspacePaths)({
       normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
@@ -4591,13 +4594,26 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
                 updatedAt: now,
                 requestId,
                 questions: [
-                  { id: "color", header: "Color", question: "Which color?", options: [] },
+                  {
+                    id: "color",
+                    header: "Color",
+                    question: "Which color?",
+                    options: [],
+                    attachmentsAllowedInMessage: true,
+                  },
                 ],
               },
             },
           ],
         });
 
+        const screenshot = {
+          type: "image",
+          id: ChatAttachmentId.make("question-answer-child-00000000-0000-4000-8000-000000000001"),
+          name: "screen.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+        } as const;
         const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
         const parentHeld = yield* Deferred.make<void>();
         const releaseParent = yield* Deferred.make<void>();
@@ -4626,6 +4642,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
               threadId: child.childThreadId,
               requestId,
               answers: { color: "Blue" },
+              attachmentsByQuestionId: { color: [screenshot] },
             })
             .pipe(Effect.forkScoped({ startImmediately: true }));
           yield* Effect.raceFirst(Deferred.await(answerWaiting), Fiber.join(answer));
@@ -4640,8 +4657,13 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           yield* Fiber.join(answer);
         }).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
 
-        const answerRun = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs.find(
+        const answered = yield* orchestrator.getThreadProjection(child.childThreadId);
+        const answerRun = answered.runs.find(
           (run) => run.userMessageId === MessageId.make(`async-answer:${requestId}`),
+        );
+        assert.deepEqual(
+          answered.messages.find((message) => message.id === answerRun?.userMessageId)?.attachments,
+          [screenshot],
         );
         assert.isDefined(answerRun?.delegatedTaskId);
         const followup = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(

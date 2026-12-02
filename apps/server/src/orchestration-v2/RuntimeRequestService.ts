@@ -4,13 +4,18 @@ import {
   ProviderUserInputAnswers,
   RuntimeRequestId,
   ThreadId,
+  type UserInputAttachments,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -56,6 +61,7 @@ export interface RuntimeRequestServiceV2Shape {
     readonly decision?: ProviderApprovalDecision;
     readonly feedback?: string;
     readonly answers?: ProviderUserInputAnswers;
+    readonly attachmentsByQuestionId?: UserInputAttachments;
   }) => Effect.Effect<void, RuntimeRequestResponseExecutionError>;
 }
 
@@ -67,12 +73,19 @@ export class RuntimeRequestServiceV2 extends Context.Service<
 export const layer: Layer.Layer<
   RuntimeRequestServiceV2,
   never,
-  ProjectionStore.ProjectionStoreV2 | ProviderSessionManager.ProviderSessionManagerV2
+  | ProjectionStore.ProjectionStoreV2
+  | ProviderSessionManager.ProviderSessionManagerV2
+  | FileSystem.FileSystem
+  | ServerConfig.ServerConfig
+  | DocumentText.DocumentText
 > = Layer.effect(
   RuntimeRequestServiceV2,
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const fs = yield* FileSystem.FileSystem;
+    const documents = yield* DocumentText.DocumentText;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
 
     return RuntimeRequestServiceV2.of({
       respond: Effect.fn("RuntimeRequestService.respond")(
@@ -115,11 +128,22 @@ export const layer: Layer.Layer<
               requestId: input.requestId,
             });
           }
+          const answers =
+            input.attachmentsByQuestionId === undefined
+              ? input.answers
+              : yield* appendUserInputAttachmentPaths({
+                  answers: input.answers ?? {},
+                  attachmentsByQuestionId: input.attachmentsByQuestionId,
+                  attachmentsDir,
+                }).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fs),
+                  Effect.provideService(DocumentText.DocumentText, documents),
+                );
           yield* session.value.respondToRuntimeRequest({
             requestId: input.requestId,
             ...(input.decision === undefined ? {} : { decision: input.decision }),
             ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
-            ...(input.answers === undefined ? {} : { answers: input.answers }),
+            ...(answers === undefined ? {} : { answers }),
           });
         },
         (effect, input) =>

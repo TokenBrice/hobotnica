@@ -5929,6 +5929,7 @@ type PendingClaudeRuntimeRequest =
 
 export function claudeUserInputQuestions(
   input: unknown,
+  localAttachmentPathsReadable = true,
 ): ReadonlyArray<OrchestrationV2UserInputQuestion> {
   const value =
     typeof input === "object" && input !== null && Reflect.get(input, "type") === "record"
@@ -5965,6 +5966,7 @@ export function claudeUserInputQuestions(
           ];
         })
       : [];
+    const allowsAttachments = record.allowCustomAnswer !== false && record.multiSelect !== true;
     return [
       {
         id: question,
@@ -5972,6 +5974,10 @@ export function claudeUserInputQuestions(
         question,
         options,
         multiSelect: record.multiSelect === true,
+        ...(record.allowCustomAnswer === false ? { allowCustomAnswer: false } : {}),
+        // The SDK adds an unrestricted Other answer to the supplied options.
+        attachmentsAllowed: localAttachmentPathsReadable && allowsAttachments,
+        ...(allowsAttachments ? { attachmentsAllowedInMessage: true } : {}),
       },
     ];
   });
@@ -13371,7 +13377,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (toolName === "AskUserQuestion") {
-            const questions = claudeUserInputQuestions(nativeToolInput);
+            const policy = context.input.runtimePolicy;
+            const sandbox = sandboxPolicyKindForClaudeRuntimePolicy(policy);
+            const questions = claudeUserInputQuestions(
+              nativeToolInput,
+              // The local SDK query includes attachmentsDir in additionalDirectories.
+              sandbox !== "externalSandbox" &&
+                (sandbox !== "readOnly" || readOnlyPolicyAllowsGlobalReads(policy)),
+            );
             const artifacts = yield* buildApprovalRequestArtifacts({
               context,
               nativeItemId: nativeRequestId,
@@ -13801,6 +13814,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         },
                       ],
                       multiSelect: false,
+                      allowCustomAnswer: false,
                     },
                   ],
                 },

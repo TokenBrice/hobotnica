@@ -2669,6 +2669,8 @@ export interface WireOrchestrationV2UserInputQuestion {
   readonly options: ReadonlyArray<WireOrchestrationV2UserInputQuestionOption>;
   readonly multiSelect?: boolean;
   readonly allowCustomAnswer?: boolean;
+  readonly attachmentsAllowed?: boolean;
+  readonly attachmentsAllowedInMessage?: true;
   readonly initialAnswer?: string;
   readonly required?: boolean;
 }

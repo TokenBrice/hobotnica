@@ -227,7 +227,10 @@ export function withOptionalChoices(
 export function parseElicitationForm(
   requestedSchema: unknown,
   message: string,
-  { allowOther = false }: { readonly allowOther?: boolean } = {},
+  {
+    allowOther = false,
+    localAttachmentPathsReadable = false,
+  }: { readonly allowOther?: boolean; readonly localAttachmentPathsReadable?: boolean } = {},
 ): ElicitationForm | undefined {
   const schema = unknownRecord(requestedSchema);
   const required = requiredIds(schema);
@@ -264,11 +267,18 @@ export function parseElicitationForm(
     if (folded.has(id)) continue;
     const field = fields.get(id);
     const kind = field?.kind;
+    const allowsAttachments =
+      kind === "text" &&
+      Object.keys(property).every((key) =>
+        ["type", "title", "description", "default"].includes(key),
+      );
     questions.push({
       id,
       header: text(property.title) ?? `Question ${questions.length + 1}`,
       question: text(property.description) ?? message,
       options,
+      attachmentsAllowed: localAttachmentPathsReadable && allowsAttachments,
+      ...(allowsAttachments ? { attachmentsAllowedInMessage: true } : {}),
       ...(kind === "text" ||
       kind === "number" ||
       companions.has(id) ||

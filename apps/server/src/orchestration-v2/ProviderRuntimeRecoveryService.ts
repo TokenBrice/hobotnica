@@ -311,14 +311,11 @@ export const make = Effect.gen(function* () {
           !isProviderNativeSubagentThread(projection.thread),
       );
       const recoveredRequestIds = new Set(questions.map((request) => request.id));
-      const messageRequestNodeIds = new Set(
-        pendingRequests
-          .filter(
-            (request) =>
-              request.responseCapability.type === "message" || recoveredRequestIds.has(request.id),
-          )
-          .map((request) => request.nodeId),
+      const messageRequests = pendingRequests.filter(
+        (request) =>
+          request.responseCapability.type === "message" || recoveredRequestIds.has(request.id),
       );
+      const messageRequestNodeIds = new Set(messageRequests.map((request) => request.nodeId));
       const requests = pendingRequests.filter(
         (request) =>
           request.responseCapability.type !== "message" && !recoveredRequestIds.has(request.id),
@@ -604,6 +601,23 @@ export const make = Effect.gen(function* () {
             queueHeld: true,
             ...(retryableRuns.length === 0 ? {} : { queuePosition: index + 1 }),
           },
+        });
+      }
+      for (const item of projection.turnItems ?? []) {
+        if (
+          item.type !== "user_input_request" ||
+          item.nodeId === null ||
+          !recoveredRequestIds.has(item.requestId)
+        )
+          continue;
+        events.push({
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          threadId: projection.thread.id,
+          ...(item.runId === null ? {} : { runId: item.runId }),
+          nodeId: item.nodeId,
+          occurredAt: now,
+          payload: { ...item, responseMode: "message" },
         });
       }
       for (const question of questions) {

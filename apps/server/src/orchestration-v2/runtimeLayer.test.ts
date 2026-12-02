@@ -1,3 +1,5 @@
+import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import { PullRequestProviderError } from "@hobotnica/source-control-core/server/PullRequestProvider";
 import { PullRequestUnavailableError, SourceControlProviderKind } from "@hobotnica/contracts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
@@ -13,6 +15,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
   type ApplicationStoredEvent,
+  ChatAttachmentId,
   CommandId,
   ContextTransferId,
   EnvironmentId,
@@ -58,7 +61,11 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { createAttachmentId } from "../attachmentStore.ts";
+import {
+  createAttachmentId,
+  createPendingAttachmentId,
+  resolveAttachmentPath,
+} from "../attachmentStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -101,6 +108,7 @@ import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 
 const layerPlatformTest = Layer.mergeAll(
+  DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
   Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
     runForThread: () => Effect.succeed({ status: "no-script" }),
   }),
@@ -212,11 +220,23 @@ const antigravityProviderInstance = {
   },
 } satisfies ProviderInstance;
 
+const acpInstanceId = ProviderInstanceId.make("acp_test");
+const acpDriver = ProviderDriverKind.make("acp");
+const acpProviderInstance = {
+  ...providerInstance,
+  instanceId: acpInstanceId,
+  driverKind: acpDriver,
+  continuationIdentity: { driverKind: acpDriver, continuationKey: "acp:test" },
+  displayName: "ACP test",
+  orchestrationAdapter: { ...orchestrationAdapter, instanceId: acpInstanceId, driver: acpDriver },
+} satisfies ProviderInstance;
+
 const testProviderInstances = [
   providerInstance,
   alternateProviderInstance,
   claudeProviderInstance,
   antigravityProviderInstance,
+  acpProviderInstance,
 ];
 const makeTestProviderInstanceRegistry = (instances: readonly ProviderInstance[]) =>
   Layer.merge(
@@ -345,7 +365,13 @@ const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
 );
 
 const makeLayerTest = (
-  settings = ServerSettings.layerTest(),
+  settings = ServerSettings.layerTest({
+    providerInstances: {
+      [claudeInstanceId]: { driver: claudeDriver },
+      [antigravityInstanceId]: { driver: antigravityDriver, enabled: true },
+      [acpInstanceId]: { driver: acpDriver },
+    },
+  }),
   providers = layerTestProviderInstanceRegistry,
 ) =>
   Layer.mergeAll(
@@ -361,12 +387,12 @@ const makeLayerTest = (
     Layer.provide(McpProviderSessions.layer),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(layerVcsDriverRegistryTest),
-    Layer.provide(layerServerConfig),
+    Layer.provideMerge(layerServerConfig),
     Layer.provide(settings),
     Layer.provide(providers),
     Layer.provide(layerGitWorkflowTest),
     Layer.provide(layerProjectServiceTest),
-    Layer.provide(layerPlatformTest),
+    Layer.provideMerge(layerPlatformTest),
   );
 
 const layerTest = makeLayerTest();
@@ -1589,6 +1615,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     threadId: ThreadId,
     runId: RunId | null,
     responseCapability: OrchestrationV2RuntimeRequest["responseCapability"],
+    attachmentsAllowed?: boolean,
   ) {
     const eventSink = yield* EventSink.EventSinkV2;
     const now = yield* DateTime.now;
@@ -1664,13 +1691,21 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             updatedAt: now,
             requestId,
             questions: [
-              { id: "color", header: "Color", question: "Which color?", options: [] },
+              {
+                id: "color",
+                header: "Color",
+                question: "Which color?",
+                options: [],
+                attachmentsAllowed: attachmentsAllowed ?? false,
+                attachmentsAllowedInMessage: true,
+              },
               {
                 id: "sizes",
                 header: "Sizes",
                 question: "Which sizes?",
                 options: [],
                 multiSelect: true,
+                attachmentsAllowed: false,
               },
               {
                 id: "note",
@@ -1678,6 +1713,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                 question: "Anything else?",
                 options: [],
                 required: false,
+                attachmentsAllowedInMessage: true,
               },
             ],
           },
@@ -1839,13 +1875,47 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           assert.equal(notices[0]?.nodeId, recovered.runs[0]?.rootNodeId);
           assert.equal(notices[0]?.ordinal, Math.max(...runItems.map((item) => item.ordinal)));
         }
-        yield* orchestrator.dispatch({
+        const item = rerecovered.turnItems.find((row) => row.id === itemId);
+        assert.equal(item?.type, "user_input_request");
+        if (item?.type !== "user_input_request") return;
+        assert.equal(item.responseMode, "message");
+        assert.deepEqual(item.questions, questionItem.questions);
+
+        const fs = yield* FileSystem.FileSystem;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const image = {
+          type: "image" as const,
+          id: ChatAttachmentId.make(createPendingAttachmentId()),
+          name: "recovery.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+        };
+        yield* fs.writeFile(
+          resolveAttachmentPath({ attachmentsDir, attachment: image })!,
+          new Uint8Array([1, 2, 3]),
+        );
+        const respond = {
           type: "runtime-request.respond",
           commandId: CommandId.make(`recovery-answer-${trigger}-${scope}`),
           threadId,
           requestId,
           answers: { color: "Blue", sizes: ["Small", "Large"] },
-        });
+        } as const;
+        const rejected = yield* ThreadMessageIntake.dispatchCommand(
+          { ...respond, attachmentsByQuestionId: { sizes: [image] } },
+          { managesProviders: true },
+        ).pipe(Effect.flip);
+        assert.equal(rejected._tag, "OrchestratorCommandRejectedError");
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.find(
+            (row) => row.id === requestId,
+          )?.status,
+          "pending",
+        );
+        yield* ThreadMessageIntake.dispatchCommand(
+          { ...respond, attachmentsByQuestionId: { color: [image] } },
+          { managesProviders: true },
+        );
         const answered = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(
           answered.runtimeRequests.find((row) => row.id === requestId)?.status,
@@ -1854,6 +1924,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         assert.equal(answered.nodes.find((row) => row.id === nodeId)?.status, "completed");
         assert.equal(answered.turnItems.find((row) => row.id === itemId)?.status, "completed");
         assert.lengthOf(answered.runs, recovered.runs.length + 1);
+        assert.equal(answered.messages.at(-1)?.attachments[0]?.name, image.name);
         assert.equal(answered.messages.at(-1)?.runId, answered.runs.at(-1)?.id);
         assert.equal(
           answered.messages.at(-1)?.text,
@@ -2009,45 +2080,322 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
-  it.effect("sends an async answer's files as attachments on the answer message", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("runtime-async-question-files");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("runtime-async-question-files-create"),
-        createdBy: "user",
-        creationSource: "web",
-        threadId,
-        projectId: ProjectId.make("runtime-async-question-files-project"),
-        title: "Async question with files",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
-      const screenshot = {
-        type: "image" as const,
-        id: createAttachmentId(threadId)!,
-        name: "screen.png",
-        mimeType: "image/png",
-        sizeBytes: 3,
-      };
-      yield* orchestrator.dispatch({
-        type: "runtime-request.respond",
-        commandId: CommandId.make("runtime-async-question-files-answer"),
-        threadId,
-        requestId,
-        answers: { color: "", sizes: ["Small"], note: "" },
-        attachmentsByQuestionId: { color: [screenshot] },
-      });
-      const answered = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(answered.messages.length, 1);
-      assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
-      assert.deepEqual(answered.messages[0]?.attachments, [screenshot]);
-    }),
+  it.effect.each([
+    modelSelection.instanceId,
+    claudeInstanceId,
+    antigravityInstanceId,
+    acpInstanceId,
+  ])(
+    "sends async answer files for %s and replays the receipt after the upload is deleted",
+    (instanceId) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const fs = yield* FileSystem.FileSystem;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const threadId = ThreadId.make(`runtime-async-question-files-${instanceId}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}-create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make("runtime-async-question-files-project"),
+          title: "Async question with files",
+          modelSelection: { ...modelSelection, instanceId },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+        const screenshot = {
+          type: "image" as const,
+          id: ChatAttachmentId.make(createPendingAttachmentId()),
+          name: "screen.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+        };
+        const staged = resolveAttachmentPath({ attachmentsDir, attachment: screenshot })!;
+        yield* fs.writeFile(staged, new Uint8Array([1, 2, 3]));
+        const command = {
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`${threadId}-answer`),
+          threadId,
+          requestId,
+          answers: { color: "", sizes: ["Small"], note: "" },
+          attachmentsByQuestionId: { color: [screenshot] },
+        } as const;
+
+        const rejected = yield* ThreadMessageIntake.dispatchCommand(
+          {
+            ...command,
+            attachmentsByQuestionId: { ...command.attachmentsByQuestionId, unknown: [screenshot] },
+          },
+          { managesProviders: true },
+        ).pipe(Effect.flip);
+        assert.equal(rejected._tag, "OrchestratorCommandRejectedError");
+        assert.isFalse(
+          (yield* fs.readDirectory(attachmentsDir)).some((file) => file.startsWith(threadId)),
+        );
+
+        const absent = { ...screenshot, id: ChatAttachmentId.make(createAttachmentId(threadId)!) };
+        const copyFile = vi.spyOn(fs, "copyFile");
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            copyFile.mockRestore();
+          }),
+        );
+        for (const [note, tag] of [
+          [[screenshot], "AttachmentClaimError"],
+          [[absent], "OrchestratorCommandRejectedError"],
+        ] as const) {
+          const invalid = yield* ThreadMessageIntake.dispatchCommand(
+            {
+              ...command,
+              attachmentsByQuestionId: { color: [screenshot], note },
+            },
+            { managesProviders: true },
+          ).pipe(Effect.flip);
+          assert.equal(invalid._tag, tag);
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]?.status,
+            "pending",
+          );
+          assert.isEmpty(copyFile.mock.calls);
+          assert.isFalse(
+            (yield* fs.readDirectory(attachmentsDir)).some((file) => file.startsWith(threadId)),
+          );
+        }
+
+        const incomplete = yield* ThreadMessageIntake.dispatchCommand(
+          {
+            ...command,
+            commandId: CommandId.make(`${threadId}-incomplete`),
+            answers: {},
+          },
+          { managesProviders: true },
+        ).pipe(Effect.flip);
+        assert.equal(incomplete._tag, "OrchestratorCommandRejectedError");
+        assert.lengthOf(copyFile.mock.calls, 1);
+        assert.isTrue(yield* fs.exists(staged));
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]?.status,
+          "pending",
+        );
+        assert.isFalse(
+          (yield* fs.readDirectory(attachmentsDir)).some((file) => file.startsWith(threadId)),
+        );
+
+        const accepted = yield* ThreadMessageIntake.dispatchCommand(command, {
+          managesProviders: true,
+        });
+        const beforeReplay = yield* fs.readDirectory(attachmentsDir);
+        yield* fs.remove(staged);
+        const replay = yield* ThreadMessageIntake.dispatchCommand(command, {
+          managesProviders: true,
+        });
+        assert.deepEqual(replay, { ...accepted, replayed: true });
+        assert.deepEqual(
+          (yield* fs.readDirectory(attachmentsDir)).sort(),
+          beforeReplay.filter((entry) => !staged.endsWith(`/${entry}`)).sort(),
+        );
+
+        const answered = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(answered.messages.length, 1);
+        assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
+        const attachment = answered.messages[0]?.attachments[0];
+        assert(attachment !== undefined);
+        assert.notEqual(attachment.id, screenshot.id);
+        const turnItem = answered.turnItems.find((item) => item.type === "user_input_request");
+        assert.deepEqual(turnItem?.questionAnswer?.answers, command.answers);
+        assert.deepEqual(turnItem?.questionAnswer?.attachmentsByQuestionId, {
+          color: [{ ...screenshot, id: attachment.id }],
+        });
+      }),
+  );
+
+  it.effect(
+    "claims a live Claude answer once, retains its file, and adds the path only on delivery",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const fs = yield* FileSystem.FileSystem;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("runtime-live-claude-question");
+        const providerSessionId = ProviderSessionId.make("runtime-live-claude-question-session");
+        const selection = { ...modelSelection, instanceId: claudeInstanceId };
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("runtime-live-claude-question-create"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make("runtime-live-claude-question-project"),
+          title: "Live attachment question",
+          modelSelection: selection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        const providerSession = {
+          id: providerSessionId,
+          driver: claudeDriver,
+          providerInstanceId: claudeInstanceId,
+          status: "running" as const,
+          cwd: process.cwd(),
+          model: selection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        };
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("runtime-live-claude-question-attached"),
+              type: "provider-session.attached",
+              threadId,
+              occurredAt: now,
+              payload: providerSession,
+            },
+          ],
+        });
+        const { requestId } = yield* seedPendingQuestion(
+          threadId,
+          null,
+          { type: "live", providerSessionId },
+          true,
+        );
+        const stagedAttachment = {
+          type: "image" as const,
+          id: ChatAttachmentId.make(createPendingAttachmentId()),
+          name: "screen.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+        };
+        const staged = resolveAttachmentPath({ attachmentsDir, attachment: stagedAttachment })!;
+        yield* fs.writeFile(staged, new Uint8Array([1, 2, 3]));
+        const answers = { color: "Blue", sizes: ["Small"] };
+        const command = {
+          type: "runtime-request.respond",
+          commandId: CommandId.make("runtime-live-claude-question-answer"),
+          threadId,
+          requestId,
+          answers,
+          attachmentsByQuestionId: { color: [stagedAttachment] },
+        } as const;
+        for (const refused of [
+          { ...command, decision: "cancel" as const },
+          { ...command, decision: "decline" as const },
+          {
+            ...command,
+            attachmentsByQuestionId: { color: [stagedAttachment], sizes: [stagedAttachment] },
+          },
+        ]) {
+          const rejected = yield* ThreadMessageIntake.dispatchCommand(refused, {
+            managesProviders: true,
+          }).pipe(Effect.flip);
+          assert.equal(rejected._tag, "OrchestratorCommandRejectedError");
+        }
+        assert.isFalse(
+          (yield* fs.readDirectory(attachmentsDir)).some((file) => file.startsWith(threadId)),
+        );
+
+        const incomplete = yield* ThreadMessageIntake.dispatchCommand(
+          {
+            ...command,
+            commandId: CommandId.make(`${threadId}-incomplete`),
+            answers: { color: "Blue" },
+          },
+          { managesProviders: true },
+        ).pipe(Effect.flip);
+        assert.equal(incomplete._tag, "OrchestratorCommandRejectedError");
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]?.status,
+          "pending",
+        );
+        assert.isTrue(yield* fs.exists(staged));
+        assert.isFalse(
+          (yield* fs.readDirectory(attachmentsDir)).some((file) => file.startsWith(threadId)),
+        );
+
+        const startedCopy = yield* Deferred.make<void>();
+        const finishCopy = yield* Deferred.make<void>();
+        const copyFile = fs.copyFile;
+        const copySpy = vi
+          .spyOn(fs, "copyFile")
+          .mockImplementationOnce((from, to) =>
+            Deferred.succeed(startedCopy, undefined).pipe(
+              Effect.andThen(Deferred.await(finishCopy)),
+              Effect.andThen(copyFile(from, to)),
+            ),
+          );
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            copySpy.mockRestore();
+          }),
+        );
+        const respond = ThreadMessageIntake.dispatchCommand(command, { managesProviders: true });
+        const waiting = yield* respond.pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Deferred.await(startedCopy);
+        const accepted = yield* respond.pipe(
+          Effect.tap(() => fs.remove(staged)),
+          Effect.ensuring(Deferred.succeed(finishCopy, undefined)),
+        );
+        assert.deepEqual(yield* Fiber.join(waiting), { ...accepted, replayed: true });
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const question = projection.turnItems.find((item) => item.type === "user_input_request");
+        assert.deepEqual(question?.questionAnswer?.answers, answers);
+        const claimed = question?.questionAnswer?.attachmentsByQuestionId.color?.[0];
+        assert(claimed !== undefined);
+        const claimedPath = resolveAttachmentPath({ attachmentsDir, attachment: claimed })!;
+        assert.deepEqual(yield* store.getThreadAttachmentIds(threadId), [claimed.id]);
+        assert.deepEqual(
+          (yield* fs.readDirectory(attachmentsDir)).filter((file) => file.startsWith(threadId)),
+          [`${claimed.id}.png`],
+        );
+        assert.isTrue(yield* fs.exists(claimedPath));
+        const [delivery] = yield* outbox.listByCommandId(command.commandId);
+        assert.deepInclude(delivery?.request, {
+          answers,
+          attachmentsByQuestionId: { color: [claimed] },
+        });
+
+        const respondToRuntimeRequest = vi.fn(
+          (_response: ProviderAdapter.ProviderAdapterV2RuntimeRequestResponseInput) => Effect.void,
+        );
+        const sessionSpy = vi.spyOn(sessions, "get").mockReturnValue(
+          Effect.succeedSome({
+            providerSession,
+            respondToRuntimeRequest,
+          } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            sessionSpy.mockRestore();
+          }),
+        );
+        yield* worker.drain();
+        assert.deepEqual(respondToRuntimeRequest.mock.calls, [
+          [
+            {
+              requestId,
+              answers: {
+                ...answers,
+                color: `Blue\n\nAttached image "screen.png": ${JSON.stringify(claimedPath)}`,
+              },
+            },
+          ],
+        ]);
+      }),
   );
 
   it.effect("reports an answer that never reaches its provider without reopening it", () =>

@@ -1,5 +1,4 @@
 import { remapComposerContextAttachments } from "@hobotnica/shared/composerContextReferences";
-import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments.ts";
 import {
   AuthProvidersManageScope,
   authScopeRequiredResponse,
@@ -8,10 +7,12 @@ import {
   type AuthEnvironmentScope,
   type ChatAttachment,
   type OrchestrationV2Command,
+  UserInputAttachments,
 } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
+import * as Result from "effect/Result";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -51,6 +52,7 @@ function dispatchWasNotAccepted(
 }
 const isOrchestratorError = Schema.is(Orchestrator.OrchestratorV2Error);
 const isThreadManagementError = Schema.is(ThreadManagement.ThreadManagementError);
+const isUserInputAttachments = Schema.is(UserInputAttachments);
 
 const releaseUnusedClaims = Effect.fn("ThreadMessageIntake.releaseUnusedClaims")(function* (
   claimedPaths: ReadonlyArray<string>,
@@ -160,58 +162,38 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
         : incoming;
   const threads = yield* ThreadManagement.ThreadManagementService;
   if (command.type === "runtime-request.respond" && command.attachmentsByQuestionId) {
-    const config = yield* ServerConfig.ServerConfig;
-    const incomingByQuestionId = command.attachmentsByQuestionId;
-    yield* AttachmentClaims.validateAttachmentLimits(Object.values(incomingByQuestionId).flat());
-    const claimedPaths: string[] = [];
-    const prepared = yield* Effect.gen(function* () {
-      const attachmentsByQuestionId: import("@hobotnica/contracts").UserInputAttachments = {};
-      for (const [questionId, attachments] of Object.entries(incomingByQuestionId)) {
-        const claimed = yield* AttachmentClaims.claimPendingAttachments({
-          threadId: command.threadId,
-          attachments,
-        });
-        claimedPaths.push(...claimed.claimedPaths);
-        Object.defineProperty(attachmentsByQuestionId, questionId, {
-          value: claimed.attachments,
-          enumerable: true,
-        });
-      }
-      // An answer by message carries its files as message attachments, not paths in its text.
-      const { runtimeRequests } = yield* threads
-        .getThreadRecords(command.threadId, ["runtimeRequests"], {
-          runtimeRequestStatuses: ["pending"],
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new AttachmentClaims.AttachmentClaimError({
-                message: "Failed to read the question.",
-                cause,
-              }),
-          ),
-        );
-      const answersByMessage =
-        runtimeRequests.find((request) => request.id === command.requestId)?.responseCapability
-          .type === "message";
-      const answers = answersByMessage
-        ? (command.answers ?? {})
-        : yield* appendUserInputAttachmentPaths({
-            answers: command.answers ?? {},
-            attachmentsByQuestionId,
-            attachmentsDir: config.attachmentsDir,
-          }).pipe(
-            Effect.mapError(
-              (cause) => new AttachmentClaims.AttachmentClaimError({ message: cause.issue }),
-            ),
-          );
-      return { answers, attachmentsByQuestionId };
-    }).pipe(Effect.onError(() => AttachmentClaims.releaseClaimedAttachments(claimedPaths)));
+    const replay = yield* threads.preflightQuestionAttachments(command);
+    if (replay !== undefined) return replay;
+    const entries = Object.entries(command.attachmentsByQuestionId);
+    const prepared = yield* AttachmentClaims.claimPendingAttachments({
+      threadId: command.threadId,
+      attachments: entries.flatMap(([, attachments]) => attachments),
+      validateExisting: true,
+    }).pipe(Effect.result);
+    if (Result.isFailure(prepared)) {
+      const replay = yield* threads.preflightQuestionAttachments(command, { receiptOnly: true });
+      if (replay !== undefined) return replay;
+      return yield* prepared.failure;
+    }
+    const { claimedPaths, attachments } = prepared.success;
+    let offset = 0;
+    const attachmentsByQuestionId = Object.fromEntries(
+      entries.map(([questionId, originals]) => {
+        const start = offset;
+        offset += originals.length;
+        return [questionId, attachments.slice(start, offset)];
+      }),
+    );
+    if (!isUserInputAttachments(attachmentsByQuestionId)) {
+      yield* AttachmentClaims.releaseClaimedAttachments(claimedPaths);
+      return yield* new AttachmentClaims.AttachmentClaimError({
+        message: "Invalid question attachments.",
+      });
+    }
     return yield* threads
       .dispatch({
         ...command,
-        answers: prepared.answers,
-        attachmentsByQuestionId: prepared.attachmentsByQuestionId,
+        attachmentsByQuestionId,
       })
       .pipe(
         Effect.tap((result) => {

@@ -469,6 +469,7 @@ export interface ThreadManagementServiceShape {
   }) => Effect.Effect<boolean>;
   /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
   readonly replayDelegatedTaskRequest: Orchestrator.OrchestratorV2Shape["replayDelegatedTaskRequest"];
+  readonly preflightQuestionAttachments: Orchestrator.OrchestratorV2Shape["preflightQuestionAttachments"];
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   readonly hasAcceptedReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   readonly waitForThread: (
@@ -1929,6 +1930,7 @@ const make = Effect.gen(function* () {
     hasReceipt,
     hasAcceptedReceipt,
     replayDelegatedTaskRequest: orchestrator.replayDelegatedTaskRequest,
+    preflightQuestionAttachments: orchestrator.preflightQuestionAttachments,
     waitForThread,
     settleAfterRun,
     settleThread,

@@ -165,6 +165,7 @@ export function extractAntigravityUserInputQuestion(
     question: boundQuestionText(question, TOOL_TEXT_LIMIT),
     multiSelect: false,
     allowCustomAnswer: false,
+    attachmentsAllowed: false,
     options: request.options.map((option) => ({
       value: option.optionId,
       label: questionLabel(option),

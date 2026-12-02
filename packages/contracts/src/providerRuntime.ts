@@ -138,6 +138,8 @@ export const UserInputQuestion = Schema.Struct({
   options: Schema.Array(UserInputQuestionOption),
   allowCustomAnswer: Schema.optional(Schema.Boolean),
   initialAnswer: Schema.optional(Schema.String),
+  attachmentsAllowed: Schema.optional(Schema.Boolean),
+  attachmentsAllowedInMessage: Schema.optional(Schema.Literal(true)),
   multiSelect: Schema.optional(Schema.Boolean).pipe(
     Schema.withConstructorDefault(Effect.succeed(false)),
   ),

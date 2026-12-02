@@ -1,3 +1,6 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ServerConfig from "../config.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import { assert, it, vi } from "@effect/vitest";
 import {
   NodeId,
@@ -50,6 +53,11 @@ it.effect.each(["expired", "resolved"] as const)(
     const layerTest = RuntimeRequestService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
+          ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-response-test-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+          DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getRuntimeRequest: (_threadId, requestId) =>
               Effect.succeed(

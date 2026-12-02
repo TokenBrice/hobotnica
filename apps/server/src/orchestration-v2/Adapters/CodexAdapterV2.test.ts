@@ -1302,18 +1302,47 @@ describe("CodexAdapterV2 process exit", () => {
             turnId: nativeTurnId,
             itemId: "question",
             isBlocking: true,
-            questions: [{ id: "color", header: "Color", question: "Pick a color." }],
+            questions: [
+              { id: "color", header: "Color", question: "Pick a color." },
+              { id: "secret", header: "Secret", question: "Enter a secret.", isSecret: true },
+              {
+                id: "exact",
+                header: "Exact",
+                question: "Pick an option.",
+                isOther: false,
+                options: [{ label: "One", description: "Option one" }],
+              },
+              { id: "text", header: "Text", question: "Add details.", isOther: true },
+            ],
           },
         });
-        const pending = yield* runtime.events.pipe(
-          Stream.filter((event) => event.type === "runtime_request.updated"),
-          Stream.runHead,
+        const events = Array.from(
+          yield* runtime.events.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "runtime_request.updated" ||
+                (event.type === "turn_item.updated" &&
+                  event.turnItem.type === "user_input_request"),
+            ),
+            Stream.take(2),
+            Stream.runCollect,
+          ),
         );
-        assert.isTrue(Option.isSome(pending));
-        if (Option.isNone(pending)) return;
+        const pending = events.find((event) => event.type === "runtime_request.updated");
+        const item = events.find((event) => event.type === "turn_item.updated")?.turnItem;
+        assert(pending !== undefined);
+        assert(item?.type === "user_input_request");
+        assert.deepEqual(
+          item.questions.map((question) => question.attachmentsAllowed),
+          [false, false, false, false],
+        );
+        assert.deepEqual(
+          item.questions.map((question) => question.attachmentsAllowedInMessage),
+          [true, undefined, undefined, true],
+        );
         const response = yield* runtime
           .respondToRuntimeRequest({
-            requestId: pending.value.runtimeRequest.id,
+            requestId: pending.runtimeRequest.id,
             answers: { color: ["blue"] },
           })
           .pipe(Effect.exit, Effect.forkChild);
@@ -4159,6 +4188,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ["main", "dev"],
         );
         assert.equal(questionItem.turnItem.responseMode, "message");
+        assert.equal(questionItem.turnItem.questions[0]?.attachmentsAllowedInMessage, true);
       }
       const questionNode = harness.events.find(
         (event) => event.type === "node.updated" && event.node.id === requests[0]?.nodeId,

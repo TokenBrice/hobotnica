@@ -5209,16 +5209,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               question.id,
             ]),
           );
-          const questions = input.questions.map((question, index) => ({
-            id: nonEmptyText(question.id, `question-${index + 1}`),
-            header: nonEmptyText(question.header, "Question"),
-            question: nonEmptyText(question.question, "Choose an answer."),
-            options:
-              question.options?.map((option, optionIndex) => ({
-                label: nonEmptyText(option.label, `Option ${optionIndex + 1}`),
-                description: nonEmptyText(option.description, option.label),
-              })) ?? [],
-          }));
+          const questions = input.questions.map((question, index) => {
+            const choiceOnly = question.isOther !== true && (question.options?.length ?? 0) > 0;
+            const allowsAttachments = !choiceOnly && question.isSecret !== true;
+            return {
+              id: nonEmptyText(question.id, `question-${index + 1}`),
+              header: nonEmptyText(question.header, "Question"),
+              question: nonEmptyText(question.question, "Choose an answer."),
+              ...(choiceOnly ? { allowCustomAnswer: false } : {}),
+              // Live paths are not proven readable under Codex sandbox policies.
+              attachmentsAllowed: input.responseMode === "message" && allowsAttachments,
+              ...(allowsAttachments ? { attachmentsAllowedInMessage: true as const } : {}),
+              options:
+                question.options?.map((option, optionIndex) => ({
+                  label: nonEmptyText(option.label, `Option ${optionIndex + 1}`),
+                  description: nonEmptyText(option.description, option.label),
+                })) ?? [],
+            };
+          });
           const nodeId = idAllocator.derive.nodeFromProviderItem({
             driver: CODEX_PROVIDER,
             nativeItemId: input.nativeItemId,
@@ -6291,6 +6299,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   id: String(index),
                   header: "Question",
                   question: question.title,
+                  isOther: true,
                   options: (question.options ?? []).map((label) => ({ label, description: "" })),
                 })),
               });

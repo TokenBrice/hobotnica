@@ -68,6 +68,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
   function* (input: {
     readonly threadId: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
+    readonly validateExisting?: boolean;
   }) {
     yield* validateAttachmentLimits(input.attachments);
     if (
@@ -78,64 +79,85 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
         message: "Duplicate attachment ids are not allowed.",
       });
     }
-    if (!input.attachments.some(attachmentIsPendingUpload)) {
+    if (!input.validateExisting && !input.attachments.some(attachmentIsPendingUpload)) {
       return { attachments: input.attachments, claimedPaths: [] } satisfies ClaimedAttachments;
     }
     const serverConfig = yield* ServerConfig.ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
+    const checkFile = Effect.fn("AttachmentClaims.checkFile")(function* (
+      attachment: ChatAttachment,
+      path: string | null,
+    ) {
+      const info =
+        path === null
+          ? undefined
+          : yield* fileSystem.stat(path).pipe(Effect.orElseSucceed(() => undefined));
+      if (info?.type !== "File") {
+        return yield* new AttachmentClaimError({
+          message: `Attachment '${attachment.name}' cannot be sent: attachment not found.`,
+        });
+      }
+      if (Number(info.size) !== attachment.sizeBytes) {
+        return yield* new AttachmentClaimError({
+          message: `Attachment '${attachment.name}' cannot be sent: stored size does not match.`,
+        });
+      }
+    });
+    const plans = yield* Effect.forEach(input.attachments, (attachment) =>
+      Effect.gen(function* () {
+        if (!attachmentIsPendingUpload(attachment)) {
+          if (input.validateExisting) {
+            yield* checkFile(
+              attachment,
+              resolveAttachmentPath({
+                attachmentsDir: serverConfig.attachmentsDir,
+                attachment,
+              }),
+            );
+          }
+          return { attachment };
+        }
+        const claim = planAttachmentClaim({
+          attachmentsDir: serverConfig.attachmentsDir,
+          threadId: input.threadId,
+          attachmentId: attachment.id,
+        });
+        if (!claim.ok) {
+          return yield* new AttachmentClaimError({
+            message: `Attachment '${attachment.name}' cannot be sent: ${claim.reason}.`,
+          });
+        }
+        yield* checkFile(attachment, claim.currentPath);
+        const normalized: ChatAttachment = {
+          ...attachment,
+          id: ChatAttachmentId.make(claim.finalId),
+          name:
+            attachment.type === "file" &&
+            isSvgAttachment(attachment) &&
+            !/\.svg$/i.test(attachment.name)
+              ? `${attachment.name}.svg`
+              : attachment.name,
+          mimeType: attachment.mimeType.toLowerCase(),
+        };
+        const expectedPath = resolveAttachmentPath({
+          attachmentsDir: serverConfig.attachmentsDir,
+          attachment: normalized,
+        });
+        if (expectedPath !== claim.finalPath) {
+          return yield* new AttachmentClaimError({
+            message: `Attachment '${attachment.name}' cannot be sent: attachment type does not match the upload.`,
+          });
+        }
+        return { attachment: normalized, claim };
+      }),
+    );
     const claimedPaths: string[] = [];
     const documents = yield* DocumentText.DocumentText;
     const attachments = yield* Effect.forEach(
-      input.attachments,
-      (attachment) =>
+      plans,
+      ({ attachment, claim }) =>
         Effect.gen(function* () {
-          if (!attachmentIsPendingUpload(attachment)) {
-            return attachment;
-          }
-          const claim = planAttachmentClaim({
-            attachmentsDir: serverConfig.attachmentsDir,
-            threadId: input.threadId,
-            attachmentId: attachment.id,
-          });
-          if (!claim.ok) {
-            return yield* new AttachmentClaimError({
-              message: `Attachment '${attachment.name}' cannot be sent: ${claim.reason}.`,
-            });
-          }
-          const info = yield* fileSystem.stat(claim.currentPath).pipe(
-            Effect.mapError(
-              (cause) =>
-                new AttachmentClaimError({
-                  message: `Attachment '${attachment.name}' cannot be sent: attachment not found.`,
-                  cause,
-                }),
-            ),
-          );
-          if (Number(info.size) !== attachment.sizeBytes) {
-            return yield* new AttachmentClaimError({
-              message: `Attachment '${attachment.name}' cannot be sent: stored size does not match.`,
-            });
-          }
-          const normalized: ChatAttachment = {
-            ...attachment,
-            id: ChatAttachmentId.make(claim.finalId),
-            name:
-              attachment.type === "file" &&
-              isSvgAttachment(attachment) &&
-              !/\.svg$/i.test(attachment.name)
-                ? `${attachment.name}.svg`
-                : attachment.name,
-            mimeType: attachment.mimeType.toLowerCase(),
-          };
-          const expectedPath = resolveAttachmentPath({
-            attachmentsDir: serverConfig.attachmentsDir,
-            attachment: normalized,
-          });
-          if (expectedPath !== claim.finalPath) {
-            return yield* new AttachmentClaimError({
-              message: `Attachment '${attachment.name}' cannot be sent: attachment type does not match the upload.`,
-            });
-          }
+          if (claim === undefined) return attachment;
           // Copies isolate edits from the retry source. Keep the uncancellable copy and rollback registration
           // uninterruptible so cleanup always sees completed writes.
           yield* fileSystem.copyFile(claim.currentPath, claim.finalPath).pipe(
@@ -147,6 +169,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
                 }),
             ),
             Effect.andThen(Effect.sync(() => claimedPaths.push(claim.finalPath))),
+            Effect.onError(() => releaseClaimedAttachments([claim.finalPath])),
             Effect.uninterruptible,
           );
           const sidecar = `${claim.currentPath}.txt`;
@@ -163,7 +186,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
             const extracted = yield* documents.ensure(claim.finalPath);
             if (extracted) claimedPaths.push(extracted);
           }
-          return normalized;
+          return attachment;
         }),
       { concurrency: 1 },
     ).pipe(Effect.onError(() => releaseClaimedAttachments(claimedPaths)));

@@ -260,6 +260,7 @@ import {
   resolveQuotaBucketKeys,
   selectQuotaFailoverCandidates,
 } from "./QuotaRoutingService.ts";
+import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { idleCompactionWindow, type IdleCompactionWindow } from "./IdleCompaction.ts";
 
@@ -466,6 +467,11 @@ type OrchestratorDispatchCommand = OrchestrationV2ServerCommand & {
 
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
 
+type RuntimeResponseCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "runtime-request.respond" }
+>;
+
 type QuotaSwitchCommand = Extract<OrchestrationV2InternalCommand, { type: "thread.quota.switch" }>;
 type ObservedQuotaFailure = Pick<
   QuotaSwitchCommand,
@@ -483,6 +489,10 @@ export interface OrchestratorV2Shape {
   readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly startTaskTimeouts: Effect.Effect<void>;
+  readonly preflightQuestionAttachments: (
+    command: RuntimeResponseCommand,
+    options?: { readonly receiptOnly: true },
+  ) => Effect.Effect<OrchestratorV2DispatchResult | undefined, OrchestratorV2Error>;
   readonly replayDelegatedTaskRequest: (
     parentThreadId: ThreadId,
     commandId: CommandId,
@@ -13281,6 +13291,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const validateQuestionAttachments = Effect.fn("Orchestrator.validateQuestionAttachments")(
+    function* (
+      command: RuntimeResponseCommand,
+      {
+        request,
+        item,
+      }: Effect.Success<ReturnType<typeof projectionStore.getRuntimeResponseContext>>,
+    ) {
+      if (command.attachmentsByQuestionId === undefined) return;
+      const questionIds = Object.keys(command.attachmentsByQuestionId);
+      if (questionIds.length === 0) return;
+      if (
+        request?.kind !== "user_input" ||
+        request.status !== "pending" ||
+        request.responseCapability.type === "not_resumable" ||
+        item?.type !== "user_input_request" ||
+        command.decision === "cancel" ||
+        command.decision === "decline" ||
+        questionIds.some(
+          (id) =>
+            !item.questions.some(
+              (question) =>
+                question.id === id &&
+                (request.responseCapability.type === "message"
+                  ? question.attachmentsAllowedInMessage === true
+                  : question.attachmentsAllowed === true),
+            ),
+        )
+      ) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Attachments require an eligible pending question and an answer.",
+        });
+      }
+    },
+  );
+
   const dispatchRuntimeRequestRespond = Effect.fn("Orchestrator.dispatchRuntimeRequestRespond")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
@@ -13294,6 +13342,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
           ),
         );
+      yield* validateQuestionAttachments(command, context);
       const runtimeRequest = context.request;
       if (runtimeRequest === undefined) {
         return yield* new OrchestratorDispatchError({
@@ -13360,7 +13409,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Provider session ${providerSessionId} was not found.`,
         });
       }
-      let answers = command.answers;
+      const attachmentsByQuestionId = Object.values(command.attachmentsByQuestionId ?? {}).some(
+        (attachments) => attachments.length > 0,
+      )
+        ? command.attachmentsByQuestionId
+        : undefined;
+      let answers = command.answers ?? (attachmentsByQuestionId === undefined ? undefined : {});
       if (runtimeRequest.kind === "user_input" && answers !== undefined) {
         const decoded = yield* decodeUserInputAnswers(answers).pipe(mapDispatchError(command));
         answers = Object.fromEntries(
@@ -13376,6 +13430,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.decision === "decline" || command.decision === "cancel"
           ? ("cancelled" as const)
           : ("completed" as const);
+      const attachmentAnswerIds = new Set(
+        Object.entries(attachmentsByQuestionId ?? {}).flatMap(([id, files]) =>
+          files.length > 0 ? [id] : [],
+        ),
+      );
+      if (
+        runtimeRequest.responseCapability.type === "live" &&
+        attachmentAnswerIds.size > 0 &&
+        approvalTurnItem?.type === "user_input_request" &&
+        approvalTurnItem.questions.some(
+          (question) =>
+            question.required !== false &&
+            !isMessageQuestionAnswer(answers?.[question.id]) &&
+            !attachmentAnswerIds.has(question.id),
+        )
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Answer each question before sending.",
+        });
+      }
       const replies: string[] = [];
       if (
         runtimeRequest.responseCapability.type === "message" &&
@@ -13424,14 +13500,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             question.multiSelect === true &&
             question.required !== true &&
             Array.isArray(answer) &&
-            answer.length === 0
+            answer.length === 0 &&
+            !attachmentAnswerIds.has(question.id)
           ) {
             replies.push(`${question.question}\nNone selected`);
             continue;
           }
           const answered = isMessageQuestionAnswer(answer);
           // Clients send "" for a skipped optional question or an attachment-only answer.
-          if (!answered && !command.attachmentsByQuestionId?.[question.id]?.length) {
+          if (!answered && !attachmentAnswerIds.has(question.id)) {
             if (question.required === false) continue;
             return yield* new OrchestratorDispatchError({
               commandId: command.commandId,
@@ -13682,6 +13759,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.decision === undefined ? {} : { decision: command.decision }),
             ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
             ...(answers === undefined ? {} : { answers }),
+            ...(attachmentsByQuestionId === undefined ? {} : { attachmentsByQuestionId }),
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);
@@ -18624,6 +18702,50 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     } satisfies OrchestratorV2DispatchResult;
   });
 
+  const preflightQuestionAttachments: OrchestratorV2Shape["preflightQuestionAttachments"] =
+    Effect.fn("Orchestrator.preflightQuestionAttachments")(function* (command, options) {
+      const readReceipt = commandReceipts
+        .getByCommandId(command.commandId)
+        .pipe(mapDispatchError(command));
+      const receipt = yield* readReceipt;
+      if (Option.isSome(receipt)) return yield* replayCommandReceipt(command, receipt.value);
+      if (options?.receiptOnly) return undefined;
+      const eligibility = yield* projectionStore
+        .getRuntimeResponseContext(command.threadId, command.requestId)
+        .pipe(
+          mapDispatchError(command),
+          Effect.flatMap((context) => validateQuestionAttachments(command, context)),
+          Effect.andThen(
+            Effect.gen(function* () {
+              const existing = Object.values(command.attachmentsByQuestionId ?? {})
+                .flat()
+                .filter((attachment) => !attachmentIsPendingUpload(attachment));
+              if (existing.length === 0) return;
+              const owned = new Set(
+                yield* projectionStore
+                  .getThreadAttachmentIds(command.threadId, { includeShownByLiveFork: true })
+                  .pipe(mapDispatchError(command)),
+              );
+              if (existing.some((attachment) => !owned.has(attachment.id))) {
+                return yield* new OrchestratorCommandRejectedError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "Each existing attachment must belong to the responding thread.",
+                });
+              }
+            }),
+          ),
+          Effect.result,
+        );
+      // The answer can commit while the pending request is being read.
+      const concurrentReceipt = yield* readReceipt;
+      if (Option.isSome(concurrentReceipt)) {
+        return yield* replayCommandReceipt(command, concurrentReceipt.value);
+      }
+      if (Result.isFailure(eligibility)) return yield* eligibility.failure;
+      return undefined;
+    });
+
   const replayDelegatedTaskRequest: OrchestratorV2Shape["replayDelegatedTaskRequest"] = Effect.fn(
     "Orchestrator.replayDelegatedTaskRequest",
   )(function* (parentThreadId, commandId) {
@@ -18869,7 +18991,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             );
           yield* validateCommandReceipt(command, receipt);
           if (
-            command.type === "queued-run.edit" &&
+            (command.type === "queued-run.edit" ||
+              (command.type === "runtime-request.respond" &&
+                command.attachmentsByQuestionId !== undefined)) &&
             receipt.status === "rejected" &&
             cause._tag === "OrchestratorDispatchError"
           ) {
@@ -20120,6 +20244,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     resumeQueuedRuns,
     recoverDelegatedTasks,
     startTaskTimeouts,
+    preflightQuestionAttachments,
     replayDelegatedTaskRequest,
     recoverDelegatedTask,
     cancelDelegatedTask,

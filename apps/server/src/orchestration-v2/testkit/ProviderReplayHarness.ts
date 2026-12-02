@@ -1,3 +1,4 @@
+import * as DocumentText from "../../provider/DocumentText.ts";
 import * as OtelEnvironment from "@hobotnica/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -486,7 +487,14 @@ export function layerWithRegistry<Error>(
     ),
   );
   const layerRuntimeRequestServiceProvided = RuntimeRequestService.layer.pipe(
-    Layer.provide(Layer.merge(layerStores, layerProviderSessionManagerProvided)),
+    Layer.provide(
+      Layer.mergeAll(
+        layerStores,
+        layerProviderSessionManagerProvided,
+        layerServerConfig,
+        DocumentText.layer,
+      ),
+    ),
   );
   const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
     Layer.provide(

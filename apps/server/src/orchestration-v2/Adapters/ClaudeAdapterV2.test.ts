@@ -585,6 +585,20 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
             ],
             multiSelect: true,
           },
+          {
+            header: "Details",
+            question: "What happened?",
+            options: [
+              { label: "Crash", description: "The app closed" },
+              { label: "Hang", description: "The app stopped responding" },
+            ],
+          },
+          {
+            header: "Fixed",
+            question: "Pick an option.",
+            allowCustomAnswer: false,
+            options: [{ label: "Continue", description: "Continue" }],
+          },
         ],
       }),
       [
@@ -597,6 +611,28 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
             { label: "Safe", description: "Keep the current setup" },
           ],
           multiSelect: true,
+          attachmentsAllowed: false,
+        },
+        {
+          id: "What happened?",
+          header: "Details",
+          question: "What happened?",
+          options: [
+            { label: "Crash", description: "The app closed" },
+            { label: "Hang", description: "The app stopped responding" },
+          ],
+          multiSelect: false,
+          attachmentsAllowed: true,
+          attachmentsAllowedInMessage: true,
+        },
+        {
+          id: "Pick an option.",
+          header: "Fixed",
+          question: "Pick an option.",
+          options: [{ label: "Continue", description: "Continue" }],
+          multiSelect: false,
+          allowCustomAnswer: false,
+          attachmentsAllowed: false,
         },
       ],
     );

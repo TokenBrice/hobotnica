@@ -1,5 +1,4 @@
 import type {
-  WireChatAttachment,
   WireComposerContextRecord,
   WireOrchestrationV2AssistantMessageTurnItem,
   WireOrchestrationV2DynamicToolTurnItem,
@@ -18,7 +17,6 @@ import {
   Globe,
   History,
   Layers,
-  Paperclip,
   Search,
   Terminal,
   Wrench,
@@ -56,6 +54,7 @@ import {
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectStickyTodoPlan } from "../state/threadSync.ts";
 import { useFollowBottom, type PersistedScrollPosition } from "../state/useFollowBottom.ts";
+import { MessageAttachments } from "./MessageAttachments.tsx";
 import { CommandRow } from "./CommandRow.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -162,103 +161,6 @@ function computePlanDeltaLabel(
   }
   return `Plan updated · ${nextSteps.length} ${nextSteps.length === 1 ? "step" : "steps"}`;
 }
-
-const MessageAttachments = memo(function MessageAttachments({
-  attachments,
-  onOpenImage,
-  className,
-}: {
-  readonly attachments: ReadonlyArray<WireChatAttachment>;
-  readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
-  readonly className?: string | undefined;
-}) {
-  const mintAssetUrl = useCockpitStore((state) => state.mintAssetUrl);
-  const [urlsById, setUrlsById] = useState<Readonly<Record<string, string>>>({});
-
-  const imageAttachments = useMemo(
-    () => attachments.filter((attachment) => attachment.type === "image"),
-    [attachments],
-  );
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mints inline asset URLs for all image attachments in a message so lightbox receives full gallery
-  useEffect(() => {
-    if (imageAttachments.length === 0) return;
-    let cancelled = false;
-    for (const attachment of imageAttachments) {
-      void mintAssetUrl({
-        resource: {
-          _tag: "attachment",
-          attachmentId: attachment.id,
-          fileName: attachment.name,
-          mimeType: attachment.mimeType,
-          disposition: "inline",
-        },
-      })
-        .then((res) => {
-          if (cancelled) return;
-          setUrlsById((prev) =>
-            prev[attachment.id] === res.relativeUrl
-              ? prev
-              : { ...prev, [attachment.id]: res.relativeUrl },
-          );
-        })
-        .catch(() => undefined);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [imageAttachments, mintAssetUrl]);
-
-  const handleOpenImageAttachment = (clickedId: string) => {
-    const gallery: LightboxImage[] = [];
-    let targetIndex = 0;
-    for (const att of imageAttachments) {
-      const src = urlsById[att.id];
-      if (!src) continue;
-      if (att.id === clickedId) {
-        targetIndex = gallery.length;
-      }
-      gallery.push({ src, name: att.name });
-    }
-    if (gallery.length > 0) {
-      onOpenImage(gallery, targetIndex);
-    }
-  };
-
-  return (
-    <div className={className ?? "flex flex-wrap gap-2"}>
-      {attachments.map((attachment) => {
-        const imageUrl = attachment.type === "image" ? urlsById[attachment.id] : undefined;
-        if (attachment.type === "image" && imageUrl !== undefined) {
-          return (
-            <button
-              key={attachment.id}
-              type="button"
-              onClick={() => handleOpenImageAttachment(attachment.id)}
-              className="cursor-pointer overflow-hidden rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-rail)] hover:border-[var(--ink-secondary)]"
-            >
-              <img
-                src={imageUrl}
-                alt={attachment.name}
-                className="h-20 w-24 object-cover"
-                loading="lazy"
-              />
-            </button>
-          );
-        }
-        return (
-          <span
-            key={attachment.id}
-            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-2 py-1 font-mono text-2xs text-[var(--ink-secondary)]"
-          >
-            <Paperclip className="h-3 w-3" />
-            <span className="max-w-[180px] truncate">{attachment.name}</span>
-          </span>
-        );
-      })}
-    </div>
-  );
-});
 
 function formatContextPillLabel(record: WireComposerContextRecord): string {
   if (record.kind === "mention" && "path" in record && typeof record.path === "string") {

@@ -62,6 +62,10 @@ it.effect("reconciles worker write acknowledgements before cancelling process-bo
     assert.equal(Option.getOrThrow(yield* outbox.get("stale-session")).status, "cancelled");
     const pending = Option.getOrThrow(yield* outbox.claimNext({ workerId: "after-restart" }));
     assert.equal(pending.id, "unwritten");
+    assert.deepEqual(pending.request, {
+      ...request,
+      requestId: RuntimeRequestId.make("request:unwritten"),
+    });
     assert.deepEqual(
       yield* outbox.reconcileAfterProcessLoss.pipe(Effect.provideService(AdoptedWork, adopted)),
       { cancelled: 0, requeued: 1 },

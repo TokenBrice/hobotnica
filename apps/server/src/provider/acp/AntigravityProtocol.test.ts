@@ -244,6 +244,7 @@ describe("Antigravity permissions and questions", () => {
       question: "Which result label should be used for the verification?",
       multiSelect: false,
       allowCustomAnswer: false,
+      attachmentsAllowed: false,
       options: [
         { value: "1", label: "Verified", description: "Verified" },
         { value: "2", label: "Needs review", description: "Needs review" },

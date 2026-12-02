@@ -1801,6 +1801,8 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   ),
   multiSelect: Schema.optional(Schema.Boolean),
   allowCustomAnswer: Schema.optional(Schema.Boolean),
+  attachmentsAllowed: Schema.optional(Schema.Boolean),
+  attachmentsAllowedInMessage: Schema.optional(Schema.Literal(true)),
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
 });
