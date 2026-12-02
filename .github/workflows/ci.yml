@@ -176,7 +176,7 @@ jobs:
 
       - name: Test server
         working-directory: apps/server
-        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --exclude 'src/preview/ServerBrowser*.test.ts' --exclude 'src/htmlRender/HtmlRender.test.ts' --exclude 'integration/transferBudgetV2.integration.test.ts'
+        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --exclude '**/*.browser.test.ts' --exclude 'integration/transferBudgetV2.integration.test.ts'
 
       - name: Check orchestration transfer budgets
         if: matrix.shard == 4
@@ -208,7 +208,7 @@ jobs:
 
       - name: Test server browser
         working-directory: apps/server
-        run: vp test run src/preview/ServerBrowser*.test.ts src/htmlRender/HtmlRender.test.ts
+        run: vp test run .browser.test.ts
 
   test_desktop:
     name: Test Desktop

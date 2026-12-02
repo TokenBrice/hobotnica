@@ -1,5 +1,4 @@
-import { htmlRenderFrameHeight } from "@hobotnica/shared/htmlRender";
-// @effect-diagnostics nodeBuiltinImport:off -- Uses local socket fixtures and watches the fake browser's readiness file.
+// @effect-diagnostics nodeBuiltinImport:off -- Watches the fake browser's readiness file.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
@@ -25,14 +24,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
-import * as NodeDgram from "node:dgram";
-import type * as NodeDns from "node:dns";
-import * as NodeDnsPromises from "node:dns/promises";
 import * as NodeFS from "node:fs";
-import * as NodeHttp from "node:http";
-import * as NodeNet from "node:net";
-import * as NodeURL from "node:url";
-import { vi } from "vite-plus/test";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -43,35 +35,11 @@ import {
   captureHtmlScreenshot,
   hasLiveLinuxProcessGroupMember,
   HtmlRenderBrowserError,
-  launchBrowser,
   ProcessGroupAlive,
 } from "./headlessChrome.ts";
 import * as WarmChromePool from "./warmChromePool.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
-
-vi.mock("node:dns/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof NodeDnsPromises>();
-  const fixtures: Record<string, string> = {
-    "rebind.preview.test": "127.0.0.1",
-    "private.preview.test": "10.1.2.3",
-    "fake-ip.preview.test": "198.18.0.1",
-  };
-  return {
-    ...actual,
-    lookup: vi.fn((host: string, options: NodeDns.LookupAllOptions) => {
-      const address = fixtures[host];
-      return address === undefined
-        ? actual.lookup(host, options)
-        : Promise.resolve([{ address, family: 4 }]);
-    }),
-  };
-});
-
-const TEST_BROWSER_ENV = "HOBOTNICA_TEST_HEADLESS_SHELL";
-const testBrowserExecutable = HostProcess.Environment.pipe(
-  Effect.map((env) => env[TEST_BROWSER_ENV]),
-);
 
 const layerHtmlRender = (
   executable?: string,
@@ -1237,28 +1205,6 @@ describe("HtmlRender", () => {
     }),
   );
 
-  it.live("fits tall previews at live height and crops captures at 4000px", (ctx) =>
-    Effect.gen(function* () {
-      const executable = yield* testBrowserExecutable;
-      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
-      yield* Effect.gen(function* () {
-        const htmlRender = yield* HtmlRender.HtmlRender;
-        const threadId = ThreadId.make("thread-tall-html");
-        for (const height of [3_000, 4_250]) {
-          const html = `<style>html,body{margin:0;padding:0}</style><div style="height:${height}px">Report</div>`;
-          const preview = yield* htmlRender.preview({ html, threadId });
-          expect(preview.contentHeight).toBe(height);
-          expect(preview.capturedHeight).toBe(Math.min(height, 4_000));
-          const reference = yield* htmlRender.publish({ threadId, title: "Report", html });
-          expect(reference.height).toBe(2_000);
-          expect(htmlRenderFrameHeight(reference, preview.width, height)).toBe(
-            Math.min(height, 4_000),
-          );
-        }
-      }).pipe(Effect.provide(layerHtmlRender(executable)));
-    }),
-  );
-
   // Windows reports ENOENT asynchronously for this path instead of throwing ENOTDIR.
   describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "when the browser spawn throws synchronously",
@@ -1403,177 +1349,5 @@ describe("HtmlRender", () => {
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
       );
     },
-  );
-
-  it.live("matches preview media queries and text colors to the requested appearance", (ctx) =>
-    Effect.gen(function* () {
-      const executable = yield* testBrowserExecutable;
-      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
-      yield* Effect.gen(function* () {
-        const htmlRender = yield* HtmlRender.HtmlRender;
-        for (const appearance of [undefined, "dark", "light"] as const) {
-          const preview = yield* htmlRender.preview({
-            appearance,
-            html: [
-              "<style>h1{color:#18181b}@media(prefers-color-scheme:dark){h1{color:#fafafa}}</style>",
-              "<h1>The moon garden opens at dusk</h1>",
-              '<script>console.log(matchMedia("(prefers-color-scheme:dark)").matches,',
-              'getComputedStyle(document.querySelector("h1")).color);</script>',
-            ].join(""),
-          });
-          expect(preview.consoleMessages).toContainEqual({
-            level: "log",
-            text: appearance === "light" ? "false rgb(24, 24, 27)" : "true rgb(250, 250, 250)",
-          });
-        }
-      }).pipe(Effect.provide(layerHtmlRender(executable)));
-    }),
-  );
-
-  it.live("keeps every local file but the page itself out of the browser", (ctx) =>
-    Effect.gen(function* () {
-      const executable = yield* testBrowserExecutable;
-      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
-      yield* Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const htmlRender = yield* HtmlRender.HtmlRender;
-        const directory = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "hobotnica-html-files-",
-        });
-        const secret = path.join(directory, "secret.js");
-        yield* fileSystem.writeFileString(secret, 'window.secret = "abc123";');
-        const secretUrl = NodeURL.pathToFileURL(secret).href;
-
-        const preview = yield* htmlRender.preview({
-          html: [
-            `<script src="${secretUrl}"></script>`,
-            `<iframe src="${secretUrl}" onload="console.log('frame loaded')"></iframe>`,
-            '<script>addEventListener("load", () => console.log("secret:", window.secret ?? "none"));</script>',
-          ].join(""),
-        });
-
-        const texts = preview.consoleMessages.map((message) => message.text);
-        expect(texts).toContain("secret: none");
-        expect(texts.join(" ")).not.toContain("abc123");
-      }).pipe(Effect.scoped, Effect.provide(layerHtmlRender(executable)));
-    }),
-  );
-
-  it.live(
-    "opens a SOCKS listener only for the capture and checks the context's destinations",
-    (ctx) =>
-      Effect.gen(function* () {
-        const executable = yield* testBrowserExecutable;
-        if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
-        const listen = yield* Effect.acquireRelease(
-          Effect.sync(() => vi.spyOn(NodeNet.Server.prototype, "listen")),
-          (spy) => Effect.sync(() => spy.mockRestore()),
-        );
-        const browser = yield* launchBrowser({
-          executable,
-          noSandbox: PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment),
-        });
-        expect(listen).not.toHaveBeenCalled();
-        const screenshot = yield* captureHtmlScreenshot(browser, {
-          html: [
-            `<img src="https://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png" onload="console.log('public loaded')">`,
-            ...[
-              "127.0.0.1",
-              "10.1.2.3",
-              "198.18.0.1",
-              "rebind.preview.test",
-              "private.preview.test",
-              "fake-ip.preview.test",
-            ].map(
-              (host) =>
-                `<img src="http://${host}/image.png" onerror="console.log('blocked ${host}')">`,
-            ),
-          ].join(""),
-          appearance: "dark",
-          width: 728,
-          urlFragment: "",
-        });
-        expect(listen).toHaveBeenCalledExactlyOnceWith(0, "127.0.0.1", expect.any(Function));
-        expect(listen.mock.contexts[0]).toMatchObject({ listening: false });
-        const messages = screenshot.consoleMessages.map(({ text }) => text);
-        expect(messages).toEqual(
-          expect.arrayContaining([
-            "public loaded",
-            "blocked 127.0.0.1",
-            "blocked 10.1.2.3",
-            "blocked 198.18.0.1",
-            "blocked rebind.preview.test",
-            "blocked private.preview.test",
-            "blocked fake-ip.preview.test",
-            expect.stringContaining("Affected host: fake-ip.preview.test (198.18.0.1)"),
-          ]),
-        );
-        for (const host of [
-          "www.google.com",
-          "rebind.preview.test",
-          "private.preview.test",
-          "fake-ip.preview.test",
-        ]) {
-          expect(NodeDnsPromises.lookup).toHaveBeenCalledWith(host, { all: true, verbatim: true });
-        }
-      }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.live("keeps the page off this machine's local network", (ctx) =>
-    Effect.gen(function* () {
-      const executable = yield* testBrowserExecutable;
-      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
-      const requests: Array<string> = [];
-      const server = yield* Effect.acquireRelease(
-        Effect.callback<NodeHttp.Server>((resume) => {
-          const listening = NodeHttp.createServer((request, response) => {
-            requests.push(`${request.url} ${request.headers["sec-purpose"] ?? ""}`);
-            response.end("<p>LOCAL</p>");
-          });
-          listening.listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
-        }),
-        (listening) =>
-          Effect.callback<void>((resume) => {
-            listening.close(() => resume(Effect.void));
-          }),
-      );
-      const datagrams: Array<string> = [];
-      const udp = yield* Effect.acquireRelease(
-        Effect.callback<NodeDgram.Socket>((resume) => {
-          const socket = NodeDgram.createSocket("udp4");
-          socket.on("message", (message) => datagrams.push(message.toString("hex")));
-          socket.bind(0, "127.0.0.1", () => resume(Effect.succeed(socket)));
-        }),
-        (socket) =>
-          Effect.callback<void>((resume) => {
-            socket.close(() => resume(Effect.void));
-          }),
-      );
-      const address = server.address();
-      const origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
-      const stun = `stun:127.0.0.1:${udp.address().port}`;
-      const preview = yield* Effect.gen(function* () {
-        const htmlRender = yield* HtmlRender.HtmlRender;
-        return yield* htmlRender.preview({
-          html: [
-            `<img src="${origin}/x.png"><iframe src="${origin}/"></iframe>`,
-            `<img src="${origin.replace("127.0.0.1", "rebind.preview.test")}/rebind.png">`,
-            `<script type="speculationrules">{"prefetch":[{"source":"list","urls":["${origin}/prefetch"]}]}</script>`,
-            `<script>fetch("${origin}/").catch(() => {}); new WebSocket("ws${origin.slice(4)}/socket");`,
-            `try { const peer = new RTCPeerConnection({ iceServers: [{ urls: "${stun}" }] });`,
-            `peer.createDataChannel("x"); peer.createOffer().then((offer) => peer.setLocalDescription(offer));`,
-            `} catch {}`,
-            `window.open("${origin}/popup"); location.href = "${origin}/navigate";</script>`,
-          ].join(""),
-        });
-      }).pipe(Effect.provide(layerHtmlRender(executable)));
-      expect(preview.consoleMessages).toContainEqual({
-        level: "error",
-        text: expect.stringMatching(/403 .*\/navigate$/),
-      });
-      expect(requests).toEqual([]);
-      expect(datagrams).toEqual([]);
-    }),
   );
 });

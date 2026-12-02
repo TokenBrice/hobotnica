@@ -6,14 +6,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-const CI_EXCLUDES = [
-  "--exclude",
-  "src/preview/ServerBrowser*.test.ts",
-  "--exclude",
-  "src/htmlRender/HtmlRender.test.ts",
-  "--exclude",
-  "integration/transferBudgetV2.integration.test.ts",
-];
+import { SERVER_CI_EXCLUDES } from "../src/testUtils/serverCiExcludes.ts";
+
+const CI_EXCLUDES = SERVER_CI_EXCLUDES.flatMap((pattern) => ["--exclude", pattern]);
+// Vitest path filters, such as new or renamed files: only they are measured and the other
+// weights are kept. Without any, every sharded file is measured.
+const only = process.argv.slice(2);
 
 interface VitestJsonReport {
   readonly testResults: ReadonlyArray<{
@@ -32,6 +30,8 @@ const discovery = NodeChildProcess.execFileSync(
   { cwd: serverDir, encoding: "utf8" },
 );
 const discovered = JSON.parse(discovery) as ReadonlyArray<{ readonly file: string }>;
+const previous: Readonly<Record<string, number>> =
+  only.length > 0 ? JSON.parse(NodeFS.readFileSync(weightsPath, "utf8")) : {};
 const reportDir = NodeFS.mkdtempSync(
   NodePath.join(NodeOS.tmpdir(), "hobotnica-server-test-report-"),
 );
@@ -45,6 +45,7 @@ try {
     [
       ...testCommand,
       "run",
+      ...only,
       "--maxWorkers=4",
       ...CI_EXCLUDES,
       "--reporter=json",
@@ -64,14 +65,15 @@ const durations = new Map(
 );
 const weights = Object.fromEntries(
   discovered
-    .map(({ file }) => {
+    .flatMap(({ file }) => {
+      const key = NodePath.relative(serverDir, file).replaceAll("\\", "/");
       const duration = durations.get(file);
-      if (duration === undefined || !Number.isFinite(duration) || duration < 0)
-        throw new Error(`Missing Vitest duration for ${file}.`);
-      return [
-        NodePath.relative(serverDir, file).replaceAll("\\", "/"),
-        Math.round(duration) / 1000,
-      ] as const;
+      if (duration === undefined || !Number.isFinite(duration) || duration < 0) {
+        if (only.length === 0) throw new Error(`Missing Vitest duration for ${file}.`);
+        // Unmeasured and new: the sequencer gives it the fallback weight.
+        return previous[key] === undefined ? [] : [[key, previous[key]] as const];
+      }
+      return [[key, Math.round(duration) / 1000] as const];
     })
     .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
 );
