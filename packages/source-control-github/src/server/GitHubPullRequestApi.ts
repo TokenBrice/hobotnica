@@ -1673,6 +1673,7 @@ export const make = Effect.gen(function* () {
           required: asksRequired(input.host),
           requestedReviewers,
           mergeQueue: input.host.toLowerCase() === "github.com",
+          baseOid: true,
         })
         .pipe(toleratingMissingPullRef(decodePullRequestCore));
     return SourceControlRateLimit.Interactive.pipe(
@@ -1946,7 +1947,7 @@ export const make = Effect.gen(function* () {
         });
       }
       const result = yield* GraphQLResolver.request(
-        { ...lookup, stacks: input.host.toLowerCase() === "github.com" },
+        { ...lookup, stacks: input.host.toLowerCase() === "github.com", baseOid: true },
         summaryResolver,
       );
       const pullRequest = result.repository?.pullRequest;

@@ -1337,7 +1337,9 @@ layer("GitHubPullRequestApi.layer", (it) => {
         _0_name: "web",
         _0_number: 7,
         _0_stacks: true,
+        _0_baseOid: true,
         _1_number: 8,
+        _1_baseOid: true,
       });
     }),
   );
@@ -4289,6 +4291,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         number: 7,
       });
       expect(mockedExecute).toHaveBeenCalledOnce();
+      expect(varsAt(0)).toMatchObject({ baseOid: true });
       expect(detail.comparison).toBeNull();
       expect(detail.baseSha).toBe("base-7");
       expect(detail.reviewRequestLogins).toEqual(["reviewer"]);
