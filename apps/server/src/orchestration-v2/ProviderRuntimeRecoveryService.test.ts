@@ -26,7 +26,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { AdoptedWork, FencedWorkerInstances } from "../provider/worker/AdoptedWork.ts";
+import { FencedWorkerInstances } from "../provider/worker/Fencing.ts";
 
 const recoveryLayer = ProviderRuntimeRecovery.layer.pipe(
   Layer.provide(SqlitePersistence.layerMemory),
@@ -1605,62 +1605,4 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
     );
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
   }).pipe(Effect.provide(layer));
-});
-
-it.effect("does not stop a live adopted session through an idle sibling binding", () => {
-  const idle = ThreadId.make("thread:idle-worker-sibling");
-  const active = ThreadId.make("thread:active-worker-sibling");
-  const providerSessionId = ProviderSessionId.make("session:shared-worker");
-  const adopted = new Map([
-    [
-      active,
-      {
-        providerSessionId,
-        startedRunIds: new Set([RunId.make("run:adopted")]),
-        writtenResponses: new Set<RuntimeRequestId>(),
-      },
-    ],
-  ]);
-  const projection = {
-    thread: { id: idle, projectId: "project:shared-worker" },
-    providerSessions: [{ id: providerSessionId, status: "ready" }],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    runs: [],
-    attempts: [],
-    nodes: [],
-    turnItems: [],
-    subagents: [],
-  } as unknown as ProjectionStore.ProjectionRuntimeRecoveryState;
-  const layer = recoveryLayer.pipe(
-    Layer.provide(ServerSettings.layerTest()),
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getRecoveryThreadIds: () => Effect.succeed([idle, active]),
-          getRuntimeRecoveryProjection: (threadId) => {
-            assert.equal(threadId, idle);
-            return Effect.succeed(projection);
-          },
-        }),
-        Layer.mock(EventSink.EventSinkV2)({
-          commitCommand: () => Effect.die("Recovery must not stop the adopted session"),
-        }),
-        IdAllocator.layer,
-        Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
-          runRecoveryOnce: Effect.succeed(false),
-        }),
-        Layer.mock(EffectOutbox.EffectOutboxV2)({
-          cancelUnsettled: () => Effect.succeed([]),
-          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
-        }),
-      ),
-    ),
-  );
-  return Effect.gen(function* () {
-    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-    const summary = yield* recovery.reconcile("startup");
-    assert.equal(summary.stoppedSessions, 0);
-  }).pipe(Effect.provide(layer), Effect.provideService(AdoptedWork, adopted));
 });

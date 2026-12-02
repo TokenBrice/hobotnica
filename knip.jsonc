@@ -35,7 +35,6 @@
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
         "src/provider/testFixtures/*.mjs",
-        "src/provider/worker/fixtures/*.{ts,mjs}",
       ],
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
@@ -47,8 +46,6 @@
         "!src/**/{testkit,testUtils,testing,testFixtures,fixtures}/**!",
       ],
       "ignoreDependencies": ["@hobotnica/cockpit"],
-      // systemd-run is a host binary, not a package.
-      "ignoreIssues": { "src/provider/worker/Scope.ts": ["binaries"] },
     },
     "packages/*": {
       "includeEntryExports": true,

@@ -12,7 +12,6 @@ import {
   type OrchestrationV2WorkspaceAccess,
   type OrchestrationV2ThreadShell,
   type RuntimeMode,
-  type RunId,
   type ThreadId,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
@@ -21,7 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { formatThreadLink, hostedThreadLink } from "@hobotnica/shared/threadLinks";
 
-export const ALL_MCP_CAPABILITIES = [
+const ALL_MCP_CAPABILITIES = [
   "preview",
   "orchestration",
   "worktree",
@@ -37,7 +36,6 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
-  readonly workerRunId?: RunId;
 }
 
 export interface McpClientCaller {

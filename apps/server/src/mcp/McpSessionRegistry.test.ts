@@ -2,13 +2,10 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@hobotnica/contracts";
-import * as Context from "effect/Context";
-import * as Deferred from "effect/Deferred";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 import * as TestClock from "effect/testing/TestClock";
@@ -30,123 +27,57 @@ const fakeEnvironment = ServerEnvironment.ServerEnvironment.of({
   getDescriptor: Effect.die("unused"),
 });
 
-it.effect("resolves credentials while a worker admission waits on its run and claim", () =>
-  Effect.gen(function* () {
-    const reading = yield* Deferred.make<void>();
-    const allowRead = yield* Deferred.make<void>();
-    const writing = yield* Deferred.make<void>();
-    const allowWrite = yield* Deferred.make<void>();
-    const writes: string[] = [];
-    const registry = yield* McpSessionRegistry.__testing
-      .make({
-        persistence: {
-          get: () => Effect.succeedNone,
-          set: () => Effect.void,
-          create: () =>
-            Deferred.succeed(writing, undefined).pipe(
-              Effect.andThen(Deferred.await(allowWrite)),
-              Effect.andThen(Effect.sync(() => writes.push("claim"))),
-              Effect.asVoid,
-            ),
-          removeByPrefix: () => Effect.sync(() => writes.push("cleanup")).pipe(Effect.asVoid),
-        },
-      })
-      .pipe(
-        Effect.provideService(HttpServer.HttpServer, fakeHttpServer),
-        Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
-      );
-    const threadId = ThreadId.make("thread:worker-claim");
-    const runId = RunId.make("run:worker-claim");
-    const { config } = yield* registry.issue({
-      threadId,
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      workerRunId: runId,
-    });
-    const token = config.authorizationHeader.slice("Bearer ".length);
-    const guard = registry.workerToolGuard!(
-      config.providerSessionId,
-      runId,
-      Deferred.succeed(reading, undefined).pipe(
-        Effect.andThen(Deferred.await(allowRead)),
-        Effect.as(true),
-      ),
-    );
-    const admitted = yield* guard("write", {}, Context.empty(), "invocation").pipe(
-      Effect.forkChild,
-    );
-    yield* Deferred.await(reading);
-    expect((yield* registry.resolve(token))?.thread.workerRunId).toBe(runId);
-    yield* Deferred.succeed(allowRead, undefined);
-    yield* Deferred.await(writing);
-    expect((yield* registry.resolve(token))?.thread.workerRunId).toBe(runId);
-    const cleanup = yield* registry.finishWorkerRun!(runId).pipe(
-      Effect.forkChild({ startImmediately: true }),
-    );
-    yield* registry.revokeThread(threadId);
-    yield* Deferred.succeed(allowWrite, undefined);
-    expect(yield* Fiber.join(admitted)).toBe(false);
-    yield* Fiber.join(cleanup);
-    expect(writes).toEqual(["claim", "cleanup"]);
-    expect(yield* registry.resolve(token)).toBeUndefined();
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.live("rehydrates exact scoped worker credentials and durable revocation tombstones", () =>
+it.live("never rehydrates persisted v0.2.8 worker credentials with the pilot opted in", () =>
   Effect.gen(function* () {
     const store = yield* ServerSecretStore.ServerSecretStore;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const { secretsDir } = yield* ServerConfig.ServerConfig;
-    const make = McpSessionRegistry.__testing
-      .make({ persistence: store, now: () => 1000 })
-      .pipe(
-        Effect.provideService(HttpServer.HttpServer, fakeHttpServer),
-        Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
-      );
-    const before = yield* make;
-    const providerInstanceId = ProviderInstanceId.make("managed-codex");
-    const issue = (threadId: string, persistent: boolean) =>
-      before
-        .issue({
-          threadId: ThreadId.make(threadId),
-          providerInstanceId,
-          capabilities: new Set(["preview"]),
-          subagent: true,
-          ...(persistent
-            ? { workerRunId: RunId.make(`run:${threadId}`), workspaceAccess: "read_only" }
-            : {}),
-        })
-        .pipe(Effect.map(({ config }) => config.authorizationHeader.slice("Bearer ".length)));
-    const active = yield* issue("thread:active", true);
-    const revoked = yield* issue("thread:revoked", true);
-    const ephemeral = yield* issue("thread:ephemeral", false);
-    const expected = yield* before.resolve(active);
-    yield* before.revokeThread(ThreadId.make("thread:revoked"));
-
-    const file = path.join(secretsDir, "codex-worker-mcp-credentials-v1.bin");
-    const original = yield* fs.readFileString(file);
+    const legacyToken = "legacy-worker-token";
+    const digest = yield* Digest.Digest;
+    const tokenHash = Buffer.from(
+      yield* digest.digest(Digest.sha256, new TextEncoder().encode(legacyToken)),
+    ).toString("hex");
     yield* store.set(
       "codex-worker-mcp-credentials-v1",
-      new TextEncoder().encode(original.replace('"preview"', '"preview","device"')),
+      new TextEncoder().encode(
+        JSON.stringify({
+          records: [
+            {
+              tokenHash,
+              environmentId,
+              providerSessionId: "legacy-session",
+              providerInstanceId: "codex",
+              threadId: "thread:legacy",
+              workerRunId: "run:legacy",
+              subagent: false,
+              capabilities: ["orchestration"],
+              issuedAt: 0,
+              lastAliveWallMs: 0,
+              expired: false,
+            },
+          ],
+          revoked: [],
+        }),
+      ),
     );
-    const after = yield* make;
-    expect(yield* after.resolve(active)).toEqual(expected);
-    expect(yield* after.resolve(revoked)).toBeUndefined();
-    expect(yield* after.resolve(ephemeral)).toBeUndefined();
-    expect((yield* after.resolve(active))?.thread.subagent).toBe(true);
-    expect((yield* after.resolve(active))?.thread.workerRunId).toBe("run:thread:active");
-    expect((yield* after.resolve(active))?.workspaceAccess).toBe("read_only");
-    expect((yield* fs.lstat(file)).mode & 0o777).toBe(0o600);
-    const stored = yield* fs.readFileString(file);
-    expect(stored).not.toContain(active);
-    expect(stored).not.toContain(revoked);
-    expect(JSON.parse(stored)).toMatchObject({
-      revoked: [expect.stringMatching(/^[a-f0-9]{64}$/u)],
+    const registry = yield* McpSessionRegistry.McpSessionRegistry.pipe(
+      Effect.provide(McpSessionRegistry.layer),
+      Effect.provideService(HttpServer.HttpServer, fakeHttpServer),
+      Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
+      Effect.provideService(HostProcess.Environment, { HOBOTNICA_PROVIDER_WORKER_PILOT: "codex" }),
+    );
+    expect(yield* registry.resolve(legacyToken)).toBeUndefined();
+    const issued = yield* registry.issue({
+      threadId: ThreadId.make("thread:legacy"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
     });
+    const scope = yield* registry.resolve(
+      issued.config.authorizationHeader.slice("Bearer ".length),
+    );
+    expect(scope?.thread).not.toHaveProperty("workerRunId");
+    expect(scope?.toolExposure?.revoked).toBe(false);
   }).pipe(
     Effect.provide(
       ServerSecretStore.layer.pipe(
-        Layer.provideMerge(ServerConfig.layerTest("/example", { prefix: "hb-worker-mcp-" })),
+        Layer.provideMerge(ServerConfig.layerTest("/example", { prefix: "hb-legacy-mcp-" })),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),

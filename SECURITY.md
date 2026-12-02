@@ -200,42 +200,20 @@ The overlay disables DSH's `session-log-deepseek` upload plugin. Local JSONL his
 for session resume.
 The binary and operator-configured DSH home are within the server user's trust boundary.
 
-## Codex provider worker pilot safeguards
+## Codex provider worker fencing
 
-The Linux pilot is off by default. An exact `codex` entry in
-`HOBOTNICA_PROVIDER_WORKER_PILOT` enables a worker that owns the Codex adapter, app-server
-stdio, and managed token broker. Its instance-hashed systemd user scope runs in a separate
-slice and survives Hobotnica service restarts. Startup checks the persisted worker identity
-and authenticates a new controller lease before provider recovery. It rebuilds the consumers
-before replay and commits each cursor in the same SQLite transaction as its projection
-writes. A journal overflow fences the scope and interrupts the affected run. Startup also
-fences scopes for this state-directory hash when the pilot is off. Replacement requires
-evidence that the unit is inactive or gone and its cgroup is empty or removed.
+The Codex provider worker pilot is retired. The server ignores `HOBOTNICA_PROVIDER_WORKER_PILOT`,
+never launches a worker scope, and never adopts one. Until v0.2.10, startup still fences worker
+scopes a v0.2.8 server left running, before provider recovery. It reads only `0600` records owned
+by the server UID in an owner-only `provider-workers` directory, and stops only units whose name
+carries this state directory's hash. A unit is fenced only on evidence that it is inactive or
+gone and its cgroup is empty or removed. A recorded worker that cannot be fenced fails startup.
+Socket cleanup unlinks only sockets owned by the server UID inside an existing owner-only
+`$XDG_RUNTIME_DIR/hobotnica/workers/` tree, and never creates that tree.
 
-The control socket and managed token broker use owner-only sockets under
-`$XDG_RUNTIME_DIR/hobotnica/workers/`, with a 100-byte path limit. Socket cleanup rejects
-symlinks. Both control peers authenticate with HMAC challenges bound to the Hobotnica home,
-provider instance, and worker incarnation. The launch key is stored in `ServerSecretStore`.
-The worker consumes a separate `0600` launch file before opening the provider runtime, so
-the key stays out of the provider environment. The journal uses `0600` files and redacts
-sensitive fields, recognized token formats, and registered secret values before writing.
-These controls protect against other local users. The same UID remains within the trust
-boundary.
-
-Delegated Codex overload retries revalidate history through the controller lease that
-authorized the original turn. The worker carries the retry input over the authenticated
-socket without journaling it and refuses the retry if that lease has been revoked.
-
-The server rehydrates per-thread credential hashes, run bindings, capability scope, the
-subagent flag, and revocation tombstones from a `0600` secret-store file before accepting
-pilot MCP traffic. The worker keeps a loopback MCP proxy available across a server restart.
-The proxy can retry idempotent reads and idempotent tools confined to the local environment.
-The server checks those annotations again on retry. A write whose reply is lost returns
-`server restarted during tool call; outcome unknown`. The server records write claims before
-execution using the JSON-RPC request ID supplied by the worker proxy and denies matching write
-replays across restarts. The proxy discards any incoming invocation header. A worker write needs a
-string or finite numeric request ID. Claims are removed after the run settles and its event consumer
-detaches.
+MCP credentials are never persisted, so a worker's bearer token stops authenticating at the
+upgrade. Fencing also deletes the pilot's persisted MCP credentials and tool-call claims from
+`ServerSecretStore`.
 
 ## Interactive HTML boards
 
@@ -341,7 +319,7 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
 - **Full-history search index:** [`apps/server/src/orchestration-v2/extendedSearchIndex.ts`](apps/server/src/orchestration-v2/extendedSearchIndex.ts)
 - **Signed assets, Markdown media, workspace paths & layout approvals:** [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts), [`apps/server/src/assets/AssetSigner.ts`](apps/server/src/assets/AssetSigner.ts), [`apps/server/src/assets/MarkdownMedia.ts`](apps/server/src/assets/MarkdownMedia.ts), [`apps/server/src/workspace/WorkspacePaths.ts`](apps/server/src/workspace/WorkspacePaths.ts)
 - **HTML preview browser:** [`apps/server/src/preview/PreviewBrowser.ts`](apps/server/src/preview/PreviewBrowser.ts), [`apps/server/src/mcp/PreviewAutomationBroker.ts`](apps/server/src/mcp/PreviewAutomationBroker.ts)
-- **Provider isolation:** DeepSeek pools in [`packages/provider-deepseek/src/server/admission.ts`](packages/provider-deepseek/src/server/admission.ts), [`packages/provider-deepseek/src/server/overlays.ts`](packages/provider-deepseek/src/server/overlays.ts); Codex worker pilot in [`apps/server/src/provider/worker/Transport.ts`](apps/server/src/provider/worker/Transport.ts), [`apps/server/src/provider/worker/McpProxy.ts`](apps/server/src/provider/worker/McpProxy.ts)
+- **Provider isolation:** DeepSeek pools in [`packages/provider-deepseek/src/server/admission.ts`](packages/provider-deepseek/src/server/admission.ts), [`packages/provider-deepseek/src/server/overlays.ts`](packages/provider-deepseek/src/server/overlays.ts); Codex worker fencing in [`apps/server/src/provider/worker/Fencing.ts`](apps/server/src/provider/worker/Fencing.ts), [`apps/server/src/provider/worker/Scope.ts`](apps/server/src/provider/worker/Scope.ts)
 - **ClaudeVille bridge, portrait proxy, Hyprland focus & workstation integrations:** [`apps/server/src/bridge/ClaudeVilleBridge.ts`](apps/server/src/bridge/ClaudeVilleBridge.ts), [`apps/server/src/bridge/loopbackPeerUid.ts`](apps/server/src/bridge/loopbackPeerUid.ts), [`apps/server/src/bridge/HyprlandFocus.ts`](apps/server/src/bridge/HyprlandFocus.ts), [`apps/server/src/bridge/WaylandPresenceService.ts`](apps/server/src/bridge/WaylandPresenceService.ts), [`apps/server/src/bridge/ThemeSyncService.ts`](apps/server/src/bridge/ThemeSyncService.ts), [`apps/server/src/bridge/GitHobotnicaDraft.ts`](apps/server/src/bridge/GitHobotnicaDraft.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts)
 - **Cockpit sanitization, CSP & iframe discipline:** [`apps/cockpit/src/markdown/sanitizeHtml.ts`](apps/cockpit/src/markdown/sanitizeHtml.ts), [`apps/cockpit/src/components/HtmlRenderFrame.tsx`](apps/cockpit/src/components/HtmlRenderFrame.tsx), [`apps/cockpit/src/styles/cssAudit.test.ts`](apps/cockpit/src/styles/cssAudit.test.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts) (SPA and asset CSP headers)
 - **Desktop shell (`apps/desktop`):** [`apps/desktop/src/main.rs`](apps/desktop/src/main.rs), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`apps/desktop/tauri.conf.json`](apps/desktop/tauri.conf.json), [`apps/desktop/capabilities/default.json`](apps/desktop/capabilities/default.json)

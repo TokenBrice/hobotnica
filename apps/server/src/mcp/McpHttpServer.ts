@@ -84,16 +84,6 @@ import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolki
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@hobotnica/shared/observability";
-import {
-  hashWorkerInvocationId,
-  isSafeWorkerToolRetry,
-  WorkerRetry,
-  WorkerToolCallGuard,
-  workerCallOutcomeUnknown,
-  workerInvocationHeader,
-} from "./WorkerToolCalls.ts";
-import { WorkerRegistry } from "../provider/worker/Registry.ts";
-import * as Deferred from "effect/Deferred";
 
 const unauthorized = (presentedToken: boolean) => {
   const challenge = presentedToken ? 'Bearer error="invalid_token"' : "Bearer";
@@ -276,7 +266,6 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
-  const workerRegistry = Option.getOrUndefined(yield* Effect.serviceOption(WorkerRegistry));
   const localAuth = yield* Effect.serviceOption(LocalAuth.LocalAuth);
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -431,45 +420,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     }
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
-    const workerRunId = admitted.thread?.workerRunId;
-    let workerToolGuard: typeof WorkerToolCallGuard.Service;
-    if (workerRunId !== undefined) {
-      if (workerRegistry !== undefined) yield* Deferred.await(workerRegistry.trafficReady);
-      if (
-        registry.workerToolGuard === undefined ||
-        Option.isNone(projections) ||
-        admitted.thread === undefined
-      ) {
-        return unauthorized(true);
-      }
-      const { threadId, providerInstanceId } = admitted.thread;
-      const active = projections.value.getThreadShell(threadId).pipe(
-        Effect.map(
-          (shell) =>
-            shell?.activeRunId === workerRunId && shell.providerInstanceId === providerInstanceId,
-        ),
-        Effect.orElseSucceed(() => false),
-      );
-      if (!(yield* active)) return unauthorized(true);
-      const header = request.headers[workerInvocationHeader];
-      const envelope =
-        header === undefined
-          ? undefined
-          : yield* Effect.orElseSucceed(request.json, () => undefined);
-      const digest = Predicate.isReadonlyObject(envelope)
-        ? hashWorkerInvocationId(envelope.id)
-        : undefined;
-      const invocationId = digest === header ? digest : undefined;
-      const claim = registry.workerToolGuard(admitted.requestNamespace, workerRunId, active);
-      workerToolGuard = (tool, payload, annotations) =>
-        claim(tool, payload, annotations, invocationId);
-    }
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const exposureHeader =
       request.headers[MCP_TOOL_EXPOSURE_HEADER] ?? request.headers["t3-tool-exposure"];
     const exposure = admitted.toolExposure;
     const deferTools =
-      workerRunId === undefined &&
       exposure?.revoked === false &&
       exposureHeader === "deferred" &&
       acceptsEventStream(request.headers.accept);
@@ -500,11 +455,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     };
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-      Effect.provideService(WorkerToolCallGuard, workerToolGuard),
-      Effect.provideService(
-        WorkerRetry,
-        workerRunId !== undefined && request.headers["x-hobotnica-worker-retry"] === "1",
-      ),
       Effect.map((response) => {
         const normalized = normalizeMcpHttpResponse(response);
         return activation !== undefined ? withToolListChanged(normalized, activation) : normalized;
@@ -1188,25 +1138,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () =>
-              Effect.gen(function* () {
-                const guard = yield* WorkerToolCallGuard;
-                const retry = yield* WorkerRetry;
-                if (
-                  (retry && !isSafeWorkerToolRetry(options.annotations)) ||
-                  (guard !== undefined && !(yield* guard(name, payload, options.annotations)))
-                ) {
-                  return new McpSchema.CallToolResult({
-                    isError: true,
-                    content: [{ type: "text", text: workerCallOutcomeUnknown }],
-                    structuredContent: {
-                      code: "server_restarted_outcome_unknown",
-                      message: workerCallOutcomeUnknown,
-                    },
-                  });
-                }
-                return yield* options.handle(payload);
-              }),
+            () => options.handle(payload),
           ),
       });
     }),
@@ -1421,15 +1353,6 @@ export const SERVER_MCP_TOOLKITS = [
   ToolSearchToolkit,
   WorktreeToolkit,
 ] as const;
-
-const retryableWorkerTools = new Set(
-  SERVER_MCP_TOOLKITS.flatMap((kit) =>
-    Object.values(kit.tools).flatMap((tool) =>
-      isSafeWorkerToolRetry(tool.annotations) ? [tool.name] : [],
-    ),
-  ),
-);
-export const isWorkerToolRetryable = (name: string) => retryableWorkerTools.has(name);
 
 /** Every tool the Hobotnica MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(

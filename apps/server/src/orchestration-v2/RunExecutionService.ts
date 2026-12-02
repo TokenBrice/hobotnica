@@ -26,7 +26,6 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@hobotnica/contracts";
-import { getWorkerSession } from "../provider/worker/Client.ts";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -60,7 +59,6 @@ import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import { isActiveRun } from "./CommandPolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
 
@@ -642,7 +640,6 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly attemptId: RunAttemptId;
   readonly providerTurnOrdinal: number;
   readonly nativeThreadHasTurns?: boolean;
-  readonly adoptedProviderTurn?: OrchestrationV2ProviderTurn | null;
   readonly resume?: boolean;
   readonly loadInheritedBackgroundTurnItems?: () => Effect.Effect<
     ReadonlyArray<InheritedBackgroundTurnItemRoute>,
@@ -653,7 +650,6 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly captureTurnBaseline?: Effect.Effect<void>;
   readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
-  readonly loadRun?: () => Effect.Effect<OrchestrationV2Run | undefined, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
@@ -1100,35 +1096,6 @@ export const layer: Layer.Layer<
         ),
       ]),
       startRootRun: Effect.fn("RunExecutionService.startRootRun")(function* (input) {
-        if (input.adoptedProviderTurn !== undefined) {
-          yield* (
-            checkpoints?.before({
-              threadId: input.run.threadId,
-              runId: input.run.id,
-              scopeId: input.checkpointScope.id,
-              cwd: input.checkpointScope.cwd,
-              projectId: input.appThread.projectId,
-              adopted: true,
-              workspaceAccess: input.run.workspaceAccess,
-            }) ?? Effect.void
-          );
-          yield* (
-            checkpoints?.providerRequested({ threadId: input.run.threadId, runId: input.run.id }) ??
-            Effect.void
-          );
-        }
-        const worker = getWorkerSession(input.session);
-        const finishWorkerRun =
-          worker === undefined || input.loadRun === undefined
-            ? Effect.void
-            : input.loadRun().pipe(
-                Effect.flatMap((run) =>
-                  run !== undefined && run.status !== "queued" && !isActiveRun(run)
-                    ? McpSessionRegistry.finishActiveWorkerRun(run.id)
-                    : Effect.void,
-                ),
-                Effect.ignore({ log: true }),
-              );
         // Startup failure and stream shutdown can report the same attempt.
         const refreshAfterTurn = yield* Effect.cached(
           finalizationObserver.refreshAfterTurn(input.appThread.projectId).pipe(
@@ -1225,9 +1192,7 @@ export const layer: Layer.Layer<
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
-        const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(
-          input.adoptedProviderTurn ?? null,
-        );
+        const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(null);
         const routeIdentity: ProviderEventRouteIdentity = {
           threadId: input.run.threadId,
           runId: input.run.id,
@@ -1258,7 +1223,7 @@ export const layer: Layer.Layer<
           makeProviderEventRoutingState({
             identity: routeIdentity,
             inheritedBackgroundTurnItems,
-            providerTurnId: input.adoptedProviderTurn?.id ?? input.attempt.providerTurnId,
+            providerTurnId: input.attempt.providerTurnId,
             ...(input.relatedThreadIds === undefined
               ? {}
               : { relatedThreadIds: input.relatedThreadIds }),
@@ -1924,10 +1889,10 @@ export const layer: Layer.Layer<
             yield* Ref.set(latestRootProviderTurn, event.providerTurn);
           }
           let storedEventCount = 0;
-          const deliveredEvent =
-            worker === undefined
-              ? assistantStreaming.filter(event, DateTime.toEpochMillis(yield* DateTime.now))
-              : event;
+          const deliveredEvent = assistantStreaming.filter(
+            event,
+            DateTime.toEpochMillis(yield* DateTime.now),
+          );
           const startedRootTurn =
             event.type === "provider_turn.updated" &&
             event.providerTurn.runAttemptId === input.attempt.id &&
@@ -2020,22 +1985,6 @@ export const layer: Layer.Layer<
           yield* trackChildLifecycle(event, deliveredEvent !== null);
           yield* scheduleIdleFlush;
         });
-        const workerConsumer =
-          worker === undefined
-            ? undefined
-            : {
-                apply: (event: ProviderAdapter.ProviderAdapterV2Event) =>
-                  Effect.flatMap(routeEvent(event), ingestEvent).pipe(
-                    Effect.mapError(worker.transportError),
-                  ),
-                committed: Effect.gen(function* () {
-                  if (yield* Ref.get(rootTerminalSeen)) {
-                    yield* Queue.offer(idleFlushTicks, { type: "idle_flush" as const, at: 0 });
-                  }
-                }),
-              };
-        if (worker !== undefined && workerConsumer !== undefined)
-          worker.consumers.add(workerConsumer);
         // The subscription outlives root completion while the adapter still owns background work.
         const providerEventFiber = yield* eventSink
           .consumeProviderEvents(
@@ -2069,7 +2018,7 @@ export const layer: Layer.Layer<
                     cause: new ProviderAdapter.ProviderAdapterEventStreamError({
                       driver: input.providerThread.driver,
                       providerSessionId: input.providerSessionId,
-                      raisedByT3: worker === undefined,
+                      raisedByT3: true,
                       cause: "Provider event stream ended without a root terminal.",
                     }),
                   });
@@ -2216,32 +2165,19 @@ export const layer: Layer.Layer<
                       : { restoredHandoffs: recoveredHandoffs }),
                     lostToolCalls,
                     completedAt,
-                    terminal:
-                      worker !== undefined && runtimeLost
-                        ? {
-                            type: "turn.terminal",
-                            driver: input.providerThread.driver,
-                            providerThreadId: providerThread.id,
-                            providerTurnId: routing.rootProviderTurnId ?? failedProviderTurnId,
-                            runOrdinal: input.run.ordinal,
-                            status: "interrupted",
-                            failure: null,
-                            reason: "The provider worker stopped before the turn completed.",
-                            threadDisposition: "reusable",
-                          }
-                        : {
-                            ...makeFailedTerminalEvent(
-                              makeProviderFailure({
-                                cause: squashed,
-                                message:
-                                  knownProviderFailureMessage(squashed) ??
-                                  userFacingDatabaseErrorMessage(squashed),
-                                class: "unknown",
-                              }),
-                              latestItemOrdinal + 1,
-                            ),
-                            ...(droppedPrompt ? { promptDropped: true as const } : {}),
-                          },
+                    terminal: {
+                      ...makeFailedTerminalEvent(
+                        makeProviderFailure({
+                          cause: squashed,
+                          message:
+                            knownProviderFailureMessage(squashed) ??
+                            userFacingDatabaseErrorMessage(squashed),
+                          class: "unknown",
+                        }),
+                        latestItemOrdinal + 1,
+                      ),
+                      ...(droppedPrompt ? { promptDropped: true as const } : {}),
+                    },
                     failureItemPersisted: false,
                     refreshAfterTurn,
                   }).pipe(
@@ -2283,13 +2219,6 @@ export const layer: Layer.Layer<
             ),
             Effect.ensuring(endPreviewActivity),
             Effect.ensuring(eventSubscription.close),
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (worker !== undefined && workerConsumer !== undefined)
-                  worker.consumers.delete(workerConsumer);
-              }),
-            ),
-            Effect.ensuring(finishWorkerRun),
             (consume) =>
               Effect.sync(() => {
                 liveProviderWork.set(input.attempt.id, {
@@ -2317,7 +2246,6 @@ export const layer: Layer.Layer<
           }),
         );
         yield* touchMcpCredential;
-        if (input.adoptedProviderTurn !== undefined) return;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2448,7 +2376,7 @@ export const layer: Layer.Layer<
                           ),
                           failureItemPersisted: false,
                           refreshAfterTurn,
-                        }).pipe(Effect.tap(() => finishWorkerRun)),
+                        }),
                       ),
                     ),
                   ),

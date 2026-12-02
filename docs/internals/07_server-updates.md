@@ -35,11 +35,9 @@ through the user unit's startup hooks.
 
 ## Provider workers across restarts
 
-With the Codex worker pilot enabled, a restart adopts a leftover worker only when its recorded
-protocol version, unit, process start time, and launch secret all match; every other worker scope
-for this state directory is fenced before provider recovery. Fencing also runs when the pilot is
-off, so disabling it cannot strand a scope. See
-[Codex provider worker pilot](./03_providers.md#codex-provider-worker-pilot).
+Startup stops any Codex provider worker scope a v0.2.8 server left behind before provider
+recovery, and never adopts one. See
+[Retired Codex provider worker](./03_providers.md#retired-codex-provider-worker).
 
 ## Recovering interrupted threads
 

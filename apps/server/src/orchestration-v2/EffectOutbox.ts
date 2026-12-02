@@ -36,7 +36,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
 import { forkParked } from "../serverActivation.ts";
-import { AdoptedWork } from "../provider/worker/AdoptedWork.ts";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({ type: Schema.Literal("checkpoint.apply"), requestId: CommandId }),
@@ -939,47 +938,6 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       ),
       reconcileAfterProcessLoss: Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
-        const adopted = yield* AdoptedWork;
-        let requeuedAdopted = 0;
-        for (const [threadId, work] of adopted) {
-          if (work.startedRunIds.size > 0) {
-            yield* sql`
-              UPDATE orchestration_v2_effect_outbox
-              SET status = 'succeeded', lease_owner = NULL, completed_at = ${now},
-                updated_at = ${now}, last_error = NULL
-              WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
-                AND effect_type = 'provider-turn.start'
-                AND json_extract(payload_json, '$.runId') IN ${sql.in([...work.startedRunIds])}
-            `;
-          }
-          if (work.writtenResponses.size > 0) {
-            yield* sql`
-              UPDATE orchestration_v2_effect_outbox
-              SET status = 'succeeded', lease_owner = NULL, completed_at = ${now},
-                updated_at = ${now}, last_error = NULL
-              WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
-                AND effect_type = 'runtime-request.respond'
-                AND json_extract(payload_json, '$.providerSessionId') = ${work.providerSessionId}
-                AND json_extract(payload_json, '$.requestId') IN ${sql.in([...work.writtenResponses])}
-            `;
-          }
-          const requeued = yield* sql<{ readonly effect_id: string }>`
-            UPDATE orchestration_v2_effect_outbox
-            SET status = 'pending', lease_owner = NULL, available_at = ${now},
-              updated_at = ${now}, last_error = NULL
-            WHERE thread_id = ${threadId} AND status = 'running'
-              AND effect_type IN ('runtime-request.respond', 'provider-turn.interrupt')
-              AND json_extract(payload_json, '$.providerSessionId') = ${work.providerSessionId}
-            RETURNING effect_id
-          `;
-          requeuedAdopted += requeued.length;
-        }
-        const protectedEffects = [...adopted].map(
-          ([threadId, work]) => sql`AND NOT (
-          effect_type IN ('runtime-request.respond', 'provider-turn.interrupt') AND thread_id = ${threadId}
-          AND json_extract(payload_json, '$.providerSessionId') = ${work.providerSessionId}
-        )`,
-        );
         const cancelledRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET
@@ -991,7 +949,6 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
             AND NOT (${unclaimedHeldStart})
-            ${sql.join(" ")(protectedEffects)}
           RETURNING effect_id
         `;
         const requeuedRows = yield* sql<{ readonly effect_id: string }>`
@@ -1007,7 +964,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           RETURNING effect_id
         `;
         return {
-          requeued: requeuedRows.length + requeuedAdopted,
+          requeued: requeuedRows.length,
           cancelled: cancelledRows.length,
         };
       }).pipe(

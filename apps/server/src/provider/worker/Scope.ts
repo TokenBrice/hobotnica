@@ -1,7 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Hash the canonical state directory into a systemd unit name.
 import * as NodeCrypto from "node:crypto";
-import * as NodeChildProcess from "node:child_process";
-import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -11,7 +9,7 @@ import * as Schema from "effect/Schema";
 import * as ProcessRunner from "../../processRunner.ts";
 
 export class WorkerScopeError extends Schema.TaggedError<WorkerScopeError>()("WorkerScopeError", {
-  operation: Schema.Literals(["list", "launch", "fence"]),
+  operation: Schema.Literals(["list", "fence"]),
   unit: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {
@@ -32,12 +30,6 @@ export class WorkerScope extends Context.Service<
   WorkerScope,
   {
     readonly list: (prefix: string) => Effect.Effect<ReadonlyArray<string>, WorkerScopeError>;
-    readonly launch: (input: {
-      readonly unit: string;
-      readonly command: string;
-      readonly args: ReadonlyArray<string>;
-      readonly cwd: string;
-    }) => Effect.Effect<void, WorkerScopeError>;
     readonly expectedControlGroup: (unit: string) => Effect.Effect<string, WorkerScopeError>;
     readonly fence: (
       unit: string,
@@ -46,15 +38,14 @@ export class WorkerScope extends Context.Service<
   }
 >()("hobotnica/provider/worker/Scope/WorkerScope") {}
 
-const workerSlice = "app-hobotnica-provider-workers.slice";
-const workerSlicePath = `app.slice/app-hobotnica.slice/app-hobotnica-provider.slice/${workerSlice}`;
+const workerSlicePath =
+  "app.slice/app-hobotnica.slice/app-hobotnica-provider.slice/app-hobotnica-provider-workers.slice";
 const UNIT_PATTERN = /^hobotnica-worker-[a-f0-9]{12}-[a-f0-9]{16}\.scope$/u;
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const runner = yield* ProcessRunner.ProcessRunner;
-  const environment = yield* HostProcess.Environment;
 
   const expectedControlGroup = Effect.fn("WorkerScope.expectedControlGroup")(function* (
     unit: string,
@@ -157,33 +148,6 @@ const make = Effect.gen(function* () {
       return result.stdout.split("\n").flatMap((line) => {
         const unit = line.trim().split(/\s+/u, 1)[0];
         return unit !== undefined && ownsScope(prefix, unit) ? [unit] : [];
-      });
-    }),
-    launch: Effect.fn("WorkerScope.launch")(function* ({ unit, command, args, cwd }) {
-      if (!UNIT_PATTERN.test(unit) || !path.isAbsolute(command)) {
-        return yield* new WorkerScopeError({ operation: "launch", unit });
-      }
-      yield* Effect.callback<void, WorkerScopeError>((resume) => {
-        const child = NodeChildProcess.spawn(
-          "systemd-run",
-          [
-            "--user",
-            "--scope",
-            "--quiet",
-            "--property=TimeoutStopSec=10s",
-            `--slice=${workerSlice}`,
-            `--unit=${unit}`,
-            "--",
-            command,
-            ...args,
-          ],
-          { cwd, env: environment, stdio: "ignore", detached: true },
-        );
-        child.once("spawn", () => resume(Effect.void));
-        child.on("error", (cause) =>
-          resume(Effect.fail(new WorkerScopeError({ operation: "launch", unit, cause }))),
-        );
-        child.unref();
       });
     }),
     fence: Effect.fn("WorkerScope.fence")(

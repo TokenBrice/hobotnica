@@ -130,7 +130,7 @@ import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
-import * as ProviderWorkerRegistry from "./provider/worker/Registry.ts";
+import * as ProviderWorkerFencing from "./provider/worker/Fencing.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -523,7 +523,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(Layer.mergeAll(NativeAppIconResolver.layer, layerProjectFaviconResolver)),
   Layer.provideMerge(layerRepositoryIdentityResolver),
   Layer.provideMerge(CodexManagedTokenBroker.layer),
-  Layer.provideMerge(ProviderWorkerRegistry.layer),
+  Layer.provideMerge(ProviderWorkerFencing.layer),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(Layer.mergeAll(AssetSigner.layer, WorkspacePreviewRevisions.layer)),
@@ -748,12 +748,7 @@ const layerMakeServer = Layer.unwrap(
 
     return layerServerApplication.pipe(
       Layer.provideMerge(layerRuntimeServices),
-      Layer.provideMerge(
-        McpSessionRegistry.layerProduction.pipe(
-          Layer.provide(ServerEnvironment.layer),
-          Layer.provide(ServerSecretStore.layer),
-        ),
-      ),
+      Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(ServerEnvironment.layer))),
       Layer.provide(layerActivation),
       Layer.provideMerge(layerHttpServer(controlSocketPath)),
       Layer.provide(DatabaseMigrationProgress.layer),

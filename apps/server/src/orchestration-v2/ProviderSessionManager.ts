@@ -1,9 +1,5 @@
 import { PullRequestService } from "../pullRequest/PullRequestService.ts";
 import { AgentScope } from "@hobotnica/shared/AgentScope";
-import * as SqlClient from "effect/sql/SqlClient";
-import { getWorkerSession } from "../provider/worker/Client.ts";
-import { makeWorkerReplay } from "../provider/worker/Replay.ts";
-import type { AdoptedWorkerThread } from "../provider/worker/AdoptedWork.ts";
 import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
@@ -251,18 +247,12 @@ export type ProviderSessionManagerV2Error = typeof ProviderSessionManagerV2Error
 
 export interface ProviderSessionManagerV2Shape {
   readonly shutdown: Effect.Effect<void>;
-  readonly disconnectWorkers?: Effect.Effect<ReadonlyMap<ThreadId, AdoptedWorkerThread>>;
   readonly open: (input: {
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly resumeFromSession?: OrchestrationV2ProviderSession;
-    readonly adoptedRuntime?: ProviderAdapter.ProviderAdapterV2SessionRuntime;
-    readonly adoptedTurn?: {
-      readonly providerThreadId: ProviderThreadId;
-      readonly runOrdinal: number;
-    };
     readonly initialNativeThreadId?: string;
     readonly requireInitialNativeThread?: boolean;
     readonly initialProviderItemIdentityVersion?: 2;
@@ -495,7 +485,6 @@ export const layerWithOptions = (
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const eventSink = yield* EventSink.EventSinkV2;
-      const workerSql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
       const promptSuggestionStore = yield* SubscriptionRef.make<
         ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
@@ -556,12 +545,9 @@ export const layerWithOptions = (
         );
       });
       const layerScope = yield* Effect.scope;
-      // Once shutdown starts, interrupt replay without acknowledging any unapplied frame.
       const shutdownSignal = { received: false };
-      const stopWorkerReplay = yield* Deferred.make<void>();
       const onShutdownSignal = () => {
         shutdownSignal.received = true;
-        Deferred.doneUnsafe(stopWorkerReplay, Effect.void);
       };
       yield* Effect.acquireRelease(
         Effect.sync(() => {
@@ -2577,16 +2563,6 @@ export const layerWithOptions = (
               }),
             ),
             Effect.andThen(
-              getWorkerSession(runtime) === undefined ||
-                mcpSessionRegistry.bindWorkerRun === undefined
-                ? Effect.void
-                : Effect.gen(function* () {
-                    const config = yield* mcpSessions.read(input.threadId);
-                    if (config !== undefined)
-                      yield* mcpSessionRegistry.bindWorkerRun!(config, input.runId);
-                  }),
-            ),
-            Effect.andThen(
               Effect.acquireUseRelease(
                 markBusy(
                   providerSessionId,
@@ -3047,11 +3023,10 @@ export const layerWithOptions = (
         let stoppedByProvider = false;
         let lastSessionStatus = entry.runtime.providerSession.status;
         const retryStalls = makeRetryStallWatch(entry);
-        const worker = getWorkerSession(entry.runtime);
         const apply = Effect.fn("ProviderSessionManager.applyEvent")((
           nativeEvent: ProviderAdapter.ProviderAdapterV2Event,
         ) => {
-          if (worker === undefined && shutdownSignal.received) return Effect.void;
+          if (shutdownSignal.received) return Effect.void;
           // Live output bypasses persistence and subscribers so floods cannot delay domain events.
           if (nativeEvent.type === "command_output.delta") {
             return commandOutput.append(nativeEvent);
@@ -3183,56 +3158,16 @@ export const layerWithOptions = (
                   yield* releaseLiveOutput;
                   return;
                 }
-                if (worker === undefined) {
-                  yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event });
-                } else {
-                  yield* Effect.forEach(worker.consumers, (consumer) => consumer.apply(event), {
-                    discard: true,
-                  });
-                }
+                yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event });
                 yield* releaseLiveOutput;
               }),
             ),
           );
         });
-        const run =
-          worker === undefined
-            ? entry.runtime.events.pipe(
-                Stream.interruptWhen(Deferred.await(sessionClosed)),
-                Stream.runForEach(apply),
-              )
-            : Effect.gen(function* () {
-                if (workerSql === undefined)
-                  return yield* worker.transportError("Worker database unavailable.");
-                yield* Deferred.await(worker.replayReady);
-                const replay = yield* makeWorkerReplay(
-                  worker.record.identity.workerIncarnationId,
-                  eventSink,
-                ).pipe(Effect.provideService(SqlClient.SqlClient, workerSql));
-                const after = yield* replay.read;
-                yield* worker.frames(after).pipe(
-                  Stream.interruptWhen(Deferred.await(sessionClosed)),
-                  Stream.runForEach((frame) =>
-                    replay
-                      .commitFrame(
-                        frame.seq,
-                        frame.event === undefined ? Effect.void : apply(frame.event),
-                        worker.connection.acknowledge(frame.seq),
-                        () => shutdownSignal.received,
-                      )
-                      .pipe(
-                        Effect.tap(() =>
-                          Effect.forEach(worker.consumers, (consumer) => consumer.committed, {
-                            discard: true,
-                          }),
-                        ),
-                      ),
-                  ),
-                );
-              }).pipe(
-                Effect.raceFirst(Deferred.await(stopWorkerReplay)),
-                Effect.mapError(worker.transportError),
-              );
+        const run = entry.runtime.events.pipe(
+          Stream.interruptWhen(Deferred.await(sessionClosed)),
+          Stream.runForEach(apply),
+        );
         return run.pipe(
           Effect.exit,
           Effect.flatMap((exit) =>
@@ -3244,10 +3179,7 @@ export const layerWithOptions = (
               if (current?.runtime !== entry.runtime) {
                 return;
               }
-              if (
-                Exit.isSuccess(exit) &&
-                (worker === undefined ? stoppedByProvider : current.busyTurns.size === 0)
-              ) {
+              if (Exit.isSuccess(exit) && stoppedByProvider) {
                 yield* releaseEntry({
                   providerSessionId: entry.runtime.providerSessionId,
                   reason: "manual_shutdown",
@@ -3263,7 +3195,7 @@ export const layerWithOptions = (
                       new ProviderAdapter.ProviderAdapterEventStreamError({
                         driver: entry.runtime.driver,
                         providerSessionId: entry.runtime.providerSessionId,
-                        raisedByT3: worker === undefined,
+                        raisedByT3: true,
                         cause: "Provider event stream ended unexpectedly.",
                       }),
                     );
@@ -3273,12 +3205,6 @@ export const layerWithOptions = (
                 providerSessionId: entry.runtime.providerSessionId,
                 cause,
               });
-              if (worker !== undefined && !(yield* Effect.isSuccess(worker.stop))) {
-                yield* Effect.logWarning("Provider worker scope could not be fenced", {
-                  providerSessionId: entry.runtime.providerSessionId,
-                });
-                return;
-              }
               yield* releaseEntry({
                 providerSessionId: entry.runtime.providerSessionId,
                 reason: "runtime_error",
@@ -3293,31 +3219,6 @@ export const layerWithOptions = (
 
       // Shutdown must fit the launcher's 5 s deadline with up to 15 sessions.
       const sessionScopes = yield* Scope.make("parallel");
-      const disconnectWorkers = Effect.gen(function* () {
-        yield* Effect.sync(onShutdownSignal);
-        const active = yield* Ref.get(sessions);
-        const adopted = new Map<ThreadId, AdoptedWorkerThread>();
-        for (const [key, entry] of active) {
-          const worker = getWorkerSession(entry.runtime);
-          if (worker === undefined || !(yield* Effect.isSuccess(worker.disconnect))) continue;
-          yield* Ref.update(sessions, (current) => {
-            const next = new Map(current);
-            next.delete(key);
-            return next;
-          });
-          yield* cancelIdleFiber(entry.idleFiber);
-          yield* interruptSubscribers(entry);
-          yield* closeScopeWithin(entry.scope, { reason: "server_shutdown" });
-          for (const threadId of entry.attachedThreadIds) {
-            adopted.set(threadId, {
-              providerSessionId: entry.runtime.providerSessionId,
-              startedRunIds: new Set(),
-              writtenResponses: new Set(),
-            });
-          }
-        }
-        return adopted;
-      }).pipe(Effect.withSpan("ProviderSessionManager.disconnectWorkers"));
       const shutdown = Effect.gen(function* () {
         const activeSessions = [...(yield* Ref.get(sessions)).values()];
         yield* Effect.forEach(
@@ -3345,7 +3246,6 @@ export const layerWithOptions = (
 
       return ProviderSessionManagerV2.of({
         shutdown,
-        disconnectWorkers,
         open: (input) =>
           sessionOpen.withLock(
             input.providerSessionId,
@@ -3419,13 +3319,6 @@ export const layerWithOptions = (
                   threadId: input.threadId,
                   providerInstanceId: existing.runtime.instanceId,
                 });
-                if (input.adoptedTurn !== undefined) {
-                  yield* markBusy(
-                    input.providerSessionId,
-                    busyTurnKey(input.adoptedTurn.providerThreadId, input.adoptedTurn.runOrdinal),
-                    existing.runtime,
-                  );
-                }
                 yield* touchActivity(input.providerSessionId);
                 return existing.exposedRuntime;
               }
@@ -3459,71 +3352,63 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
-              const runtime = yield* (
-                input.adoptedRuntime === undefined
-                  ? installationGate.execute(
-                      input.modelSelection.instanceId,
-                      adapter.openSession({
-                        threadId: input.threadId,
-                        providerSessionId: input.providerSessionId,
-                        modelSelection: input.modelSelection,
-                        runtimePolicy: input.runtimePolicy,
-                        promptSuggestions: promptSuggestionsEnabled,
-                        ...(input.resumeFromSession === undefined
-                          ? {}
-                          : { resumeFromSession: input.resumeFromSession }),
-                        ...(input.initialNativeThreadId === undefined
-                          ? {}
-                          : { initialNativeThreadId: input.initialNativeThreadId }),
-                        ...(input.requireInitialNativeThread === true
-                          ? { requireInitialNativeThread: true }
-                          : {}),
-                        ...(input.initialProviderItemIdentityVersion === undefined
-                          ? {}
-                          : {
-                              initialProviderItemIdentityVersion:
-                                input.initialProviderItemIdentityVersion,
-                            }),
-                      }),
-                    )
-                  : Effect.succeed(input.adoptedRuntime)
-              ).pipe(
-                Effect.provideService(Scope.Scope, sessionScope),
-                // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
-                Effect.onError(() =>
-                  dropReservation.pipe(
-                    Effect.andThen(
-                      prepared.issued
-                        ? clearMcpSession(input.threadId, mcpCredentialId)
-                        : Effect.void,
-                    ),
-                    Effect.ensuring(
-                      closeScopeWithin(sessionScope, {
-                        providerSessionId: input.providerSessionId,
-                        reason: "open_failed",
-                      }),
+              const runtime = yield* installationGate
+                .execute(
+                  input.modelSelection.instanceId,
+                  adapter.openSession({
+                    threadId: input.threadId,
+                    providerSessionId: input.providerSessionId,
+                    modelSelection: input.modelSelection,
+                    runtimePolicy: input.runtimePolicy,
+                    promptSuggestions: promptSuggestionsEnabled,
+                    ...(input.resumeFromSession === undefined
+                      ? {}
+                      : { resumeFromSession: input.resumeFromSession }),
+                    ...(input.initialNativeThreadId === undefined
+                      ? {}
+                      : { initialNativeThreadId: input.initialNativeThreadId }),
+                    ...(input.requireInitialNativeThread === true
+                      ? { requireInitialNativeThread: true }
+                      : {}),
+                    ...(input.initialProviderItemIdentityVersion === undefined
+                      ? {}
+                      : {
+                          initialProviderItemIdentityVersion:
+                            input.initialProviderItemIdentityVersion,
+                        }),
+                  }),
+                )
+                .pipe(
+                  Effect.provideService(Scope.Scope, sessionScope),
+                  // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
+                  Effect.onError(() =>
+                    dropReservation.pipe(
+                      Effect.andThen(
+                        prepared.issued
+                          ? clearMcpSession(input.threadId, mcpCredentialId)
+                          : Effect.void,
+                      ),
+                      Effect.ensuring(
+                        closeScopeWithin(sessionScope, {
+                          providerSessionId: input.providerSessionId,
+                          reason: "open_failed",
+                        }),
+                      ),
                     ),
                   ),
-                ),
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderSessionOpenError({
-                      instanceId: input.modelSelection.instanceId,
-                      providerSessionId: input.providerSessionId,
-                      cause,
-                    }),
-                ),
-                withMetrics({
-                  counter: providerSessionsTotal,
-                  attributes: { provider: adapter.driver, operation: "open" },
-                }),
-              );
-              if (input.adoptedRuntime !== undefined) {
-                const worker = getWorkerSession(runtime);
-                if (worker !== undefined) {
-                  yield* Scope.addFinalizer(sessionScope, worker.stop.pipe(Effect.ignore));
-                }
-              }
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderSessionOpenError({
+                        instanceId: input.modelSelection.instanceId,
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                  ),
+                  withMetrics({
+                    counter: providerSessionsTotal,
+                    attributes: { provider: adapter.driver, operation: "open" },
+                  }),
+                );
               const eventSubscribers = yield* Ref.make<
                 ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
               >(new Map());
@@ -3547,16 +3432,7 @@ export const layerWithOptions = (
                 requestEventPermit: yield* Semaphore.make(1),
                 scope: sessionScope,
                 idleGeneration: 0,
-                busyTurns: new Set(
-                  input.adoptedTurn === undefined
-                    ? []
-                    : [
-                        busyTurnKey(
-                          input.adoptedTurn.providerThreadId,
-                          input.adoptedTurn.runOrdinal,
-                        ),
-                      ],
-                ),
+                busyTurns: new Set(),
                 idleFiber: null,
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),

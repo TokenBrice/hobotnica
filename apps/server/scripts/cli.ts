@@ -111,18 +111,6 @@ const buildCmd = Command.make(
           });
         }
       }
-
-      const workerChunk = [...outputs].find((entry) => /^Entry-[\w-]+\.mjs$/.test(entry));
-      if (
-        workerChunk === undefined ||
-        !(yield* fs.readFileString(path.join(staging, workerChunk))).includes(
-          "runProviderWorkerCli",
-        )
-      ) {
-        return yield* new ServerCliBuildAssetMissingError({
-          assetPath: path.join(staging, "Entry-*.mjs (__provider-worker)"),
-        });
-      }
       const lockfilePath = path.join(serverDir, ".hobotnica", "dist.lock");
       yield* fs.makeDirectory(path.dirname(lockfilePath), { recursive: true });
       yield* Effect.acquireRelease(

@@ -175,8 +175,6 @@ import {
 } from "@hobotnica/provider-core/server/subagentProjection";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import * as WorkerClient from "../../provider/worker/Client.ts";
-import { WorkerRegistry } from "../../provider/worker/Registry.ts";
 import { buildWorkspaceInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
@@ -2103,9 +2101,6 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     "onUsageLimits" | "resolveRuntime" | "compatibility" | "models"
   > & {
     readonly preparedHome?: { readonly layout: CodexHomeLayout; readonly settings: CodexSettings };
-    readonly resolveWorkerRuntime?: (
-      endpoint: string,
-    ) => NonNullable<CodexAdapterV2Options["resolveRuntime"]>;
   } = {},
 ) {
   const clientFactory = yield* CodexAppServerClientFactory;
@@ -2140,7 +2135,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     } satisfies CodexSettings);
 
   const mergedEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment);
-  const adapter = yield* makeCodexAdapterV2({
+  return yield* makeCodexAdapterV2({
     instanceId,
     settings,
     environment: mergedEnvironment,
@@ -2151,41 +2146,6 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     serverConfig,
     continuationRequests,
     ...hooks,
-  });
-  const worker = Option.getOrUndefined(yield* Effect.serviceOption(WorkerRegistry));
-  if (worker?.enabled !== true) return adapter;
-  const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-  return ProviderAdapter.ProviderAdapterV2.of({
-    ...adapter,
-    checksVersionAtHandshake: false,
-    openSession: Effect.fn("CodexAdapterV2.openWorkerSession")((input) =>
-      WorkerClient.open(
-        worker,
-        input,
-        (endpoint) => {
-          const resolve = hooks.resolveWorkerRuntime;
-          return resolve === undefined
-            ? Effect.succeed({ settings, environment: mergedEnvironment })
-            : resolve(endpoint).pipe(
-                Effect.map((runtime) => ({
-                  settings: runtime.config,
-                  environment: runtime.environment,
-                })),
-              );
-        },
-        mcpSessions,
-      ).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderAdapter.ProviderAdapterOpenSessionError({
-              driver: CODEX_PROVIDER,
-              providerSessionId: input.providerSessionId,
-              cause,
-            }),
-        ),
-        Effect.provideService(WorkerClient.WorkerRandom, worker.random),
-      ),
-    ),
   });
 });
 

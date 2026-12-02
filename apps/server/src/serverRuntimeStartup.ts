@@ -38,13 +38,7 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as TurnCheckpointService from "./orchestration-v2/TurnCheckpointService.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
-import { WorkerRegistry } from "./provider/worker/Registry.ts";
-import { AdoptedWork, FencedWorkerInstances } from "./provider/worker/AdoptedWork.ts";
-import { adoptWorkers } from "./provider/worker/Adoption.ts";
-import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
-import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
-import * as RunExecutionService from "./orchestration-v2/RunExecutionService.ts";
+import { FencedWorkerInstances, WorkerFencing } from "./provider/worker/Fencing.ts";
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
@@ -423,19 +417,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
   );
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-  const workerRegistry = Option.getOrUndefined(yield* Effect.serviceOption(WorkerRegistry));
-  const projections = Option.getOrUndefined(
-    yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2),
-  );
-  const runs = Option.getOrUndefined(
-    yield* Effect.serviceOption(RunExecutionService.RunExecutionServiceV2),
-  );
-  const mcpSessions = Option.getOrUndefined(
-    yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions),
-  );
-  const mcpRegistry = Option.getOrUndefined(
-    yield* Effect.serviceOption(McpSessionRegistry.McpSessionRegistry),
-  );
+  const workerFencing = Option.getOrUndefined(yield* Effect.serviceOption(WorkerFencing));
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
@@ -444,7 +426,8 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
-  let workersFenced = workerRegistry === undefined;
+  // A v0.2.8 worker that startup could not fence may still own its runs.
+  let workersFenced = workerFencing === undefined;
 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
@@ -461,16 +444,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
       if (!workersFenced) return;
-      const adopted = yield* workerRegistry?.enabled === true
-        ? (providerSessions.disconnectWorkers ?? AdoptedWork)
-        : AdoptedWork;
       yield* providerRuntimeRecovery.prepareForShutdown.pipe(
-        Effect.provideService(AdoptedWork, adopted),
         Effect.ensuring(providerSessions.shutdown),
       );
-      const reconciliation = yield* providerRuntimeRecovery
-        .reconcile("shutdown")
-        .pipe(Effect.provideService(AdoptedWork, adopted));
+      const reconciliation = yield* providerRuntimeRecovery.reconcile("shutdown");
       yield* Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation);
     }).pipe(
       Effect.withSpan("server.shutdown"),
@@ -515,43 +492,16 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
     const welcomeBase = yield* resolveWelcomeBase;
     const environment = yield* serverEnvironment.getDescriptor;
-    const workerRecovery =
-      workerRegistry?.enabled === true &&
-      projections !== undefined &&
-      runs !== undefined &&
-      mcpSessions !== undefined &&
-      mcpRegistry !== undefined
-        ? yield* runStartupPhase(
-            "provider-workers.adopt",
-            adoptWorkers({
-              registry: workerRegistry,
-              projections,
-              sessions: providerSessions,
-              runs,
-              mcpSessions,
-              mcpRegistry,
-            }),
-          )
-        : undefined;
-    if (workerRegistry !== undefined) {
-      if (workerRecovery === undefined) {
-        yield* runStartupPhase("provider-workers.fence", workerRegistry.fenceLeftovers());
-      }
-      workersFenced = true;
-    }
-    const fenced = yield* workerRegistry?.fencedInstances ?? FencedWorkerInstances;
-    const recover = providerRuntimeRecovery.recover.pipe(
-      Effect.provideService(FencedWorkerInstances, fenced),
-    );
+    // Leftover worker scopes are stopped before recovery so it never races a live worker.
+    const fenced =
+      workerFencing === undefined
+        ? yield* FencedWorkerInstances
+        : yield* runStartupPhase("provider-workers.fence", workerFencing.fenceLeftovers);
+    workersFenced = true;
     const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
       recover: runStartupPhase(
         "orchestration-v2.recovery",
-        workerRecovery === undefined
-          ? recover
-          : recover.pipe(
-              Effect.provideService(AdoptedWork, workerRecovery.adopted),
-              Effect.tap(() => workerRecovery.replay),
-            ),
+        providerRuntimeRecovery.recover.pipe(Effect.provideService(FencedWorkerInstances, fenced)),
       ),
       recoverDelegatedTasks: runStartupPhase(
         "orchestration-v2.delegated-tasks.recover",
@@ -593,8 +543,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         : Effect.succeed({})
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
-    if (workerRegistry !== undefined)
-      yield* Deferred.succeed(workerRegistry.trafficReady, undefined);
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.

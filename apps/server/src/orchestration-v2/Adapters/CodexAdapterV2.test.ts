@@ -6579,8 +6579,6 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   const delegatedHistoryStages = [
     "rollback during preparation",
     "rollback during local backoff",
-    "rollback during worker backoff",
-    "unchanged history during worker backoff",
     "fresh-context commit during submission",
   ] as const;
   it.effect.each(delegatedHistoryStages)(
@@ -6588,8 +6586,6 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     (stage) =>
       Effect.gen(function* () {
         const retry = stage.endsWith("backoff");
-        const throughWorker = stage.endsWith("worker backoff");
-        const unchanged = stage === "unchanged history during worker backoff";
         const clearRace = stage === "fresh-context commit during submission";
         const prompt = "Delegated brief";
         const parent = ThreadId.make("thread:delegated-revalidation-parent");
@@ -6631,7 +6627,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           turnPolicy,
         });
         const after = codexReplayPreamble({
-          nativeThreadId: unchanged ? oldNative : freshNative,
+          nativeThreadId: freshNative,
           nativeTurnId: freshTurn,
           prompt,
           sentPrompt,
@@ -6701,23 +6697,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         } else {
           entries.push(...before.slice(5), complete(oldNative, firstTurn, false));
         }
-        if (unchanged) {
-          entries.push(
-            request("continue on existing thread", 5, "turn/start", {
-              threadId: oldNative,
-              cwd: "/workspace",
-              input: [],
-              model: "gpt-5.4",
-              approvalsReviewer: "user",
-              ...turnPolicy,
-              summary: "auto",
-              collaborationMode: { mode: "default", settings: { model: "gpt-5.4" } },
-            }),
-            withReplayRequestId(after[6]!, 5),
-            after[7]!,
-            complete(oldNative, freshTurn, false),
-          );
-        } else if (retry) {
+        if (retry) {
           entries.push(
             request("replacement thread start", 5, "thread/start", {
               config: CodexAdapterV2.CODEX_THREAD_CONFIG,
@@ -6915,7 +6895,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   event.payload.status === "starting",
               ),
             );
-          } else if (!unchanged) {
+          } else {
             const now = yield* DateTime.now;
             yield* sink.write({
               events: [
@@ -6942,17 +6922,17 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           );
           assert.equal(
             childProjection.providerThreads[0]?.nativeThreadRef?.nativeId,
-            retry && !unchanged ? freshNative : oldNative,
+            retry ? freshNative : oldNative,
           );
           assert.equal(
             childProjection.attempts[0]?.nativeThreadId,
-            retry && !unchanged ? freshNative : oldNative,
+            retry ? freshNative : oldNative,
           );
         }).pipe(
           Effect.provide(
             ProviderReplayHarness.layerWithRegistry(
               { name: "delegated-revalidation", runtimePolicyOverride: { cwd } },
-              CodexAdapterV2Testkit.layer({ transcript: replay, driver, worker: throughWorker }),
+              CodexAdapterV2Testkit.layer({ transcript: replay, driver }),
               {
                 runEffectWorker: false,
                 ...(clearRace

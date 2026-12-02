@@ -78,7 +78,6 @@ interface CaptureInput extends RunKey {
 interface BeforeInput extends CaptureInput {
   readonly cwd: string;
   readonly projectId: ProjectId;
-  readonly adopted?: boolean;
   readonly workspaceAccess?: "read_only" | undefined;
 }
 interface Row {
@@ -310,7 +309,7 @@ const make = Effect.gen(function* () {
         if (
           existing.state === "before_capturing" ||
           (existing.state === "before_ready" &&
-            ((!input.adopted && existing.capture_session !== session) ||
+            (existing.capture_session !== session ||
               existing.scope_id !== input.scopeId ||
               manifest.cwd !== input.cwd))
         ) {
@@ -338,15 +337,14 @@ const make = Effect.gen(function* () {
           yield* clean(input, yield* decodeManifest(sealed.manifest_json), "before");
         yield* saveState(input, "before_ready");
       });
-      let reason: NonNullable<Manifest["reason"]> = "baseline_lost";
-      if (!input.adopted) {
-        const result = yield* captureBefore.pipe(
-          Effect.result,
-          Effect.timeoutOption(captureDeadline),
-        );
-        if (Option.isSome(result) && result.value._tag === "Success") return;
-        reason = Option.isNone(result) ? "deadline" : "capture_failed";
-      }
+      const result = yield* captureBefore.pipe(
+        Effect.result,
+        Effect.timeoutOption(captureDeadline),
+      );
+      if (Option.isSome(result) && result.value._tag === "Success") return;
+      const reason: NonNullable<Manifest["reason"]> = Option.isNone(result)
+        ? "deadline"
+        : "capture_failed";
       yield* journal(input, { cwd: input.cwd, repositories: [], reason }, "before_lost");
       const row = yield* load(input);
       if (row?.state === "before_capturing") {

@@ -297,7 +297,7 @@ function replaceUnsafeControlCharacters(value: string): string {
   return sanitized.join("");
 }
 
-export function redactStandaloneProviderSecrets(value: string): string {
+function redactStandaloneProviderSecrets(value: string): string {
   return value
     .replace(
       /\bsk-[A-Za-z0-9_-]{10,}|\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)\b/giu,

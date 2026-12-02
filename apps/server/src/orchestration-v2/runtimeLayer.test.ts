@@ -5,7 +5,6 @@ import { PullRequestUnavailableError, SourceControlProviderKind } from "@hobotni
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import { effectiveQuotaPolicy } from "./QuotaRoutingService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import { AdoptedWork } from "../provider/worker/AdoptedWork.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@hobotnica/shared/orchestrationV2Timeline";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -13455,7 +13454,6 @@ describe("mid-thread quota switch", () => {
         assert.equal(after.turnItems.filter((item) => item.title === "Quota failover").length, 1);
         assert.equal(run.providerThreadId === source.providerThreadId, kind === "native");
         assert.equal(run.contextHandoffId === null, kind === "native");
-        const providerThread = after.providerThreads.find(({ id }) => id === run.providerThreadId)!;
         const providerAccepted = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
         const calls = yield* Ref.make(0);
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -13486,27 +13484,11 @@ describe("mid-thread quota switch", () => {
         const effectId = `effect:${kind === "native" ? input.commandId : `limit-switch:${source.id}:${JSON.stringify([target.instanceId, target.model, []])}`}:provider-turn.start:${run.id}`;
         assert.equal(Option.getOrThrow(yield* outbox.get(effectId)).status, "running");
         const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
-        yield* recovery.reconcile("startup").pipe(
-          kind === "native"
-            ? Effect.provideService(
-                AdoptedWork,
-                new Map([
-                  [
-                    threadId,
-                    {
-                      providerSessionId: providerThread.providerSessionId!,
-                      startedRunIds: new Set([run.id]),
-                      writtenResponses: new Set(),
-                    },
-                  ],
-                ]),
-              )
-            : (effect) => effect,
-        );
+        yield* recovery.reconcile("startup");
         const effect = Option.getOrThrow(yield* outbox.get(effectId));
-        assert.equal(effect.status, kind === "native" ? "succeeded" : "cancelled");
+        assert.equal(effect.status, "cancelled");
         const recovered = yield* orchestrator.getThreadProjection(threadId);
-        assert.equal(recovered.runs.at(-1)?.status, kind === "native" ? "running" : "interrupted");
+        assert.equal(recovered.runs.at(-1)?.status, "interrupted");
         assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: threadId })));
         assert.equal(recovered.runs.length, after.runs.length);
         assert.isFalse(yield* worker.runOnce());

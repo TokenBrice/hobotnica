@@ -45,6 +45,7 @@ import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
+import { FencedWorkerInstances, WorkerFencing } from "./provider/worker/Fencing.ts";
 
 it.effect.each([
   "disabled-codex",
@@ -352,107 +353,122 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
   }),
 );
 
+const emptyRecovery = {
+  terminalizedRuns: 0,
+  stoppedSessions: 0,
+  closedRequests: 0,
+  retiredEffects: 0,
+  requeuedEffects: 0,
+};
+
+const headlessDependencies = (input: {
+  readonly serviceManaged: boolean;
+  readonly onLaunchNonce?: () => void;
+  readonly recover?: ProviderRuntimeRecovery.ProviderRuntimeRecoveryService["Service"]["recover"];
+}) =>
+  Effect.gen(function* () {
+    return Layer.mergeAll(
+      NodeCrypto.layer,
+      Path.layer,
+      Layer.succeed(HostProcess.Platform, "linux"),
+      Layer.mock(ServerConfig.ServerConfig)({
+        ...(yield* ServerConfig.deriveServerPaths("/headless-project", undefined).pipe(
+          Effect.provide(Path.layer),
+        )),
+        baseDir: "/headless-project",
+        logLevel: "Error",
+        traceMinLevel: "Info",
+        traceTimingEnabled: false,
+        traceBatchWindowMs: 200,
+        traceMaxBytes: 1024,
+        traceMaxFiles: 1,
+        otlpTracesUrl: undefined,
+        otlpMetricsUrl: undefined,
+        otlpLogsUrl: undefined,
+        otlpTracesExport: DEFAULT_SIGNAL_EXPORT,
+        otlpMetricsExport: DEFAULT_SIGNAL_EXPORT,
+        otlpLogsExport: DEFAULT_SIGNAL_EXPORT,
+        otelEnvironment: OtelEnvironment.none,
+        staticDir: undefined,
+        devAllowedOrigins: [],
+        desktopBootstrapToken: undefined,
+        logWebSocketEvents: false,
+        mode: "web",
+        cwd: "/headless-project",
+        host: "127.0.0.1",
+        port: 3873,
+        devUrl: undefined,
+        noBrowser: true,
+        startupPresentation: "headless",
+        serviceManaged: input.serviceManaged,
+        autoBootstrapProjectFromCwd: false,
+      }),
+      Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
+      Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
+        recover: input.recover ?? Effect.succeed(emptyRecovery),
+        prepareForShutdown: Effect.void,
+        reconcile: () => Effect.succeed(emptyRecovery),
+      }),
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        recoverDelegatedTasks: Effect.void,
+        startTaskTimeouts: Effect.void,
+      }),
+      Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
+      Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
+      Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
+        publish: (event) => Effect.succeed({ ...event, sequence: 1 }),
+      }),
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        start: Effect.void,
+        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+      }),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getDescriptor: Effect.succeed({
+          environmentId: EnvironmentId.make("headless-environment"),
+          label: "Test environment",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0-test",
+          capabilities: { repositoryIdentity: true },
+        }),
+      }),
+      Layer.mock(ProjectStore.ProjectStoreV2)({
+        listShells: () => Effect.succeed([]),
+      }),
+      Layer.mock(ProjectService.ProjectService)({}),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        listActiveShellIndex: () => Effect.succeed([]),
+      }),
+      Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      FileSystem.layerNoop({}),
+      Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),
+      Layer.mock(LocalAuth.LocalAuth)({
+        issueLaunchNonce: () =>
+          Effect.sync(() => {
+            input.onLaunchNonce?.();
+            return { nonce: "test-launch-nonce", expiresAt: DateTime.makeUnsafe(0) };
+          }),
+      }),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(HttpServer.HttpServer)({
+        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3873),
+      }),
+    );
+  });
+
 it.effect.each([false, true] as const)(
   "headless startup passes serviceManaged=%s to suppress launch nonces in managed services",
   (serviceManaged) =>
     Effect.gen(function* () {
-      const recovery = {
-        terminalizedRuns: 0,
-        stoppedSessions: 0,
-        closedRequests: 0,
-        retiredEffects: 0,
-        requeuedEffects: 0,
-      };
       let nonceCalls = 0;
       const loggedOutput = yield* Deferred.make<string>();
       const baseConsole = yield* Console.Console;
-      const dependencies = Layer.mergeAll(
-        NodeCrypto.layer,
-        Path.layer,
-        Layer.succeed(HostProcess.Platform, "linux"),
-        Layer.mock(ServerConfig.ServerConfig)({
-          ...(yield* ServerConfig.deriveServerPaths("/headless-project", undefined).pipe(
-            Effect.provide(Path.layer),
-          )),
-          baseDir: "/headless-project",
-          logLevel: "Error",
-          traceMinLevel: "Info",
-          traceTimingEnabled: false,
-          traceBatchWindowMs: 200,
-          traceMaxBytes: 1024,
-          traceMaxFiles: 1,
-          otlpTracesUrl: undefined,
-          otlpMetricsUrl: undefined,
-          otlpLogsUrl: undefined,
-          otlpTracesExport: DEFAULT_SIGNAL_EXPORT,
-          otlpMetricsExport: DEFAULT_SIGNAL_EXPORT,
-          otlpLogsExport: DEFAULT_SIGNAL_EXPORT,
-          otelEnvironment: OtelEnvironment.none,
-          staticDir: undefined,
-          devAllowedOrigins: [],
-          desktopBootstrapToken: undefined,
-          logWebSocketEvents: false,
-          mode: "web",
-          cwd: "/headless-project",
-          host: "127.0.0.1",
-          port: 3873,
-          devUrl: undefined,
-          noBrowser: true,
-          startupPresentation: "headless",
-          serviceManaged,
-          autoBootstrapProjectFromCwd: false,
-        }),
-        Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
-        Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
-          recover: Effect.succeed(recovery),
-          prepareForShutdown: Effect.void,
-          reconcile: () => Effect.succeed(recovery),
-        }),
-        Layer.mock(Orchestrator.OrchestratorV2)({
-          recoverDelegatedTasks: Effect.void,
-          startTaskTimeouts: Effect.void,
-        }),
-        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
-        Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
-        Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
-          publish: (event) => Effect.succeed({ ...event, sequence: 1 }),
-        }),
-        Layer.mock(ServerSettings.ServerSettingsService)({
-          start: Effect.void,
-          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-        }),
-        Layer.mock(ServerEnvironment.ServerEnvironment)({
-          getDescriptor: Effect.succeed({
-            environmentId: EnvironmentId.make("headless-environment"),
-            label: "Test environment",
-            platform: { os: "linux", arch: "x64" },
-            serverVersion: "0.0.0-test",
-            capabilities: { repositoryIdentity: true },
-          }),
-        }),
-        Layer.mock(ProjectStore.ProjectStoreV2)({
-          listShells: () => Effect.succeed([]),
-        }),
-        Layer.mock(ProjectService.ProjectService)({}),
-        Layer.mock(ThreadManagement.ThreadManagementService)({
-          listActiveShellIndex: () => Effect.succeed([]),
-        }),
-        Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
-        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
-        FileSystem.layerNoop({}),
-        Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),
-        Layer.mock(LocalAuth.LocalAuth)({
-          issueLaunchNonce: () =>
-            Effect.sync(() => {
-              nonceCalls += 1;
-              return { nonce: "test-launch-nonce", expiresAt: DateTime.makeUnsafe(0) };
-            }),
-        }),
-        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-        Layer.mock(HttpServer.HttpServer)({
-          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3873),
-        }),
-      );
+      const dependencies = yield* headlessDependencies({
+        serviceManaged,
+        onLaunchNonce: () => {
+          nonceCalls += 1;
+        },
+      });
 
       yield* Effect.gen(function* () {
         const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
@@ -486,4 +502,43 @@ it.effect.each([false, true] as const)(
         }),
       );
     }),
+);
+
+it.effect("fences leftover worker scopes before recovery even with the pilot opted in", () =>
+  Effect.gen(function* () {
+    const order: Array<string> = [];
+    const codex = ProviderInstanceId.make("codex");
+    const dependencies = Layer.mergeAll(
+      yield* headlessDependencies({
+        serviceManaged: true,
+        recover: Effect.gen(function* () {
+          const fenced = yield* FencedWorkerInstances;
+          order.push(`recover:${[...fenced].join(",")}`);
+          return emptyRecovery;
+        }),
+      }),
+      Layer.succeed(HostProcess.Environment, { HOBOTNICA_PROVIDER_WORKER_PILOT: "codex" }),
+      Layer.mock(WorkerFencing)({
+        fenceLeftovers: Effect.sync(() => {
+          order.push("fence");
+          return new Set([codex]);
+        }),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      yield* startup.markHttpListening;
+      yield* startup.awaitCommandReady;
+      assert.deepEqual(order, ["fence", "recover:codex"]);
+    }).pipe(
+      Effect.provide(
+        ServerRuntimeStartup.layerWithOptions({
+          activate: Effect.void,
+          awaitAuxiliaryParked: Effect.void,
+        }).pipe(Layer.provide(dependencies)),
+      ),
+      Effect.provideService(ServerActivation, Effect.void),
+      Effect.provideService(Console.Console, { ...(yield* Console.Console), log: () => {} }),
+    );
+  }),
 );

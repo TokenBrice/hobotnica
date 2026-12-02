@@ -99,23 +99,21 @@ several logical ACP sessions share one agent process. DeepSeek is its only user 
 - Proven by [`AcpSharedProcessPool.test.ts`](../../packages/provider-acp/src/server/AcpSharedProcessPool.test.ts)
   and [`AcpSharedProcessPool.integration.test.ts`](../../apps/server/src/provider/AcpSharedProcessPool.integration.test.ts).
 
-## Codex provider worker pilot
+## Retired Codex provider worker
 
-With `HOBOTNICA_PROVIDER_WORKER_PILOT=codex` on Linux, the Codex adapter, its app-server stdio,
-and the managed token broker run in a worker inside a systemd user scope that outlives the server
-([`provider/worker/`](../../apps/server/src/provider/worker/)).
+The opt-in `HOBOTNICA_PROVIDER_WORKER_PILOT` worker is retired. The server never launches or
+adopts a provider worker, whatever that variable says, and the Codex adapter always runs in
+process. Retirement takes two releases because a v0.2.8 worker can outlive the upgrade.
 
-- **Adopt or fence, never guess.** On startup [`Registry.ts`](../../apps/server/src/provider/worker/Registry.ts)
-  adopts a leftover worker only when its record matches the current wire `protocolVersion` (3, in
-  [`Identity.ts`](../../apps/server/src/provider/worker/Identity.ts)), its unit is live, its process
-  start time matches, and the launch secret authenticates. Anything else is fenced. Bump
-  `protocolVersion` for any incompatible change to the worker wire or journal.
-- **Replay commits with projections.** [`Adoption.ts`](../../apps/server/src/provider/worker/Adoption.ts)
-  rebuilds consumers before replay, and each journal cursor commits in the same SQLite transaction as
-  its projection writes. A journal overflow fences the scope and interrupts the run.
-- **Lost writes stay lost.** The worker's MCP proxy retries only idempotent reads and local
-  idempotent tools; write claims are recorded before execution so a replay across restarts is
-  denied. Trust rules: [Codex provider worker pilot safeguards](../../SECURITY.md#codex-provider-worker-pilot-safeguards).
+- **Fence, never adopt.** Until v0.2.10, startup runs
+  [`Fencing.ts`](../../apps/server/src/provider/worker/Fencing.ts) before provider recovery. It
+  stops every worker scope this state directory owns, recorded or discovered, and requires proof
+  that the unit is inactive and its cgroup is empty
+  ([`Scope.ts`](../../apps/server/src/provider/worker/Scope.ts)). A scope that cannot be fenced
+  fails startup. Recovery interrupts the fenced instances' active runs instead of resuming them.
+- **Old credentials die with the worker.** MCP credentials live only in memory, so a worker's
+  persisted bearer never authenticates again. Fencing deletes the pilot's persisted credentials
+  and tool-call claims. Trust rules: [Codex provider worker fencing](../../SECURITY.md#codex-provider-worker-fencing).
 
 ## Model manifest
 

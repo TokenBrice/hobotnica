@@ -41,15 +41,15 @@ Shared vocabulary across Hobotnica. Architecture and lifecycle constraints belon
 
 ## Providers and checkpoints
 
-| Term                  | Meaning                                                                                                                                        |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Provider              | The agent runtime Hobotnica controls: a driver in `BUILT_IN_DRIVERS` (Codex, Claude Code, Antigravity, Grok, DeepSeek) or an ACP agent.        |
-| Driver                | The integration for a provider kind.                                                                                                           |
-| Provider instance     | One configured provider, with its own settings and lifecycle. Multiple instances can use the same driver.                                      |
-| Adapter               | The boundary translating a provider's native protocol into Hobotnica operations and events.                                                    |
-| Session               | The provider runtime attached to a thread. A session can be stopped and resumed without deleting the thread.                                   |
-| Runtime mode          | The thread's permission policy. See [permission modes](../user/permission-modes.md).                                                           |
-| Interaction mode      | How the agent approaches the task, such as planning (`plan` vs `default`). Separate from permission policy.                                    |
-| Checkpoint            | A saved workspace state used for diffs and restore, stored as a hidden Git ref.                                                                |
-| Workspace access      | A run's `workspaceAccess`: `"read_only"` runs (such as research delegates on drivers that support it) cannot use write MCP tools.              |
-| Provider worker pilot | Opt-in Linux mode (`HOBOTNICA_PROVIDER_WORKER_PILOT=codex`) that runs the Codex adapter in a separate systemd scope surviving server restarts. |
+| Term                  | Meaning                                                                                                                                 |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider              | The agent runtime Hobotnica controls: a driver in `BUILT_IN_DRIVERS` (Codex, Claude Code, Antigravity, Grok, DeepSeek) or an ACP agent. |
+| Driver                | The integration for a provider kind.                                                                                                    |
+| Provider instance     | One configured provider, with its own settings and lifecycle. Multiple instances can use the same driver.                               |
+| Adapter               | The boundary translating a provider's native protocol into Hobotnica operations and events.                                             |
+| Session               | The provider runtime attached to a thread. A session can be stopped and resumed without deleting the thread.                            |
+| Runtime mode          | The thread's permission policy. See [permission modes](../user/permission-modes.md).                                                    |
+| Interaction mode      | How the agent approaches the task, such as planning (`plan` vs `default`). Separate from permission policy.                             |
+| Checkpoint            | A saved workspace state used for diffs and restore, stored as a hidden Git ref.                                                         |
+| Workspace access      | A run's `workspaceAccess`: `"read_only"` runs (such as research delegates on drivers that support it) cannot use write MCP tools.       |
+| Provider worker pilot | Retired v0.2.8 Linux mode that ran the Codex adapter in a separate systemd scope. Startup only fences leftover scopes until v0.2.10.    |

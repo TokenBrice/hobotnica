@@ -59,22 +59,20 @@ export const makeCodexManagedRuntime = Effect.fn("makeCodexManagedRuntime")(func
     options.config,
   );
   const homePath = homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath;
-  const resolveAt = Effect.fn("CodexManagedRuntime.resolveAt")(function* (workerEndpoint?: string) {
+  const resolve = Effect.gen(function* () {
     // Establish renewal availability before auth.access can consume a refresh token.
-    const endpoint =
-      workerEndpoint ??
-      (yield* broker.endpoint.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderSetupError({
-              instanceId: options.instanceId,
-              operation: "runtime",
-              detail:
-                "Could not prepare the private managed Codex token listener. Restart Hobotnica and retry.",
-              cause,
-            }),
-        ),
-      ));
+    const endpoint = yield* broker.endpoint.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderSetupError({
+            instanceId: options.instanceId,
+            operation: "runtime",
+            detail:
+              "Could not prepare the private managed Codex token listener. Restart Hobotnica and retry.",
+            cause,
+          }),
+      ),
+    );
     const executable = yield* installation.acquire().pipe(
       Effect.mapError(
         () =>
@@ -136,6 +134,6 @@ export const makeCodexManagedRuntime = Effect.fn("makeCodexManagedRuntime")(func
       environment,
       revision: profileKey,
     } satisfies CodexEffectiveRuntime;
-  });
-  return { auth, resolve: resolveAt(), resolveAt, installation, homePath, homeLayout };
+  }).pipe(Effect.withSpan("CodexManagedRuntime.resolve"));
+  return { auth, resolve, installation, homePath, homeLayout };
 });

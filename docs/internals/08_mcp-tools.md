@@ -65,7 +65,7 @@ is the reference use.
 `DIRECT_TOOLS` (`orchestrator_capabilities`, `delegate_task`, `task_status`, `delegate_wave`,
 `hobotnica_thread_wait`, `request_secret`, `send_to_user`, and `tool_search`). A successful
 `tool_search` stages up to 10 matches, which are listed from then on for that credential.
-Activation is cleared when the credential is revoked and never applies to worker runs.
+Activation is cleared when the credential is revoked.
 
 - Keep a tool out of `DIRECT_TOOLS` unless almost every session needs it before searching; each
   direct tool costs every deferring session context.
@@ -76,21 +76,6 @@ Enforced by [`McpHttpServer.test.ts`](../../apps/server/src/mcp/McpHttpServer.te
 optional tools to a deferring client only after tool_search loads them") and
 [`AcpDeferredTools.test.ts`](../../apps/server/src/mcp/AcpDeferredTools.test.ts). Trust rules:
 [Deferred ACP MCP discovery](../../SECURITY.md#deferred-acp-mcp-discovery).
-
-## Worker retries and write claims
-
-Provider workers can repeat a tool call after a server restart. [`WorkerToolCalls.ts`](../../apps/server/src/mcp/WorkerToolCalls.ts)
-decides what may run again:
-
-- A call is safely retryable only if annotated `Tool.Idempotent` and either `Tool.Readonly` or not
-  `Tool.OpenWorld` (`isSafeWorkerToolRetry`).
-- Any other call needs the worker's invocation ID header (`x-hobotnica-worker-invocation-id`) and
-  claims a one-shot secret-store record keyed by run, tool, payload, and invocation. A second claim
-  fails, and the call returns `server_restarted_outcome_unknown` instead of acting twice.
-- Annotate honestly: marking a side-effecting tool idempotent lets a restart repeat it.
-
-Enforced by [`WorkerToolCalls.test.ts`](../../apps/server/src/mcp/WorkerToolCalls.test.ts) ("blocks
-an ambiguous PR response across a restart and admits an idempotent read").
 
 ## Context budget workflow
 

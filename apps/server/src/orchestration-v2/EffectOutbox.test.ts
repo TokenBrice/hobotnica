@@ -18,99 +18,35 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
-import { AdoptedWork } from "../provider/worker/AdoptedWork.ts";
 
-it.effect("reconciles worker write acknowledgements before cancelling process-bound effects", () =>
+it.effect("cancels every process-bound effect a previous server process left behind", () =>
   Effect.gen(function* () {
     const outbox = yield* EffectOutbox.EffectOutboxV2;
-    const threadId = ThreadId.make("thread:adopted");
-    const providerSessionId = ProviderSessionId.make("session:adopted");
-    const requestId = RuntimeRequestId.make("request:written");
+    const threadId = ThreadId.make("thread:process-loss");
+    const providerSessionId = ProviderSessionId.make("session:process-loss");
     const workerId = "before-restart";
-    const request = { type: "runtime-request.respond", requestId, providerSessionId } as const;
+    const respond = {
+      type: "runtime-request.respond",
+      requestId: RuntimeRequestId.make("request:written"),
+      providerSessionId,
+    } as const;
     const enqueue = (id: string, data: EffectOutbox.OrchestrationEffectRequestV2) =>
       outbox.enqueue([{ id, commandId: CommandId.make(`command:${id}`), threadId, request: data }]);
-    yield* enqueue("written", request);
-    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "written");
-    yield* enqueue("unwritten", {
-      ...request,
-      requestId: RuntimeRequestId.make("request:unwritten"),
-    });
-    yield* enqueue("stale-session", {
-      ...request,
-      providerSessionId: ProviderSessionId.make("session:stale"),
-    });
-    const runId = RunId.make("run:started");
-    yield* enqueue("started", { type: "provider-turn.start", runId });
-
-    const adopted = new Map([
-      [
-        threadId,
-        {
-          providerSessionId,
-          startedRunIds: new Set([runId]),
-          writtenResponses: new Set([requestId]),
-        },
-      ],
-    ]);
-    assert.deepEqual(
-      yield* outbox.reconcileAfterProcessLoss.pipe(Effect.provideService(AdoptedWork, adopted)),
-      { cancelled: 1, requeued: 0 },
-    );
-    assert.equal(Option.getOrThrow(yield* outbox.get("written")).status, "succeeded");
-    assert.equal(Option.getOrThrow(yield* outbox.get("started")).status, "succeeded");
-    assert.equal(Option.getOrThrow(yield* outbox.get("stale-session")).status, "cancelled");
-    const pending = Option.getOrThrow(yield* outbox.claimNext({ workerId: "after-restart" }));
-    assert.equal(pending.id, "unwritten");
-    assert.deepEqual(pending.request, {
-      ...request,
-      requestId: RuntimeRequestId.make("request:unwritten"),
-    });
-    assert.deepEqual(
-      yield* outbox.reconcileAfterProcessLoss.pipe(Effect.provideService(AdoptedWork, adopted)),
-      { cancelled: 0, requeued: 1 },
-    );
-    assert.equal(Option.getOrThrow(yield* outbox.get("unwritten")).status, "pending");
-  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
-);
-
-it.effect("redelivers an adopted turn's pending and leased Stop after restart", () =>
-  Effect.gen(function* () {
-    const outbox = yield* EffectOutbox.EffectOutboxV2;
-    const threadId = ThreadId.make("thread:adopted-stop");
-    const providerSessionId = ProviderSessionId.make("session:adopted-stop");
-    const workerId = "stop-worker";
-    const request = {
+    yield* enqueue("leased-response", respond);
+    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "leased-response");
+    yield* enqueue("pending-stop", {
       type: "provider-turn.interrupt",
       providerSessionId,
       providerThreadId: ProviderThreadId.make("provider-thread:stop"),
       providerTurnId: ProviderTurnId.make("provider-turn:stop"),
-    } as const;
-    const enqueue = (id: string) =>
-      outbox.enqueue([{ id, commandId: CommandId.make(`command:${id}`), threadId, request }]);
-    yield* enqueue("leased-stop");
-    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "leased-stop");
-    yield* enqueue("pending-stop");
-    const adopted = new Map([
-      [
-        threadId,
-        {
-          providerSessionId,
-          startedRunIds: new Set<RunId>(),
-          writtenResponses: new Set<RuntimeRequestId>(),
-        },
-      ],
-    ]);
-    assert.deepEqual(
-      yield* outbox.reconcileAfterProcessLoss.pipe(Effect.provideService(AdoptedWork, adopted)),
-      { cancelled: 0, requeued: 1 },
-    );
-    for (const id of ["leased-stop", "pending-stop"]) {
-      const effect = Option.getOrThrow(yield* outbox.claimNext({ workerId }));
-      assert.equal(effect.id, id);
-      assert.deepEqual(effect.request, request);
-      assert.isTrue(yield* outbox.succeed({ effectId: id, workerId }));
+    });
+    yield* enqueue("started", { type: "provider-turn.start", runId: RunId.make("run:started") });
+
+    assert.deepEqual(yield* outbox.reconcileAfterProcessLoss, { cancelled: 3, requeued: 0 });
+    for (const id of ["leased-response", "pending-stop", "started"]) {
+      assert.equal(Option.getOrThrow(yield* outbox.get(id)).status, "cancelled", id);
     }
+    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "after-restart" })));
   }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
 );
 
@@ -311,7 +247,7 @@ it.effect(
       // Queued starts outlive the process; ungated starts are retired as before.
       const ungated = yield* seat("ungated", "pooled", null);
       yield* queue("start-ungated", ungated);
-      yield* outbox.reconcileAfterProcessLoss.pipe(Effect.provideService(AdoptedWork, new Map()));
+      yield* outbox.reconcileAfterProcessLoss;
       assert.equal(Option.getOrThrow(yield* outbox.get("start-s5")).status, "pending");
       assert.equal(Option.getOrThrow(yield* outbox.get("start-ungated")).status, "cancelled");
       yield* settleRun(seats[3]!.runId, "failed");

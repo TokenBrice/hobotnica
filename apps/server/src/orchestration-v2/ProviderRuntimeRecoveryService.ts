@@ -25,9 +25,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { ServerSecretStore } from "../security/ServerSecretStore.ts";
-import { clearWorkerToolCalls } from "../mcp/WorkerToolCalls.ts";
-import { AdoptedWork, FencedWorkerInstances } from "../provider/worker/AdoptedWork.ts";
+import { FencedWorkerInstances } from "../provider/worker/Fencing.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
@@ -184,7 +182,6 @@ export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
-  const secrets = yield* Effect.serviceOption(ServerSecretStore);
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -205,7 +202,7 @@ export const make = Effect.gen(function* () {
   /**
    * A run is marked running before its provider accepts the prompt, so only a provider turn of
    * one of its attempts proves the prompt arrived. Quota continuations require an unclaimed
-   * start or confirmation from an adopted worker.
+   * start.
    */
   const rewindUnacceptedRuns = Effect.fn("ProviderRuntimeRecoveryService.rewindUnacceptedRuns")(
     function* (projection: ProjectionStore.ProjectionRuntimeRecoveryState) {
@@ -1085,12 +1082,6 @@ export const make = Effect.gen(function* () {
             ),
           );
         retiredEffects = result.cancelledEffectCount;
-        if (trigger === "startup" && Option.isSome(secrets)) {
-          const store = secrets.value;
-          yield* Effect.forEach(runs, (run) => clearWorkerToolCalls(store, run.id), {
-            discard: true,
-          });
-        }
       }
       return {
         terminalizedRuns: runs.length,
@@ -1118,8 +1109,6 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
-    const adopted = yield* AdoptedWork;
-    const adoptedSessions = new Set([...adopted.values()].map((work) => work.providerSessionId));
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const threadIds = yield* projections
       .getRecoveryThreadIds("runtime")
@@ -1141,8 +1130,7 @@ export const make = Effect.gen(function* () {
       // Read and decide on the writer so shared sessions see earlier updates in this group.
       const reconcileGroup = Effect.gen(function* () {
         for (const threadId of threadIds.slice(offset, offset + groupSize)) {
-          if (adopted.has(threadId)) continue;
-          const stored = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
+          const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
             Effect.mapError(
               (cause) =>
                 new ProviderRuntimeRecoveryError({
@@ -1152,12 +1140,6 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
-          const projection = {
-            ...stored,
-            providerSessions: stored.providerSessions.filter(
-              (session) => !adoptedSessions.has(session.id),
-            ),
-          };
           const enabled =
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
@@ -1211,7 +1193,6 @@ export const make = Effect.gen(function* () {
   });
 
   const prepareForShutdown = Effect.gen(function* () {
-    const adopted = yield* AdoptedWork;
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (!enabled) return;
     const enabledProjects = Object.entries(enabled.projectSettingsOverrides)
@@ -1231,7 +1212,6 @@ export const make = Effect.gen(function* () {
       threadIds,
       (threadId) =>
         Effect.gen(function* () {
-          if (adopted.has(threadId)) return;
           const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
           if (
             !resolveProjectSettings(enabled, projection.thread.projectId).settings
