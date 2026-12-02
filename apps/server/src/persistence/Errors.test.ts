@@ -52,11 +52,11 @@ it.effect("maps schema errors without copying rejected payloads into diagnostics
       }),
     );
     const error = PersistenceDecodeError.fromSchemaError(
-      "ProviderSessionRuntimeRepository.list:decodeRows",
+      "OrchestrationEventStore.readAgentEvents:decode",
       cause,
     );
 
-    assert.equal(error.operation, "ProviderSessionRuntimeRepository.list:decodeRows");
+    assert.equal(error.operation, "OrchestrationEventStore.readAgentEvents:decode");
     assert.equal(error.cause, cause);
     assert.notInclude(error.issue, rejectedPayload);
     assert.notInclude(error.message, rejectedPayload);

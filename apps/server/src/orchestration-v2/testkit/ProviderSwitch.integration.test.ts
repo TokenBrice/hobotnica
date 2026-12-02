@@ -1503,7 +1503,7 @@ describe("orchestration v2 provider switching", () => {
           branch: null,
           worktreePath: null,
         });
-        // The rows AgentSessionImporter writes: imported messages without a run,
+        // Rows a legacy session import left behind: imported messages without a run,
         // bound to the strong native session they came from.
         const created = yield* orchestrator.getThreadProjection(threadId);
         const at = created.thread.createdAt;

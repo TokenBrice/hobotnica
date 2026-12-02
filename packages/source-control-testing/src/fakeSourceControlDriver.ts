@@ -96,7 +96,7 @@ export function fakeSourceControlProvider(
 }
 
 /** Discovery over an API integration that reports an unknown sign-in. */
-export function fakeDiscovery(
+function fakeDiscovery(
   kind: string,
   overrides: Partial<Extract<SourceControlProviderDiscoverySpec, { readonly type: "api" }>> = {},
 ): SourceControlProviderDiscoverySpec {

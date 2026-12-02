@@ -2,7 +2,6 @@
 import * as NodeHttp from "node:http";
 import {
   ProviderSetupError,
-  type ChatGptReconnectProfile,
   type ChatGptTransferredProfile,
   type ProviderInstanceId,
 } from "@hobotnica/contracts";
@@ -112,8 +111,6 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
   readonly discoveryUrl?: string;
   readonly resource?: string;
   readonly defaultReturnUrl?: string;
-  readonly reconnectProfile?: ChatGptReconnectProfile | null;
-  readonly telemetryFlow?: "direct" | "primary_handoff";
   readonly expectedProfileKey?: string;
 }) {
   const track = <A, E extends ProviderSetupError, R>(
@@ -494,7 +491,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         ? address.port
         : yield* random.intBetween(49_152, 65_536, { halfOpen: true });
     const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
-    const idTokenHint = selectedTokens?.idToken ?? options.reconnectProfile?.idTokenHint;
+    const idTokenHint = selectedTokens?.idToken;
     const codeChallenge = Base64Url.encode(
       yield* digest.digest(Digest.sha256, new TextEncoder().encode(verifier)),
     );
@@ -813,10 +810,6 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
       ? undefined
       : "Signed out locally. Remote revocation could not be confirmed. Disconnect the app in ChatGPT Settings.";
   });
-  if (options.reconnectProfile) {
-    const { idTokenHint: _hint, ...registration } = options.reconnectProfile;
-    yield* saveRegistration(registration).pipe(Effect.orDie);
-  }
   const controller = yield* ProviderAuthFlow.make({
     instanceId: options.instanceId,
     credentialBinding: store.binding,
@@ -862,17 +855,13 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         track(
           "auth",
           {
-            flow: options.telemetryFlow ?? "direct",
+            flow: "direct",
             intent:
-              options.telemetryFlow === "primary_handoff"
-                ? options.reconnectProfile
+              method === "chatgpt-change-account"
+                ? "different_account"
+                : method.startsWith("chatgpt-profile:")
                   ? "saved_profile"
-                  : "different_account"
-                : method === "chatgpt-change-account"
-                  ? "different_account"
-                  : method.startsWith("chatgpt-profile:")
-                    ? "saved_profile"
-                    : "default",
+                  : "default",
             callbackMode: context.callbackMode ?? "server",
           },
           authenticate(method, context),
@@ -936,23 +925,6 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     const session = (yield* readSessions).sessions.find((session) => session.clientId === clientId);
     return { ...registration, ...(session?.idToken ? { idTokenHint: session.idToken } : {}) };
   });
-  const exportProfile = Effect.gen(function* () {
-    const credentials = Option.getOrUndefined(yield* read);
-    const registration =
-      credentials &&
-      (yield* readRegistrations).profiles.find(
-        (profile) => profile.clientId === credentials.clientId,
-      );
-    if (!credentials?.idToken || !credentials.issuer || !registration)
-      return yield* failure(
-        "export",
-        "Complete ChatGPT sign-in before transferring this connection.",
-      );
-    return {
-      registration,
-      credentials: { ...credentials, idToken: credentials.idToken, issuer: credentials.issuer },
-    } satisfies ChatGptTransferredProfile;
-  });
   const importProfile = (
     profile: ChatGptTransferredProfile,
     stopSessions: Effect.Effect<void, ProviderSetupError>,
@@ -1015,7 +987,6 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     read,
     access,
     profileKey,
-    exportProfile,
     revoke: lock.withPermit(withSessionLock(remove)),
   };
 });

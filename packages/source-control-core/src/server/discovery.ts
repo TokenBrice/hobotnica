@@ -105,7 +105,7 @@ interface DiscoveryProbeResult {
   readonly detail: Option.Option<string>;
 }
 
-export function firstNonEmptyLine(text: string): Option.Option<string> {
+function firstNonEmptyLine(text: string): Option.Option<string> {
   const line = NodeUtil.stripVTControlCharacters(text)
     .split(/\r?\n/)
     .map((entry) => entry.trim())
@@ -113,7 +113,7 @@ export function firstNonEmptyLine(text: string): Option.Option<string> {
   return line === undefined ? Option.none() : Option.some(line);
 }
 
-export function detailFromCause(cause: unknown): Option.Option<string> {
+function detailFromCause(cause: unknown): Option.Option<string> {
   if (cause instanceof Error && cause.message.trim().length > 0) {
     return Option.some(cause.message.trim());
   }
@@ -188,7 +188,7 @@ const isVcsProcessTimeoutError = Schema.is(VcsProcessTimeoutError);
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
 
 /** Checked before a probe spawns, so a CLI that is not installed records no failed process span. */
-export const isExecutableOnPath = Effect.fnUntraced(function* (executable: string) {
+const isExecutableOnPath = Effect.fnUntraced(function* (executable: string) {
   const resolveExecutable = yield* SpawnExecutableResolution;
   const platform = yield* HostProcess.Platform;
   const env = yield* HostProcess.Environment;
@@ -377,7 +377,7 @@ function probeFailureHint(
   return `${command} ${outcome}. Check the \`${probe.executable}\` that the server's PATH resolves.`;
 }
 
-export const failedProbeHint = Effect.fn("discovery.failedProbeHint")(function* (
+const failedProbeHint = Effect.fn("discovery.failedProbeHint")(function* (
   probe: {
     readonly executable: string;
     readonly versionArgs: ReadonlyArray<string>;

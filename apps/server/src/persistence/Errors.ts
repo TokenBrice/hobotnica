@@ -16,17 +16,11 @@ function summarizeSchemaIssue(issue: SchemaIssue.Issue): string {
   }
 }
 
-export const PersistenceErrorCorrelation = Schema.Union([
-  Schema.Struct({ threadId: Schema.String }),
-]);
-export type PersistenceErrorCorrelation = typeof PersistenceErrorCorrelation.Type;
-
 export class PersistenceSqlError extends Schema.TaggedError<PersistenceSqlError>()(
   "PersistenceSqlError",
   {
     operation: Schema.String,
     detail: Schema.optional(Schema.String),
-    correlation: Schema.optional(PersistenceErrorCorrelation),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -42,19 +36,13 @@ export class PersistenceDecodeError extends Schema.TaggedError<PersistenceDecode
   {
     operation: Schema.String,
     issue: Schema.String,
-    correlation: Schema.optional(PersistenceErrorCorrelation),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
-  static fromSchemaError(
-    operation: string,
-    cause: Schema.SchemaError,
-    correlation?: PersistenceErrorCorrelation,
-  ): PersistenceDecodeError {
+  static fromSchemaError(operation: string, cause: Schema.SchemaError): PersistenceDecodeError {
     return new PersistenceDecodeError({
       operation,
       issue: summarizeSchemaIssue(cause.issue),
-      ...(correlation === undefined ? {} : { correlation }),
       cause,
     });
   }
@@ -108,7 +96,6 @@ export type OrchestrationCommandReceiptRepositoryError =
   | PersistenceSqlError
   | PersistenceDecodeError;
 
-export type ProviderSessionRuntimeRepositoryError = PersistenceSqlError | PersistenceDecodeError;
 export type IssueTrackerBindingsRepositoryError = PersistenceSqlError | PersistenceDecodeError;
 
 export type ProjectionRepositoryError = PersistenceSqlError | PersistenceDecodeError;

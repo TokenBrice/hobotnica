@@ -418,12 +418,6 @@ importers:
       saxes:
         specifier: 6.0.0
         version: 6.0.0
-      stream-chain:
-        specifier: ^4.4.2
-        version: 4.4.2
-      stream-json:
-        specifier: 3.9.0
-        version: 3.9.0
       undici:
         specifier: 'catalog:'
         version: 8.13.1
@@ -3877,12 +3871,6 @@ packages:
   std-env@4.3.0:
     resolution: {integrity: sha512-OtU/EgQ1kIm5KwqQpBC6ZEMXrZRui11w8zgfTWp8cdO9B8OaPsbA8bTHO2P+HNo1VlUTGMVBwPhydu6poeXiag==}
 
-  stream-chain@4.4.2:
-    resolution: {integrity: sha512-6WQtf7XW70N8/IXV4DfpTswi0VHTahsB0nO5UlLGp5HarJN+Q7VHT5HvBMlH9x0x77e+kJFnQkhkCdvFkwv2Vw==}
-
-  stream-json@3.9.0:
-    resolution: {integrity: sha512-kL2w6owYCdzCRApK9/9HI7Vgrd+0iWE5tTGc8P/AS2AdPoHcFTQwUek66sbMpfaX73lgHvDN+u1AoRC/dzB1Hw==}
-
   string-width@4.2.3:
     resolution: {integrity: sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==}
     engines: {node: '>=8'}
@@ -7009,12 +6997,6 @@ snapshots:
   statuses@2.0.2: {}
 
   std-env@4.3.0: {}
-
-  stream-chain@4.4.2: {}
-
-  stream-json@3.9.0:
-    dependencies:
-      stream-chain: 4.4.2
 
   string-width@4.2.3:
     dependencies:
