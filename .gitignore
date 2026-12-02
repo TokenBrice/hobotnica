@@ -17,6 +17,7 @@ build/
 *.tsbuildinfo
 /.generated/
 release/
+!/.agents/skills/release/
 release-mock/
 
 # Local runtime state and environment files

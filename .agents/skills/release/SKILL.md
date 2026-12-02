@@ -1,0 +1,28 @@
+---
+name: release
+description: Cut a Hobotnica release by bumping every version manifest and the changelog, verifying locally, pushing to main, and watching the automatic tag and GitHub release. Use only when the developer explicitly asks to release a version.
+disable-model-invocation: true
+---
+
+# Release
+
+[05_release.md](../../../docs/operations/05_release.md) is the runbook and owns the full verification gate. Never push unless the developer asked for this release.
+
+1. **Bump.** Preview, then apply:
+
+   ```sh
+   vp run release:bump <X.Y.Z> --dry-run
+   vp run release:bump <X.Y.Z>
+   ```
+
+   [release-bump.mjs](../../../scripts/release-bump.mjs) updates every version manifest, inserts the `## [X.Y.Z] - <date>` heading under **Unreleased** in [CHANGELOG.md](../../../CHANGELOG.md), and rewrites the compare links. Write the release notes under that heading if it warns they are missing.
+
+2. **Verify locally.** Run `vp run check:versions`, then the rest of the gate in [05_release.md](../../../docs/operations/05_release.md).
+3. **Push.** Commit the bump and push it to `main`. When CI succeeds on that commit, [auto-release.yml](../../../.github/workflows/auto-release.yml) tags `vX.Y.Z` through `workflow_run` and dispatches [release.yml](../../../.github/workflows/release.yml), which publishes the changelog section to GitHub Releases.
+4. **Watch.** Follow CI, Auto Release and Release with `gh run list --branch main` and `gh run watch <run-id>`, then confirm the GitHub release points at the tag with the expected notes.
+
+## Recovery
+
+- Flaky CI on the release commit: `gh run rerun <run-id> --failed`. A green rerun triggers Auto Release again.
+- CI passed but Auto Release failed or did not run: `gh workflow run auto-release.yml -f sha=<release-commit-sha>`.
+- Tag exists but no release was published: `gh workflow run release.yml --ref main -f tag=v<X.Y.Z>`.

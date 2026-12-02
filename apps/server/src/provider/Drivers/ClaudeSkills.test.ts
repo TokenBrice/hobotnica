@@ -831,6 +831,66 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
     }),
   );
 
+  it.effect(
+    "discovers project skills through a relative .claude/skills -> ../.agents/skills link",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+        const configDir = path.join(tempDir, "claude-home");
+        const workspace = path.join(tempDir, "workspace");
+        const agentsSkills = path.join(workspace, ".agents", "skills");
+
+        yield* writeSkill(
+          agentsSkills,
+          "add-provider",
+          ["---", "name: add-provider", "description: Add a provider.", "---", "", "# Body"].join(
+            "\n",
+          ),
+        );
+        yield* writeSkill(
+          agentsSkills,
+          "release",
+          [
+            "---",
+            "name: release",
+            "description: Cut a release.",
+            "disable-model-invocation: true",
+            "---",
+            "",
+            "# Release",
+          ].join("\n"),
+        );
+        yield* fs.makeDirectory(path.join(workspace, ".claude"), { recursive: true });
+        yield* fs.symlink(
+          path.join("..", ".agents", "skills"),
+          path.join(workspace, ".claude", "skills"),
+        );
+
+        const skills = yield* discoverClaudeSkills({ homePath: configDir }, workspace);
+
+        const linkedSkills = path.join(workspace, ".claude", "skills");
+        assert.deepEqual(skills, [
+          {
+            name: "add-provider",
+            path: path.join(linkedSkills, "add-provider", "SKILL.md"),
+            enabled: true,
+            scope: "project",
+            description: "Add a provider.",
+          },
+          {
+            name: "release",
+            path: path.join(linkedSkills, "release", "SKILL.md"),
+            enabled: true,
+            scope: "project",
+            description: "Cut a release.",
+            userInvocationOnly: true,
+          },
+        ]);
+      }),
+  );
+
   it.effect("discovers skills from the instance's --add-dir launch args", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
