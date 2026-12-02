@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-02
+
+### Added
+
+- **Extended FTS5 history and subagent search (migration `011_ExtendedSearchIndex`):** Materializes sanitized text into nullable `extended_search_text` and `subagent_search_text` columns kept in sync by SQLite triggers. `hobotnica_thread_search` and Cockpit search support `scopes` (`messages`, `tool_activity`, `subagents`, `errors`, `all`), scoping thread callers strictly to their own thread and descendants (owner credentials for project-wide search) and indexing only enumerated error classes and allowlisted codes without raw failure messages.
+- **Delegated `wakeGroup` barriers and suspended execution timeouts (migration `012_WakeGroupsAndTimeouts`):** Adds `wakeGroup`, `wakeGroupPolicy`, and `timeoutMinutes` to `delegate_task` so multi-task delegations can coalesce wakes on one barrier and enforce bounded suspended wait deadlines.
+- **Delegated `fork_latest_stable` filtered portable handoff (migration `013_DelegatedHistoryMetadata`, worker protocol v3):** Allows `delegate_task` and `delegate_wave` to pass filtered parent conversation history (`contextMode: "fork_latest_stable"`) with durable handoff metadata and verified Codex worker protocol v3 handling.
+- **Fail-closed post-merge worktree cleanup and dynamic repository attachment (migration `014_WorktreeCleanupRequests`):** Adds `hobotnica_worktree_cleanup` (strict `git merge-base --is-ancestor` ancestry checks, durable cleanup fences and receipts, opt-in `deleteBranch` defaulting to `false`, conservative `kept` on squash merges) and `hobotnica_worktree_add_repo` (opaque tracked `folderId` attachment preserving nested managed-worktree isolation).
+- **Multi-field secret provider references and event-driven `request_secret` waits:** Adds `{ type: "reference", references }` across wire contracts and Cockpit `SecretRequestCard` (gated on advertised server capabilities and registered provider drivers), one-use `secretRefs` delivery alongside default `"file"` delivery, generation-bound crash-safe storage, event-driven `Deferred` waits with overflow-safe cursor recovery, and `McpProxy`/Undici long-wait deadlines with premature caller disconnect propagation.
+- **Cockpit `QuestionCard` per-question file dropzone and provider-safe delivery:** Derives per-question `attachmentsAllowed` and `attachmentsAllowedInMessage` from native provider metadata, adds lazy-chunk drag-and-drop and keyboard-accessible upload controls in `NeedsYouTray` with drafts preserved across navigation and remounts, renders fresh signed download URLs in `CommandRow`, enforces receipt-first replay in `ThreadMessageIntake`, and enriches verified readable live free-text replies (Claude `AskUserQuestion`) at dispatch time alongside message-mode prompt attachments across all four providers.
+
+### Changed
+
+- **Prewarmed single-use Chromium pool for `html_preview`:** Lazily prewarms one single-use spare Chromium process after the first capture with no idle loopback proxy listener (starting a scoped proxy on claim inside an isolated CDP browser context), POSIX process-group liveness checks before returning permits, and immediate TTL/RSS-scan cancellation on claim.
+- **Idle compaction barriers and cache-expiry fidelity:** Defers idle `/compact` across active waves and `wakeGroup` barriers without consuming receipts, tracks earliest mixed Claude 5m/1h cache expiry, binds cache ownership and `requiredNativeSessionId` across timer sleeps so a failed resume skips cleanly instead of creating a replacement session, and honors runtime-restarting Stop on queued and expiring compactions.
+- **Request-scoped deferred MCP notifications over ACP:** Delivers `notifications/tools/list_changed` on the authenticated `tool_search` response that expands the tool list, gating ACP deferral strictly on certified executable/transport pairs while keeping uncertified ACP clients eager.
+- **SQLite schema migrations (`010` to `014`):** Adds migrations `011_ExtendedSearchIndex`, `012_WakeGroupsAndTimeouts`, `013_DelegatedHistoryMetadata`, and `014_WorktreeCleanupRequests`. Back up your SQLite database before upgrading if you may need to downgrade to `v0.2.5`.
+
+### Removed
+
+- **Breaking — retired eight `v0.2.5` legacy MCP aliases:** Removed `preview_resize` and `preview_set_appearance` (use `preview_configure`), `preview_recording_start` and `preview_recording_stop` (use `preview_recording`), `hobotnica_preview_list` (use `preview_status`), `link_pull_requests` (use `link_pull_request` with `urls`), `unlink_pull_requests` (use `unlink_pull_request` with `states` or `urls`), and `unwatch_pull_request` (use `watch_pull_request` with `action: "unwatch"`).
+- **Dead server compatibility shims:** Removed the no-op `DesktopBrowserChannel`, `PortScanner`, and `AGENT_THREAD_ENV` alias.
+
+### Fixed
+
+- **Dev DB migration with virtual generated columns and extended search indexes:** `migrate-dev-db` now selects explicit non-generated columns from `pragma_table_info` (fixing `013_DelegatedHistoryMetadata`'s virtual `delegated_metadata` column) and rebuilds extended FTS5 search indexes alongside message search.
+- **Settled subagent storage compaction:** Compacts oversized `command_execution` and `dynamic_tool` inputs (to 8 KiB) and refreshes `extended_search_text` during >24h settled subagent maintenance passes, keeping SQLite size tightly bounded across migrations `011`–`014`.
+- **Dual-budget context handoff and ACP runtime instructions:** Stops `handoffBudget` from subtracting current user prompt/attachment bytes from the imported history byte cap (tokens already reserve prompt and attachment space), and caches steady-state ACP runtime instructions separately from turn-1 `<workspace_context>` so turn 2 does not spuriously resend `<runtime_info>`.
+
+### Security
+
+- **Secret storage hardening and unified lock serialization:** Startup recovery under the server ownership lock unlinks stale `secret-request-*.bin.<uuid>.tmp` files, both startup recovery and `ServerSecretStore` reject symlinked secrets directories consistently, multi-field file delivery validates and stages atomically while enforcing expiry on replay before the hourly sweep, and answer/consume/expiry/settlement serialize under one lock without leaking secret values or provider reference paths.
+- **Per-question attachment confinement and restricted-field enforcement:** Preserves field-level restrictions (`isSecret`, choice-only, Antigravity exact-option, and ACP constrained schemas) across restart recovery, validates global attachment uniqueness, existence, and ownership before the first claim, keeps `questionAnswer.answers` unpolluted, and leaves Codex `writableRoots` unchanged.
+
 ## [0.2.5] - 2026-12-01
 
 ### Added
@@ -225,7 +259,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.6...HEAD
+[0.2.6]: https://github.com/TokenBrice/hobotnica/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/TokenBrice/hobotnica/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/TokenBrice/hobotnica/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/TokenBrice/hobotnica/compare/v0.2.2...v0.2.3
