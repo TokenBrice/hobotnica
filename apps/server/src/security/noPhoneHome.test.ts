@@ -68,6 +68,7 @@ const EXCLUDED_DIRS = new Set([
 const APP_AND_PACKAGE_EXTENSIONS = new Set([".ts", ".tsx", ".rs", ".css", ".html"]);
 const PACKAGING_LINUX_EXTENSIONS = new Set([".sh", ".lua", ".service", ".desktop"]);
 const SCRIPT_EXTENSIONS = new Set([".ts", ".mjs", ".sh"]);
+const SERVER_SCRIPT_EXTENSIONS = new Set([".ts"]);
 const TEST_FILE_PATTERN = /\.(?:test|testkit)\.[^.]+$/u;
 const WEB_SOURCE_FILE = /\.(?:css|html)$/i;
 const WEB_URL = /(?:https?:\/\/|(?<=[\s"'(=])\/\/)([^/\s"'<>\x60)]+)/gi;
@@ -97,6 +98,7 @@ function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
   const results = [
     NodePath.join(repoRoot, "apps/cockpit/index.html"),
     NodePath.join(repoRoot, "apps/desktop/fallback/index.html"),
+    NodePath.join(repoRoot, "apps/desktop/tauri.conf.json"),
   ];
   for (const parent of ["apps", "packages"]) {
     const parentDir = NodePath.join(repoRoot, parent);
@@ -116,6 +118,11 @@ function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
     results,
   );
   walkMatchingFiles(NodePath.join(repoRoot, "scripts"), SCRIPT_EXTENSIONS, results);
+  walkMatchingFiles(
+    NodePath.join(repoRoot, "apps/server/scripts"),
+    SERVER_SCRIPT_EXTENSIONS,
+    results,
+  );
   return results;
 }
 
@@ -135,6 +142,8 @@ describe("Stage 1c-4 zero-phone-home audit", () => {
     expect(relativeFiles).toContain("apps/cockpit/index.html");
     expect(relativeFiles).toContain("apps/cockpit/src/styles/tokens.css");
     expect(relativeFiles).toContain("apps/desktop/fallback/index.html");
+    expect(relativeFiles).toContain("apps/desktop/tauri.conf.json");
+    expect(relativeFiles.some((file) => file.startsWith("apps/server/scripts/"))).toBe(true);
 
     const violations: Array<string> = [];
     for (const absolutePath of files) {
@@ -161,7 +170,7 @@ describe("Stage 1c-4 zero-phone-home audit", () => {
   });
 
   it.effect(
-    "PreviewBrowser resolves system Chrome or HOBOTNICA_BROWSER_EXECUTABLE locally and never downloads on missing paths",
+    "PreviewBrowser resolves the first executable system candidate or HOBOTNICA_BROWSER_EXECUTABLE locally and never downloads on missing paths",
     () => {
       let httpCalls = 0;
       const trapHttp = Layer.succeed(
@@ -176,17 +185,38 @@ describe("Stage 1c-4 zero-phone-home audit", () => {
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-no-phone-home-" });
 
-        if (NodeFS.existsSync("/usr/bin/google-chrome-stable")) {
-          const systemBrowser = yield* PreviewBrowser.makePreviewBrowser({
-            baseDir,
-            env: {},
-          }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
-          const resolved = yield* systemBrowser.executable;
-          expect(
-            PreviewBrowser.SYSTEM_BROWSER_CANDIDATES.includes(resolved),
-            `expected system candidate, got ${resolved}`,
-          ).toBe(true);
-        }
+        expect(
+          PreviewBrowser.SYSTEM_BROWSER_CANDIDATES.every((candidate) =>
+            NodePath.posix.isAbsolute(candidate),
+          ),
+        ).toBe(true);
+        const missingCandidate = NodePath.join(baseDir, "missing-chromium");
+        const nonExecutableCandidate = NodePath.join(baseDir, "plain-chromium");
+        const firstExecutableCandidate = NodePath.join(baseDir, "system-chromium");
+        const laterExecutableCandidate = NodePath.join(baseDir, "system-chrome");
+        yield* fs.writeFileString(nonExecutableCandidate, "", { mode: 0o644 });
+        yield* fs.writeFileString(firstExecutableCandidate, "", { mode: 0o755 });
+        yield* fs.writeFileString(laterExecutableCandidate, "", { mode: 0o755 });
+        const systemBrowser = yield* PreviewBrowser.makePreviewBrowser({
+          baseDir,
+          env: {},
+          systemCandidates: [
+            missingCandidate,
+            nonExecutableCandidate,
+            firstExecutableCandidate,
+            laterExecutableCandidate,
+          ],
+        }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+        expect(yield* systemBrowser.executable).toBe(firstExecutableCandidate);
+
+        const noSystemBrowser = yield* PreviewBrowser.makePreviewBrowser({
+          baseDir,
+          env: {},
+          systemCandidates: [missingCandidate, nonExecutableCandidate],
+        }).pipe(Effect.provideService(HostProcess.Platform, "linux"));
+        const notFound = yield* noSystemBrowser.executable.pipe(Effect.flip);
+        expect(notFound._tag).toBe("PreviewBrowserInstallError");
+        expect(notFound.message).toContain(missingCandidate);
 
         const customBinary = NodePath.join(baseDir, "custom-chromium");
         yield* fs.writeFileString(customBinary, "#!/bin/sh\necho 'Chromium 140.0.0.0'\n", {

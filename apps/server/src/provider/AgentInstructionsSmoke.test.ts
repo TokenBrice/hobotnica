@@ -6,23 +6,15 @@ import { Tool } from "effect/ai";
 import { describe, expect, it } from "vite-plus/test";
 
 import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
+import { SERVER_MCP_TOOLKITS } from "../mcp/McpHttpServer.ts";
 import { taskPrompt } from "../mcp/delegatedTaskModes.ts";
-import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
-import { HtmlToolkit } from "../mcp/toolkits/html/tools.ts";
-import { IssuesToolkit } from "../mcp/toolkits/issues/tools.ts";
-import { MessageToolkit } from "../mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
-import { PreviewToolkit } from "../mcp/toolkits/preview/tools.ts";
-import { PreviewControlsToolkit } from "../mcp/toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
-import { PullRequestsToolkit } from "../mcp/toolkits/pullRequests/tools.ts";
-import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
-import { ToolSearchToolkit } from "../mcp/toolkits/toolSearch/tools.ts";
-import { WorktreeToolkit } from "../mcp/toolkits/worktree/tools.ts";
 import {
   CLAUDE_PROVIDER,
   makeClaudeQueryOptions,
 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS } from "./acp/AntigravityAcpSupport.ts";
 import {
   buildCodexAdditionalContext,
   CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
@@ -52,21 +44,6 @@ const FORBIDDEN_LEGACY_TOKENS = [
   "schedule_task",
   "write_pull_request_guide",
   "read_pull_request_guide",
-] as const;
-
-const SERVER_MCP_TOOLKITS = [
-  AttachmentToolkit,
-  HtmlToolkit,
-  IssuesToolkit,
-  MessageToolkit,
-  OrchestratorToolkit,
-  PreviewControlsToolkit,
-  PreviewToolkit,
-  ProjectToolkit,
-  PullRequestsToolkit,
-  ThreadToolkit,
-  ToolSearchToolkit,
-  WorktreeToolkit,
 ] as const;
 
 describe("AgentInstructionsSmoke", () => {
@@ -166,6 +143,15 @@ describe("AgentInstructionsSmoke", () => {
       for (const forbidden of FORBIDDEN_LEGACY_TOKENS) {
         expect(text, `${label} must not contain ${forbidden}`).not.toContain(forbidden);
       }
+    }
+  });
+
+  it("keeps legacy tokens out of the Antigravity native tool instructions", () => {
+    expect(ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS.trim().length).toBeGreaterThan(0);
+    for (const forbidden of FORBIDDEN_LEGACY_TOKENS) {
+      expect(ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS, `must not contain ${forbidden}`).not.toContain(
+        forbidden,
+      );
     }
   });
 

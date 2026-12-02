@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit static source audit test.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -18,6 +19,13 @@ function collectSourceFiles(dir: string): ReadonlyArray<string> {
     }
   }
   return results;
+}
+
+function findImageDataUrls(root: string): ReadonlyArray<string> {
+  return collectSourceFiles(root)
+    .filter((filePath) => filePath.endsWith(".tsx"))
+    .filter((filePath) => /data:image\//iu.test(NodeFS.readFileSync(filePath, "utf8")))
+    .map((filePath) => NodePath.relative(root, filePath).replaceAll("\\", "/"));
 }
 
 const FORBIDDEN_PATTERNS: ReadonlyArray<{ readonly label: string; readonly regex: RegExp }> = [
@@ -85,6 +93,32 @@ describe("cockpit CSS and rendering discipline audit", () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it("keeps baked image data URLs out of every cockpit component", () => {
+    expect(findImageDataUrls(SRC_ROOT)).toEqual([]);
+  });
+
+  it("flags image data URLs in components but not in test inputs", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-css-audit-"));
+    try {
+      const write = (relative: string, content: string) => {
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, relative)), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(root, relative), content);
+      };
+      const dataUrl = 'export const Icon = () => <img src="data:image/png;base64,AAAA" />;';
+      write("components/Baked.tsx", dataUrl);
+      write("components/nested/Upper.tsx", dataUrl.replace("data:image", "DATA:IMAGE"));
+      write("components/Baked.test.tsx", dataUrl);
+      write("components/Clean.tsx", 'export const Icon = () => <svg viewBox="0 0 1 1" />;');
+      write("lib/notTsx.ts", 'export const url = "data:image/png;base64,AAAA";');
+      expect([...findImageDataUrls(root)].sort()).toEqual([
+        "components/Baked.tsx",
+        "components/nested/Upper.tsx",
+      ]);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("audits every cockpit stylesheet, including lazy ones, and keeps tokens.css the only Tailwind entry", () => {

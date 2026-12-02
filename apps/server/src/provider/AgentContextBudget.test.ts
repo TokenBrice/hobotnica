@@ -1,5 +1,6 @@
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import { ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS } from "./acp/AntigravityAcpSupport.ts";
+import { BUILT_IN_DRIVERS } from "./builtInDrivers.ts";
 import { hobotnicaAcpPromptWithInstructions } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -302,9 +303,12 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
     } satisfies ThreadIssueLink;
     const threadScopes = [
       ...Object.values(budgetScopes),
-      ...["codex", "antigravity", "acp"].map((provider) => threadScope(provider)),
+      ...BUILT_IN_DRIVERS.map((driver) => threadScope(driver.driverKind)),
       threadScope("codex", { subagent: true, issueTracker: false, outputSchema: true }),
-    ];
+    ].filter(
+      (scope, index, all) =>
+        all.findIndex((other) => other.requestNamespace === scope.requestNamespace) === index,
+    );
     const credentials = new Map(
       threadScopes.map(
         ({

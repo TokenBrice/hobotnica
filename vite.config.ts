@@ -2,6 +2,10 @@ import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 import * as NodeURL from "node:url";
 import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
+import {
+  COCKPIT_ALLOWED_SHARED_SOURCES,
+  cockpitAllowedSharedSpecifiers,
+} from "./scripts/lib/cockpitAllowedShared.ts";
 import { sharedTestDefaults } from "./packages/shared/src/testing/vitestDefaults.ts";
 
 const TEST_EXCLUDE = [
@@ -283,9 +287,7 @@ export default defineConfig({
                     "@effect/**",
                     "@hobotnica/**",
                     "../**/packages/shared/**",
-                    "!@hobotnica/shared/orchestrationV2Timeline",
-                    "!@hobotnica/shared/pinOrderKey",
-                    "!@hobotnica/shared/rosterMatch",
+                    ...cockpitAllowedSharedSpecifiers.map((specifier) => `!${specifier}`),
                   ],
                   allowTypeImports: true,
                   message:
@@ -297,11 +299,7 @@ export default defineConfig({
         },
       },
       {
-        files: [
-          "packages/shared/src/orchestrationV2Timeline.ts",
-          "packages/shared/src/pinOrderKey.ts",
-          "packages/shared/src/rosterMatch.ts",
-        ],
+        files: COCKPIT_ALLOWED_SHARED_SOURCES.map((source) => `packages/shared/src/${source}`),
         rules: {
           "eslint/no-restricted-imports": [
             "error",

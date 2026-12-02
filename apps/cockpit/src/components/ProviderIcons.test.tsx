@@ -1,6 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit component test verifying static source hygiene.
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -156,16 +153,6 @@ describe("ProviderIcons", () => {
     expect(container.querySelectorAll("radialGradient").length).toBeGreaterThanOrEqual(8);
     expect(container.querySelector("feGaussianBlur")).toBeNull();
   });
-
-  it.each(["ProviderIcons.tsx", "ProjectMonogram.tsx", "GitIcons.tsx"])(
-    "keeps image data URLs and Effect imports out of %s",
-    (filename) => {
-      const source = NodeFS.readFileSync(NodePath.join(import.meta.dirname, filename), "utf8");
-
-      expect(source).not.toMatch(/data:image\//i);
-      expect(source).not.toMatch(/from\s+["']effect(?:\/|["'])/);
-    },
-  );
 });
 
 describe("ProjectMonogram", () => {

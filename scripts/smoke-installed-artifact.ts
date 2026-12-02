@@ -8,10 +8,10 @@ import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 import ts from "typescript-legacy";
 import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-packages.ts";
+import { COCKPIT_ALLOWED_SHARED_SOURCES } from "./lib/cockpitAllowedShared.ts";
 import { deriveRuntimeLockfile } from "./lib/stage-runtime-deps.ts";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
-const cockpitSrcDir = NodePath.join(repoRoot, "apps/cockpit/src");
 const iconSources = {
   "favicon.svg": "apps/cockpit/public/favicon.svg",
   "hobotnica-128.png": "apps/desktop/icons/128x128.png",
@@ -24,11 +24,7 @@ const EFFECT_SOURCE_PATTERN =
   /(?:^|[/\\])(?:effect|@effect)(?:@[^/\\]+)?[/\\]|(?:^|[/\\])effect(?:\.[cm]?[jt]s)?$/i;
 const EFFECT_JS_REFERENCE_PATTERN = /["']@?effect\//i;
 const SHARED_SOURCE_PATTERN = /(?:^|\/)packages\/shared\/src\/(.*)$/;
-const ALLOWED_SHARED_SOURCES = new Set([
-  "orchestrationV2Timeline.ts",
-  "pinOrderKey.ts",
-  "rosterMatch.ts",
-]);
+const ALLOWED_SHARED_SOURCES = new Set<string>(COCKPIT_ALLOWED_SHARED_SOURCES);
 const ENTRY_JS_GZIP_BUDGET_BYTES = 175_000;
 const ENTRY_CSS_GZIP_BUDGET_BYTES = 15_000;
 const PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES = 95_000;
@@ -219,36 +215,6 @@ async function allocateFreePort(): Promise<number> {
       });
     });
   });
-}
-
-function verifyZeroBakedOriginsInCockpitSource(srcDir: string): number {
-  assertCondition(NodeFS.existsSync(srcDir), `Missing cockpit source directory ${srcDir}`);
-  let scannedFiles = 0;
-
-  const walk = (dir: string) => {
-    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = NodePath.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(fullPath);
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      if (!/\.tsx?$/i.test(entry.name)) continue;
-      if (/\.(?:test|spec)\.tsx?$/i.test(entry.name)) continue;
-
-      scannedFiles += 1;
-      const source = NodeFS.readFileSync(fullPath, "utf8");
-      const bakedOrigin = FORBIDDEN_BAKED_ORIGIN_PATTERN.exec(source);
-      assertCondition(
-        bakedOrigin === null,
-        `Cockpit source ${NodePath.relative(repoRoot, fullPath)} references forbidden baked origin env var ${bakedOrigin?.[0] ?? ""}`,
-      );
-    }
-  };
-
-  walk(srcDir);
-  assertCondition(scannedFiles > 0, `No non-test TypeScript files found in ${srcDir}`);
-  return scannedFiles;
 }
 
 function verifyZeroEffectInClientMaps(assetsDir: string): number {
@@ -884,7 +850,6 @@ async function main(): Promise<void> {
       );
     }
 
-    const sourceFileCount = verifyZeroBakedOriginsInCockpitSource(cockpitSrcDir);
     const mapCount = verifyZeroEffectInClientMaps(stagedAssetsDir);
     const cssCount = verifyBuiltCssCompliance(stagedAssetsDir);
     const budgets = verifyClientBundleBudgets(stagedAssetsDir, stagedIndexHtml);
@@ -984,7 +949,7 @@ async function main(): Promise<void> {
     );
 
     console.log(
-      `smoke:artifact passed (srcFiles=${sourceFileCount}, maps=${mapCount}, css=${cssCount}, entryJsGz=${budgets.entryJsGzipBytes}B, entryCssGz=${budgets.entryCssGzipBytes}B, pierreWordsGz=${budgets.pierreWordsGzipBytes}B, assets=${emittedAssets.length}, endpoints=${endpoints.length}, port=${port})`,
+      `smoke:artifact passed (maps=${mapCount}, css=${cssCount}, entryJsGz=${budgets.entryJsGzipBytes}B, entryCssGz=${budgets.entryCssGzipBytes}B, pierreWordsGz=${budgets.pierreWordsGzipBytes}B, assets=${emittedAssets.length}, endpoints=${endpoints.length}, port=${port})`,
     );
   } finally {
     if (serverChild !== null) {

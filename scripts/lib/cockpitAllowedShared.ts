@@ -1,0 +1,10 @@
+/** Effect-free `packages/shared/src` modules the cockpit may import at runtime; lint and smoke:artifact both enforce it. */
+export const COCKPIT_ALLOWED_SHARED_SOURCES = [
+  "orchestrationV2Timeline.ts",
+  "pinOrderKey.ts",
+  "rosterMatch.ts",
+] as const;
+
+export const cockpitAllowedSharedSpecifiers = COCKPIT_ALLOWED_SHARED_SOURCES.map(
+  (source) => `@hobotnica/shared/${source.replace(/\.ts$/u, "")}`,
+);
