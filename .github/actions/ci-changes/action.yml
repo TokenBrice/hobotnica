@@ -50,7 +50,9 @@ runs:
           fi
           git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$base" \
             || fail_open "Could not fetch ${base}."
-          # main keeps a full run as the backstop for anything the gate misses.
+          # main runs every JS job as the backstop for anything the gate misses.
+          # Desktop still runs only for its own changes; auto-release checks that
+          # a green desktop run covers the latest one.
           mode=(--full)
         fi
 

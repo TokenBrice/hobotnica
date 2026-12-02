@@ -14,10 +14,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: auto-release
-  cancel-in-progress: false
-
 jobs:
   check:
     name: Check Release Eligibility
@@ -82,6 +78,10 @@ jobs:
     name: Tag and Dispatch Release
     needs: check
     if: needs.check.outputs.should_release == 'true'
+    # Job-level so skipped runs never queue here and evict a pending release.
+    concurrency:
+      group: auto-release
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

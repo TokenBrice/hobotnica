@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   cargoLock,
   cargoManifest,
+  hasReleaseNotes,
   jsonManifests,
   readChangelogVersion,
   releaseChangelog,
@@ -98,6 +99,18 @@ describe("releaseChangelog", () => {
     expect(() => releaseChangelog(changelogFor("1.2.3"), "0.0.1", "2026-12-02")).toThrow(
       "already lists 0.0.1 below a newer release",
     );
+  });
+});
+
+describe("hasReleaseNotes", () => {
+  it("requires non-blank notes under the release heading", () => {
+    expect(hasReleaseNotes(changelogFor("0.2.8"), "0.2.8")).toBe(true);
+    expect(hasReleaseNotes(changelogFor("0.2.8"), "0.0.1")).toBe(true);
+    expect(hasReleaseNotes(changelogFor("0.2.8"), "9.9.9")).toBe(false);
+    const empty = changelogFor("0.2.8").replace("- Current release.", " \t");
+    expect(hasReleaseNotes(empty, "0.2.8")).toBe(false);
+    expect(hasReleaseNotes("## [0.2.8]\n\n- Notes.\n", "0.2.8")).toBe(true);
+    expect(hasReleaseNotes("## [0.2.8]\r\n\r\n## [0.2.7]\r\n- Notes.\r\n", "0.2.8")).toBe(false);
   });
 });
 
@@ -195,6 +208,11 @@ it("validates release tags and bumps the manifests and changelog together", () =
 
     NodeFS.writeFileSync(changelogPath, released.replace(/^\[987\.6\.5-rc\.1\]:.*\n/m, ""));
     expect(run("scripts/check-versions.ts").status).toBe(1);
+
+    NodeFS.writeFileSync(changelogPath, changelogFor(next, "").replace("- Current release.\n", ""));
+    const noNotes = run("scripts/check-versions.ts", next);
+    expect(noNotes.status).toBe(1);
+    expect(noNotes.stdout).toContain(`CHANGELOG.md ([${next}] release notes)`);
 
     NodeFS.writeFileSync(changelogPath, changelogFor(next, ""));
     const empty = run("scripts/release-bump.mjs", "987.6.6");

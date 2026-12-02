@@ -136,6 +136,12 @@ jobs:
           VERSION="${TAG#v}"
           CORE_AND_PRE="${VERSION%%+*}"
           flags=()
-          if [[ "$CORE_AND_PRE" == *-* ]]; then flags+=(--prerelease); fi
+          # LATEST is empty on a tag push, which keeps GitHub's default; a
+          # prerelease can never be latest.
+          if [[ "$CORE_AND_PRE" == *-* ]]; then
+            flags+=(--prerelease)
+          elif [[ "$LATEST" == "true" ]]; then
+            flags+=(--latest)
+          fi
           if [[ "$LATEST" == "false" ]]; then flags+=(--latest=false); fi
           gh release create "$TAG" --verify-tag --title "Hobotnica $TAG" --notes-file "$RUNNER_TEMP/hobotnica-release-notes.md" "${flags[@]}"

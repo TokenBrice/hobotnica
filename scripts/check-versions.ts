@@ -62,6 +62,17 @@ export function releaseLinkVersion(changelog: string, version: string) {
   return previous === undefined ? /\/releases\/tag\/v(\S+)$/.exec(target)?.[1] : undefined;
 }
 
+// Matches the notes release.yml publishes: the lines under the release heading
+// up to the next ## heading.
+export function hasReleaseNotes(changelog: string, version: string) {
+  const heading = `## [${version}]`;
+  const lines = changelog.split(/\r?\n/);
+  const start = lines.findIndex((line) => line === heading || line.startsWith(`${heading} - `));
+  if (start === -1) return false;
+  const end = lines.findIndex((line, index) => index > start && line.startsWith("## "));
+  return lines.slice(start + 1, end === -1 ? undefined : end).some((line) => /\S/.test(line));
+}
+
 // Moves the [Unreleased] notes under a new release heading and points the
 // compare links at it. Re-running for the latest release only repairs links.
 export function releaseChangelog(changelog: string, version: string, date: string) {
@@ -118,10 +129,14 @@ if (import.meta.main) {
       version: isSemver(expected) ? releaseLinkVersion(changelog, expected) : undefined,
     },
     { file: "CHANGELOG.md ([Unreleased] compare base)", version: unreleasedLinkBase(changelog) },
+    {
+      file: `CHANGELOG.md ([${String(expected)}] release notes)`,
+      version: isSemver(expected) && hasReleaseNotes(changelog, expected) ? expected : undefined,
+    },
   );
   if (extra.length > 0 || !isSemver(expected) || rows.some(({ version }) => version !== expected)) {
     console.error(
-      `Expected every release version to match ${String(expected)} and be valid SemVer.`,
+      `Expected every release version to match ${String(expected)}, be valid SemVer, and have release notes.`,
     );
     console.table(
       rows.map(({ file, version }) => ({

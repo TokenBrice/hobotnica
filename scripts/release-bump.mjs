@@ -4,6 +4,7 @@ import {
   cargoLockVersion,
   cargoManifest,
   cargoManifestVersion,
+  hasReleaseNotes,
   isSemver,
   jsonManifests,
   readSource,
@@ -19,13 +20,6 @@ if (!isSemver(version) || extra.length > 0) {
 }
 
 const today = new Date().toISOString().slice(0, 10);
-
-function hasReleaseNotes(changelog, release) {
-  const lines = changelog.split(/\r?\n/);
-  const start = lines.findIndex((line) => line.startsWith(`## [${release}]`));
-  const end = lines.findIndex((line, index) => index > start && line.startsWith("## "));
-  return lines.slice(start + 1, end === -1 ? undefined : end).some((line) => /\S/.test(line));
-}
 
 function bumpCargoVersion(file, pattern) {
   const contents = readSource(file);

@@ -8,6 +8,8 @@ const SEMVER =
 const SHA = /^[0-9a-f]{40}$/;
 const DESKTOP_JOB = "Test Desktop";
 const DESKTOP_HISTORY_LIMIT = 200;
+// Changes to these paths make CI run Test Desktop (see ci-changes.cjs).
+const DESKTOP_INPUTS = ["apps/desktop", "rust-toolchain.toml", ".github/workflows/ci.yml"];
 
 export function parseSemver(version) {
   const match = typeof version === "string" ? SEMVER.exec(version) : null;
@@ -51,25 +53,41 @@ export function isLatestRelease(version, releases) {
     .every((other) => compareSemver(version, other) >= 0);
 }
 
-// history() walks first-parent commits from head_sha back, newest first. Each
-// entry carries the Test Desktop conclusion of that commit's latest CI push
-// run (null without one) and marks the latest commit that changed apps/desktop.
+// history() yields desktopHistory() entries for the release commit.
 export function decideDesktop(triggering, history) {
   if (triggering === "success") return { ok: true, reason: "Test Desktop passed in this CI run." };
   if (triggering !== "skipped")
     return { ok: false, reason: `Test Desktop concluded ${triggering ?? "without a result"}.` };
-  for (const { sha, conclusion, desktopCommit } of history()) {
+  for (const { sha, conclusion, desktopChange } of history()) {
+    if (desktopChange)
+      return {
+        ok: false,
+        reason: `No green Test Desktop run since ${desktopChange} changed desktop inputs.`,
+      };
     if (conclusion === "success")
       return { ok: true, reason: `Test Desktop last ran green on ${sha}.` };
     if (conclusion !== null && conclusion !== "skipped")
       return { ok: false, reason: `Test Desktop concluded ${conclusion} on ${sha}.` };
-    if (desktopCommit)
-      return {
-        ok: false,
-        reason: `No green Test Desktop run since apps/desktop last changed in ${sha}.`,
-      };
   }
   return { ok: false, reason: "No green Test Desktop run found in recent main history." };
+}
+
+// Walks first-parent commits from target back, newest first. A run at a commit
+// only vouches for target when no desktop input changed between them, so
+// desktopChange names the newest such change (a side branch merged later
+// counts) and the walk never asks for that commit's conclusion.
+export function* desktopHistory(dir, target, conclusionAt) {
+  const commits = git(dir, [
+    "rev-list",
+    "--first-parent",
+    `--max-count=${DESKTOP_HISTORY_LIMIT}`,
+    target,
+  ]);
+  for (const sha of commits.split("\n").filter(Boolean)) {
+    const desktopChange =
+      git(dir, ["rev-list", "-1", `${sha}..${target}`, "--", ...DESKTOP_INPUTS]) || null;
+    yield { sha, conclusion: desktopChange ? null : conclusionAt(sha), desktopChange };
+  }
 }
 
 const skip = (reason) => ({ action: "skip", reason });
@@ -101,17 +119,21 @@ export function decideAutoRelease(state) {
     return fail(`Release ${tag} exists as a draft; publish or delete it before releasing.`);
   if (release) return { action: "noop", reason: `Release ${tag} is already published.` };
 
-  const desktop = decideDesktop(state.desktopTriggering(), state.desktopHistory);
+  // An existing tag is released as is, so desktop CI must vouch for its commit.
+  const tagCommit = state.tagCommit(tag);
+  const target = tagCommit ?? sha;
+  const desktop = decideDesktop(target === sha ? state.desktopTriggering() : "skipped", () =>
+    state.desktopHistory(target),
+  );
   if (!desktop.ok) return fail(`${desktop.reason} Fix desktop CI before releasing ${tag}.`);
 
-  const tagCommit = state.tagCommit(tag);
   return {
     action: "release",
     reason: tagCommit
       ? `Tag ${tag} already points at ${tagCommit}; publishing its release.`
       : `Tagging ${sha} as ${tag} and publishing it.`,
     tag,
-    sha: tagCommit ?? sha,
+    sha: target,
     createTag: tagCommit === null,
     latest: isLatestRelease(version, state.publishedReleases()),
   };
@@ -145,6 +167,12 @@ function ghPages(path, key) {
   return JSON.parse(result.stdout).flatMap((page) => (key ? page[key] : page));
 }
 
+function git(dir, args) {
+  const result = run("git", ["-C", dir, ...args]);
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+  return result.stdout.trim();
+}
+
 const isAncestorIn = (dir, ancestor, descendant) =>
   run("git", ["-C", dir, "merge-base", "--is-ancestor", ancestor, descendant]).status === 0;
 
@@ -160,17 +188,17 @@ function liveState(env) {
     return jobs.find((job) => job.name === DESKTOP_JOB)?.conclusion ?? null;
   };
 
+  const ciPushRuns = (commit) =>
+    ghPages(
+      `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${commit}&event=push&branch=main&per_page=100`,
+      "workflow_runs",
+    );
+
   let ciRun;
   let trigger;
   if (env.EVENT_NAME === "workflow_dispatch") {
     const sha = env.INPUT_SHA ?? "";
-    ciRun = SHA.test(sha)
-      ? newest(
-          gh(
-            `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&branch=main&per_page=100`,
-          ).workflow_runs,
-        )
-      : undefined;
+    ciRun = SHA.test(sha) ? newest(ciPushRuns(sha)) : undefined;
     trigger = {
       runEvent: ciRun?.event ?? "push",
       headBranch: ciRun?.head_branch ?? "main",
@@ -218,41 +246,11 @@ function liveState(env) {
         : ref.object.sha;
     },
     desktopTriggering: () => desktopConclusion(ciRun),
-    *desktopHistory() {
-      const changed = run("git", [
-        "-C",
-        mainDir,
-        "log",
-        "-1",
-        "--format=%H",
-        sha,
-        "--",
-        "apps/desktop",
-      ]);
-      const desktopCommit = changed.stdout.trim();
-      const runs = gh(
-        `repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100`,
-      ).workflow_runs;
-      const commits = run("git", [
-        "-C",
-        mainDir,
-        "rev-list",
-        "--first-parent",
-        `--max-count=${DESKTOP_HISTORY_LIMIT}`,
-        sha,
-      ]).stdout.split("\n");
-      for (const commit of commits.filter(Boolean)) {
-        const latest = newest(runs.filter((candidate) => candidate.head_sha === commit));
-        yield {
-          sha: commit,
-          conclusion: latest ? desktopConclusion(latest) : null,
-          desktopCommit:
-            desktopCommit === "" ||
-            commit === desktopCommit ||
-            !isAncestorIn(mainDir, desktopCommit, commit),
-        };
-      }
-    },
+    desktopHistory: (target) =>
+      desktopHistory(mainDir, target, (commit) => {
+        const latest = newest(ciPushRuns(commit));
+        return latest ? desktopConclusion(latest) : null;
+      }),
     publishedReleases: () =>
       listReleases().map((release) => ({
         tagName: release.tag_name,

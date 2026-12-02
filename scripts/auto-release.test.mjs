@@ -1,8 +1,13 @@
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import {
   compareSemver,
   decideAutoRelease,
   decideDesktop,
+  desktopHistory,
   isLatestRelease,
   parseSemver,
   releaseOutputs,
@@ -156,15 +161,41 @@ describe("auto-release eligibility", () => {
   });
 
   it("releases the commit an existing tag points at", () => {
-    expect(decide({ tagCommit: older })).toMatchObject({ sha: older, createTag: false });
+    expect(
+      decide({
+        tagCommit: older,
+        desktopHistory: () => [{ sha: older, conclusion: "success", desktopChange: null }],
+      }),
+    ).toMatchObject({ sha: older, createTag: false });
+  });
+
+  it("checks desktop CI for an existing tag's commit, not the triggering commit", () => {
+    const targets = [];
+    const { state: input, calls } = state({
+      tagCommit: older,
+      desktopTriggering: "success",
+      desktopHistory: (target) => {
+        targets.push(target);
+        return [
+          { sha: older, conclusion: "skipped", desktopChange: null },
+          { sha: oldest, conclusion: "failure", desktopChange: null },
+        ];
+      },
+    });
+    expect(decideAutoRelease(input)).toEqual({
+      action: "fail",
+      reason: `Test Desktop concluded failure on ${oldest}. Fix desktop CI before releasing v1.2.0.`,
+    });
+    expect(targets).toEqual([older]);
+    expect(calls).not.toContain("desktopTriggering");
   });
 
   it("uses the latest desktop history when this run skipped Test Desktop", () => {
     const { state: input, calls } = state({
       desktopTriggering: "skipped",
       desktopHistory: [
-        { sha, conclusion: "skipped", desktopCommit: false },
-        { sha: older, conclusion: "success", desktopCommit: true },
+        { sha, conclusion: "skipped", desktopChange: null },
+        { sha: older, conclusion: "success", desktopChange: null },
       ],
     });
     expect(decideAutoRelease(input).action).toBe("release");
@@ -176,8 +207,8 @@ describe("auto-release eligibility", () => {
       decide({
         desktopTriggering: "skipped",
         desktopHistory: [
-          { sha, conclusion: "skipped", desktopCommit: false },
-          { sha: older, conclusion: "failure", desktopCommit: true },
+          { sha, conclusion: "skipped", desktopChange: null },
+          { sha: older, conclusion: "failure", desktopChange: null },
         ],
       }),
     ).toEqual({
@@ -187,9 +218,8 @@ describe("auto-release eligibility", () => {
   });
 
   it("does not tag when desktop is red", () => {
-    const { state: input, calls } = state({ desktopTriggering: "failure" });
+    const { state: input } = state({ desktopTriggering: "failure" });
     expect(decideAutoRelease(input).action).toBe("fail");
-    expect(calls).not.toContain("tagCommit");
     expect(releaseOutputs(decideAutoRelease(input))).toEqual({
       should_release: "false",
       should_create_tag: "false",
@@ -233,9 +263,9 @@ describe("desktop verification", () => {
     const read = [];
     function* history() {
       for (const entry of [
-        { sha, conclusion: "skipped", desktopCommit: false },
-        { sha: older, conclusion: "success", desktopCommit: false },
-        { sha: oldest, conclusion: "failure", desktopCommit: true },
+        { sha, conclusion: "skipped", desktopChange: null },
+        { sha: older, conclusion: "success", desktopChange: null },
+        { sha: oldest, conclusion: "failure", desktopChange: null },
       ]) {
         read.push(entry.sha);
         yield entry;
@@ -250,27 +280,105 @@ describe("desktop verification", () => {
 
   it("fails a pending run in history", () => {
     expect(
-      decideDesktop("skipped", () => [{ sha: older, conclusion: "pending", desktopCommit: false }]),
+      decideDesktop("skipped", () => [{ sha: older, conclusion: "pending", desktopChange: null }]),
     ).toEqual({ ok: false, reason: `Test Desktop concluded pending on ${older}.` });
   });
 
-  it("fails when the last apps/desktop commit has no green run", () => {
+  it("fails when no green run covers the latest desktop change", () => {
     expect(
       decideDesktop("skipped", () => [
-        { sha, conclusion: "skipped", desktopCommit: false },
-        { sha: older, conclusion: null, desktopCommit: true },
-        { sha: oldest, conclusion: "success", desktopCommit: false },
+        { sha, conclusion: "skipped", desktopChange: null },
+        { sha: older, conclusion: null, desktopChange: null },
+        { sha: oldest, conclusion: null, desktopChange: older },
       ]),
     ).toEqual({
       ok: false,
-      reason: `No green Test Desktop run since apps/desktop last changed in ${older}.`,
+      reason: `No green Test Desktop run since ${older} changed desktop inputs.`,
     });
   });
 
   it("fails when history runs out", () => {
     expect(
-      decideDesktop("skipped", () => [{ sha, conclusion: null, desktopCommit: false }]).ok,
+      decideDesktop("skipped", () => [{ sha, conclusion: null, desktopChange: null }]).ok,
     ).toBe(false);
+  });
+});
+
+describe("desktop history", () => {
+  // main: A - B ----- M - T   (B has a green desktop run; M merges side)
+  //        \         /
+  // side:   D -------         (D changes apps/desktop)
+  function mergeGraph() {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-auto-release-"));
+    const git = (...args) =>
+      NodeChildProcess.execFileSync(
+        "git",
+        ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
+        {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+        },
+      ).trim();
+    const commit = (file, message) => {
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, file)), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, file), `${message}\n`);
+      git("add", file);
+      git("commit", "-q", "-m", message);
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q", "-b", "main");
+    const a = commit("README.md", "A");
+    const b = commit("src/b.ts", "B");
+    git("checkout", "-q", "-b", "side", a);
+    const d = commit("apps/desktop/src/main.rs", "D");
+    git("checkout", "-q", "main");
+    git("merge", "-q", "--no-ff", "-m", "M", "side");
+    const m = git("rev-parse", "HEAD");
+    const t = commit("src/t.ts", "T");
+    return { dir, b, d, m, t, commit };
+  }
+
+  function walk(dir, target, conclusions) {
+    const asked = [];
+    const result = decideDesktop("skipped", () =>
+      desktopHistory(dir, target, (commit) => {
+        asked.push(commit);
+        return conclusions[commit] ?? null;
+      }),
+    );
+    return { result, asked };
+  }
+
+  it("rejects a green run from before a side branch's desktop change was merged", () => {
+    const { dir, b, d, m, t } = mergeGraph();
+    try {
+      const { result, asked } = walk(dir, t, { [t]: "skipped", [m]: "skipped", [b]: "success" });
+      expect(result).toEqual({
+        ok: false,
+        reason: `No green Test Desktop run since ${d} changed desktop inputs.`,
+      });
+      expect(asked).toEqual([t, m]);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts a green run that includes the latest desktop change", () => {
+    const { dir, b, m, t, commit } = mergeGraph();
+    try {
+      expect(walk(dir, t, { [t]: "skipped", [m]: "success", [b]: "failure" }).result).toEqual({
+        ok: true,
+        reason: `Test Desktop last ran green on ${m}.`,
+      });
+      const toolchain = commit("rust-toolchain.toml", "toolchain");
+      expect(walk(dir, toolchain, { [m]: "success" }).result).toEqual({
+        ok: false,
+        reason: `No green Test Desktop run since ${toolchain} changed desktop inputs.`,
+      });
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
