@@ -333,6 +333,13 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
       "apps/cockpit/src/state/orchestrationV2Projection.test.ts",
     ],
   ],
+  [
+    /^(?:packages\/contracts\/(?:src\/cockpitWireTypes\.gen|scripts\/cockpitWireTypes\.source)|scripts\/generate-cockpit-wire-types)\.ts$/,
+    [
+      "packages/contracts/src/cockpitWireTypes.test.ts",
+      "scripts/generate-cockpit-wire-types.test.ts",
+    ],
+  ],
   [/^\.github\/scripts\/ci-changes\.cjs$/, ["scripts/check-changed.test.ts"]],
   [
     /^apps\/server\/src\/testUtils\/(?:serverCiExcludes\.ts|shardWeights\.json)$/,
@@ -378,7 +385,7 @@ const VERSION_MANIFESTS = new Set([
 ]);
 // Inputs and output of `scripts/generate-cockpit-wire-types.ts`.
 const COCKPIT_WIRE_TYPES_INPUT =
-  /^(?:packages\/contracts\/(?:src|scripts)\/|scripts\/generate-cockpit-wire-types\.ts$)/;
+  /^(?:packages\/contracts\/(?:src|scripts)\/|(?:scripts\/generate-cockpit-wire-types\.ts|tsconfig\.base\.json|packages\/contracts\/tsconfig\.json|pnpm-lock\.yaml|scripts\/package\.json)$)/;
 // Lint rules and the root config apply to every file, not just the changed ones.
 const WHOLE_REPO_LINT = /^(oxlint-plugin-hobotnica\/|vite\.config\.ts$)/;
 const VITEST_WORKERS = 4;

@@ -1,9 +1,8 @@
 /**
- * Zero-dependency, type-only JSON wire contracts for `apps/cockpit`.
- * Mirrors `apps/server` JSON-encoded RPC/HTTP codecs with ISO timestamps and zero imports.
- *
- * The `Wire*` shapes are generated into `./cockpitWireTypes.gen.ts` from the contract schemas
- * (run `vp run generate:cockpit-wire-types`). This file adds the generic RPC framing by hand.
+ * Zero-dependency, type-only JSON wire contracts for `apps/cockpit`. Its only import is a
+ * type-only re-export of `./cockpitWireTypes.gen.ts`, which generates the `Wire*` shapes from the
+ * contract schemas (run `vp run generate:cockpit-wire-types`). The generic RPC framing below is
+ * written by hand.
  */
 export type * from "./cockpitWireTypes.gen.ts";
 

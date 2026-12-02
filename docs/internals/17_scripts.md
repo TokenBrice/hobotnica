@@ -37,9 +37,11 @@ Generated files are checked, not trusted. Each generator takes `--check`, which 
 instead of writing when the committed output is stale, and CI plus `check:changed` run it when its
 inputs change: `graphqlgen` for `packages/source-control-github`, and
 [`scripts/generate-cockpit-wire-types.ts`](../../scripts/generate-cockpit-wire-types.ts)
-(`vp run generate:cockpit-wire-types`, `vp run check:cockpit-wire-types`) for changes under
-`packages/contracts/src/` or `packages/contracts/scripts/`. It formats its output with `oxfmt`, so
-a second run is byte-identical. It reads the compiler API from `typescript-legacy`, because the
+(`vp run generate:cockpit-wire-types`, `vp run check:cockpit-wire-types`) for changes to the
+generator itself, under `packages/contracts/src/` or `packages/contracts/scripts/`, or to the
+compiler inputs it resolves (`tsconfig.base.json`, `packages/contracts/tsconfig.json`,
+`scripts/package.json`, `pnpm-lock.yaml`). It formats its output with `oxfmt`, so a second run is
+byte-identical. It reads the compiler API from `typescript-legacy`, because the
 native compiler exports none.
 
 ## Exceptions

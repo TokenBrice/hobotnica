@@ -334,7 +334,12 @@ class ShapeReader {
                 : elementFlags & ts.ElementFlags.Variable
                   ? "rest"
                   : "required";
-            return { shape: this.read(element, `[${index}]`), flag };
+            // Like optional keys, optional elements are absent rather than undefined.
+            const shape =
+              flag === "optional"
+                ? this.defined(element, `[${index}]`)
+                : this.read(element, `[${index}]`);
+            return { shape, flag };
           });
         return table.make({ kind: "tuple", readonly: target.readonly, elements });
       }
@@ -364,6 +369,18 @@ class ShapeReader {
     return properties.toSorted((a, b) => rank(a) - rank(b));
   }
 
+  private defined(type: ts.Type, at: string): Shape {
+    if (type.isUnion()) {
+      const defined = type.types.filter((member) => (member.flags & ts.TypeFlags.Undefined) === 0);
+      if (defined.length !== type.types.length) {
+        return this.table.union(defined.map((member) => this.read(member, at)));
+      }
+    } else if (type.flags & ts.TypeFlags.Undefined) {
+      return this.table.keyword("never");
+    }
+    return this.read(type, at);
+  }
+
   private object(type: ts.Type): Shape {
     const checker = this.checker;
     if (type.getCallSignatures().length > 0 || type.getConstructSignatures().length > 0) {
@@ -373,23 +390,10 @@ class ShapeReader {
       const name = symbol.getName();
       if (name.startsWith("__@")) return this.unsupported(type);
       const optional = (symbol.flags & ts.SymbolFlags.Optional) !== 0;
-      let propertyType = checker.getTypeOfSymbol(symbol);
+      const propertyType = checker.getTypeOfSymbol(symbol);
       // Optional wire keys are absent rather than undefined.
-      if (optional && propertyType.isUnion()) {
-        const defined = propertyType.types.filter(
-          (member) => (member.flags & ts.TypeFlags.Undefined) === 0,
-        );
-        if (defined.length !== propertyType.types.length) {
-          return {
-            name,
-            optional,
-            shape: this.table.union(defined.map((member) => this.read(member, name))),
-          };
-        }
-      } else if (optional && propertyType.flags & ts.TypeFlags.Undefined) {
-        propertyType = checker.getNeverType();
-      }
-      return { name, optional, shape: this.read(propertyType, name) };
+      const shape = optional ? this.defined(propertyType, name) : this.read(propertyType, name);
+      return { name, optional, shape };
     });
     let index: { shape: Shape; readonly: boolean } | undefined;
     for (const info of checker.getIndexInfosOfType(type)) {
@@ -455,11 +459,13 @@ class Printer {
         return shape.readonly ? `ReadonlyArray<${element}>` : `Array<${element}>`;
       }
       case "tuple": {
-        const elements = shape.elements.map(({ shape: element, flag }) =>
-          flag === "rest"
-            ? `...Array<${this.print(element)}>`
-            : `${this.print(element)}${flag === "optional" ? "?" : ""}`,
-        );
+        const elements = shape.elements.map(({ shape: element, flag }) => {
+          const text = this.print(element);
+          if (flag === "rest") return `...Array<${text}>`;
+          if (flag === "required") return text;
+          // `?` binds tighter than `|` and `&`, so a union needs parentheses.
+          return element.kind === "union" && text.includes("|") ? `(${text})?` : `${text}?`;
+        });
         return `${shape.readonly ? "readonly " : ""}[${elements.join(", ")}]`;
       }
       case "object":
@@ -505,7 +511,10 @@ const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 const OVERRIDES = "CockpitWireOverrides";
 
-function readAliases(root: string): {
+function readAliases(
+  root: string,
+  sourceText: string | undefined,
+): {
   readonly checker: ts.TypeChecker;
   readonly aliases: ReadonlyArray<Alias>;
   readonly overrides: ReadonlyArray<readonly [string, ts.Type]>;
@@ -522,7 +531,18 @@ function readAliases(root: string): {
     },
   );
   if (!config) return fail(`Cannot read ${configPath}`);
-  const program = ts.createProgram([sourcePath], { ...config.options, noEmit: true });
+  const options = { ...config.options, noEmit: true };
+  const host = ts.createCompilerHost(options);
+  if (sourceText !== undefined) {
+    const { getSourceFile, readFile } = host;
+    host.getSourceFile = (fileName, languageVersion, ...rest) =>
+      ts.sys.resolvePath(fileName) === sourcePath
+        ? ts.createSourceFile(fileName, sourceText, languageVersion)
+        : getSourceFile(fileName, languageVersion, ...rest);
+    host.readFile = (fileName) =>
+      ts.sys.resolvePath(fileName) === sourcePath ? sourceText : readFile(fileName);
+  }
+  const program = ts.createProgram([sourcePath], options, host);
   const source = program.getSourceFile(sourcePath);
   if (!source) return fail(`Cannot read ${sourceFile}`);
   const diagnostics = ts.getPreEmitDiagnostics(program, source);
@@ -577,9 +597,10 @@ const HEADER = `// Generated by scripts/generate-cockpit-wire-types.ts from
 // Zero imports and zero runtime code: \`apps/cockpit\` loads these types as-is.
 `;
 
-// Returns the unformatted generated module for the repository at `root`.
-export function renderCockpitWireTypes(root: string): string {
-  const { checker, aliases, overrides } = readAliases(root);
+// Returns the unformatted generated module for the repository at `root`. `sourceText` stands in
+// for the source file's contents, so tests can render fixtures.
+export function renderCockpitWireTypes(root: string, sourceText?: string): string {
+  const { checker, aliases, overrides } = readAliases(root, sourceText);
   const table = new ShapeTable();
   const reader = new ShapeReader(checker, table, aliases);
   const read = aliases.map((alias) => [alias.name, reader.read(alias.type, alias.name)] as const);

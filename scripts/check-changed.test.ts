@@ -642,12 +642,29 @@ describe("planChecks test selection", () => {
     "packages/contracts/src/cockpitWireTypes.gen.ts",
     "packages/contracts/scripts/cockpitWireTypes.source.ts",
     "scripts/generate-cockpit-wire-types.ts",
+    "tsconfig.base.json",
+    "packages/contracts/tsconfig.json",
+    "pnpm-lock.yaml",
+    "scripts/package.json",
   ])("checks the generated cockpit wire types when %s changes", async (file) => {
     const plan = await planFor([file]);
     assert.deepStrictEqual(plan.commands.find(({ name }) => name === "cockpit wire types")?.args, [
       "run",
       "check:cockpit-wire-types",
     ]);
+  });
+
+  it.each([
+    "packages/contracts/src/cockpitWireTypes.gen.ts",
+    "packages/contracts/scripts/cockpitWireTypes.source.ts",
+    "scripts/generate-cockpit-wire-types.ts",
+  ])("runs the cockpit wire type and generator tests when %s changes", async (file) => {
+    const args = vitestArgs(await planFor([file]))!;
+    // A suite filter covers the test when its package suite already runs.
+    const covered = (test: string) =>
+      args.includes(test) || args.some((arg) => NodePath.join(repoRoot, test).startsWith(arg));
+    assert.isTrue(covered("packages/contracts/src/cockpitWireTypes.test.ts"));
+    assert.isTrue(covered("scripts/generate-cockpit-wire-types.test.ts"));
   });
 
   it.each([

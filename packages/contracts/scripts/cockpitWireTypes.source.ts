@@ -511,9 +511,11 @@ export type NormalizeWireValue<E, D> = unknown extends E
           ? E
           : E extends ReadonlyArray<infer Item>
             ? number extends E["length"]
-              ? E extends unknown[]
-                ? Array<NormalizeWire<Item, ArrayItem<D>>>
-                : ReadonlyArray<NormalizeWire<Item, ArrayItem<D>>>
+              ? E extends readonly [unknown, ...Array<unknown>]
+                ? { [K in keyof E]: NormalizeWire<E[K], ValueAt<D, K>> }
+                : E extends unknown[]
+                  ? Array<NormalizeWire<Item, ArrayItem<D>>>
+                  : ReadonlyArray<NormalizeWire<Item, ArrayItem<D>>>
               : { [K in keyof E]: NormalizeWire<E[K], ValueAt<D, K>> }
             : E extends object
               ? string extends UnbrandKey<keyof E>
@@ -627,13 +629,15 @@ type CanonicalInputMember<T> =
     ? WireModelSelection
     : IsExact<T, Schema.Json> extends true
       ? T
-      : T extends Array<infer Item>
-        ? Array<CanonicalInput<Item>>
-        : T extends ReadonlyArray<infer Item>
-          ? ReadonlyArray<CanonicalInput<Item>>
-          : T extends object
-            ? { readonly [K in keyof T]: CanonicalInput<T[K]> }
-            : T;
+      : T extends readonly [unknown, ...Array<unknown>]
+        ? { [K in keyof T]: CanonicalInput<T[K]> }
+        : T extends Array<infer Item>
+          ? Array<CanonicalInput<Item>>
+          : T extends ReadonlyArray<infer Item>
+            ? ReadonlyArray<CanonicalInput<Item>>
+            : T extends object
+              ? { readonly [K in keyof T]: CanonicalInput<T[K]> }
+              : T;
 
 /**
  * The WS surface the cockpit types against. Settings, keybindings, and thread streams stay
@@ -644,6 +648,7 @@ type CanonicalInputMember<T> =
 type CockpitWsRpcMap = Omit<
   EncodedWsRpcMap,
   | "server.updateSettings"
+  | "projects.mutate"
   | "orchestration.dispatchCommand"
   | "orchestration.launchThread"
   | "orchestration.subscribeThread"
@@ -651,6 +656,11 @@ type CockpitWsRpcMap = Omit<
   readonly "server.updateSettings": WsRpcEntry<
     WireServerUpdateSettingsInput,
     WireServerSettings,
+    false
+  >;
+  readonly "projects.mutate": WsRpcEntry<
+    WireProjectMutation,
+    EncodedWsRpcMap["projects.mutate"]["response"],
     false
   >;
   readonly "orchestration.dispatchCommand": WsRpcEntry<
@@ -1339,9 +1349,20 @@ export type WireServerSettings = PartialKeys<
   | "waylandPresence"
   | "themePreference"
 >;
-export type WireClientServerSettingsPatch = CanonicalInput<
-  JsonEncoded<typeof ClientServerSettingsPatch>
->;
+// Patches write canonical values: forward-compatible fields take their decoded type, and nested
+// settings keep the keys their decoded type requires. Project override entries round-trip keys
+// from other server versions.
+type ClientServerSettingsPatchJson = JsonEmitted<typeof ClientServerSettingsPatch>;
+type ProjectSettingsOverridesPatchEntry = NonNullable<
+  RecordValue<FieldOf<ClientServerSettingsPatchJson, "projectSettingsOverrides">>
+> & { readonly [key: string]: unknown };
+export type WireClientServerSettingsPatch = CanonicalInput<{
+  readonly [K in keyof ClientServerSettingsPatchJson]: K extends "projectSettingsOverrides"
+    ? { readonly [key: string]: ProjectSettingsOverridesPatchEntry | null }
+    : K extends "textGenerationModelSelection"
+      ? WireModelSelectionPatch
+      : ClientServerSettingsPatchJson[K];
+}>;
 export type WireServerUpdateSettingsInput = {
   readonly patch: WireClientServerSettingsPatch;
   readonly providerInstanceMutation?: WireProviderInstanceMutation;

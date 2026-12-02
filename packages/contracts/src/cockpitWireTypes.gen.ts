@@ -5795,13 +5795,16 @@ export interface WireManagedPolicySummary {
   readonly supportUrl?: string;
   readonly limits?: {
     readonly providers?: {
-      readonly allowedDrivers?: ReadonlyArray<string>;
+      readonly allowedDrivers?: readonly [string, ...Array<string>];
       readonly lockedInstanceFields?: {
         readonly [key: string]: ReadonlyArray<string>;
       };
     };
     readonly maxRuntimeMode?: WireRuntimeMode;
-    readonly clients?: ReadonlyArray<"desktop" | "local-browser" | "remote">;
+    readonly clients?: readonly [
+      "desktop" | "local-browser" | "remote",
+      ...Array<"desktop" | "local-browser" | "remote">,
+    ];
     readonly connect?: boolean;
     readonly webhookTasks?: boolean;
     readonly telemetry?: boolean;
@@ -6250,16 +6253,16 @@ export interface WireClientServerSettingsPatch {
   readonly favorites?: ReadonlyArray<WireModelFavorite>;
   readonly providerModelPreferences?: {
     readonly [key: string]: {
-      readonly modelOrder?: ReadonlyArray<string>;
-      readonly hiddenModels?: ReadonlyArray<string>;
+      readonly modelOrder: ReadonlyArray<string>;
+      readonly hiddenModels: ReadonlyArray<string>;
     };
   };
   readonly migrateModelPreferences?: {
     readonly favorites?: ReadonlyArray<WireModelFavorite>;
     readonly providerModelPreferences?: {
       readonly [key: string]: {
-        readonly modelOrder?: ReadonlyArray<string>;
-        readonly hiddenModels?: ReadonlyArray<string>;
+        readonly modelOrder: ReadonlyArray<string>;
+        readonly hiddenModels: ReadonlyArray<string>;
       };
     };
   };
@@ -6337,14 +6340,7 @@ export interface WireClientServerSettingsPatch {
       readonly worktreeCleanup?:
         | {
             readonly mode: "custom";
-            readonly rules: {
-              readonly worktreeAfterDays: number | null;
-              readonly worktreeOnMerge: boolean;
-              readonly worktreeOnDelete: boolean;
-              readonly worktreeUnchanged: boolean;
-              readonly worktreeKeepWhen?: WireWorktreeKeepWhen;
-              readonly worktreeSettledAfterDays?: number | null;
-            };
+            readonly rules: WireWorktreeCleanupRules;
           }
         | {
             readonly mode: "off";
@@ -6359,18 +6355,14 @@ export interface WireClientServerSettingsPatch {
       readonly defaultRuntimeMode?: WireRuntimeMode;
       readonly defaultInteractionMode?: WireProviderInteractionMode;
       readonly newWorktreesStartFromOrigin?: boolean;
-      readonly worktreeSubmodules?: unknown;
+      readonly worktreeSubmodules?: WireWorktreeSubmodules;
       readonly enableAgentDeviceAccess?: boolean;
       readonly textGenerationModelSelection?: WireModelSelection;
       readonly threadTitleInstructions?: string;
       readonly sourceControlWriterModelSelection?: WireModelSelection | null;
       readonly reviewGuideModelSelection?: WireModelSelection | null;
       readonly reviewGuideInstructions?: string;
-      readonly sourceControlWritingStyle?: {
-        readonly mode?: "conventional_commits" | "custom" | "repo_conventions";
-        readonly customInstructions?: string;
-        readonly followChangeRequestTemplates?: boolean;
-      };
+      readonly sourceControlWritingStyle?: WireSourceControlWritingStyleSettings;
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly branchNamingMode?: "custom" | "semantic" | "static";
       readonly branchNamePrefix?: string;
@@ -6385,6 +6377,7 @@ export interface WireClientServerSettingsPatch {
         };
       };
       readonly verifyGates?: ReadonlyArray<WireApprovedVerifyGate>;
+      readonly [key: string]: unknown;
     } | null;
   };
   readonly newWorktreesStartFromOrigin?: boolean;
@@ -6452,13 +6445,7 @@ export interface WireClientServerSettingsPatch {
     readonly [key: string]: boolean;
   };
   readonly textGenerators?: {
-    readonly [key: string]: {
-      readonly kind: "anthropic" | "openaiCompatible";
-      readonly baseUrl: string;
-      readonly label?: string;
-      readonly enabled?: boolean;
-      readonly apiKey?: WireSecretReference | string;
-    } | null;
+    readonly [key: string]: WireTextGeneratorConfig | null;
   };
   readonly secretProviders?: {
     readonly [key: string]: WireSecretProviderConfig | null;
@@ -7485,97 +7472,6 @@ export interface WireWsUnaryRpcMap {
     readonly response: WireVerifyGateDiffResult;
     readonly stream: false;
   };
-  readonly "projects.mutate": {
-    readonly payload:
-      | {
-          readonly type: "project.create";
-          readonly commandId: string;
-          readonly projectId: string;
-          readonly title: string;
-          readonly workspaceRoot: string;
-          readonly defaultModelSelection?: {
-            readonly model: string;
-            readonly provider?: string;
-            readonly instanceId?: string;
-            readonly options?:
-              | ReadonlyArray<WireProviderOptionSelection>
-              | {
-                  readonly [key: string]: unknown;
-                }
-              | null;
-          } | null;
-          readonly createWorkspaceRootIfMissing?: boolean;
-          readonly scripts?: ReadonlyArray<{
-            readonly id: string;
-            readonly name: string;
-            readonly command: string;
-            readonly runOnWorktreeCreate: boolean;
-            readonly runOnSettle?: boolean;
-            readonly stopOnSettle?: boolean;
-            readonly async?: boolean;
-          }>;
-          readonly trackedFolders?: ReadonlyArray<WireProjectAddedFolder>;
-        }
-      | {
-          readonly type: "project.delete";
-          readonly commandId: string;
-          readonly projectId: string;
-          readonly force?: boolean;
-        }
-      | {
-          readonly type: "project.update";
-          readonly commandId: string;
-          readonly projectId: string;
-          readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
-          readonly defaultModelSelection?: {
-            readonly model: string;
-            readonly provider?: string;
-            readonly instanceId?: string;
-            readonly options?:
-              | ReadonlyArray<WireProviderOptionSelection>
-              | {
-                  readonly [key: string]: unknown;
-                }
-              | null;
-          } | null;
-          readonly title?: string;
-          readonly scripts?: ReadonlyArray<{
-            readonly id: string;
-            readonly name: string;
-            readonly command: string;
-            readonly runOnWorktreeCreate: boolean;
-            readonly runOnSettle?: boolean;
-            readonly stopOnSettle?: boolean;
-            readonly async?: boolean;
-          }>;
-          readonly trackedFolders?: ReadonlyArray<WireProjectAddedFolder>;
-          readonly workspaceRoot?: string;
-          readonly autoPull?: boolean;
-          readonly projectIcon?:
-            | {
-                readonly kind: "emoji";
-                readonly emoji: string;
-              }
-            | {
-                readonly kind: "lucide";
-                readonly name: string;
-                readonly color: WireProjectIconColor;
-              }
-            | {
-                readonly kind: "monogram";
-                readonly color: WireProjectIconColor;
-                readonly text: string;
-              }
-            | null;
-          readonly faviconPath?: string | null;
-          readonly pinned?: boolean;
-          readonly archived?: boolean;
-          readonly trackFolders?: ReadonlyArray<WireProjectAddedFolder>;
-          readonly untrackFolders?: ReadonlyArray<string>;
-        };
-    readonly response: WireProject;
-    readonly stream: false;
-  };
   readonly "projects.ensureScratch": {
     readonly payload: {};
     readonly response: WireProjectEnsureScratchResult;
@@ -7803,6 +7699,11 @@ export interface WireWsUnaryRpcMap {
   readonly "server.updateSettings": {
     readonly payload: WireServerUpdateSettingsInput;
     readonly response: WireServerSettings;
+    readonly stream: false;
+  };
+  readonly "projects.mutate": {
+    readonly payload: WireProjectMutation;
+    readonly response: WireProject;
     readonly stream: false;
   };
   readonly "orchestration.dispatchCommand": {
@@ -8003,97 +7904,6 @@ export interface WireWsRpcMap {
     readonly response: WireVerifyGateDiffResult;
     readonly stream: false;
   };
-  readonly "projects.mutate": {
-    readonly payload:
-      | {
-          readonly type: "project.create";
-          readonly commandId: string;
-          readonly projectId: string;
-          readonly title: string;
-          readonly workspaceRoot: string;
-          readonly defaultModelSelection?: {
-            readonly model: string;
-            readonly provider?: string;
-            readonly instanceId?: string;
-            readonly options?:
-              | ReadonlyArray<WireProviderOptionSelection>
-              | {
-                  readonly [key: string]: unknown;
-                }
-              | null;
-          } | null;
-          readonly createWorkspaceRootIfMissing?: boolean;
-          readonly scripts?: ReadonlyArray<{
-            readonly id: string;
-            readonly name: string;
-            readonly command: string;
-            readonly runOnWorktreeCreate: boolean;
-            readonly runOnSettle?: boolean;
-            readonly stopOnSettle?: boolean;
-            readonly async?: boolean;
-          }>;
-          readonly trackedFolders?: ReadonlyArray<WireProjectAddedFolder>;
-        }
-      | {
-          readonly type: "project.delete";
-          readonly commandId: string;
-          readonly projectId: string;
-          readonly force?: boolean;
-        }
-      | {
-          readonly type: "project.update";
-          readonly commandId: string;
-          readonly projectId: string;
-          readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
-          readonly defaultModelSelection?: {
-            readonly model: string;
-            readonly provider?: string;
-            readonly instanceId?: string;
-            readonly options?:
-              | ReadonlyArray<WireProviderOptionSelection>
-              | {
-                  readonly [key: string]: unknown;
-                }
-              | null;
-          } | null;
-          readonly title?: string;
-          readonly scripts?: ReadonlyArray<{
-            readonly id: string;
-            readonly name: string;
-            readonly command: string;
-            readonly runOnWorktreeCreate: boolean;
-            readonly runOnSettle?: boolean;
-            readonly stopOnSettle?: boolean;
-            readonly async?: boolean;
-          }>;
-          readonly trackedFolders?: ReadonlyArray<WireProjectAddedFolder>;
-          readonly workspaceRoot?: string;
-          readonly autoPull?: boolean;
-          readonly projectIcon?:
-            | {
-                readonly kind: "emoji";
-                readonly emoji: string;
-              }
-            | {
-                readonly kind: "lucide";
-                readonly name: string;
-                readonly color: WireProjectIconColor;
-              }
-            | {
-                readonly kind: "monogram";
-                readonly color: WireProjectIconColor;
-                readonly text: string;
-              }
-            | null;
-          readonly faviconPath?: string | null;
-          readonly pinned?: boolean;
-          readonly archived?: boolean;
-          readonly trackFolders?: ReadonlyArray<WireProjectAddedFolder>;
-          readonly untrackFolders?: ReadonlyArray<string>;
-        };
-    readonly response: WireProject;
-    readonly stream: false;
-  };
   readonly "projects.ensureScratch": {
     readonly payload: {};
     readonly response: WireProjectEnsureScratchResult;
@@ -8321,6 +8131,11 @@ export interface WireWsRpcMap {
   readonly "server.updateSettings": {
     readonly payload: WireServerUpdateSettingsInput;
     readonly response: WireServerSettings;
+    readonly stream: false;
+  };
+  readonly "projects.mutate": {
+    readonly payload: WireProjectMutation;
+    readonly response: WireProject;
     readonly stream: false;
   };
   readonly "orchestration.dispatchCommand": {

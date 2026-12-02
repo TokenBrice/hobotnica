@@ -28,6 +28,7 @@ import type {
   WireAssetCreateUrlResult,
   WireAttachmentCreateUploadUrlResult,
   WireClaudeVilleFocusResult,
+  WireClientServerSettingsPatch,
   WireCockpitFocusRequest,
   WireCockpitUiCommand,
   WireCockpitUiCommandEvent,
@@ -41,6 +42,8 @@ import type {
   WireLocalAuthDeleteSessionResult,
   WireLocalAuthLaunchNonceResult,
   WireLocalAuthSessionState,
+  WireManagedPolicySummary,
+  WireModelSelection,
   WireOrchestrationV2CompactedThreadHistoryPage,
   WireOrchestrationV2CompactedThreadSnapshotStreamItem,
   WireOrchestrationV2DispatchCommandResult,
@@ -71,11 +74,13 @@ import type {
   WireProjectCloneSubscribeInput,
   WireProjectCreateNewInput,
   WireProjectCreateNewResult,
+  WireProjectMutation,
   WireProjectSnapshot,
   WireProviderAuthCancelInput,
   WireProviderAuthRespondInput,
   WireProviderAuthStartInput,
   WireProviderAuthState,
+  WireProviderModelPreferences,
   WireProviderSetupInput,
   WirePublicOrchestrationV2Command,
   WirePublicOrchestrationV2CommandType,
@@ -86,7 +91,11 @@ import type {
   WireServerSettings,
   WireSourceControlRepositoryInfo,
   WireSourceControlRepositoryLookupInput,
+  WireSourceControlWritingStyleSettings,
+  WireTextGeneratorConfig,
+  WireWorktreeCleanupRules,
   WireWorktreeSetupEvent,
+  WireWorktreeSubmodules,
   WireWsRpcMap,
   WireWsRpcTag,
   WireWsUnaryRpcTag,
@@ -133,7 +142,7 @@ import {
 } from "./providerSetup.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 import { SecretRequestAnswerInput } from "./secretRequest.ts";
-import { ServerSettings } from "./settings.ts";
+import { ClientServerSettingsPatch, ServerSettings } from "./settings.ts";
 import {
   SourceControlRepositoryInfo,
   SourceControlRepositoryLookupInput,
@@ -216,9 +225,11 @@ type NormalizeWireValue<E, D> = unknown extends E
           ? E
           : E extends ReadonlyArray<infer Item>
             ? number extends E["length"]
-              ? E extends unknown[]
-                ? Array<NormalizeWire<Item, ArrayItem<D>>>
-                : ReadonlyArray<NormalizeWire<Item, ArrayItem<D>>>
+              ? E extends readonly [unknown, ...Array<unknown>]
+                ? { [K in keyof E]: NormalizeWire<E[K], ValueAt<D, K>> }
+                : E extends unknown[]
+                  ? Array<NormalizeWire<Item, ArrayItem<D>>>
+                  : ReadonlyArray<NormalizeWire<Item, ArrayItem<D>>>
               : { [K in keyof E]: NormalizeWire<E[K], ValueAt<D, K>> }
             : E extends object
               ? string extends UnbrandKey<keyof E>
@@ -436,6 +447,114 @@ type _CheckCanonicalResponseKeys = AssertExtends<
   },
   Record<CanonicalResponseTag, true>
 >;
+type _CheckProjectMutationPayload = AssertTrue<
+  IsIdentical<WireWsRpcMap["projects.mutate"]["payload"], WireProjectMutation>
+>;
+type _CheckProjectMutationCanonicalModel = AssertTrue<
+  IsExact<
+    NonNullable<
+      Extract<WireProjectMutation, { readonly type: "project.create" }>["defaultModelSelection"]
+    >,
+    WireModelSelection
+  >
+>;
+
+// Settings patches write canonical values: no `unknown` leaves, decoded required keys stay
+// required, and project override entries keep keys from other server versions.
+type PatchProjectOverrides = NonNullable<
+  NonNullable<WireClientServerSettingsPatch["projectSettingsOverrides"]>[string]
+>;
+type _CheckPatchWorktreeSubmodules = AssertTrue<
+  IsExact<NonNullable<PatchProjectOverrides["worktreeSubmodules"]>, WireWorktreeSubmodules>
+>;
+type _CheckPatchProjectWorktreeCleanupRules = AssertTrue<
+  IsExact<
+    Extract<
+      NonNullable<PatchProjectOverrides["worktreeCleanup"]>,
+      { readonly mode: "custom" }
+    >["rules"],
+    WireWorktreeCleanupRules
+  >
+>;
+type _CheckPatchProjectWritingStyle = AssertTrue<
+  IsExact<
+    NonNullable<PatchProjectOverrides["sourceControlWritingStyle"]>,
+    WireSourceControlWritingStyleSettings
+  >
+>;
+type _CheckPatchModelPreferences = AssertTrue<
+  IsExact<
+    NonNullable<WireClientServerSettingsPatch["providerModelPreferences"]>,
+    WireProviderModelPreferences
+  >
+>;
+type _CheckPatchTextGenerators = AssertTrue<
+  IsExact<
+    NonNullable<WireClientServerSettingsPatch["textGenerators"]>[string],
+    WireTextGeneratorConfig | null
+  >
+>;
+const projectOverridesPatch = {
+  projectSettingsOverrides: {
+    project: {
+      worktreeSubmodules: "top-level",
+      sourceControlWritingStyle: {
+        mode: "custom",
+        customInstructions: "Short titles.",
+        followChangeRequestTemplates: true,
+      },
+      worktreeCleanup: {
+        mode: "custom",
+        rules: {
+          worktreeKeepWhen: "any-local-files",
+          worktreeAfterDays: null,
+          worktreeSettledAfterDays: null,
+          worktreeOnMerge: true,
+          worktreeOnDelete: true,
+          worktreeUnchanged: false,
+        },
+      },
+      settingFromNewerServer: { enabled: true },
+    },
+    removed: null,
+  },
+  providerModelPreferences: { codex: { modelOrder: ["a"], hiddenModels: [] } },
+} satisfies WireClientServerSettingsPatch;
+const invalidPatches: ReadonlyArray<WireClientServerSettingsPatch> = [
+  // @ts-expect-error A settings-patch leaf is never `unknown`.
+  { projectSettingsOverrides: { project: { worktreeSubmodules: 123 } } },
+  // @ts-expect-error Decoded writing style settings require every field.
+  { projectSettingsOverrides: { project: { sourceControlWritingStyle: { mode: "custom" } } } },
+  {
+    projectSettingsOverrides: {
+      project: {
+        worktreeCleanup: {
+          mode: "custom",
+          // @ts-expect-error Project cleanup rules are whole rule sets.
+          rules: { worktreeAfterDays: 7, worktreeOnMerge: true },
+        },
+      },
+    },
+  },
+  // @ts-expect-error Model preferences carry both lists.
+  { providerModelPreferences: { codex: { modelOrder: ["a"] } } },
+  // @ts-expect-error Text generator configs carry their key and enabled state.
+  { textGenerators: { local: { kind: "anthropic", baseUrl: "http://localhost" } } },
+];
+
+// Nonempty schema arrays stay nonempty on the wire.
+type PolicyLimits = NonNullable<WireManagedPolicySummary["limits"]>;
+const nonEmptyPolicyLimits = {
+  clients: ["desktop"],
+  providers: { allowedDrivers: ["codex"] },
+} satisfies PolicyLimits;
+const emptyPolicyLimits: ReadonlyArray<PolicyLimits> = [
+  // @ts-expect-error `clients` is a nonempty array.
+  { clients: [] },
+  // @ts-expect-error `allowedDrivers` is a nonempty array.
+  { providers: { allowedDrivers: [] } },
+];
+
 type _CheckOmittedSettingsKey = AssertExtends<
   Pick<JsonEmitted<typeof ServerSettings>, "defaultThreadEnvMode">,
   Pick<WireServerSettings, "defaultThreadEnvMode">
@@ -489,6 +608,9 @@ const decodeProviderAuthCancelInput = Schema.decodeSync(
 );
 const decodeProviderSetupInput = Schema.decodeSync(Schema.toCodecJson(ProviderSetupInput));
 const decodeProviderAuthState = Schema.decodeSync(Schema.toCodecJson(ProviderAuthState));
+const decodeClientServerSettingsPatch = Schema.decodeSync(
+  Schema.toCodecJson(ClientServerSettingsPatch),
+);
 
 type ContractWsRpcTag =
   | (typeof WS_METHODS)[keyof typeof WS_METHODS]
@@ -595,6 +717,13 @@ type _AllCompileTimeChecks = [
   _CheckCanonicalResponseKeys,
   _CheckCanonicalHttpKeys,
   _CheckOmittedSettingsKey,
+  _CheckProjectMutationPayload,
+  _CheckProjectMutationCanonicalModel,
+  _CheckPatchWorktreeSubmodules,
+  _CheckPatchProjectWorktreeCleanupRules,
+  _CheckPatchProjectWritingStyle,
+  _CheckPatchModelPreferences,
+  _CheckPatchTextGenerators,
   _CheckTurnItemTags,
   _CheckDomainEventTags,
   _CheckMountedRpcPayloads,
@@ -722,9 +851,20 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
         /^\s*export\s+(?:declare\s+)?(?:const|let|var|function|class|enum|namespace|default)\b/m,
       );
       expect(source).not.toMatch(/^\s*(?:const|let|var|function|class|enum)\b/m);
-      expect(source).not.toMatch(/[:<|&,(]\s*any\b|\bas\s+any\b|\bany\[\]/);
+      expect(source).not.toMatch(/[:<|&,(=]\s*any\b|\bas\s+any\b|\bany\[\]/);
     },
   );
+
+  it("decodes canonical settings patches and keeps nonempty policy arrays nonempty", () => {
+    const patch = decodeClientServerSettingsPatch(projectOverridesPatch);
+    expect(patch.projectSettingsOverrides).toMatchObject({
+      project: { worktreeSubmodules: "top-level", settingFromNewerServer: { enabled: true } },
+      removed: null,
+    });
+    expect(invalidPatches).toHaveLength(5);
+    expect(nonEmptyPolicyLimits.clients).toHaveLength(1);
+    expect(emptyPolicyLimits).toHaveLength(2);
+  });
 
   it("re-exports only the generated types, and the generated file re-exports nothing", () => {
     expect(
