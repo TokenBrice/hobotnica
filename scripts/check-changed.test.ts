@@ -18,6 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import {
   COCKPIT_AUDITS,
+  DOCS_AUDITS,
   RELATED_TESTS,
   SERVER_AUDITS as SELECTED_SERVER_AUDITS,
   comparisonBase,
@@ -474,6 +475,7 @@ describe("planChecks test selection", () => {
     for (const file of [
       ...SELECTED_SERVER_AUDITS,
       ...COCKPIT_AUDITS,
+      ...DOCS_AUDITS,
       ...RELATED_TESTS.flatMap(([, tests]) => tests),
     ]) {
       assert.isTrue(NodeFS.existsSync(NodePath.join(repoRoot, file)), file);
@@ -517,8 +519,8 @@ describe("planChecks test selection", () => {
       files: ["apps/desktop/src/main.rs"],
       tests: ["apps/server/src/security/noPhoneHome.test.ts"],
     },
-    { label: "a user doc", files: ["docs/user/install.md"], tests: undefined },
-    { label: "the changelog", files: ["CHANGELOG.md"], tests: undefined },
+    { label: "a user doc", files: ["docs/user/install.md"], tests: [...DOCS_AUDITS].sort() },
+    { label: "the changelog", files: ["CHANGELOG.md"], tests: [...DOCS_AUDITS].sort() },
   ])("emits the Vitest filters for $label", async ({ files, tests }) => {
     assert.deepStrictEqual(vitestArgs(await planFor(files)), tests);
   });

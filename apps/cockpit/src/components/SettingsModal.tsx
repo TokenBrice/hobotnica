@@ -123,7 +123,7 @@ interface NavTabItem {
   readonly icon: ReactNode;
 }
 
-const NAV_TABS: ReadonlyArray<NavTabItem> = [
+export const NAV_TABS: ReadonlyArray<NavTabItem> = [
   { id: "providers", label: "Providers & Auth", icon: <Server className="h-3.5 w-3.5 shrink-0" /> },
   {
     id: "general",
@@ -139,7 +139,7 @@ interface KeybindingReferenceRow {
   readonly description: string;
 }
 
-const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = [
+export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = [
   { shortcut: "Ctrl+K", description: "Open Command Palette" },
   { shortcut: "Ctrl+,", description: "Open Settings" },
   { shortcut: "Ctrl+B", description: "Toggle sidebar" },

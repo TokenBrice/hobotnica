@@ -9,7 +9,9 @@ The registered drivers are `BUILT_IN_DRIVERS` in
 Code, Antigravity, Grok, and DeepSeek drivers, plus the generic ACP registry and local command
 driver (`packages/provider-acp`, `packages/provider-acp-registry`). Grok and DeepSeek use dedicated
 ACP flavors. To add or rename a driver, follow the
-[add-provider skill](../../.agents/skills/add-provider/SKILL.md).
+[add-provider skill](../../.agents/skills/add-provider/SKILL.md);
+[`builtInDrivers.docs.test.ts`](../../apps/server/src/provider/builtInDrivers.docs.test.ts) fails
+until its user guide, secret fields, icon, and theme color exist.
 
 ## Identity and integration shape
 

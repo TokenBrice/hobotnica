@@ -59,14 +59,14 @@ Extend the sibling tests of every file above. At minimum:
 - [ThemeSyncService.test.ts](../../../apps/server/src/bridge/ThemeSyncService.test.ts) and [ClaudeVilleBridge.test.ts](../../../apps/server/src/bridge/ClaudeVilleBridge.test.ts)
 - [ProviderIcons.test.tsx](../../../apps/cockpit/src/components/ProviderIcons.test.tsx), [SettingsModal.test.tsx](../../../apps/cockpit/src/components/SettingsModal.test.tsx), [ModelPickerPopover.test.tsx](../../../apps/cockpit/src/components/ModelPickerPopover.test.tsx) and [providerOptions.test.ts](../../../apps/cockpit/src/state/providerOptions.test.ts)
 
-Once `apps/server/src/provider/builtInDrivers.docs.test.ts` exists, register the driver, run that parity test, and fix every failure it reports.
+Register the driver, run [builtInDrivers.docs.test.ts](../../../apps/server/src/provider/builtInDrivers.docs.test.ts), and fix every failure it reports: add the driver to its `DRIVER_SURFACES` map, then supply the user guide, index entry, secret fields, icon, and theme color it checks.
 
 ## Verify
 
 ```sh
 vp i
 vp test run packages/provider-<id>
-vp test run apps/server/src/provider/ProviderInstanceRegistryHydration.test.ts apps/server/src/serverSettings.test.ts packages/contracts/src/settings.test.ts
+vp test run apps/server/src/provider/ProviderInstanceRegistryHydration.test.ts apps/server/src/serverSettings.test.ts packages/contracts/src/settings.test.ts apps/server/src/provider/builtInDrivers.docs.test.ts
 vp run check:changed
 vp run build && TMPDIR=/tmp vp run smoke:artifact
 ```

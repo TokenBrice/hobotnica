@@ -80,6 +80,15 @@ jobs:
       - name: Zero phone-home audit
         run: vp test run apps/server/src/security/noPhoneHome.test.ts
 
+      - name: Docs parity
+        run: >-
+          vp test run
+          scripts/docs-parity.test.ts
+          apps/server/src/provider/builtInDrivers.docs.test.ts
+          apps/server/src/binCli.docs.test.ts
+          apps/cockpit/src/components/SettingsModal.docs.test.ts
+          packages/contracts/src/projectFile.docs.test.ts
+
       - name: Check generated GraphQL operations
         if: needs.changes.outputs.typecheck != 'false'
         run: vp run --filter ./packages/source-control-github generate --check

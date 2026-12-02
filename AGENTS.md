@@ -72,7 +72,7 @@ Most code changes do not need internal doc updates.
 - `docs/internals/` is for architectural decisions, cross-boundary constraints, and non-obvious invariants. No file catalogs, constant/field lists, or narrated control flow.
 - Each invariant has one owner doc; link to it instead of restating it.
 - When a documented invariant changes, update or remove the affected text in the same PR.
-- When user-visible behavior changes (CLI, settings, shortcuts, `hobotnica.json`, providers), update `docs/user/` in the same PR.
+- When user-visible behavior changes (CLI, settings, shortcuts, `hobotnica.json`, providers), update `docs/user/` in the same PR. The `*.docs.test.ts` parity tests and [docs-parity.test.ts](scripts/docs-parity.test.ts) fail on drift and broken links.
 - Keep plans, research notes, and scratch files outside the worktree.
 
 Read the owner doc before changing code in its area. [docs/README.md](docs/README.md) indexes them all; the most used are [00_development.md](docs/operations/00_development.md), [01_architecture.md](docs/internals/01_architecture.md), [03_providers.md](docs/internals/03_providers.md), [04_environment-auth.md](docs/internals/04_environment-auth.md), [06_orchestration.md](docs/internals/06_orchestration.md), [09_persistence-migrations.md](docs/internals/09_persistence-migrations.md), [10_workspaces-verification.md](docs/internals/10_workspaces-verification.md), [16_performance-regressions.md](docs/internals/16_performance-regressions.md), and [packaging/linux/README.md](packaging/linux/README.md).

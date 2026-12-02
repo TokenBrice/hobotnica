@@ -353,7 +353,14 @@ export const COCKPIT_AUDITS = [
   "apps/cockpit/src/styles/cssAudit.test.ts",
   "apps/cockpit/src/components/ProviderIcons.test.tsx",
 ];
-const DOCS_AUDIT = "scripts/docs-parity.test.ts";
+// Docs parity tests compare the guides with the code they describe.
+export const DOCS_AUDITS = [
+  "scripts/docs-parity.test.ts",
+  "apps/server/src/provider/builtInDrivers.docs.test.ts",
+  "apps/server/src/binCli.docs.test.ts",
+  "apps/cockpit/src/components/SettingsModal.docs.test.ts",
+  "packages/contracts/src/projectFile.docs.test.ts",
+];
 const DOCS = /^(docs\/|\.agents\/|\.claude\/|[^/]+\.md$|hobotnica\.json$)/;
 const VERSION_MANIFESTS = new Set([
   "apps/server/package.json",
@@ -413,7 +420,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
   ) {
     selected.push("apps/server/src/security/noPhoneHome.test.ts");
   }
-  if (files.some((file) => DOCS.test(file))) selected.push(DOCS_AUDIT);
+  if (files.some((file) => DOCS.test(file))) selected.push(...DOCS_AUDITS);
   for (const test of selected) {
     if (yield* fs.exists(inRoot(test))) tests.add(test);
   }
