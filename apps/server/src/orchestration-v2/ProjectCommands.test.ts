@@ -113,35 +113,29 @@ describe("planProjectCommand", () => {
     assert.notProperty(untouched, "archivedAt");
   });
 
-  it("records tracked folders on create and replaces them on update", () => {
-    const trackedFolders = [{ path: "/tmp/shared", name: "Shared" }];
-    const create = (folders?: typeof trackedFolders) =>
-      payloadOf(
-        plan({
-          type: "project.create",
-          commandId: CommandId.make("cmd-create-tracked"),
+  it("leaves a project's stored tracked folders out of create and update events", () => {
+    const created = payloadOf(
+      plan({
+        type: "project.create",
+        commandId: CommandId.make("cmd-create-tracked"),
+        projectId,
+        title: "Tracked",
+        workspaceRoot: "/tmp/scripts",
+      }),
+    );
+    const updated = payloadOf(
+      plan(
+        {
+          type: "project.meta.update",
+          commandId: CommandId.make("cmd-update-tracked"),
           projectId,
-          title: "Tracked",
-          workspaceRoot: "/tmp/scripts",
-          ...(folders === undefined ? {} : { trackedFolders: folders }),
-        }),
-      );
-    const update = (folders?: typeof trackedFolders) =>
-      payloadOf(
-        plan(
-          {
-            type: "project.meta.update",
-            commandId: CommandId.make("cmd-update-tracked"),
-            projectId,
-            ...(folders === undefined ? {} : { trackedFolders: folders }),
-          },
-          { project: row({ trackedFolders }) },
-        ),
-      );
-    assert.deepEqual(create(trackedFolders).trackedFolders, trackedFolders);
-    assert.notProperty(create(), "trackedFolders");
-    assert.deepEqual(update([]).trackedFolders, []);
-    assert.notProperty(update(), "trackedFolders");
+          title: "Renamed",
+        },
+        { project: row({ trackedFolders: [{ path: "/tmp/shared", name: "Shared" }] }) },
+      ),
+    );
+    assert.notProperty(created, "trackedFolders");
+    assert.notProperty(updated, "trackedFolders");
   });
 
   it("rejects a workspace root held by another active project", () => {

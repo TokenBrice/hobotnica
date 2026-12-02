@@ -132,7 +132,6 @@ describe("MCP identity gate", () => {
       'hobotnica_thread_read: {"threadId":"t1"}',
       "hobotnica_worktree_handoff",
       "hobotnica_worktree_cleanup",
-      "hobotnica_worktree_add_repo",
       "delegate_task",
       "preview_snapshot",
       "html_render",

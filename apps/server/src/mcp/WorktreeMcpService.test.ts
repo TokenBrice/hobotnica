@@ -714,60 +714,6 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
-  it.effect("limits failed handoff rollback to branches created by the task folder", () => {
-    const adopted = "/repo/adopted";
-    const created = "/repo/created";
-    const root = "/worktrees/task-folder";
-    const branch = "feature/mixed";
-    const plan = {
-      projectId,
-      projectRoot: workspaceRoot,
-      projectIsRepository: true,
-      anchor: "/repo",
-      repositories: [],
-      trackedRepositories: [adopted, created],
-    } satisfies TaskFolders.TaskFolderPlan;
-    const remove = vi.fn(() => Effect.succeed({ removed: [], kept: [] }));
-    const harness = makeHarness({
-      dispatchFails: true,
-      taskFolders: {
-        plan: () => Effect.succeed(plan),
-        create: () =>
-          Effect.succeed({
-            taskFolder: {
-              root,
-              projectId,
-              projectRoot: workspaceRoot,
-              projectPath: `${root}/project`,
-              projectIsWorktree: true,
-              anchor: plan.anchor,
-              repositories: [adopted, created].map((repositoryPath) => ({
-                repositoryPath,
-                worktreePath: `${root}/${repositoryPath.split("/").at(-1)}`,
-                name: repositoryPath,
-              })),
-            },
-            branch,
-            createdBranchIn: new Map([[created, "abc123"]]),
-            laidOutByProject: false,
-            repositoriesStartedFromOrigin: false,
-          }),
-        remove,
-      },
-    });
-    return Effect.gen(function* () {
-      const exit = yield* Effect.exit(runHandoff(harness, { branch, runSetupScript: false }));
-      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "operation_failed" });
-      expect(remove).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          root,
-          deleteBranch: branch,
-          deleteBranchIn: new Map([[created, "abc123"]]),
-        }),
-      );
-    });
-  });
-
   it.effect("re-checks attachment after creating the worktree and backs out on a race", () => {
     const harness = makeHarness({ threadAttachedOnRecheck: true });
     return Effect.gen(function* () {
@@ -1177,7 +1123,6 @@ it.live.each(["fresh", "same", "new"] as const)(
   (retry) => {
     const state: TaskFoldersTestState = {
       workspaceRoot: "/unset",
-      trackedFolders: [],
       thread: null,
     };
     return Effect.gen(function* () {
@@ -1209,8 +1154,6 @@ it.live.each(["fresh", "same", "new"] as const)(
         plan,
         branch: "merged",
         projectStart: { refName: "main", baseRefName: "main" },
-        startFromOrigin: false,
-        projectCommands: "permitted",
       });
       const childId = ThreadId.make("receipt-child");
       state.thread = { worktreePath, branch: "merged" };
@@ -1306,7 +1249,6 @@ it.live(
   () => {
     const state: TaskFoldersTestState = {
       workspaceRoot: "/unset",
-      trackedFolders: [],
       thread: null,
     };
     return Effect.gen(function* () {
@@ -1338,8 +1280,6 @@ it.live(
         plan,
         branch: "merged",
         projectStart: { refName: "main", baseRefName: "main" },
-        startFromOrigin: false,
-        projectCommands: "permitted",
       });
       const childId = ThreadId.make("receipt-fail-child");
       state.thread = { worktreePath, branch: "merged" };

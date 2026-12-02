@@ -36,6 +36,7 @@ export const HISTORICAL_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
   "preview_recording",
   "preview_recording_start",
   "preview_recording_stop",
+  "hobotnica_worktree_add_repo",
   "hobotnica_preview_list",
   "preview_resize",
   "preview_set_appearance",
@@ -149,7 +150,6 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   // worktree
   "hobotnica_worktree_handoff",
   "hobotnica_worktree_cleanup",
-  "hobotnica_worktree_add_repo",
   "hobotnica_worktree_status",
   "hobotnica_worktree_list",
   "hobotnica_checkpoint_diff",

@@ -24,9 +24,6 @@ const projectMutationOperation = Effect.fn("projectMutationOperation")(function*
           ? {}
           : { defaultModelSelection: mutation.defaultModelSelection }),
         ...(mutation.scripts === undefined ? {} : { scripts: mutation.scripts }),
-        ...(mutation.trackedFolders === undefined
-          ? {}
-          : { trackedFolders: mutation.trackedFolders }),
       });
 
     case "project.update":
@@ -45,13 +42,6 @@ const projectMutationOperation = Effect.fn("projectMutationOperation")(function*
           ? {}
           : { defaultThreadEnvMode: mutation.defaultThreadEnvMode }),
         ...(mutation.scripts === undefined ? {} : { scripts: mutation.scripts }),
-        ...(mutation.trackedFolders === undefined
-          ? {}
-          : { trackedFolders: mutation.trackedFolders }),
-        ...(mutation.trackFolders === undefined ? {} : { trackFolders: mutation.trackFolders }),
-        ...(mutation.untrackFolders === undefined
-          ? {}
-          : { untrackFolders: mutation.untrackFolders }),
         ...(mutation.pinned === undefined ? {} : { pinned: mutation.pinned }),
         ...(mutation.archived === undefined ? {} : { archived: mutation.archived }),
       });

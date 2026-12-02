@@ -98,11 +98,7 @@ recreating anything. Cleanup retains the task-folder record until removals are
 reconciled, so an interrupted cleanup can resume using the original checkout records.
 A completed request ID replays the stored result, including a refusal to remove a checkout.
 
-`hobotnica_worktree_add_repo` and the local owner `workspace.addTaskFolderRepository`
-WebSocket method use a project-scoped opaque `folderId` for an explicitly registered
-Git folder. The service resolves that ID again under the layout reservation and
-refuses an active turn or an unowned branch. MCP `localPaths` can read named, recorded
-checkouts belonging to the caller's task folder. The folder must still match its stored
+MCP `localPaths` can read named, recorded checkouts belonging to the caller's task folder. The folder must still match its stored
 canonical root within the managed worktrees directory. Both the named and resolved
 file path must stay within an allowed checkout, and other managed worktrees remain excluded.
 
@@ -317,7 +313,7 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
 - **Checkpoints, rewind & worktree mutations:** [`apps/server/src/orchestration-v2/CheckpointOperations.ts`](apps/server/src/orchestration-v2/CheckpointOperations.ts), [`apps/server/src/workspace/TaskFolders.ts`](apps/server/src/workspace/TaskFolders.ts), [`apps/server/src/mcp/toolkits/worktree/handlers.ts`](apps/server/src/mcp/toolkits/worktree/handlers.ts)
 - **Secret requests:** [`apps/server/src/secrets/SecretRequests.ts`](apps/server/src/secrets/SecretRequests.ts)
 - **Full-history search index:** [`apps/server/src/orchestration-v2/extendedSearchIndex.ts`](apps/server/src/orchestration-v2/extendedSearchIndex.ts)
-- **Signed assets, Markdown media, workspace paths & layout approvals:** [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts), [`apps/server/src/assets/AssetSigner.ts`](apps/server/src/assets/AssetSigner.ts), [`apps/server/src/assets/MarkdownMedia.ts`](apps/server/src/assets/MarkdownMedia.ts), [`apps/server/src/workspace/WorkspacePaths.ts`](apps/server/src/workspace/WorkspacePaths.ts)
+- **Signed assets, Markdown media & workspace paths:** [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts), [`apps/server/src/assets/AssetSigner.ts`](apps/server/src/assets/AssetSigner.ts), [`apps/server/src/assets/MarkdownMedia.ts`](apps/server/src/assets/MarkdownMedia.ts), [`apps/server/src/workspace/WorkspacePaths.ts`](apps/server/src/workspace/WorkspacePaths.ts)
 - **HTML preview browser:** [`apps/server/src/preview/PreviewBrowser.ts`](apps/server/src/preview/PreviewBrowser.ts), [`apps/server/src/mcp/PreviewAutomationBroker.ts`](apps/server/src/mcp/PreviewAutomationBroker.ts)
 - **Provider isolation:** DeepSeek pools in [`packages/provider-deepseek/src/server/admission.ts`](packages/provider-deepseek/src/server/admission.ts), [`packages/provider-deepseek/src/server/overlays.ts`](packages/provider-deepseek/src/server/overlays.ts); Codex worker fencing in [`apps/server/src/provider/worker/Fencing.ts`](apps/server/src/provider/worker/Fencing.ts), [`apps/server/src/provider/worker/Scope.ts`](apps/server/src/provider/worker/Scope.ts)
 - **ClaudeVille bridge, portrait proxy, Hyprland focus & workstation integrations:** [`apps/server/src/bridge/ClaudeVilleBridge.ts`](apps/server/src/bridge/ClaudeVilleBridge.ts), [`apps/server/src/bridge/loopbackPeerUid.ts`](apps/server/src/bridge/loopbackPeerUid.ts), [`apps/server/src/bridge/HyprlandFocus.ts`](apps/server/src/bridge/HyprlandFocus.ts), [`apps/server/src/bridge/WaylandPresenceService.ts`](apps/server/src/bridge/WaylandPresenceService.ts), [`apps/server/src/bridge/ThemeSyncService.ts`](apps/server/src/bridge/ThemeSyncService.ts), [`apps/server/src/bridge/GitHobotnicaDraft.ts`](apps/server/src/bridge/GitHobotnicaDraft.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts)

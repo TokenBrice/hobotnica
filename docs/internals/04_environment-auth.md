@@ -54,16 +54,12 @@ visibility annotations, and exposure rules are owned by
 [Authoring MCP tools](./08_mcp-tools.md); the principals and their limits by
 [SECURITY.md](../../SECURITY.md#principals).
 
-## Worktree layout and Git push-hook approvals
+## Worktree setup scripts and Git push-hook approvals
 
-- **A project's worktree layout commands run only as a person approved them.** `worktreeLayout`
-  commands come from the project folder's `hobotnica.json` (or `t3.json` fallback) and run as the
-  server's OS user, so each runs only after a client session holding `terminal:operate` approved its
-  exact text for that project. [`TaskFolders.ts`](../../apps/server/src/workspace/TaskFolders.ts) is
-  the only place they run and checks the approval and who asked at every run. Custom lint checks
-  keep layout-approval writes out of MCP tools and other server modules. For an agent's own
-  worktree request, a thread below Full access gets neither these commands nor the project's setup
-  script, approved or not.
+- **An agent's own worktree runs the project's setup script only in Full access.** The script comes
+  from the project folder's `hobotnica.json` (or `t3.json` fallback) and runs as the server's OS
+  user, so for an agent's own worktree request a thread below Full access gets the worktree without
+  it.
 - **A repository's push hooks run for an agent below Full access only as a person approved them.**
   `pull_request_create` pushes as the server's OS user, and Git would run the checkout's `pre-push`
   and `reference-transaction` hooks, which the agent may have written. A thread below Full access

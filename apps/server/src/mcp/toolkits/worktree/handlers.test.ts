@@ -29,7 +29,6 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../../../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import {
-  approveLayoutCommands,
   layerTaskFoldersWithGit,
   taskFoldersTestProjectId as projectId,
   type TaskFoldersTestState,
@@ -66,7 +65,8 @@ type HandoffServices =
 
 /**
  * A project folder that is one repository, and the handoff tool as a live thread in `modes`
- * calls it. `layout` writes a `worktreeLayout` whose create command leaves a marker file.
+ * calls it. `writeLayout` writes a legacy `worktreeLayout` whose create command would leave a
+ * marker file.
  */
 const handoffFrom = <A, E>(
   modes: Modes,
@@ -81,7 +81,7 @@ const handoffFrom = <A, E>(
     readonly setupScriptRuns: ReadonlyArray<string>;
   }) => Effect.Effect<A, E, HandoffServices>,
 ) => {
-  const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
+  const state: TaskFoldersTestState = { workspaceRoot: "/unset", thread: null };
   const scope: McpInvocationContext.McpInvocationScope = {
     environmentId: EnvironmentId.make("environment:handoff"),
     requestNamespace: "provider-session:handoff",
@@ -211,24 +211,6 @@ const handoffFrom = <A, E>(
 };
 
 it.live.each(belowFullAccess)(
-  "t3_worktree_handoff from a $runtimeMode/$interactionMode thread leaves an approved layout command unrun",
-  (modes) =>
-    handoffFrom(modes, ({ handoff, writeLayout, layoutRan, setupScriptRuns }) =>
-      Effect.gen(function* () {
-        yield* writeLayout;
-        yield* approveLayoutCommands;
-
-        const result = yield* handoff;
-
-        assert.include(result.message, "only have run from a thread in Full access");
-        assert.isUndefined(result.worktreePath);
-        assert.isFalse(yield* layoutRan);
-        assert.deepEqual(setupScriptRuns, []);
-      }),
-    ),
-);
-
-it.live.each(belowFullAccess)(
   "t3_worktree_handoff from a $runtimeMode/$interactionMode thread leaves the setup script unrun",
   (modes) =>
     handoffFrom(modes, ({ handoff, setupScriptRuns }) =>
@@ -243,41 +225,21 @@ it.live.each(belowFullAccess)(
     ),
 );
 
-it.live("t3_worktree_handoff from a Full access thread runs an approved layout command", () =>
-  handoffFrom(
-    { runtimeMode: "full-access", interactionMode: "default" },
-    ({ handoff, writeLayout, layoutRan, setupScriptRuns }) =>
-      Effect.gen(function* () {
-        yield* writeLayout;
-        yield* approveLayoutCommands;
+it.live(
+  "t3_worktree_handoff from a Full access thread ignores a legacy worktreeLayout and runs the setup script",
+  () =>
+    handoffFrom(
+      { runtimeMode: "full-access", interactionMode: "default" },
+      ({ handoff, writeLayout, layoutRan, setupScriptRuns }) =>
+        Effect.gen(function* () {
+          yield* writeLayout;
 
-        const result = yield* handoff;
+          const result = yield* handoff;
 
-        assert.isTrue(yield* layoutRan, JSON.stringify(result));
-        assert.deepEqual(setupScriptRuns, [result.worktreePath]);
-      }),
-  ),
-);
-
-it.live("t3_worktree_handoff neither runs nor approves a layout command nobody approved", () =>
-  handoffFrom(
-    { runtimeMode: "full-access", interactionMode: "default" },
-    ({ handoff, writeLayout, layoutRan }) =>
-      Effect.gen(function* () {
-        yield* writeLayout;
-
-        const result = yield* handoff;
-
-        assert.include(result.message, "nobody has approved as it is written now");
-        assert.isFalse(yield* layoutRan);
-        const { commands } = yield* (yield* TaskFolders.TaskFolders).layoutCommands(projectId);
-        assert.deepEqual(
-          commands.map((command) => command.approved),
-          [false],
-        );
-        // Asking again changes nothing: the request itself is never what approves.
-        assert.include((yield* handoff).message, "nobody has approved as it is written now");
-        assert.isFalse(yield* layoutRan);
-      }),
-  ),
+          assert.isString(result.worktreePath, JSON.stringify(result));
+          assert.isFalse(yield* layoutRan);
+          assert.isNull(yield* (yield* TaskFolders.TaskFolders).find(result.worktreePath));
+          assert.deepEqual(setupScriptRuns, [result.worktreePath]);
+        }),
+    ),
 );

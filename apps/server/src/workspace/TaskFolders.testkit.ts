@@ -2,11 +2,9 @@ import {
   type ManagedPolicyDocument,
   type OrchestrationV2ThreadShell,
   ProjectId,
-  type ProjectTrackedFolder,
   type TaskFolderError,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -18,9 +16,6 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
-import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
-import * as LayoutCommandApprovalWrites from "./LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 
@@ -29,17 +24,12 @@ export const taskFoldersTestProjectId = ProjectId.make("project:task-folders");
 /** What the mocked stores answer with; a test fills it in once its folders exist. */
 export interface TaskFoldersTestState {
   workspaceRoot: string;
-  trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
   thread:
     | (Pick<OrchestrationV2ThreadShell, "worktreePath" | "branch"> &
         Partial<Pick<OrchestrationV2ThreadShell, "worktreeCleanupState" | "activeRunId">>)
     | null;
-  /** Runs after each read of an approval, in the fiber that asked. */
-  onApprovalRead?: Effect.Effect<void>;
   /** Runs after each listing of a repository's branches, in the fiber that asked. */
   onBranchListing?: Effect.Effect<void>;
-  /** Runs before each layout command starts, while it holds the project's turn. */
-  onLayoutCommand?: Effect.Effect<void>;
   /** Runs in place of forgetting a task folder's record. */
   onForget?: Effect.Effect<void, TaskFolderError>;
 }
@@ -101,7 +91,7 @@ export const layerTaskFoldersWithGit = (
     updatedAt: "2026-06-21T00:00:00.000Z",
     deletedAt: null,
     workspaceRoot: state.workspaceRoot,
-    trackedFolders: state.trackedFolders,
+    trackedFolders: [],
   });
   return TaskFolders.layer.pipe(
     Layer.provide(
@@ -153,25 +143,6 @@ export const layerTaskFoldersWithGit = (
         ),
       ).pipe(Layer.provide(TaskFolderStore.layer)),
     ),
-    // The write side too: a test approves a command the way a person's client does.
-    Layer.provideMerge(
-      Layer.merge(
-        Layer.effect(
-          LayoutCommandApprovals.LayoutCommandApprovals,
-          Effect.map(LayoutCommandApprovals.LayoutCommandApprovals, (approvals) =>
-            LayoutCommandApprovals.LayoutCommandApprovals.of({
-              isApproved: (input) =>
-                approvals
-                  .isApproved(input)
-                  .pipe(
-                    Effect.tap(() => Effect.suspend(() => state.onApprovalRead ?? Effect.void)),
-                  ),
-            }),
-          ),
-        ).pipe(Layer.provide(LayoutCommandApprovals.layer)),
-        LayoutCommandApprovalWrites.layer,
-      ),
-    ),
     Layer.provide(layerWorkflow),
     Layer.provide(
       Layer.mergeAll(
@@ -184,42 +155,8 @@ export const layerTaskFoldersWithGit = (
             ),
         }),
         ServerSettings.layerTest(),
-        Layer.effect(
-          VcsProcess.VcsProcess,
-          Effect.map(VcsProcess.VcsProcess, (processes) =>
-            VcsProcess.VcsProcess.of({
-              run: (input) =>
-                Effect.suspend(() =>
-                  input.operation === "TaskFolders.worktreeLayout"
-                    ? (state.onLayoutCommand ?? Effect.void)
-                    : Effect.void,
-                ).pipe(Effect.andThen(processes.run(input))),
-            }),
-          ),
-        ).pipe(Layer.provide(VcsProcess.layer.pipe(Layer.provide(NodeServices.layer)))),
       ),
     ),
     Layer.provideMerge((options?.persistence ?? SqlitePersistence.layerMemory).pipe(Layer.orDie)),
   );
 };
-
-/**
- * Approves the project's layout commands as its file holds them now, the way the client RPC
- * records a person's approval.
- */
-export const approveLayoutCommands = Effect.gen(function* () {
-  const taskFolders = yield* TaskFolders.TaskFolders;
-  const writes = yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
-  const { commands } = yield* taskFolders.layoutCommands(taskFoldersTestProjectId);
-  yield* Effect.forEach(
-    commands,
-    ({ kind, command }) => writes.set({ projectId: taskFoldersTestProjectId, kind, command }),
-    { discard: true },
-  );
-});
-
-/** Withdraws the approval of the project's `create` command, as Revoke in its settings does. */
-export const revokeCreateCommand = Effect.flatMap(
-  LayoutCommandApprovalWrites.LayoutCommandApprovalWrites,
-  (writes) => writes.set({ projectId: taskFoldersTestProjectId, kind: "create", command: null }),
-);

@@ -6,8 +6,6 @@ import {
   type TaskFolder,
   type WorkspaceFolder,
   WorkspaceFoldersError,
-  type WorkspaceListFoldersInput,
-  type WorkspaceListFoldersResult,
   type WorkspaceScanFoldersInput,
   type WorkspaceScanFoldersResult,
 } from "@hobotnica/contracts";
@@ -68,12 +66,6 @@ export class WorkspaceFolders extends Context.Service<
       /** The thread's `forThread` folders; passed in so the project is walked once. */
       readonly folders: ReadonlyArray<ThreadFolder>;
     }) => Effect.Effect<ReadonlyArray<ThreadFolder>, WorkspaceFoldersError>;
-    readonly list: (
-      input: WorkspaceListFoldersInput,
-    ) => Effect.Effect<WorkspaceListFoldersResult, WorkspaceFoldersError>;
-    readonly scan: (
-      input: WorkspaceScanFoldersInput,
-    ) => Effect.Effect<WorkspaceScanFoldersResult, WorkspaceFoldersError>;
   }
 >()("hobotnica/workspace/WorkspaceFolders") {}
 
@@ -106,7 +98,7 @@ const GIT_CONFIG_ESCAPES: Record<string, string> = { n: "\n", t: "\t", b: "\b" }
 const GIT_CONFIG_SECTION = /^\s*\[((?:"(?:\\.|[^"\\])*"|[^\]"])*)\]/s;
 
 /** Submodule paths a `.gitmodules` file declares, relative to its folder with `/` separators. */
-export const parseGitmodulesPaths = (text: string): ReadonlyArray<string> => {
+const parseGitmodulesPaths = (text: string): ReadonlyArray<string> => {
   const lines = text.split(/\r?\n/);
   const paths: Array<string> = [];
   let inSubmodule = false;
@@ -223,7 +215,6 @@ const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFo
  */
 const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   input: WorkspaceScanFoldersInput,
-  limit: number = PROJECT_TRACKED_FOLDERS_MAX,
 ): Effect.fn.Return<
   WorkspaceScanFoldersResult,
   WorkspaceFoldersError,
@@ -310,7 +301,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
     isGitRepository: yield* exists(path.join(root, ".git")),
     codeWorkspaceFile:
       listed === null || codeWorkspaceFile === null ? null : path.join(root, codeWorkspaceFile),
-    folders: folders.flat().slice(0, limit),
+    folders: folders.flat(),
   };
 });
 
@@ -341,7 +332,7 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   // Everything the scan could find would be dropped, so skip the walk.
   if (ignored.some((entry) => isWithinRoot(path, root, entry))) return [];
   // Uncapped: the folders outside the project are dropped below, and must not use up the room.
-  const scan = yield* scanFolders({ workspaceRoot }, Number.POSITIVE_INFINITY).pipe(Effect.option);
+  const scan = yield* scanFolders({ workspaceRoot }).pipe(Effect.option);
   if (Option.isNone(scan)) return [];
   const realRoot = yield* realPath(root);
   const inside = yield* Effect.filter(
@@ -367,7 +358,7 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
  * The found repositories, then the folders someone added. Someone chose the added ones, so the
  * found ones give way when both do not fit.
  */
-export const mergeProjectFolders = (
+const mergeProjectFolders = (
   discovered: ReadonlyArray<ProjectTrackedFolder>,
   trackedFolders: ReadonlyArray<ProjectTrackedFolder>,
 ): ReadonlyArray<ProjectTrackedFolder> => {
@@ -392,21 +383,6 @@ export const projectFolders = Effect.fn("WorkspaceFolders.projectFolders")(funct
 > {
   return mergeProjectFolders(yield* discoverFolders(project.workspaceRoot), project.trackedFolders);
 });
-
-/** Whether two tracked lists name the same folders in the same order. */
-export const sameProjectFolders = (
-  left: ReadonlyArray<ProjectTrackedFolder>,
-  right: ReadonlyArray<ProjectTrackedFolder>,
-) =>
-  left.length === right.length &&
-  left.every((folder, index) => {
-    const other = right[index]!;
-    return (
-      folder.path === other.path &&
-      folder.name === other.name &&
-      (folder.discovered === true) === (other.discovered === true)
-    );
-  });
 
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -611,20 +587,7 @@ const make = Effect.gen(function* () {
     ]);
   });
 
-  const list: WorkspaceFolders["Service"]["list"] = Effect.fn("WorkspaceFolders.list")(
-    function* (input) {
-      const project = yield* readProject(input.projectId);
-      return { folders: yield* classifyAll(yield* foldersOf(project)) };
-    },
-  );
-
-  const scan: WorkspaceFolders["Service"]["scan"] = (input) =>
-    scanFolders(input).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-    );
-
-  return WorkspaceFolders.of({ forThread, submodules, list, scan });
+  return WorkspaceFolders.of({ forThread, submodules });
 });
 
 export const layer = Layer.effect(WorkspaceFolders, make);

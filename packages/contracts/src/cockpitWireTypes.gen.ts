@@ -705,18 +705,6 @@ export interface WireProjectScript {
   readonly async?: boolean;
 }
 
-export interface WireProjectTrackedFolder {
-  readonly name: string;
-  readonly path: string;
-  readonly folderId?: string;
-  readonly discovered?: boolean;
-}
-
-export interface WireProjectAddedFolder {
-  readonly name: string;
-  readonly path: string;
-}
-
 export type WireProjectIconColor =
   | "amber"
   | "blue"
@@ -781,7 +769,6 @@ export interface WireOrchestrationProjectShell {
   readonly workspaceRoot: string;
   readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly repositoryIdentity?: WireRepositoryIdentity | null;
-  readonly trackedFolders?: ReadonlyArray<WireProjectTrackedFolder>;
   readonly autoPull?: boolean;
   readonly projectIcon?:
     | {
@@ -800,6 +787,11 @@ export interface WireOrchestrationProjectShell {
       }
     | null;
   readonly faviconPath?: string | null;
+  readonly trackedFolders?: ReadonlyArray<{
+    readonly name: string;
+    readonly path: string;
+    readonly discovered?: boolean;
+  }>;
   readonly pinnedAt?: string | null;
   readonly archivedAt?: string | null;
   readonly hasCustomTitle?: boolean;
@@ -818,7 +810,6 @@ export interface WireProject {
   readonly deletedAt: string | null;
   readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly repositoryIdentity?: WireRepositoryIdentity | null;
-  readonly trackedFolders?: ReadonlyArray<WireProjectTrackedFolder>;
   readonly autoPull?: boolean;
   readonly projectIcon?:
     | {
@@ -837,6 +828,11 @@ export interface WireProject {
       }
     | null;
   readonly faviconPath?: string | null;
+  readonly trackedFolders?: ReadonlyArray<{
+    readonly name: string;
+    readonly path: string;
+    readonly discovered?: boolean;
+  }>;
   readonly pinnedAt?: string | null;
   readonly archivedAt?: string | null;
 }
@@ -864,7 +860,6 @@ export type WireProjectMutation =
         readonly stopOnSettle?: boolean;
         readonly async?: boolean;
       }>;
-      readonly trackedFolders?: ReadonlyArray<WireProjectAddedFolder>;
     }
   | {
       readonly type: "project.delete";
@@ -888,7 +883,6 @@ export type WireProjectMutation =
         readonly stopOnSettle?: boolean;
         readonly async?: boolean;
       }>;
-      readonly trackedFolders?: ReadonlyArray<WireProjectAddedFolder>;
       readonly workspaceRoot?: string;
       readonly autoPull?: boolean;
       readonly projectIcon?:
@@ -910,8 +904,6 @@ export type WireProjectMutation =
       readonly faviconPath?: string | null;
       readonly pinned?: boolean;
       readonly archived?: boolean;
-      readonly trackFolders?: ReadonlyArray<WireProjectAddedFolder>;
-      readonly untrackFolders?: ReadonlyArray<string>;
     };
 
 export interface WireProjectEnsureScratchResult {
@@ -1856,12 +1848,9 @@ export type WireOrchestrationV2ThreadLaunchWorkspaceStrategy =
   | {
       readonly type: "worktree";
       readonly baseRef: string;
-      readonly repositories?: ReadonlyArray<{
-        readonly path: string;
-      }>;
       readonly branch?: string;
-      readonly startFromOrigin?: boolean;
       readonly baseCommitSha?: string;
+      readonly startFromOrigin?: boolean;
     };
 
 export interface WireOrchestrationV2RunOutput {
@@ -1971,12 +1960,9 @@ export interface WireOrchestrationV2Run {
     | {
         readonly type: "worktree";
         readonly baseRef: string;
-        readonly repositories?: ReadonlyArray<{
-          readonly path: string;
-        }>;
         readonly branch?: string;
-        readonly startFromOrigin?: boolean;
         readonly baseCommitSha?: string;
+        readonly startFromOrigin?: boolean;
         readonly reservationPath?: string;
       };
   readonly workspace?: WireChildWorkspaceArtifact;
@@ -7190,27 +7176,6 @@ export interface WireEmptyObject {}
 
 /** All mounted unary WS RPC endpoints. */
 export interface WireWsUnaryRpcMap {
-  readonly "workspace.addTaskFolderRepository": {
-    readonly payload: {
-      readonly threadId: string;
-      readonly folderId: string;
-      readonly startFromOrigin?: boolean;
-    };
-    readonly response: {
-      readonly root: string;
-      readonly projectId: string;
-      readonly projectRoot: string;
-      readonly anchor: string;
-      readonly projectPath: string;
-      readonly projectIsWorktree: boolean;
-      readonly repositories: ReadonlyArray<{
-        readonly repositoryPath: string;
-        readonly worktreePath: string;
-        readonly name: string;
-      }>;
-    };
-    readonly stream: false;
-  };
   readonly "threads.turnDiff": {
     readonly payload: WireTurnDiffInput;
     readonly response: WireTurnDiffResult;
@@ -7544,27 +7509,6 @@ export interface WireWsStreamRpcMap {
 
 /** Complete WS surface map for `@hobotnica/cockpit`. */
 export interface WireWsRpcMap {
-  readonly "workspace.addTaskFolderRepository": {
-    readonly payload: {
-      readonly threadId: string;
-      readonly folderId: string;
-      readonly startFromOrigin?: boolean;
-    };
-    readonly response: {
-      readonly root: string;
-      readonly projectId: string;
-      readonly projectRoot: string;
-      readonly anchor: string;
-      readonly projectPath: string;
-      readonly projectIsWorktree: boolean;
-      readonly repositories: ReadonlyArray<{
-        readonly repositoryPath: string;
-        readonly worktreePath: string;
-        readonly name: string;
-      }>;
-    };
-    readonly stream: false;
-  };
   readonly "threads.turnDiff": {
     readonly payload: WireTurnDiffInput;
     readonly response: WireTurnDiffResult;
@@ -7936,8 +7880,7 @@ export type WireWsUnaryRpcTag =
   | "threads.applyCheckpoint"
   | "threads.turnDiff"
   | "vcs.listRefs"
-  | "vcs.removeWorktree"
-  | "workspace.addTaskFolderRepository";
+  | "vcs.removeWorktree";
 
 export type WireWsStreamRpcTag =
   | "cockpit.subscribeUiCommands"

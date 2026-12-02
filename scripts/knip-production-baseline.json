@@ -1,8 +1,5 @@
 {
-  "files": [
-    "apps/server/src/secrets/SecretCheck.ts",
-    "apps/server/src/workspace/LayoutCommandApprovalWrites.ts"
-  ],
+  "files": ["apps/server/src/secrets/SecretCheck.ts"],
   "dependencies": [],
   "binaries": []
 }

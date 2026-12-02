@@ -2,8 +2,6 @@ import {
   WorktreeMcpFailure,
   WorktreeMcpCleanupInput,
   WorktreeMcpCleanupResult,
-  WorkspaceAddTaskFolderRepositoryInput,
-  TaskFolder,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   VcsListRefsInput,
@@ -48,21 +46,6 @@ const WorktreeCleanupTool = Tool.make("hobotnica_worktree_cleanup", {
 })
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, true)
-  .annotate(McpSchema.EnabledWhen, worktreeWritesVisible);
-
-const WorktreeAddRepoTool = Tool.make("hobotnica_worktree_add_repo", {
-  description: "Attach a project repository by folderId from worktree status or project read.",
-  parameters: Schema.Struct({
-    ...WorkspaceAddTaskFolderRepositoryInput.fields,
-    threadId: Schema.optionalKey(ThreadId),
-  }),
-  success: TaskFolder,
-  failure: WorktreeToolFailure,
-  failureMode: "return",
-  dependencies,
-})
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, worktreeWritesVisible);
 
 const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
@@ -174,7 +157,6 @@ export const WorktreeToolkit = Toolkit.make(
   CheckpointDiffTool,
   WorktreeHandoffTool,
   WorktreeCleanupTool,
-  WorktreeAddRepoTool,
   WorktreeStatusTool,
   WorktreeListTool,
 );

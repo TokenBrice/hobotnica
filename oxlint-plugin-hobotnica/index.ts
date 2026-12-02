@@ -5,7 +5,6 @@ import noDomTestEnvironment from "./rules/no-dom-test-environment.ts";
 import noEmDashCopy from "./rules/no-em-dash-copy.ts";
 import noGlobalProcessRuntime from "./rules/no-global-process-runtime.ts";
 import noInlineSchemaCompile from "./rules/no-inline-schema-compile.ts";
-import noLayoutCommandApprovalWrites from "./rules/no-layout-command-approval-writes.ts";
 import noLowValueComments from "./rules/no-low-value-comments.ts";
 import noManualEffectRuntimeInTests from "./rules/no-manual-effect-runtime-in-tests.ts";
 import noPollingLoopInTests from "./rules/no-polling-loop-in-tests.ts";
@@ -31,7 +30,6 @@ export default definePlugin({
     "no-em-dash-copy": noEmDashCopy,
     "no-global-process-runtime": noGlobalProcessRuntime,
     "no-inline-schema-compile": noInlineSchemaCompile,
-    "no-layout-command-approval-writes": noLayoutCommandApprovalWrites,
     "no-low-value-comments": noLowValueComments,
     "no-manual-effect-runtime-in-tests": noManualEffectRuntimeInTests,
     "no-polling-loop-in-tests": noPollingLoopInTests,

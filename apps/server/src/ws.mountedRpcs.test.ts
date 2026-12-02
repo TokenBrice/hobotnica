@@ -143,7 +143,6 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "threads.turnDiff",
   "vcs.listRefs",
   "vcs.removeWorktree",
-  "workspace.addTaskFolderRepository",
 ] as const;
 
 const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
@@ -203,7 +202,7 @@ describe("mounted WS RPC surface", () => {
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(55);
+    expect(serverTags).toHaveLength(54);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
@@ -615,69 +614,6 @@ describe("server.refreshProviders", () => {
       ),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
-
-  it.effect.each(["local-owner", "local-browser", "limited"] as const)(
-    "authorizes task-folder attachment only for local owner sessions (%s)",
-    (subject) =>
-      Effect.gen(function* () {
-        let called = false;
-        const rpc = WsRpcGroup.requests.get(WS_METHODS.workspaceAddTaskFolderRepository)!;
-        const workspace = {
-          root: "/test/task",
-          projectId: ProjectId.make("project"),
-          projectRoot: "/test/project",
-          projectPath: "/test/task/project",
-          anchor: "/test",
-          projectIsWorktree: true,
-          repositories: [],
-        };
-        const services = makeUnusedWsServices({
-          providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-          providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
-          taskFolders: Layer.mock(TaskFolders.TaskFolders)({
-            addRepository: ({ folderId, startFromOrigin }) =>
-              Effect.sync(() => {
-                expect(folderId).toBe("repository-id");
-                expect(startFromOrigin).toBe(false);
-                called = true;
-                return workspace;
-              }),
-          }),
-        });
-        const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
-        const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(rpc), {
-          ...WS_RPC_SERVER_OPTIONS,
-          onFromServer: (response) =>
-            response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
-        }).pipe(
-          Effect.provide(
-            layerWsRpc(
-              {
-                sessionId: AuthSessionId.make("attach-repo"),
-                subject,
-                method: "browser-session-cookie",
-                scopes: [],
-              },
-              { secretReferences: true },
-            ).pipe(Layer.provide(services)),
-          ),
-        );
-        yield* server.write(0, {
-          _tag: "Request",
-          id: RpcMessage.RequestId(1),
-          tag: WS_METHODS.workspaceAddTaskFolderRepository,
-          payload: {
-            threadId: ThreadId.make("thread"),
-            folderId: "repository-id",
-            startFromOrigin: false,
-          },
-          headers: Headers.empty,
-        });
-        const result = yield* Queue.take(exits);
-        expect(called).toBe(subject !== "limited");
-        expect(Exit.isSuccess(result)).toBe(subject !== "limited");
-      }),
-  );
 
   it.effect.each(["local-owner", "limited"] as const)(
     "holds Cockpit window presence for the UI command stream's lifetime (%s)",

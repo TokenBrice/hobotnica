@@ -3,10 +3,8 @@ import {
   type GitCommandError,
   TaskFolderError,
   type ThreadId,
-  type WorkspaceAddTaskFolderRepositoryInput,
   type WorktreeMcpCleanupInput,
   WorktreeMcpCleanupResult,
-  type TaskFolder,
   MessageId,
   type ProjectId,
   WorktreeMcpFailure,
@@ -63,12 +61,6 @@ export class WorktreeMcpService extends Context.Service<
       scope: McpInvocationScope,
       input: WorktreeMcpCleanupInput,
     ) => Effect.Effect<WorktreeMcpCleanupResult, WorktreeMcpFailure>;
-    readonly addRepository: (
-      scope: McpInvocationScope,
-      input: Omit<WorkspaceAddTaskFolderRepositoryInput, "threadId"> & {
-        readonly threadId?: ThreadId;
-      },
-    ) => Effect.Effect<TaskFolder, WorktreeMcpFailure>;
     readonly handoff: (
       scope: McpInvocationScope,
       input: WorktreeMcpHandoffInput,
@@ -218,44 +210,26 @@ const make = Effect.gen(function* () {
 
     const project = yield* loadProject(scope, projection.thread.projectId);
     const projectCwd = project.workspaceRoot;
-    // The agent asks, so its thread's modes decide what of the project's own code runs for it:
-    // as they are when each piece is about to run, since the fetch in between can take a while.
-    const projectCommandsNow = loadThread(scope).pipe(
-      Effect.map(({ thread }) =>
-        TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode),
-      ),
-      // A thread that cannot be read might be below Full access.
-      Effect.orElseSucceed((): TaskFolders.ProjectCommands => "agent-below-full-access"),
-    );
-
-    // A project that tracks repositories moves into a task folder: its own folder, which need
-    // not be a repository, and a worktree of each tracked one.
-    const taskPlan = yield* taskFolders
-      .plan({ projectId: project.id })
-      .pipe(asOperationFailed("Unable to read the project's repositories"));
-    const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
     const localStatus = yield* gitWorkflow
       .localStatus({ cwd: projectCwd }, { fresh: true, includeBranchChanges: false })
       .pipe(asOperationFailed("Unable to read git status"));
-    if (projectIsRepository && !localStatus.isRepo) {
+    if (!localStatus.isRepo) {
       return yield* failure(
         "invalid_request",
         `Project workspace '${projectCwd}' is not a git repository.`,
       );
     }
 
-    if (projectIsRepository && localStatus.hasWorkingTreeChanges && input.allowDirtyRoot !== true) {
+    if (localStatus.hasWorkingTreeChanges && input.allowDirtyRoot !== true) {
       return yield* failure(
         "invalid_request",
         "The project root has uncommitted changes. Use allowDirtyRoot to branch from its committed state.",
       );
     }
 
-    const localBranchNames = projectIsRepository
-      ? yield* gitWorkflow
-          .listLocalBranchNames(projectCwd)
-          .pipe(asOperationFailed("Unable to list branches"))
-      : [];
+    const localBranchNames = yield* gitWorkflow
+      .listLocalBranchNames(projectCwd)
+      .pipe(asOperationFailed("Unable to list branches"));
     if (localBranchNames.includes(input.branch)) {
       const existingRef = yield* gitWorkflow
         .listRefs({ cwd: projectCwd, query: input.branch, refKind: "local" })
@@ -277,10 +251,7 @@ const make = Effect.gen(function* () {
     }
 
     let baseRef = input.baseRef;
-    if (baseRef === undefined && !projectIsRepository) {
-      // Each repository starts from its own default branch.
-      baseRef = "HEAD";
-    } else if (baseRef === undefined) {
+    if (baseRef === undefined) {
       if (localStatus.refName === null) {
         return yield* failure(
           "invalid_request",
@@ -296,7 +267,7 @@ const make = Effect.gen(function* () {
     let worktreeBaseRef = baseRef;
     let baseRefName = baseRef;
     let startedFromOrigin = false;
-    if (startFromOrigin && projectIsRepository) {
+    if (startFromOrigin) {
       const resolvedRemoteBase = yield* gitWorkflow
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
         .pipe(asOperationFailed(`Unable to fetch the remote base of '${baseRef}'`));
@@ -313,56 +284,18 @@ const make = Effect.gen(function* () {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const worktree = yield* restore(
-          Effect.suspend(
-            (): Effect.Effect<
-              {
-                readonly path: string;
-                readonly refName: string;
-                readonly taskFolder: {
-                  readonly folder: TaskFolder;
-                  readonly root: string;
-                  readonly createdBranchIn: ReadonlyMap<string, string>;
-                } | null;
-              },
-              GitCommandError | TaskFolderError
-            > =>
-              taskPlan === null
-                ? gitWorkflow
-                    .createWorktree({
-                      cwd: projectCwd,
-                      refName: worktreeBaseRef,
-                      newRefName: input.branch,
-                      baseRefName,
-                      path: null,
-                    })
-                    .pipe(Effect.map((created) => ({ ...created.worktree, taskFolder: null })))
-                : taskFolders
-                    .create({
-                      plan: taskPlan,
-                      branch: input.branch,
-                      projectStart: { refName: worktreeBaseRef, baseRefName },
-                      baseBranch: input.baseRef,
-                      startFromOrigin,
-                      projectCommands: projectCommandsNow,
-                    })
-                    .pipe(
-                      Effect.map((created) => {
-                        // A layout command is handed the branch name, not the fetched commit.
-                        startedFromOrigin =
-                          !created.laidOutByProject &&
-                          (startedFromOrigin || created.repositoriesStartedFromOrigin);
-                        return {
-                          path: created.taskFolder.projectPath,
-                          refName: created.branch,
-                          taskFolder: {
-                            folder: created.taskFolder,
-                            root: created.taskFolder.root,
-                            createdBranchIn: created.createdBranchIn,
-                          },
-                        };
-                      }),
-                    ),
-          ).pipe(asOperationFailed("Unable to create the worktree")),
+          gitWorkflow
+            .createWorktree({
+              cwd: projectCwd,
+              refName: worktreeBaseRef,
+              newRefName: input.branch,
+              baseRefName,
+              path: null,
+            })
+            .pipe(
+              Effect.map((created) => created.worktree),
+              asOperationFailed("Unable to create the worktree"),
+            ),
         );
         const worktreePath = worktree.path;
 
@@ -378,31 +311,18 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.as({ status: "failed", detail } as const));
           });
 
-        const createdTaskFolder = worktree.taskFolder;
-        const removeCreatedWorktreeRaw = Effect.suspend(
-          (): Effect.Effect<unknown, GitCommandError | TaskFolderError> =>
-            createdTaskFolder === null
-              ? gitWorkflow
-                  .removeWorktree({ cwd: projectCwd, path: worktreePath, force: true })
-                  .pipe(
-                    Effect.andThen(
-                      Effect.suspend(() =>
-                        gitWorkflow.deleteLocalBranch({
-                          cwd: projectCwd,
-                          refName: worktree.refName,
-                          force: true,
-                        }),
-                      ),
-                    ),
-                  )
-              : taskFolders.remove({
-                  root: createdTaskFolder.root,
-                  force: true,
-                  forget: true,
-                  projectCommands: projectCommandsNow,
-                  deleteBranch: worktree.refName,
-                  deleteBranchIn: createdTaskFolder.createdBranchIn,
-                }),
+        const removeCreatedWorktreeRaw = Effect.suspend(() =>
+          gitWorkflow.removeWorktree({ cwd: projectCwd, path: worktreePath, force: true }),
+        ).pipe(
+          Effect.andThen(
+            Effect.suspend(() =>
+              gitWorkflow.deleteLocalBranch({
+                cwd: projectCwd,
+                refName: worktree.refName,
+                force: true,
+              }),
+            ),
+          ),
         );
         const removeCreatedWorktree = removeCreatedWorktreeRaw.pipe(
           Effect.ignoreCause({ log: true }),
@@ -437,15 +357,7 @@ const make = Effect.gen(function* () {
           ? cancelSetupRunner.pipe(Effect.ignoreCause({ log: true }))
           : Effect.void;
         const branchRef = `refs/heads/${worktree.refName}`;
-        const checkouts =
-          createdTaskFolder === null
-            ? [{ repositoryPath: projectCwd, worktreePath }]
-            : [
-                ...createdTaskFolder.folder.repositories,
-                ...(createdTaskFolder.folder.projectIsWorktree
-                  ? [{ repositoryPath: projectCwd, worktreePath }]
-                  : []),
-              ];
+        const checkouts = [{ repositoryPath: projectCwd, worktreePath }];
         const resolveBranch = (cwd: string) => git.resolveCommit({ cwd, revision: branchRef });
         const startingTips = runSetup
           ? yield* Effect.forEach(checkouts, (checkout) =>
@@ -479,34 +391,6 @@ const make = Effect.gen(function* () {
           for (const tip of tips) {
             const keep = yield* inspect(tip.worktreePath);
             if (keep !== null) return yield* failure("operation_failed", keep);
-          }
-          if (createdTaskFolder !== null) {
-            const removed = yield* taskFolders.remove({
-              root: createdTaskFolder.root,
-              force: false,
-              forget: true,
-              projectCommands: "request-not-permitted",
-              deleteBranch: worktree.refName,
-              deleteBranchIn: createdTaskFolder.createdBranchIn,
-              inspect: ({ worktreePath }) =>
-                inspect(worktreePath).pipe(
-                  Effect.map((keep) => ({ keep, force: false })),
-                  Effect.catch((error) =>
-                    Effect.succeed({ keep: errorMessage(error), force: false }),
-                  ),
-                ),
-            });
-            if (removed.kept.length > 0) {
-              return yield* failure(
-                "operation_failed",
-                removed.kept.map(({ path, reason }) => `${path}: ${reason}`).join("\n"),
-              );
-            }
-            for (const cwd of createdTaskFolder.createdBranchIn.keys()) {
-              if ((yield* git.listLocalBranchNames(cwd)).includes(worktree.refName))
-                return yield* failure("operation_failed", `The branch remains in ${cwd}.`);
-            }
-            return;
           }
           const initial = tips[0];
           if (initial === undefined)
@@ -764,8 +648,6 @@ const make = Effect.gen(function* () {
             : yield* taskFolders
                 .find(projection.thread.worktreePath)
                 .pipe(asOperationFailed("Unable to read task folder")),
-        trackedFolders:
-          project.trackedFolders?.filter((folder) => folder.folderId !== undefined) ?? [],
         scripts: resolveProjectScripts(saved, project),
         setupActive: yield* (
           setupScriptRunner.isActive?.(projection.thread.id) ?? Effect.succeed(false)
@@ -815,7 +697,7 @@ const make = Effect.gen(function* () {
     }
     return callerScope.thread.threadId;
   });
-  const taskError = (operation: "remove" | "add-repository") => (error: { message: string }) =>
+  const taskError = (operation: "remove") => (error: { message: string }) =>
     new TaskFolderError({
       operation,
       detail: "cause" in error && typeof error.cause === "string" ? error.cause : error.message,
@@ -956,39 +838,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const addRepository: WorktreeMcpService["Service"]["addRepository"] = Effect.fn(
-    "WorktreeMcpService.addRepository",
-  )(function* (scope, input) {
-    const callerId = yield* requireWrite(scope);
-    const threadId = input.threadId ?? callerId;
-    const authorize = Effect.gen(function* () {
-      yield* requireWrite(scope);
-      if (threadId === callerId) return;
-      const { thread } = yield* threadManagement
-        .getThreadRecords(threadId, [])
-        .pipe(asOperationFailed("Unable to read child"));
-      if (
-        thread.lineage.parentThreadId !== callerId ||
-        thread.lineage.relationshipToParent !== "subagent" ||
-        thread.forkedFrom?.type !== "node" ||
-        thread.linkOrigin !== undefined ||
-        thread.delegatedFrom !== undefined
-      )
-        return yield* failure(
-          "invalid_request",
-          "Choose this thread or one of its app-owned children.",
-        );
-    });
-    return yield* taskFolders
-      .addRepository({
-        ...input,
-        threadId,
-        authorize: authorize.pipe(Effect.mapError(taskError("add-repository"))),
-      })
-      .pipe(asOperationFailed("Unable to attach repository"));
-  });
-
-  return WorktreeMcpService.of({ handoff, status, listRefs, cleanup, addRepository });
+  return WorktreeMcpService.of({ handoff, status, listRefs, cleanup });
 });
 
 export const layer: Layer.Layer<

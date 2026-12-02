@@ -5,14 +5,7 @@ import * as Tracer from "effect/Tracer";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  CommandId,
-  type Project,
-  ProjectId,
-  type ProjectTrackedFolder,
-  ProviderInstanceId,
-} from "@hobotnica/contracts";
-import { projectFolderId } from "@hobotnica/shared/git";
+import { CommandId, type Project, ProjectId, ProviderInstanceId } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -344,102 +337,6 @@ it.layer(layerTest)("ProjectService", (it) => {
         ["project.created", "project.meta-updated", "project.meta-updated", "project.deleted"],
       );
     }),
-  );
-
-  it.effect("keeps a valid tracked folder list and refuses the others", () =>
-    Effect.gen(function* () {
-      const service = yield* ProjectService.ProjectService;
-      const projectId = ProjectId.make("project:tracked-folders");
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const work = yield* fileSystem.realPath(
-        yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-tracked-" }),
-      );
-      yield* fileSystem.makeDirectory(`${work}/app/packages/web`, { recursive: true });
-      yield* fileSystem.makeDirectory(`${work}/api`);
-      yield* fileSystem.writeFileString(`${work}/notes.txt`, "not a folder\n");
-      const folder = (folderPath: string) => ({ path: folderPath, name: "Folder" });
-      const invalid = [
-        ["relative", [folder("sibling")]],
-        ["own-folder", [folder(`${work}/app/`)]],
-        ["parent", [folder(work)]],
-        ["duplicate", [folder(`${work}/api`), folder(`${work}/api/`)]],
-        ["too-many", Array.from({ length: 129 }, (_, index) => folder(`/work/other/${index}`))],
-        ["missing", [folder(`${work}/gone`)]],
-        ["file", [folder(`${work}/notes.txt`)]],
-      ] as const;
-      const create = (key: string, trackedFolders: ReadonlyArray<ProjectTrackedFolder>) =>
-        service.create({
-          commandId: CommandId.make(`command:tracked:create:${key}`),
-          projectId,
-          title: "Tracked",
-          workspaceRoot: `${work}/app`,
-          trackedFolders,
-        });
-      const update = (key: string, change: Partial<ProjectService.ProjectUpdateInput>) =>
-        service.update({
-          commandId: CommandId.make(`command:tracked:update:${key}`),
-          projectId,
-          ...change,
-        });
-
-      for (const [key, trackedFolders] of invalid) {
-        assert.equal(
-          (yield* create(key, trackedFolders).pipe(Effect.flip))._tag,
-          "ProjectInvalidError",
-        );
-      }
-      const tracked = [folder(path.join(work, "api")), folder(path.join(work, "app/packages/web"))];
-      const advertised = tracked.map((entry) => ({
-        ...entry,
-        folderId: projectFolderId(projectId, entry.path),
-      }));
-      const created = yield* create("valid", [folder(`${work}/api/`), tracked[1]!]);
-      assert.deepEqual(created.trackedFolders, advertised);
-
-      for (const [key, trackedFolders] of invalid) {
-        assert.equal(
-          (yield* update(key, { trackedFolders }).pipe(Effect.flip))._tag,
-          "ProjectInvalidError",
-        );
-      }
-      // The kept list is checked against the new folder, and stays as it was when refused.
-      assert.equal(
-        (yield* update("move-onto", { workspaceRoot: `${work}/api` }).pipe(Effect.flip))._tag,
-        "ProjectInvalidError",
-      );
-      assert.deepEqual((yield* update("rename", { title: "Renamed" })).trackedFolders, advertised);
-      assert.deepEqual(
-        Option.getOrThrow(yield* service.getById(projectId)).trackedFolders,
-        advertised,
-      );
-      // One folder out or in applies to the list the project has, not to one a client read.
-      assert.deepEqual(
-        (yield* update("untrack", { untrackFolders: [`${work}/api/`] })).trackedFolders,
-        advertised.slice(1),
-      );
-      assert.deepEqual(
-        (yield* update("track", { trackFolders: tracked })).trackedFolders,
-        advertised.toReversed(),
-      );
-      yield* update("reorder", { trackedFolders: tracked });
-      // A folder already tracked may go missing; only one being added has to be there.
-      yield* fileSystem.remove(`${work}/api`, { recursive: true });
-      assert.deepEqual(
-        (yield* update("gone", { trackedFolders: tracked })).trackedFolders,
-        advertised,
-      );
-      assert.deepEqual((yield* update("clear", { trackedFolders: [] })).trackedFolders, []);
-
-      // A moved project lists the repositories of the folder it moved to, without being told.
-      const moved = yield* fileSystem.realPath(
-        yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-moved-" }),
-      );
-      yield* fileSystem.makeDirectory(`${moved}/web/.git`, { recursive: true });
-      assert.deepEqual((yield* update("move", { workspaceRoot: moved })).trackedFolders, [
-        { path: path.join(moved, "web"), name: "web", discovered: true },
-      ]);
-    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("records the outcome and duration of a committed project command", () =>
@@ -1119,66 +1016,6 @@ it.effect("serializes two projects claiming the same workspace root", () =>
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
-it.effect("keeps a folder added while a scan of the project folder waited to commit", () =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const root = yield* fileSystem.realPath(
-      yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-folder-sync-" }),
-    );
-    const eventSink = yield* EventSink.EventSinkV2;
-    const updateReachedCommit = yield* Deferred.make<void>();
-    const releaseUpdate = yield* Deferred.make<void>();
-    const synced = yield* Deferred.make<void>();
-    const trackCommandId = CommandId.make("command:folder-sync:track");
-    const gatedSink = EventSink.EventSinkV2.of({
-      ...eventSink,
-      commitProjectCommand: (input) =>
-        input.commandId === trackCommandId
-          ? Deferred.succeed(updateReachedCommit, undefined).pipe(
-              Effect.andThen(Deferred.await(releaseUpdate)),
-              Effect.andThen(eventSink.commitProjectCommand(input)),
-            )
-          : input.commandId.startsWith("project-folders:")
-            ? eventSink
-                .commitProjectCommand(input)
-                .pipe(Effect.ensuring(Deferred.succeed(synced, undefined)))
-            : eventSink.commitProjectCommand(input),
-    });
-    const service = yield* ProjectService.make.pipe(
-      Effect.provideService(EventSink.EventSinkV2, gatedSink),
-    );
-    const projectId = ProjectId.make("project:folder-sync");
-    yield* service.create({
-      commandId: CommandId.make("command:folder-sync:create"),
-      projectId,
-      title: "Folder sync",
-      workspaceRoot: root,
-    });
-    const added = {
-      path: yield* fileSystem.realPath(
-        yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-elsewhere-" }),
-      ),
-      name: "Elsewhere",
-    };
-    const update = yield* service
-      .update({ commandId: trackCommandId, projectId, trackedFolders: [added] })
-      .pipe(Effect.forkChild({ startImmediately: true }));
-    yield* Deferred.await(updateReachedCommit);
-    // The scan starts from a row that does not hold the added folder yet.
-    yield* fileSystem.makeDirectory(`${root}/api/.git`, { recursive: true });
-    yield* TestClock.adjust("31 seconds");
-    yield* service.getById(projectId);
-    yield* Deferred.succeed(releaseUpdate, undefined);
-    yield* Fiber.join(update);
-    yield* Deferred.await(synced);
-    assert.deepEqual(Option.getOrThrow(yield* service.getById(projectId)).trackedFolders, [
-      { path: path.join(root, "api"), name: "api", discovered: true },
-      { ...added, folderId: projectFolderId(projectId, added.path) },
-    ]);
-  }).pipe(Effect.provide(layerProjectServiceDependencies)),
-);
-
 it.effect("rejects an update that waited on the lock while its project was deleted", () =>
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
@@ -1236,7 +1073,7 @@ it.effect("rejects an update that waited on the lock while its project was delet
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
-it.effect("refuses stock ~/.t3 home paths on create, update, bootstrap, and trackedFolders", () =>
+it.effect("refuses stock ~/.t3 home paths on create, update, and bootstrap", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1246,11 +1083,9 @@ it.effect("refuses stock ~/.t3 home paths on create, update, bootstrap, and trac
     const stockT3 = path.join(fakeHome, ".t3");
     const stockUserdata = path.join(stockT3, "userdata");
     const validRoot = path.join(fakeHome, "projects", "app");
-    const validTracked = path.join(fakeHome, "projects", "lib");
     const symlinkToT3 = path.join(fakeHome, "link-to-t3");
     yield* fileSystem.makeDirectory(stockUserdata, { recursive: true });
     yield* fileSystem.makeDirectory(validRoot, { recursive: true });
-    yield* fileSystem.makeDirectory(validTracked, { recursive: true });
     yield* fileSystem.symlink(stockT3, symlinkToT3);
 
     const layerRealWorkspacePaths = RuntimeLayer.layerProjectService.pipe(
@@ -1310,27 +1145,12 @@ it.effect("refuses stock ~/.t3 home paths on create, update, bootstrap, and trac
         .pipe(Effect.flip);
       assert.equal(bootstrapped._tag, "ProjectInvalidError");
 
-      const forbiddenTracked = [stockT3, stockUserdata, symlinkToT3];
-      for (const [index, folderPath] of forbiddenTracked.entries()) {
-        const createTracked = yield* service
-          .create({
-            commandId: CommandId.make(`command:t3-guard:tracked-create:${index}`),
-            projectId: ProjectId.make(`project:t3-guard:tracked-create:${index}`),
-            title: "Forbidden Tracked",
-            workspaceRoot: validRoot,
-            trackedFolders: [{ path: folderPath, name: "T3" }],
-          })
-          .pipe(Effect.flip);
-        assert.equal(createTracked._tag, "ProjectInvalidError", `tracked create ${folderPath}`);
-      }
-
       const projectId = ProjectId.make("project:t3-guard:valid");
       const validProject = yield* service.create({
         commandId: CommandId.make("command:t3-guard:valid:create"),
         projectId,
         title: "Valid",
         workspaceRoot: validRoot,
-        trackedFolders: [{ path: validTracked, name: "Lib" }],
       });
       assert.equal(validProject.workspaceRoot, validRoot);
 
@@ -1345,22 +1165,8 @@ it.effect("refuses stock ~/.t3 home paths on create, update, bootstrap, and trac
         assert.equal(moved._tag, "ProjectInvalidError", `update ${workspaceRoot}`);
       }
 
-      for (const [index, folderPath] of forbiddenTracked.entries()) {
-        const updatedTracked = yield* service
-          .update({
-            commandId: CommandId.make(`command:t3-guard:tracked-update:${index}`),
-            projectId,
-            trackFolders: [{ path: folderPath, name: "T3" }],
-          })
-          .pipe(Effect.flip);
-        assert.equal(updatedTracked._tag, "ProjectInvalidError", `trackFolders ${folderPath}`);
-      }
-
       const unchanged = Option.getOrThrow(yield* service.getById(projectId));
       assert.equal(unchanged.workspaceRoot, validRoot);
-      assert.deepEqual(unchanged.trackedFolders, [
-        { path: validTracked, name: "Lib", folderId: projectFolderId(projectId, validTracked) },
-      ]);
     }).pipe(
       Effect.provide(layerRealWorkspacePaths),
       Effect.provideService(HostProcess.HomeDirectory, fakeHome),

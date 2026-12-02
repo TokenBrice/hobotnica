@@ -1,27 +1,22 @@
 # Workspaces and verification
 
-This doc owns the engineering mechanics of task folders (single and multi-repo worktrees), the
-workspace fences that keep concurrent operations apart, project file loading, and the data left by
-the removed verify gates. Who may call what, and why, is in [SECURITY.md](../../SECURITY.md)
-([Managed worktree mutations](../../SECURITY.md#managed-worktree-mutations)). User-facing behavior
-is in [multi-repo projects](../user/multi-repo-projects.md).
+This doc owns the engineering mechanics of task folders, the workspace fences that keep concurrent
+operations apart, project file loading, and the data left by the removed verify gates and
+multi-repo layouts. Who may call what, and why, is in [SECURITY.md](../../SECURITY.md)
+([Managed worktree mutations](../../SECURITY.md#managed-worktree-mutations)).
 
 ## Task folders
 
 - **A task folder is the unit of checkout.** [`TaskFolders.ts`](../../apps/server/src/workspace/TaskFolders.ts)
-  plans what a new folder will hold before creating anything, mirrors the deepest folder that holds
-  the project and its tracked repositories, and records each checkout in
-  [`TaskFolderStore.ts`](../../apps/server/src/workspace/TaskFolderStore.ts). Repositories that share
-  no root with the project are reported `unreachable` instead of laid out.
+  creates one worktree of the project's repository and records it in
+  [`TaskFolderStore.ts`](../../apps/server/src/workspace/TaskFolderStore.ts).
+- **Older multi-repo task folders still tear down.** Folders created before multi-repo layouts were
+  removed keep their `repositories` and links in the store. Removal and merged cleanup still prove
+  and remove each of them, and restore recreates their worktrees, but no new folder gets more than
+  the project worktree.
 - **Creation replays, it does not duplicate.** A replayed create reuses the claimed suffix and
   checkout and preserves a conflicting checkout it does not own
   ([`TaskFolders.test.ts`](../../apps/server/src/workspace/TaskFolders.test.ts)).
-- **Layout commands are the project owner's code.** A custom `worktreeLayout` command runs only with
-  a stored approval for its exact text. For a worktree an agent asked for, the thread must also
-  still be in Full access when the command's turn comes; withdrawn approval or a mode drop leaves it
-  unrun. Approval writes are confined by the
-  `hobotnica/no-layout-command-approval-writes` lint rule (see [`vite.config.ts`](../../vite.config.ts))
-  and stored through [`LayoutCommandApprovals.ts`](../../apps/server/src/workspace/LayoutCommandApprovals.ts).
 
 ## Workspace fences
 
@@ -42,8 +37,8 @@ serializes work on a checkout:
 
 ## Worktree tools fail closed
 
-- `hobotnica_worktree_cleanup` and `hobotnica_worktree_add_repo` use `writesEnvironment`
-  ([08_mcp-tools.md](./08_mcp-tools.md#access-declarations)) and are hidden from subagents and
+- `hobotnica_worktree_cleanup` uses `writesEnvironment`
+  ([08_mcp-tools.md](./08_mcp-tools.md#access-declarations)) and is hidden from subagents and
   outside clients ([`toolkits/worktree/tools.ts`](../../apps/server/src/mcp/toolkits/worktree/tools.ts)).
 - Cleanup ([`WorktreeMcpService.ts`](../../apps/server/src/mcp/WorktreeMcpService.ts),
   `cleanupMerged` in `TaskFolders.ts`) proves each checkout before removing it and keeps the checkout
@@ -53,17 +48,15 @@ serializes work on a checkout:
   before merged removal", "preserves recorded branch removals on resume and refuses to delete a
   recreated branch") and [`WorktreeMcpService.test.ts`](../../apps/server/src/mcp/WorktreeMcpService.test.ts)
   ("rejects cleanup across caller and child ownership boundaries").
-- Adding a repository resolves the opaque `folderId` again under the layout reservation and refuses
-  an active turn or a branch the folder does not own.
 
 ## Project files
 
 [`ProjectFileLoader.ts`](../../apps/server/src/project/ProjectFileLoader.ts) reads
 `PROJECT_FILE_NAMES` in order ([`projectFile.ts`](../../packages/contracts/src/projectFile.ts)):
 `hobotnica.json`, then `t3.json`. It never fails: a missing, unreadable, or invalid file yields no
-project file and a logged warning. Unknown keys, including the removed `verifyGates`, are dropped
+project file and a logged warning. Unknown keys, including the removed `verifyGates` and `worktreeLayout`, are dropped
 so older files keep their scripts ([`ProjectFileLoader.test.ts`](../../apps/server/src/project/ProjectFileLoader.test.ts)).
-In multi-repo projects only the project folder's file is read.
+Only the project folder's file is read, never one in a nested repository.
 
 ## Removed verify gates
 

@@ -54,7 +54,7 @@ const makeTempDir = Effect.gen(function* () {
 });
 
 it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
-  it.effect("scans child repositories and the folders a code-workspace file lists", () =>
+  it.effect("finds the child repositories and the code-workspace folders inside a project", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -137,61 +137,25 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         }`,
       );
 
-      const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
-      assert.deepEqual(yield* workspaceFolders.scan({ workspaceRoot: `${root}${path.sep}` }), {
-        workspaceRoot: root,
-        isGitRepository: true,
-        codeWorkspaceFile: path.join(root, "team.code-workspace"),
-        folders: [
-          {
-            path: path.join(root, "api"),
-            name: "API",
-            isGitRepository: true,
-            source: "code-workspace",
-          },
-          {
-            path: path.join(root, "notes"),
-            name: "notes",
-            isGitRepository: false,
-            source: "code-workspace",
-          },
-          { path: outside, name: "outside", isGitRepository: true, source: "code-workspace" },
-          { path: path.join(root, padded), name: "🚀", isGitRepository: true, source: "child" },
-          {
-            path: path.join(root, cut),
-            name: "a".repeat(127),
-            isGitRepository: true,
-            source: "child",
-          },
-          { path: path.join(root, fits), name: fits, isGitRepository: true, source: "child" },
-          // One level below a plain folder is looked into.
-          {
-            path: path.join(root, "extra", "joined"),
-            name: "joined",
-            isGitRepository: true,
-            source: "child",
-          },
-          {
-            path: path.join(root, "extra", "repo"),
-            name: "repo",
-            isGitRepository: true,
-            source: "child",
-          },
-          {
-            path: path.join(root, "src", "svc"),
-            name: "svc",
-            isGitRepository: true,
-            source: "child",
-          },
-          { path: path.join(root, "web"), name: "web", isGitRepository: true, source: "child" },
-        ],
+      const found = (name: string, ...segments: ReadonlyArray<string>) => ({
+        path: path.join(root, ...segments),
+        name,
+        discovered: true,
       });
-      assert.equal(
-        (yield* workspaceFolders.scan({ workspaceRoot: path.join(root, "gone") }).pipe(Effect.flip))
-          ._tag,
-        "WorkspaceFoldersError",
-      );
-    }).pipe(Effect.provide(layerFor())),
+      // Plain folders and the folders outside the project are never found.
+      assert.deepEqual(yield* WorkspaceFolders.discoverFolders(`${root}${path.sep}`), [
+        found("API", "api"),
+        found("🚀", padded),
+        found("a".repeat(127), cut),
+        found(fits, fits),
+        // One level below a plain folder is looked into.
+        found("joined", "extra", "joined"),
+        found("repo", "extra", "repo"),
+        found("svc", "src", "svc"),
+        found("web", "web"),
+      ]);
+      assert.deepEqual(yield* WorkspaceFolders.discoverFolders(path.join(root, "gone")), []);
+    }),
   );
 
   it.effect("finds the repositories inside a project folder from disk each time", () =>
@@ -227,10 +191,10 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         { path: outside, name: "Outside" },
       ];
 
-      yield* Effect.gen(function* () {
-        const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
-        const listed = Effect.map(workspaceFolders.list({ projectId }), ({ folders }) =>
-          folders.map((folder) => [folder.name, folder.path]),
+      {
+        const listed = Effect.map(
+          WorkspaceFolders.projectFolders({ workspaceRoot, trackedFolders }),
+          (folders) => folders.map((folder) => [folder.name, folder.path]),
         );
         assert.deepEqual(yield* listed, [
           ["docs", path.join(workspaceRoot, "docs")],
@@ -244,7 +208,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           ["web", repository("web")],
           ["Outside", outside],
         ]);
-      }).pipe(Effect.provide(layerFor({ workspaceRoot, trackedFolders })));
+      }
     }),
   );
 
@@ -332,24 +296,20 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       );
       yield* fileSystem.makeDirectory(outside, { recursive: true });
 
-      yield* Effect.gen(function* () {
-        const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
-        const { folders } = yield* workspaceFolders.list({ projectId });
-        assert.equal(folders.length, 128);
-        assert.deepEqual(
-          [folders[0]!.name, folders[0]!.path],
-          ["r".repeat(128), path.join(workspaceRoot, "src", longName)],
-        );
-        assert.deepEqual([folders.at(-1)!.name, folders.at(-1)!.path], ["Outside", outside]);
-      }).pipe(
-        Effect.provide(
-          layerFor({ workspaceRoot, trackedFolders: [{ path: outside, name: "Outside" }] }),
-        ),
+      const folders = yield* WorkspaceFolders.projectFolders({
+        workspaceRoot,
+        trackedFolders: [{ path: outside, name: "Outside" }],
+      });
+      assert.equal(folders.length, 128);
+      assert.deepEqual(
+        [folders[0]!.name, folders[0]!.path],
+        ["r".repeat(128), path.join(workspaceRoot, "src", longName)],
       );
+      assert.deepEqual([folders.at(-1)!.name, folders.at(-1)!.path], ["Outside", outside]);
     }),
   );
 
-  it.effect("reports each tracked folder's state and grants a thread the ones outside", () =>
+  it.effect("grants a thread the legacy tracked folders outside its project", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -393,14 +353,6 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
 
       yield* Effect.gen(function* () {
         const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
-        assert.deepEqual(yield* workspaceFolders.list({ projectId }), {
-          folders: [
-            { ...inside, state: "plain" },
-            { ...repository, state: "git" },
-            { ...missing, state: "missing" },
-            { ...linked, state: "plain" },
-          ],
-        });
         assert.deepEqual(yield* workspaceFolders.forThread({ projectId, worktreePath: null }), {
           folders: [
             { ...inside, isGitRepository: false },

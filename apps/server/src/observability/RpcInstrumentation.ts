@@ -58,7 +58,6 @@ export const RPC_AGGREGATES = {
   [WS_METHODS.shellOpenInEditor]: "workspace",
   [WS_METHODS.shellOpenExternal]: "workspace",
   [WS_METHODS.filesystemBrowse]: "workspace",
-  [WS_METHODS.workspaceAddTaskFolderRepository]: "workspace",
   [WS_METHODS.assetsCreateUrl]: "workspace",
   [WS_METHODS.assetsCreateMarkdownMediaUrls]: "workspace",
   [WS_METHODS.attachmentsCreateUploadUrl]: "workspace",

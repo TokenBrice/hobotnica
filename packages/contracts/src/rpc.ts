@@ -114,14 +114,7 @@ import {
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
 
-import {
-  TaskFolder,
-  TaskFolderError,
-  WorkspaceAddTaskFolderRepositoryInput,
-} from "./workspaceFolders.ts";
-
 export const WS_METHODS = {
-  workspaceAddTaskFolderRepository: "workspace.addTaskFolderRepository",
   threadsTurnDiff: "threads.turnDiff",
   threadsApplyCheckpoint: "threads.applyCheckpoint",
   projectsMutate: "projects.mutate",
@@ -346,15 +339,6 @@ const WsShellOpenExternalRpc = Rpc.make(WS_METHODS.shellOpenExternal, {
   payload: OpenExternalUrlInput,
   error: Schema.Union([ExternalLauncherError, EnvironmentAuthorizationError]),
 });
-
-const WsWorkspaceAddTaskFolderRepositoryRpc = Rpc.make(
-  WS_METHODS.workspaceAddTaskFolderRepository,
-  {
-    payload: WorkspaceAddTaskFolderRepositoryInput,
-    success: TaskFolder,
-    error: TaskFolderError,
-  },
-);
 
 const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
   payload: FilesystemBrowseInput,
@@ -681,7 +665,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsShellOpenInEditorRpc,
   WsShellOpenExternalRpc,
   WsFilesystemBrowseRpc,
-  WsWorkspaceAddTaskFolderRepositoryRpc,
   WsAssetsCreateUrlRpc,
   WsAssetsCreateMarkdownMediaUrlsRpc,
   WsAttachmentsCreateUploadUrlRpc,

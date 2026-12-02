@@ -105,6 +105,26 @@ it.layer(layerTest)("ProjectFileLoader", (it) => {
       }),
     );
 
+    it.effect("ignores the removed worktreeLayout key and keeps the file's scripts", () =>
+      Effect.gen(function* () {
+        const loader = yield* ProjectFileLoader.ProjectFileLoader;
+        const cwd = yield* makeTempDir;
+        const scripts = [
+          { name: "Setup Worktree", command: "vp i", runOnWorktreeCreate: true },
+          { name: "Dev", command: "vp run dev" },
+        ];
+        // Includes a definition the removed schema rejected (empty create command).
+        const content = JSON.stringify({
+          worktreeLayout: { create: "", remove: "./scripts/teardown.sh" },
+          scripts,
+        });
+        for (const fileName of ["t3.json", "hobotnica.json"] as const) {
+          yield* writeProjectFile(cwd, fileName, content);
+          expect(yield* loader.load(cwd)).toEqual(Option.some({ scripts }));
+        }
+      }),
+    );
+
     it("uses the actual project filename in ProjectFileLoadError.message", () => {
       const error = new ProjectFileLoader.ProjectFileLoadError({
         operation: "decode",

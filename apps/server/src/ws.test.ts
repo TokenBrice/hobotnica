@@ -8,10 +8,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   AuthEnvironmentScope,
-  AuthOrchestrationOperateScope,
   AuthSessionId,
   AuthSourceControlWriteScope,
-  AuthTerminalOperateScope,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   EnvironmentId,
@@ -1790,65 +1788,57 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
-it.effect(
-  "worktree removal runs a project's layout commands only for a session that may run commands",
-  () =>
-    Effect.gen(function* () {
-      const requested = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
-        const seen: TaskFolders.ProjectCommandsNow[] = [];
-        const exits = yield* Queue.unbounded<string>();
-        const services = Layer.mergeAll(
-          layerUnusedConfigRpcServices,
-          Layer.mock(TaskFolders.TaskFolders)({
-            removeIfTaskFolder: (input) =>
-              Effect.sync(() => seen.push(input.projectCommands)).pipe(Effect.as(true)),
-          }),
-          Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
-            refreshStatus: () => Effect.die("unused"),
-          }),
-          Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-          Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
-          Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-          Layer.mock(LocalAuth.LocalAuth)({}),
-        );
-        const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
-          ...WS_RPC_SERVER_OPTIONS,
-          onFromServer: (response) =>
-            response._tag === "Exit" ? Queue.offer(exits, response.exit._tag) : Effect.void,
-        }).pipe(
-          Effect.provide(
-            layerWsRpc(
-              {
-                sessionId: AuthSessionId.make("worktree-test"),
-                subject: "worktree-test",
-                method: "browser-session-cookie",
-                scopes: [...scopes],
-              },
-              { secretReferences: true },
-            ).pipe(Layer.provide(services)),
-          ),
-        );
-        yield* server.write(0, {
-          _tag: "Request",
-          id: RpcMessage.RequestId("remove"),
-          tag: WS_METHODS.vcsRemoveWorktree,
-          payload: { cwd: "/repo", path: "/repo-worktrees/feature" },
-          headers: Headers.empty,
-        });
-        assert.equal(yield* Queue.take(exits), "Success");
-        return seen;
-      }, Effect.scoped);
-
-      assert.deepEqual(yield* requested([AuthSourceControlWriteScope]), ["request-not-permitted"]);
-      assert.deepEqual(
-        yield* requested([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]),
-        ["permitted"],
+it.effect("worktree removal hands the requested path to task folder removal", () =>
+  Effect.gen(function* () {
+    const requested = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
+      const seen: Array<{ readonly path: string; readonly force: boolean }> = [];
+      const exits = yield* Queue.unbounded<string>();
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(TaskFolders.TaskFolders)({
+          removeIfTaskFolder: (input) => Effect.sync(() => seen.push(input)).pipe(Effect.as(true)),
+        }),
+        Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
+          refreshStatus: () => Effect.die("unused"),
+        }),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(LocalAuth.LocalAuth)({}),
       );
-      assert.deepEqual(yield* requested([AuthSourceControlWriteScope, AuthTerminalOperateScope]), [
-        "permitted",
-      ]);
-    }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+      const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Exit" ? Queue.offer(exits, response.exit._tag) : Effect.void,
+      }).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("worktree-test"),
+              subject: "worktree-test",
+              method: "browser-session-cookie",
+              scopes: [...scopes],
+            },
+            { secretReferences: true },
+          ).pipe(Layer.provide(services)),
+        ),
+      );
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("remove"),
+        tag: WS_METHODS.vcsRemoveWorktree,
+        payload: { cwd: "/repo", path: "/repo-worktrees/feature" },
+        headers: Headers.empty,
+      });
+      assert.equal(yield* Queue.take(exits), "Success");
+      return seen;
+    }, Effect.scoped);
+
+    assert.deepEqual(yield* requested([AuthSourceControlWriteScope]), [
+      { path: "/repo-worktrees/feature", force: false },
+    ]);
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
 // Pruned history cannot be replayed: a cursor below the boundary must resync from a snapshot,

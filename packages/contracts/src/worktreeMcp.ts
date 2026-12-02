@@ -5,7 +5,7 @@ import { RepositoryIdentity } from "./environment.ts";
 import { ThreadIssueLink } from "./issue.ts";
 import { OrchestratorMcpClientRequestId } from "./orchestratorMcp.ts";
 import { WorktreeCleanupOutcome } from "./orchestrationV2.ts";
-import { ProjectTrackedFolder, ProjectScript } from "./project.ts";
+import { ProjectScript } from "./project.ts";
 import { ThreadPullRequestLink } from "./threadPullRequest.ts";
 import { TaskFolder } from "./workspaceFolders.ts";
 
@@ -103,7 +103,6 @@ export const WorktreeMcpStatusResult = Schema.Struct({
   defaultBranch: Schema.NullOr(Schema.String),
   repositoryIdentity: Schema.NullOr(RepositoryIdentity),
   taskFolder: Schema.NullOr(TaskFolder),
-  trackedFolders: Schema.Array(ProjectTrackedFolder),
   scripts: Schema.Array(ProjectScript),
   setupActive: Schema.Boolean,
   pullRequests: Schema.Array(ThreadPullRequestLink),

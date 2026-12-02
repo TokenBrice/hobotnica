@@ -10,7 +10,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 
 - **Local server & Cockpit**: The `hobotnica` server runs on the machine holding your code and provider CLIs, binding strictly to loopback (`127.0.0.1`, default port `3873`). The browser-based cockpit connects over authenticated HTTP and WebSocket to manage threads, subagent fleets, and GitHub pull requests.
 - **Hobotnica drives your existing agents.** Built-in providers are [Codex](./providers-codex.md), [Claude Code](./providers-claude.md), [Google Antigravity](./providers-antigravity.md), [Grok Build](./providers-grok.md), [DeepSeek](./providers-deepseek.md), and any [ACP-compatible agent](./providers-acp.md), including GLM / Z.AI. You can switch providers or models mid-thread and let one agent delegate tasks to another.
-- **Projects**: A project points to a folder on your machine (a single Git repo, a [multi-repo folder](./multi-repo-projects.md), or a plain folder).
+- **Projects**: A project points to a folder on your machine (a Git repo or a plain folder).
 - **Threads & Worktrees**: Each task gets its own **thread**. Run a thread in the project's main checkout, or create an isolated Git **worktree** so multiple agents can work in parallel without stepping on each other.
 - **Fleet Rail & Council Compare**: Inspect parallel delegated and provider-native subagents in the **Fleet Rail** (`Alt+3`), drill into live output in the **Live Child Inspector** (`Alt+4`), and compare outputs side-by-side in **Council Compare** (`Alt+C`).
 - **Permission modes**: Control per thread whether an agent asks before acting (**Supervised**), auto-approves file edits (**Auto-accept edits**), uses provider auto-review (**Auto**), or runs without prompts (**Full access**).
@@ -58,7 +58,6 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 
 - [Settings and project overrides](./project-settings.md) — Cockpit settings tabs, removing projects, `settings.json`, worktree cleanup, and auto-settlement.
 - [Project configuration (`hobotnica.json`) and actions](./hobotnica-json.md) — Checked-in repo config (`hobotnica.json`, with `t3.json` fallback), scripts, and schema reference.
-- [Projects with several repositories](./multi-repo-projects.md) — Multi-repo folders, external folders (`--track`), submodules, and custom worktree layouts.
 - [Text generation models](./text-generation.md) — Fast API models for thread titles, commit messages, and PR descriptions.
 - [Keybindings](./keybindings.md) — Physical-key (`event.code`) Cockpit shortcuts and `keybindings.json`.
 - [Usage and quotas](./usage.md) — Quota micro-bars, usage-limit recovery, and automatic quota failover.

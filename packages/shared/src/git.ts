@@ -6,16 +6,11 @@ import type {
   VcsStatusResult,
   VcsStatusStreamEvent,
 } from "@hobotnica/contracts";
-import { sha256 } from "@noble/hashes/sha2";
-import * as Hex from "effect/encoding/Hex";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 
 import { quoteGitPatchPath } from "./gitPatchPath.ts";
 import { foldLatinDiacritics } from "./path.ts";
-
-export const projectFolderId = (projectId: string, folderPath: string) =>
-  Hex.encode(sha256(new TextEncoder().encode(JSON.stringify([projectId, folderPath]))));
 
 const diffHeaderUtf8 = new TextEncoder();
 

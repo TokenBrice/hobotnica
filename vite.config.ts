@@ -167,7 +167,6 @@ export default defineConfig({
       "hobotnica/no-low-value-comments": "error",
       "hobotnica/no-manual-effect-runtime-in-tests": "error",
       "hobotnica/no-polling-loop-in-tests": "error",
-      "hobotnica/no-layout-command-approval-writes": "error",
       "hobotnica/no-raw-mcp-registration": "error",
       "hobotnica/no-real-time-wait-in-tests": "error",
       "hobotnica/no-test-in-loop": "error",
@@ -200,15 +199,6 @@ export default defineConfig({
       {
         files: ["apps/server/src/mcp/McpHttpServer.ts"],
         rules: { "hobotnica/no-raw-mcp-registration": "off" },
-      },
-      {
-        files: [
-          "apps/server/src/ws.ts",
-          "apps/server/src/server.ts",
-          "apps/server/src/ws.test.ts",
-          "apps/server/src/workspace/TaskFolders.testkit.ts",
-        ],
-        rules: { "hobotnica/no-layout-command-approval-writes": "off" },
       },
       {
         files: ["packages/source-control-*/src/shared/**"],

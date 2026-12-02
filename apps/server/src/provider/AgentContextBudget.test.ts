@@ -545,13 +545,9 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       ]) {
         expect(listed.has(name), name).toBe(scope.thread?.subagent !== true);
       }
-      for (const name of ["hobotnica_worktree_cleanup", "hobotnica_worktree_add_repo"]) {
-        expect(listed.has(name), name).toBe(
-          scope.thread !== undefined &&
-            !scope.thread.subagent &&
-            scope.capabilities.has("worktree"),
-        );
-      }
+      expect(listed.has("hobotnica_worktree_cleanup")).toBe(
+        scope.thread !== undefined && !scope.thread.subagent && scope.capabilities.has("worktree"),
+      );
       expect(listed.has("hobotnica_worktree_handoff")).toBe(
         scope.thread !== undefined && !scope.thread.subagent,
       );
@@ -581,7 +577,8 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       }
       expect(searched, scope.requestNamespace).toEqual(listed);
     }
-    for (const name of ["hobotnica_worktree_cleanup", "hobotnica_worktree_add_repo"]) {
+    {
+      const name = "hobotnica_worktree_cleanup";
       const found = yield* exposure
         .search(name)
         .pipe(Effect.provideService(McpInvocationContext, budgetScopes.deferredFirstList));
@@ -635,6 +632,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       "preview_recording_start",
       "preview_recording_stop",
       "hobotnica_preview_list",
+      "hobotnica_worktree_add_repo",
     ]) {
       const response = yield* request(budgetScopes.topLevelFull, false, "tools/call", {
         name,

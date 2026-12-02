@@ -23,7 +23,7 @@ Hobotnica automatically links open GitHub PRs matching an unsettled thread's bra
 
 - **Navigation Rail & Stream Header**: Linked PRs appear as status pills (open/passing, failing checks, merged, or closed). Click the **Pull Request Pill** in the stream header to open the **Pull Request Popover** with PR status, checks, and links.
 - **Auto-settle on merge**: Enable **Auto-settle thread on PR merge** in **Settings → General** (`Ctrl+,`) so completed threads move to **Settled** automatically once their linked PR merges.
-- **Multi-repo projects**: Repositories inside a multi-repo project link PRs under their own repository; see [Projects with several repositories](./multi-repo-projects.md).
+- **Older multi-repo projects**: A project that tracked several repositories in an older Hobotnica version still links PRs under each tracked repository.
 
 ## Agent PR tools and watching
 

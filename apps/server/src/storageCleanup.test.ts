@@ -35,6 +35,7 @@ import { VcsDriver, type VcsCheckpointOps, type VcsTurnCheckpointOps } from "./v
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
+import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -833,22 +834,30 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
       const api = yield* trackedRepository("api");
       const web = yield* trackedRepository("web");
       const context = yield* Layer.build(
-        layerTaskFoldersWithGit({
-          workspaceRoot: repo,
-          trackedFolders: [api, web],
-          thread: null,
-        }).pipe(Layer.provide(NodeCrypto.layer)),
+        layerTaskFoldersWithGit({ workspaceRoot: repo, thread: null }).pipe(
+          Layer.provide(NodeCrypto.layer),
+        ),
       );
       const taskFolders = Context.get(context, TaskFolders.TaskFolders);
-      const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+      const store = Context.get(context, TaskFolderStore.TaskFolderStore);
+      const plan = yield* taskFolders.plan({
+        projectId: ProjectId.make("project-1"),
+        forceTaskFolder: true,
+      });
       const { taskFolder } = yield* taskFolders.create({
         plan: plan!,
         branch: "task",
         projectStart: { refName: "main", baseRefName: "main" },
-        startFromOrigin: false,
-        projectCommands: "permitted",
       });
       const root = taskFolder.root;
+      // Folders recorded before multi-repository worktrees were removed still list theirs.
+      const repositories = [];
+      for (const source of [api, web]) {
+        const worktreePath = `${root}/dist/${source.name}`;
+        yield* command(source.path, ["worktree", "add", "-q", "-b", "task", worktreePath, "main"]);
+        repositories.push({ repositoryPath: source.path, worktreePath, name: source.name });
+      }
+      yield* store.put({ ...(yield* store.findContaining(root))!, repositories });
       // A nested worktree's uncommitted work must survive its thread's cleanup.
       yield* fs.writeFileString(`${root}/dist/api/tracked.txt`, "uncommitted\n");
       setTaskFolders(taskFolders);

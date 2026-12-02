@@ -53,11 +53,12 @@ export const PROJECT_TRACKED_FOLDERS_MAX = 128;
 /**
  * A folder the project works in besides its home folder. Paths are absolute and only mean
  * something on the project's own environment. Git folders get their own history and review.
+ * Only projects recorded before tracked folders could no longer be added carry ones not found
+ * inside the project folder.
  */
 export const ProjectTrackedFolder = Schema.Struct({
   path: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
-  folderId: Schema.optionalKey(TrimmedNonEmptyString),
   /**
    * The server found this repository inside the project folder and keeps the entry in step with
    * the disk. Absent on a folder someone added.
@@ -65,11 +66,6 @@ export const ProjectTrackedFolder = Schema.Struct({
   discovered: Schema.optional(Schema.Boolean),
 });
 export type ProjectTrackedFolder = typeof ProjectTrackedFolder.Type;
-
-/** The folders a caller adds to a project. Which repositories sit inside it is the server's to say. */
-export const ProjectAddedFolders = Schema.Array(
-  ProjectTrackedFolder.mapFields(Struct.omit(["discovered", "folderId"])),
-).check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX));
 
 export const ProjectTrackedFolders = Schema.Array(ProjectTrackedFolder).check(
   Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX),
@@ -192,7 +188,7 @@ export const Project = Schema.Struct({
   // Opt-in because background sync performs network I/O and may move the checkout.
   autoPull: Schema.optional(Schema.Boolean),
   scripts: Schema.Array(ProjectScript),
-  // Absent from older servers; that means a single-folder project.
+  // Legacy multi-repository folders, still read so recorded projects decode; nothing writes them.
   trackedFolders: Schema.optional(ProjectTrackedFolders),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -214,7 +210,6 @@ export const ProjectCreatePayload = Schema.Struct({
   createWorkspaceRootIfMissing: Schema.optional(Schema.Boolean),
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   scripts: Schema.optional(Schema.Array(ProjectScriptInput)),
-  trackedFolders: Schema.optional(ProjectAddedFolders),
 });
 export type ProjectCreatePayload = typeof ProjectCreatePayload.Type;
 
@@ -227,11 +222,6 @@ export const ProjectUpdatePayload = Schema.Struct({
   faviconPath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
   scripts: Schema.optional(Schema.Array(ProjectScriptInput)),
-  trackedFolders: Schema.optional(
-    ProjectAddedFolders.annotate({
-      description: "Extra folders by absolute path. Replaces the whole list.",
-    }),
-  ),
   pinned: Schema.optional(Schema.Boolean),
   archived: Schema.optional(
     Schema.Boolean.annotate({
@@ -253,9 +243,6 @@ export const ProjectMutation = Schema.Union([
     commandId: CommandId,
     projectId: ProjectId,
     ...ProjectUpdatePayload.fields,
-    // Applied to the list as the server has it, so two clients' edits do not undo each other.
-    trackFolders: Schema.optional(ProjectAddedFolders),
-    untrackFolders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   }),
   Schema.Struct({
     type: Schema.Literal("project.delete"),

@@ -257,7 +257,6 @@ import type {
   ProjectScript,
   ProjectScriptIcon,
   ProjectSnapshot,
-  ProjectTrackedFolder,
 } from "../src/project.ts";
 import type {
   ProjectCloneActionInput,
@@ -770,8 +769,6 @@ export type WireRepositoryOrigin = JsonEmitted<typeof RepositoryOrigin>;
 export type WireRepositoryIdentity = JsonEmitted<typeof RepositoryIdentity>;
 export type WireProjectScriptIcon = JsonEmitted<typeof ProjectScriptIcon>;
 export type WireProjectScript = JsonEmitted<typeof ProjectScript>;
-export type WireProjectTrackedFolder = JsonEmitted<typeof ProjectTrackedFolder>;
-export type WireProjectAddedFolder = ElementOf<FieldOf<WireProjectMutation, "trackFolders">>;
 export type WireProjectIconColor = JsonEmitted<typeof ProjectIconColor>;
 export type WireProjectIcon = NonNullable<WireProject["projectIcon"]>;
 export type WireTurnDiffInput = JsonEncoded<typeof TurnDiffInput>;

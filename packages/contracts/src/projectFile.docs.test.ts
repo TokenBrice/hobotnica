@@ -15,7 +15,7 @@ const decodePersistedProjectFile = Schema.decodeUnknownSync(PersistedProjectFile
 const read = (file: string) => NodeFS.readFileSync(NodePath.join(REPO_ROOT, file), "utf8");
 
 // Removed fields the guide still names so readers know Hobotnica ignores them.
-const LEGACY_NOTES = ["previewUrl", "autoOpenPreview", "verifyGates"];
+const LEGACY_NOTES = ["previewUrl", "autoOpenPreview", "verifyGates", "worktreeLayout"];
 
 describe("hobotnica.json docs parity", () => {
   it("documents exactly the top-level ProjectFile fields", () => {

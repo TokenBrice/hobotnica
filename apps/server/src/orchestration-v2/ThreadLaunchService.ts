@@ -100,7 +100,6 @@ export type ThreadLaunchWorkspaceStrategy =
       readonly reservationPath?: string;
       readonly branch?: string | undefined;
       readonly startFromOrigin?: boolean | undefined;
-      readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
     };
 
 export interface ThreadLaunchInitialMessage {
@@ -567,12 +566,6 @@ const make = Effect.gen(function* () {
     const project = Option.getOrUndefined(projectOption);
     if (project === undefined) return;
     const cwd = project.workspaceRoot;
-    const taskPlan = yield* taskFolders.plan({
-      projectId: project.id,
-      repositories: strategy.repositories,
-    });
-    // Each repository of a plain project folder starts from its own default branch.
-    if (taskPlan !== null && !taskPlan.projectIsRepository) return;
     const { baseRef, branch } = strategy;
     // Errors keep their order below: missing repository, then base ref, then branch exists or conflicts.
     const [repositoryRoot, hasBaseCommit, localBranches] = yield* Effect.all(
@@ -862,12 +855,9 @@ const make = Effect.gen(function* () {
         const taskPlan = yield* taskFolders
           .plan({
             projectId: project.id,
-            repositories: input.workspaceStrategy.repositories,
             forceTaskFolder: input.workspaceStrategy.reservationPath !== undefined,
           })
           .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
-        // A plain project folder has no branch of its own to fetch or start from.
-        const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
         if (runId !== null) {
           yield* threads
             .dispatch({
@@ -884,9 +874,7 @@ const make = Effect.gen(function* () {
         let startRef = pinnedCommit ?? requestedBaseRef;
         let baseRefName = requestedBaseRef;
         const remote =
-          pinnedCommit === undefined &&
-          input.workspaceStrategy.startFromOrigin === true &&
-          projectIsRepository
+          pinnedCommit === undefined && input.workspaceStrategy.startFromOrigin === true
             ? yield* git
                 .resolveWorktreeBaseRemote({
                   cwd: project.workspaceRoot,
@@ -915,7 +903,6 @@ const make = Effect.gen(function* () {
         // `:/text` bases are commit searches, not refs; `hasCommit` treats the appended
         // `^{commit}` as part of the pattern (same guard as checkWorktreeBase).
         const recordedBaseResolves =
-          !projectIsRepository ||
           fetchedBase ||
           startRef.startsWith(":") ||
           (yield* git
@@ -960,7 +947,6 @@ const make = Effect.gen(function* () {
         if (
           branch !== null &&
           input.workspaceStrategy.reservationPath === undefined &&
-          projectIsRepository &&
           (generatedTemporaryBranch || isTemporaryWorktreeBranch(branch))
         ) {
           const parts = branch.split("/");
@@ -986,7 +972,7 @@ const make = Effect.gen(function* () {
           onWorktreeClaimed: (path) =>
             Effect.sync(() => {
               createdWorktreePath = path;
-              // A task folder has already claimed the name its repositories share.
+              // A task folder has already claimed its branch name.
               createdBranch ??= branch;
             }),
           onCheckoutProgress: (progress) =>
@@ -1062,19 +1048,12 @@ const make = Effect.gen(function* () {
                     baseRefName,
                     ...(pinnedCommit === undefined ? {} : { pinnedCommit }),
                   },
-                  baseBranch: input.workspaceStrategy.baseRef,
-                  startFromOrigin: input.workspaceStrategy.startFromOrigin === true,
-                  projectCommands: projectCommandsNow,
                   projectProgress: progress,
                   onClaimed: (taskFolder, claimedBranch) =>
                     Effect.sync(() => {
                       createdTaskFolder = taskFolder.root;
                       createdWorktreePath = taskFolder.projectPath;
                       createdBranch = claimedBranch;
-                    }),
-                  onRepository: ({ name, done, total }) =>
-                    setupTracker.stage(threadId, "checkout", {
-                      detail: `${name} (${done} of ${total})`,
                     }),
                 })
                 .pipe(
@@ -1412,7 +1391,6 @@ const make = Effect.gen(function* () {
                         root: removedTaskFolder,
                         force: true,
                         forget: true,
-                        projectCommands: projectCommandsNow,
                         deleteBranch: removedBranch ?? undefined,
                         deleteBranchIn: createdBranchIn,
                       })

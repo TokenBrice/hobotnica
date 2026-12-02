@@ -72,8 +72,6 @@ function worktreeCheckHint(
     | TaskFolderError,
   strategy: { readonly startFromOrigin?: boolean | undefined },
 ) {
-  if (error._tag === "TaskFolderError")
-    return "Pass `repositories` paths from the project's tracked Git folders.";
   if (error._tag === "ThreadLaunchNotRepositoryError")
     return `Use workspaceStrategy: {type: "root"}, or pass the projectId of a Git repository.`;
   if (error._tag === "ThreadLaunchBranchExistsError")
@@ -579,11 +577,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const projects = yield* Project.ProjectService;
         if (workspaceRoot === undefined) {
           // Only updates record model defaults; reject defaults that creation would silently drop.
-          if (
-            input.scripts !== undefined ||
-            input.trackedFolders !== undefined ||
-            input.createWorkspaceRootIfMissing !== undefined
-          )
+          if (input.scripts !== undefined || input.createWorkspaceRootIfMissing !== undefined)
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
               message:
