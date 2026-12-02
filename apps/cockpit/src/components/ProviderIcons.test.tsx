@@ -16,6 +16,7 @@ import {
   AntigravityIcon,
   ClaudeIcon,
   CodexIcon,
+  DeepSeekIcon,
   GenericProviderIcon,
   GlmIcon,
   GrokIcon,
@@ -63,7 +64,19 @@ describe("ProviderIcons", () => {
       { provider: "acpRegistry:glm", expectedKey: "glm", expectedFill: "var(--provider-glm)" },
       { provider: "grok", expectedKey: "grok", expectedFill: "var(--provider-grok)" },
       { provider: "grok-build", expectedKey: "grok", expectedFill: "var(--provider-grok)" },
+      {
+        provider: "deepseek",
+        expectedKey: "deepseek",
+        expectedFill: "var(--provider-deepseek)",
+      },
+      {
+        provider: "acpRegistry",
+        providerName: "DeepSeek",
+        expectedKey: "deepseek",
+        expectedFill: "var(--provider-deepseek)",
+      },
       { provider: "unknown-provider", expectedKey: "custom", expectedFill: "var(--ink-secondary)" },
+      { provider: "notdeepseek", expectedKey: "custom", expectedFill: "var(--ink-secondary)" },
       { provider: null, expectedKey: "custom", expectedFill: "var(--ink-secondary)" },
     ];
 
@@ -107,6 +120,7 @@ describe("ProviderIcons", () => {
           <AntigravityIcon colored={false} size={12} />
           <GlmIcon colored={false} size={12} />
           <GrokIcon colored={false} size={12} />
+          <DeepSeekIcon colored={false} size={12} />
           <GenericProviderIcon colored={false} size={12} />
           <GitLogoIcon size={14} />
           <GitHubLogoIcon size={14} />
@@ -115,14 +129,15 @@ describe("ProviderIcons", () => {
     });
 
     const svgs = Array.from(container.querySelectorAll("svg"));
-    expect(svgs).toHaveLength(8);
-    for (const svg of svgs.slice(0, 6)) {
+    expect(svgs).toHaveLength(9);
+    for (const svg of svgs.slice(0, 7)) {
       expect(svg.getAttribute("fill")).toBe("currentColor");
     }
-    expect(svgs[6]?.getAttribute("viewBox")).toBe("0 0 256 256");
-    expect(svgs[6]?.getAttribute("fill")).toBe("#DE4C36");
-    expect(svgs[7]?.getAttribute("viewBox")).toBe("0 0 24 24");
-    expect(svgs[7]?.getAttribute("fill")).toBe("currentColor");
+    expect(svgs[5]?.querySelectorAll("path")).toHaveLength(1);
+    expect(svgs[7]?.getAttribute("viewBox")).toBe("0 0 256 256");
+    expect(svgs[7]?.getAttribute("fill")).toBe("#DE4C36");
+    expect(svgs[8]?.getAttribute("viewBox")).toBe("0 0 24 24");
+    expect(svgs[8]?.getAttribute("fill")).toBe("currentColor");
     expect(container.innerHTML).not.toContain("data:image");
 
     // Multiple full-color Antigravity icons use distinct SVG clipPath/gradient IDs and zero feGaussianBlur filters.

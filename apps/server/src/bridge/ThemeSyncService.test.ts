@@ -39,6 +39,8 @@ it("normalizes Caelestia colors and requires AA contrast for text and controls",
       "--surface-canvas": "#121019",
       "--ink-primary": "#f2eff8",
       "--provider-grok": "#5cd99f",
+      "--provider-deepseek": "#cbbbfa",
+      "--accent-primary": "#cbbbfa",
     },
     htmlRenderTheme: { "--background": "#121019", "--foreground": "#f2eff8" },
   });

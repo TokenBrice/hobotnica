@@ -116,6 +116,7 @@
   --provider-gemini: #c084fc;
   --provider-glm: #38bdf8;
   --provider-grok: #4cc98f;
+  --provider-deepseek: #6b8afd;
 
   --surface-diff-add: rgba(76, 201, 143, 0.1);
   --surface-diff-del: rgba(237, 116, 115, 0.1);

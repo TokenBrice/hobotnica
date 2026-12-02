@@ -80,7 +80,13 @@ const DEFAULT_PROVIDER_BINARY: Readonly<Record<CanonicalProviderKey, string>> = 
   gemini: "agy",
   glm: DEFAULT_GLM_COMMAND_PATH,
   grok: "grok",
+  deepseek: "dsh",
 };
+const DEFAULT_DEEPSEEK_INSTANCE_ID = "deepseek";
+const DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY";
+const DEEPSEEK_INSTALL_COMMAND = "npm i -g @deepseek-ai/dsh";
+const DEEPSEEK_DEFAULT_MAX_SESSIONS = 32;
+const DEEPSEEK_REDACTION_MARKER = /^\u2022+$/u;
 const GLM_API_KEY_HINT =
   "Requires Z_AI_API_KEY (or ZAI_API_KEY) in the Hobotnica systemd user environment.";
 
@@ -105,6 +111,7 @@ const CANONICAL_SETTINGS_PROVIDERS: ReadonlyArray<CanonicalProviderCardSpec> = [
   { key: "gemini", defaultLabel: "Antigravity", loginCommand: "" },
   { key: "glm", defaultLabel: "GLM (Z.AI)", loginCommand: "" },
   { key: "grok", defaultLabel: "Grok", loginCommand: CANONICAL_PROVIDER_META.grok.loginCommand },
+  { key: "deepseek", defaultLabel: "DeepSeek", loginCommand: "" },
 ];
 
 interface NavTabItem {
@@ -973,6 +980,315 @@ function GlmConfigControls({ glmId, provider, existingInstance }: GlmConfigContr
   );
 }
 
+interface DeepSeekConfigControlsProps {
+  readonly deepseekId: string;
+  readonly provider: WireProviderStatus | null;
+  readonly existingInstance: WireProviderInstanceConfig | undefined;
+  readonly settingsLoaded: boolean;
+  readonly conflictDriver: string | null;
+  readonly pending: boolean;
+  readonly onPendingChange: (pending: boolean) => void;
+}
+
+const SETTINGS_INPUT_CLASS =
+  "min-w-0 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none";
+const SETTINGS_FIELD_LABEL_CLASS =
+  "text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]";
+const SETTINGS_BUTTON_CLASS =
+  "cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50";
+
+function isDeepSeekApiKeyVariable(variable: { readonly name: string }): boolean {
+  return variable.name.toUpperCase() === DEEPSEEK_API_KEY_ENV;
+}
+
+function deepseekInstanceConflictDriver(
+  instance: WireProviderInstanceConfig | undefined,
+): string | null {
+  if (instance === undefined || instance.driver.toLowerCase() === "deepseek") return null;
+  return instance.driver;
+}
+
+function DeepSeekConfigControls({
+  deepseekId,
+  provider,
+  existingInstance,
+  settingsLoaded,
+  conflictDriver,
+  pending,
+  onPendingChange,
+}: DeepSeekConfigControlsProps) {
+  const updateSettings = useCockpitStore((state) => state.updateSettings);
+  const refreshProviders = useCockpitStore((state) => state.refreshProviders);
+
+  const rawConfig = readProviderConfig(existingInstance?.config);
+  const savedString = (key: string) => {
+    const value = rawConfig[key];
+    return typeof value === "string" ? value : "";
+  };
+  const savedBinaryPath = savedString("binaryPath");
+  const savedHomePath = savedString("dshHomePath");
+  const savedMaxSessions =
+    typeof rawConfig.maxSessionsPerProcess === "number"
+      ? String(rawConfig.maxSessionsPerProcess)
+      : "";
+  const savedUsagePatch = rawConfig.enableUsagePatchPlugin === true;
+  const environment = existingInstance?.environment ?? [];
+  const savedKey = environment.find(isDeepSeekApiKeyVariable);
+  const hasSavedKey =
+    savedKey !== undefined &&
+    (savedKey.valueRedacted === true ||
+      savedKey.secret !== undefined ||
+      (savedKey.value ?? "").length > 0);
+
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [binaryPathDraft, setBinaryPathDraft] = useState<string | null>(null);
+  const [homePathDraft, setHomePathDraft] = useState<string | null>(null);
+  const [maxSessionsDraft, setMaxSessionsDraft] = useState<string | null>(null);
+  const [usagePatchDraft, setUsagePatchDraft] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    readonly kind: "ok" | "error";
+    readonly text: string;
+    readonly field?: "apiKey" | "sessions";
+  } | null>(null);
+
+  const binaryPathValue = binaryPathDraft ?? savedBinaryPath;
+  const homePathValue = homePathDraft ?? savedHomePath;
+  const maxSessionsValue = maxSessionsDraft ?? savedMaxSessions;
+  const usagePatchValue = usagePatchDraft ?? savedUsagePatch;
+  const showInstallHint = conflictDriver === null && (provider === null || !provider.installed);
+  const blocked = saving || pending || !settingsLoaded || conflictDriver !== null;
+
+  const persist = async (
+    config: Readonly<Record<string, unknown>>,
+    nextEnvironment: NonNullable<WireProviderInstanceConfig["environment"]>,
+    okText: string,
+    resetDrafts: "all" | "apiKey",
+  ) => {
+    setSaving(true);
+    onPendingChange(true);
+    setFeedback(null);
+    try {
+      await updateSettings({
+        patch: {},
+        providerInstanceMutation: {
+          operation: "upsert",
+          instanceId: deepseekId,
+          instance: {
+            ...existingInstance,
+            driver: existingInstance?.driver ?? provider?.driver ?? "deepseek",
+            displayName: existingInstance?.displayName ?? provider?.displayName ?? "DeepSeek",
+            enabled: existingInstance?.enabled ?? provider?.enabled ?? false,
+            config,
+            environment: nextEnvironment,
+          },
+        },
+      });
+      await refreshProviders({ instanceId: deepseekId, fresh: true, refreshModels: true });
+      setApiKeyDraft("");
+      if (resetDrafts === "all") {
+        setBinaryPathDraft(null);
+        setHomePathDraft(null);
+        setMaxSessionsDraft(null);
+        setUsagePatchDraft(null);
+      }
+      setFeedback({ kind: "ok", text: okText });
+    } catch (error) {
+      setFeedback({ kind: "error", text: errorMessageOf(error) });
+    } finally {
+      setSaving(false);
+      onPendingChange(false);
+    }
+  };
+
+  const handleSave = async (event: FormEvent) => {
+    event.preventDefault();
+    if (blocked) return;
+    const maxSessionsText = maxSessionsValue.trim();
+    const maxSessions = maxSessionsText.length === 0 ? null : Number(maxSessionsText);
+    if (
+      maxSessions !== null &&
+      (!/^\d+$/.test(maxSessionsText) || maxSessions < 1 || maxSessions > 128)
+    ) {
+      setFeedback({
+        kind: "error",
+        field: "sessions",
+        text: "Sessions per process must be a whole number 1-128.",
+      });
+      return;
+    }
+    const apiKey = apiKeyDraft.trim();
+    if (DEEPSEEK_REDACTION_MARKER.test(apiKey)) {
+      setFeedback({
+        kind: "error",
+        field: "apiKey",
+        text: "Paste the actual API key, not the saved key placeholder.",
+      });
+      return;
+    }
+    const config: Record<string, unknown> = { ...rawConfig };
+    const setOrOmit = (key: string, value: string | number | boolean | null) => {
+      if (value === null || value === "" || value === false) delete config[key];
+      else config[key] = value;
+    };
+    setOrOmit("binaryPath", binaryPathValue.trim());
+    setOrOmit("dshHomePath", homePathValue.trim());
+    setOrOmit("maxSessionsPerProcess", maxSessions);
+    setOrOmit("enableUsagePatchPlugin", usagePatchValue);
+    const nextEnvironment =
+      apiKey.length > 0
+        ? [
+            ...environment.filter((variable) => !isDeepSeekApiKeyVariable(variable)),
+            { name: DEEPSEEK_API_KEY_ENV, value: apiKey, sensitive: true },
+          ]
+        : environment;
+    await persist(
+      config,
+      nextEnvironment,
+      "DeepSeek settings saved and provider refreshed.",
+      "all",
+    );
+  };
+
+  const handleRemoveKey = () => {
+    if (blocked) return;
+    void persist(
+      rawConfig,
+      environment.filter((variable) => !isDeepSeekApiKeyVariable(variable)),
+      "DeepSeek API key removed.",
+      "apiKey",
+    );
+  };
+
+  return (
+    <div className="mt-2.5 space-y-2 border-t border-[var(--hairline-subtle)] pt-2.5">
+      <form noValidate onSubmit={(event) => void handleSave(event)} className="space-y-2">
+        <div className="flex items-end gap-2">
+          <label className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>{DEEPSEEK_API_KEY_ENV}</span>
+            <input
+              type="password"
+              disabled={blocked}
+              autoComplete="off"
+              spellCheck={false}
+              value={apiKeyDraft}
+              onChange={(event) => {
+                setApiKeyDraft(event.target.value);
+                if (feedback?.field === "apiKey") setFeedback(null);
+              }}
+              placeholder={hasSavedKey ? "Saved; enter a new key to replace" : "sk-..."}
+              aria-label="DeepSeek API key"
+              aria-invalid={feedback?.field === "apiKey" || undefined}
+              className={SETTINGS_INPUT_CLASS}
+            />
+          </label>
+          {hasSavedKey ? (
+            <button
+              type="button"
+              disabled={blocked}
+              onClick={handleRemoveKey}
+              className={SETTINGS_BUTTON_CLASS}
+            >
+              Remove key
+            </button>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>Binary path</span>
+            <input
+              type="text"
+              disabled={blocked}
+              value={binaryPathValue}
+              onChange={(event) => setBinaryPathDraft(event.target.value)}
+              placeholder={DEFAULT_PROVIDER_BINARY.deepseek}
+              aria-label="DeepSeek binary path"
+              className={SETTINGS_INPUT_CLASS}
+            />
+          </label>
+          <label className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>DeepSeek home (optional)</span>
+            <input
+              type="text"
+              disabled={blocked}
+              value={homePathValue}
+              onChange={(event) => setHomePathDraft(event.target.value)}
+              placeholder="Private per-instance default"
+              aria-label="DeepSeek home directory"
+              className={SETTINGS_INPUT_CLASS}
+            />
+          </label>
+          <label className="flex w-24 flex-col gap-1">
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>Sessions/proc</span>
+            <input
+              type="text"
+              disabled={blocked}
+              inputMode="numeric"
+              value={maxSessionsValue}
+              onChange={(event) => {
+                setMaxSessionsDraft(event.target.value);
+                if (feedback?.field === "sessions") setFeedback(null);
+              }}
+              placeholder={String(DEEPSEEK_DEFAULT_MAX_SESSIONS)}
+              aria-label="DeepSeek sessions per process"
+              aria-invalid={feedback?.field === "sessions" || undefined}
+              className={SETTINGS_INPUT_CLASS}
+            />
+          </label>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <label className="flex min-w-0 cursor-pointer items-center gap-2 text-2xs text-[var(--ink-secondary)]">
+            <input
+              type="checkbox"
+              disabled={blocked}
+              checked={usagePatchValue}
+              onChange={(event) => setUsagePatchDraft(event.target.checked)}
+              aria-label="Enable DeepSeek usage patch plugin"
+              className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent-primary)]"
+            />
+            <span>Usage patch plugin (opt-in exact token accounting)</span>
+          </label>
+          <button type="submit" disabled={blocked} className={SETTINGS_BUTTON_CLASS}>
+            {saving ? "Saving..." : "Save"}
+          </button>
+        </div>
+      </form>
+
+      {conflictDriver !== null ? (
+        <p
+          role="alert"
+          data-deepseek-conflict="true"
+          className="rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-needs-you)]"
+        >
+          Instance ID <code className="font-mono">{deepseekId}</code> already belongs to the{" "}
+          <code className="font-mono">{conflictDriver}</code> driver. Rename or remove that instance
+          to configure DeepSeek here.
+        </p>
+      ) : null}
+
+      {showInstallHint ? (
+        <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs text-[var(--ink-secondary)]">
+          Install the DeepSeek CLI:{" "}
+          <code className="font-mono text-[var(--ink-primary)]">{DEEPSEEK_INSTALL_COMMAND}</code>
+        </p>
+      ) : null}
+
+      {feedback ? (
+        <p
+          role={feedback.kind === "error" ? "alert" : "status"}
+          className={`rounded-[var(--radius-control)] border px-2.5 py-1.5 text-2xs ${
+            feedback.kind === "error"
+              ? "border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] text-[var(--status-failed)]"
+              : "border-[var(--status-success)]/35 bg-[var(--status-success-surface)] text-[var(--status-success)]"
+          }`}
+        >
+          {feedback.text}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 interface ProvidersTabProps {
   readonly open: boolean;
   readonly active: boolean;
@@ -1362,6 +1678,11 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
     canonicalKey?: CanonicalProviderKey,
   ) => {
     if (busyProviderId !== null) return;
+    if (canonicalKey === "deepseek" || provider?.driver.toLowerCase() === "deepseek") {
+      const target =
+        settings?.providerInstances[provider?.instanceId ?? DEFAULT_DEEPSEEK_INSTANCE_ID];
+      if (settings === null || deepseekInstanceConflictDriver(target) !== null) return;
+    }
     setBusyProviderId(toggleKey);
     onActionError(null);
     try {
@@ -1407,6 +1728,21 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
                 ...existingInstance,
                 driver: "grok",
                 displayName: existingInstance?.displayName ?? "Grok",
+                enabled: true,
+              },
+            },
+          });
+        } else if (canonicalKey === "deepseek") {
+          const existingInstance = settings?.providerInstances[DEFAULT_DEEPSEEK_INSTANCE_ID];
+          await updateSettings({
+            patch: {},
+            providerInstanceMutation: {
+              operation: "upsert",
+              instanceId: DEFAULT_DEEPSEEK_INSTANCE_ID,
+              instance: {
+                ...existingInstance,
+                driver: "deepseek",
+                displayName: existingInstance?.displayName ?? "DeepSeek",
                 enabled: true,
               },
             },
@@ -1511,10 +1847,17 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
     const isGlm = canonicalKey === "glm";
     const isGrok = canonicalKey === "grok" || provider?.driver.toLowerCase() === "grok";
     const glmId = provider?.instanceId ?? DEFAULT_GLM_INSTANCE_ID;
+    const isDeepSeek = canonicalKey === "deepseek" || provider?.driver.toLowerCase() === "deepseek";
     const grokId = provider?.instanceId ?? "grok";
-    const instanceId = provider?.instanceId ?? (isGlm ? glmId : isGrok ? grokId : null);
+    const deepseekId = provider?.instanceId ?? DEFAULT_DEEPSEEK_INSTANCE_ID;
+    const instanceId =
+      provider?.instanceId ?? (isGlm ? glmId : isGrok ? grokId : isDeepSeek ? deepseekId : null);
     const existingInstance =
       instanceId === null ? undefined : settings?.providerInstances[instanceId];
+    const deepseekConflictDriver = isDeepSeek
+      ? deepseekInstanceConflictDriver(existingInstance)
+      : null;
+    const toggleBlocked = isDeepSeek && (settings === null || deepseekConflictDriver !== null);
     const rawConfig = readProviderConfig(existingInstance?.config);
     const savedGrokPath = typeof rawConfig.binaryPath === "string" ? rawConfig.binaryPath : "";
     const grokPath = grokPathDraft?.instanceId === grokId ? grokPathDraft.value : savedGrokPath;
@@ -1528,7 +1871,7 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
         ? null
         : (modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null);
     const binaryMissing = isBinaryMissing(provider);
-    const binaryKey = isGrok ? "grok" : canonicalKey;
+    const binaryKey = isGrok ? "grok" : isDeepSeek ? "deepseek" : canonicalKey;
     const expectedBinary =
       configuredCommandPath ?? (binaryKey ? DEFAULT_PROVIDER_BINARY[binaryKey] : null);
     const binaryIsPath = expectedBinary !== null && /[/\\]/.test(expectedBinary);
@@ -1579,7 +1922,7 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
             ) : null}
             <button
               type="button"
-              disabled={isBusy}
+              disabled={isBusy || toggleBlocked}
               onClick={() => void handleToggleProvider(cardKey, provider, canonicalKey)}
               className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -1634,6 +1977,19 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
           />
         ) : null}
 
+        {isDeepSeek ? (
+          <DeepSeekConfigControls
+            key={deepseekId}
+            deepseekId={deepseekId}
+            provider={provider}
+            existingInstance={existingInstance}
+            settingsLoaded={settings !== null}
+            conflictDriver={deepseekConflictDriver}
+            pending={busyProviderId !== null}
+            onPendingChange={(next) => setBusyProviderId(next ? cardKey : null)}
+          />
+        ) : null}
+
         {isGrok ? (
           <form
             onSubmit={(event) => void handleSaveGrokPath(event, provider, cardKey)}
@@ -1681,7 +2037,7 @@ function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersT
                   "the provider CLI"
                 )}
                 {binaryIsPath ? " exists and is executable" : null}
-                {isGrok
+                {isGrok || isDeepSeek
                   ? `${binaryIsPath ? "," : ""} or set the binary path above or add it to PATH`
                   : binaryIsPath
                     ? null

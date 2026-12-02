@@ -379,6 +379,12 @@ function isZaiGlmHint(value: string | null | undefined): boolean {
   return ZAI_GLM_HINT_PATTERN.test(trimmed) || trimmed.toLowerCase().startsWith("glm");
 }
 
+const DEEPSEEK_HINT_PATTERN = /(?:^|[^a-z0-9])deepseek(?:$|[^a-z0-9])/i;
+
+function isDeepSeekHint(value: string | null | undefined): boolean {
+  return value != null && DEEPSEEK_HINT_PATTERN.test(value.trim());
+}
+
 export function normalizeClaudeVilleProvider(
   driver: string | null | undefined,
   model?: string | null,
@@ -398,14 +404,15 @@ export function normalizeClaudeVilleProvider(
   if (normalized === "codex") return "codex";
   if (normalized === "antigravity") return "antigravity";
   if (normalized === "zai" || normalized === "glm") return "zai";
+  if (normalized === "deepseek" || normalized === "dsh") return "deepseek";
   if (
-    (normalized === "acp" ||
-      normalized === "acpregistry" ||
-      normalized === "acp-registry" ||
-      normalized === "acp_registry") &&
-    (isZaiGlmHint(model) || isZaiGlmHint(instanceId))
+    normalized === "acp" ||
+    normalized === "acpregistry" ||
+    normalized === "acp-registry" ||
+    normalized === "acp_registry"
   ) {
-    return "zai";
+    if (isZaiGlmHint(model) || isZaiGlmHint(instanceId)) return "zai";
+    if (isDeepSeekHint(model) || isDeepSeekHint(instanceId)) return "deepseek";
   }
   return normalized;
 }

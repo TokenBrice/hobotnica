@@ -53,6 +53,23 @@ describe("providerOptions", () => {
     expect(resolveProviderVisualMeta("antigravity").key).toBe("gemini");
     expect(resolveProviderVisualMeta("glm-acp-agent").key).toBe("glm");
     expect(resolveProviderVisualMeta("codex").key).toBe("codex");
+    expect(CANONICAL_PROVIDER_META.deepseek).toMatchObject({
+      label: "DeepSeek",
+      colorVar: "var(--provider-deepseek)",
+      loginCommand: "",
+    });
+    expect(resolveProviderVisualMeta("deepseek").key).toBe("deepseek");
+    expect(resolveProviderVisualMeta("deepseek-work").key).toBe("deepseek");
+    expect(resolveProviderVisualMeta("dsh").key).toBe("deepseek");
+    expect(resolveProviderVisualMeta("acpRegistry_deepseek").key).toBe("deepseek");
+    expect(resolveProviderVisualMeta("deepseek_work").key).toBe("deepseek");
+    expect(resolveProviderVisualMeta("acpRegistry:deepseek").key).toBe("deepseek");
+    expect(resolveProviderVisualMeta("notdeepseek").key).toBe("custom");
+    expect(resolveProviderVisualMeta("notdeepseek-flash").key).toBe("custom");
+    expect(resolveProviderVisualMeta("deepseeker").key).toBe("custom");
+    expect(resolveProviderVisualMeta("claude-deepseek").key).toBe("claude");
+    expect(resolveProviderVisualMeta("codex_deepseek").key).toBe("codex");
+    expect(resolveProviderVisualMeta("glm-deepseek").key).toBe("glm");
     expect(DEFAULT_RUNTIME_MODE).toBe("auto");
     expect(DEFAULT_INTERACTION_MODE).toBe("default");
     expect(resolveEffectiveDefaultRuntimeMode({})).toBe("auto");
@@ -68,6 +85,17 @@ describe("providerOptions", () => {
     expect(RUNTIME_MODE_OPTIONS[0]?.id).toBe("full-access");
     expect(INTERACTION_MODE_OPTIONS.map((mode) => mode.id)).toEqual(["default", "plan"]);
     expect(BUILTIN_SLASH_COMMANDS.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it("uses only advertised DeepSeek descriptors without inventing a reasoning default", () => {
+    const provider = {
+      driver: "deepseek",
+      instanceId: "deepseek",
+      models: [
+        { slug: "deepseek-flash", name: "DeepSeek Flash", isCustom: false, capabilities: null },
+      ],
+    };
+    expect(resolveModelOptionDescriptors(provider, "deepseek-flash")).toEqual([]);
   });
 
   it("omits Grok reasoning when models have no advertised descriptors", () => {

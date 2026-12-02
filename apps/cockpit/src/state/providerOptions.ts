@@ -9,7 +9,7 @@ import type {
   WireServerProviderUsageWindow,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-export type CanonicalProviderKey = "codex" | "claude" | "gemini" | "glm" | "grok";
+export type CanonicalProviderKey = "codex" | "claude" | "gemini" | "glm" | "grok" | "deepseek";
 
 export interface ProviderVisualMeta {
   readonly key: CanonicalProviderKey | "custom";
@@ -61,6 +61,14 @@ export const CANONICAL_PROVIDER_META: Readonly<Record<CanonicalProviderKey, Prov
     loginCommand: "grok login",
     driverAliases: ["grok", "grok-build"],
   },
+  deepseek: {
+    key: "deepseek",
+    label: "DeepSeek",
+    colorVar: "var(--provider-deepseek)",
+    glyph: "◈",
+    loginCommand: "",
+    driverAliases: ["deepseek", "dsh"],
+  },
 };
 
 export const CANONICAL_PROVIDER_LIST: ReadonlyArray<ProviderVisualMeta> = [
@@ -69,7 +77,10 @@ export const CANONICAL_PROVIDER_LIST: ReadonlyArray<ProviderVisualMeta> = [
   CANONICAL_PROVIDER_META.gemini,
   CANONICAL_PROVIDER_META.glm,
   CANONICAL_PROVIDER_META.grok,
+  CANONICAL_PROVIDER_META.deepseek,
 ];
+
+const DEEPSEEK_TOKEN_PATTERN = /(?:^|[^a-z0-9])deepseek(?:$|[^a-z0-9])/;
 
 const FALLBACK_PROVIDER_META: ProviderVisualMeta = {
   key: "custom",
@@ -245,6 +256,7 @@ const DEFAULT_DESCRIPTORS_BY_PROVIDER: Readonly<
     },
   ],
   grok: [],
+  deepseek: [],
 };
 
 export function resolveProviderVisualMeta(
@@ -271,6 +283,7 @@ export function resolveProviderVisualMeta(
     return CANONICAL_PROVIDER_META.gemini;
   }
   if (normalized.includes("codex")) return CANONICAL_PROVIDER_META.codex;
+  if (DEEPSEEK_TOKEN_PATTERN.test(normalized)) return CANONICAL_PROVIDER_META.deepseek;
   return FALLBACK_PROVIDER_META;
 }
 

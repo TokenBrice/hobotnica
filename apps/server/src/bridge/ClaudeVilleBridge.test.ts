@@ -256,6 +256,54 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
       ClaudeVilleBridge.normalizeClaudeVilleProvider("replay", "glm-5", "replay"),
       "replay",
     );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("deepseek", "deepseek-flash", "deepseek"),
+      "deepseek",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("DeepSeek", "deepseek-v4-pro", "ds-work"),
+      "deepseek",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("dsh", "deepseek-reasoner", null),
+      "deepseek",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "deepseek-flash", "custom"),
+      "deepseek",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp-registry", "auto", "acp-deepseek"),
+      "deepseek",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "auto", "deepseek_work"),
+      "deepseek",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp", "deepseek/deepseek-flash", null),
+      "deepseek",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "notdeepseek-flash", "custom"),
+      "acpregistry",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "auto", "notdeepseek"),
+      "acpregistry",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("notdeepseek", "notdeepseek-flash", null),
+      "notdeepseek",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("codex", "deepseek-flash", "deepseek"),
+      "codex",
+    );
+    assert.equal(
+      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "glm-5", "deepseek"),
+      "zai",
+    );
     assert.isNull(ClaudeVilleBridge.normalizeClaudeVilleProvider(null));
     assert.isNull(ClaudeVilleBridge.normalizeClaudeVilleProvider("   "));
 
@@ -270,6 +318,19 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
     assert.equal(glmWire.providerDriver, "acpRegistry");
     assert.equal(glmWire.providerInstanceId, "acpRegistry_glm");
     assert.equal(glmWire.model, "glm-5");
+
+    for (const model of ["deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner"]) {
+      const deepseekWire = ClaudeVilleBridge.toClaudeVilleAgentPayload(
+        makeEntry(78, "deepseek run", {
+          providerDriver: "deepseek",
+          providerInstanceId: "deepseek",
+          model,
+        }),
+      );
+      assert.equal(deepseekWire.provider, "deepseek");
+      assert.equal(deepseekWire.providerDriver, "deepseek");
+      assert.equal(deepseekWire.model, model);
+    }
   });
 
   it("excludes provider_native entries, bounds oversized 300 KB entries, and keeps every snapshot and delta batch strictly under 256 KiB", () => {
