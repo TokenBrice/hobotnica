@@ -263,6 +263,12 @@ describe("server browser action timeout", () => {
         ServerBrowserPage.drag(page, { source: "#a", target: "#b", timeoutMs: 9_000 }),
       last: ["#a.dragTo 1", "#b.boundingBox 1"],
     },
+    {
+      // A target that appears late gets only what is left of the click's timeout.
+      action: "click",
+      act: (page: Page) => ServerBrowserPage.click(page, { selector: "#a", timeoutMs: 9_000 }),
+      last: ["#a.click 1", "dialog once", "dialog off"],
+    },
   ])("gives the $action's steps one shared timeout", async ({ act, last }) => {
     let now = 0;
     using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -285,8 +291,11 @@ describe("server browser action timeout", () => {
           },
           hover: async (options: StepOptions) => record("hover", options),
           dragTo: async (_target: unknown, options: StepOptions) => record("dragTo", options),
+          click: async (options: StepOptions) => record("click", options),
         };
       },
+      once: (event: string) => steps.push(`${event} once`),
+      off: (event: string) => steps.push(`${event} off`),
     } as unknown as Page;
 
     await act(page);

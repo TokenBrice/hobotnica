@@ -191,18 +191,6 @@ describe("server browser element refs", () => {
     );
   });
 
-  it("gives a late target only the click's remaining time, not a fresh timeout", async () => {
-    await page.setContent(`<script>
-      setTimeout(() => document.body.insertAdjacentHTML("beforeend",
-        '<button id="save" disabled onclick="document.body.dataset.clicked = 1">Save</button>'), 1000);
-      setTimeout(() => document.querySelector("#save").disabled = false, 2500);
-    </script>`);
-    await expect(
-      ServerBrowserPage.click(page, { selector: "#save", timeoutMs: 2_000 }),
-    ).rejects.toThrow();
-    expect(await page.locator("body").getAttribute("data-clicked")).toBeNull();
-  });
-
   it("does not retarget a removed ref to a replacement node", async () => {
     await page.setContent("<button onclick=\"this.textContent='clicked'\">original</button>");
     const locator = buttonLocator((await takeSnapshot()).accessibilityTree, "original");

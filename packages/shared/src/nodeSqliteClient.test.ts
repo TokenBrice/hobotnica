@@ -29,9 +29,24 @@ const workerExits = vi.hoisted(() => new WeakMap<NodeWorkerThreads.Worker, Promi
 const silentWorkers = vi.hoisted(() => ({ on: false, readyOnTerminate: false }));
 const failingWorkers = vi.hoisted(() => ({ message: undefined as string | undefined }));
 const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
+// Set, it hears from each worker that starts its open-stage journal_mode read.
+const journalModeProbe = vi.hoisted(() => ({ reached: undefined as (() => void) | undefined }));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
+  const journalModeRead = 'next.prepare("PRAGMA journal_mode")';
+  const probeMessage = "journalModeProbe";
+  const probed = (args: ConstructorParameters<typeof actual.Worker>) => {
+    const [source] = args;
+    if (journalModeProbe.reached === undefined || typeof source !== "string") return args;
+    if (!source.includes(journalModeRead)) return args;
+    // Posted before the read blocks, so it arrives while the worker waits on a lock.
+    const announced = source.replace(
+      journalModeRead,
+      `(parentPort.postMessage({ type: "${probeMessage}" }), ${journalModeRead})`,
+    );
+    return [announced, ...args.slice(1)] as ConstructorParameters<typeof actual.Worker>;
+  };
   class RecordedWorker extends actual.Worker {
     constructor(...args: ConstructorParameters<typeof actual.Worker>) {
       super(
@@ -39,11 +54,19 @@ vi.mock("node:worker_threads", async (importOriginal) => {
           ? ["setInterval(() => {}, 1 << 30);", { eval: true }]
           : failingWorkers.message !== undefined
             ? [`throw new Error(${JSON.stringify(failingWorkers.message)});`, { eval: true }]
-            : args) as ConstructorParameters<typeof actual.Worker>),
+            : probed(args)) as ConstructorParameters<typeof actual.Worker>),
       );
       startedWorkers.push(this);
       workerExits.set(this, new Promise((resolve) => this.once("exit", () => resolve())));
       if (args[1]?.workerData?.frames !== undefined) checkpointWorkers.push(this);
+    }
+    // The client reads any typed message as its startup outcome, so the probe stays here.
+    override emit(event: string | symbol, ...args: Array<any>): boolean {
+      if (event === "message" && args[0]?.type === probeMessage) {
+        journalModeProbe.reached?.();
+        return true;
+      }
+      return super.emit(event, ...args);
     }
     override terminate() {
       // A "ready" already queued when termination starts reaches the parent before "exit".
@@ -378,16 +401,27 @@ it.effect("waits for another process's lock while the database opens", () =>
         "-e",
         `const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
         db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE");
-        console.log("held");
-        setTimeout(() => db.close(), 300);`,
+        process.stdin.once("data", () => {
+          db.close();
+          process.exit(0);
+        });
+        console.log("held");`,
         filename,
       ]),
     );
     yield* Stream.runHead(holder.stdout);
-    yield* Effect.gen(function* () {
+    const reached = Promise.withResolvers<void>();
+    journalModeProbe.reached = reached.resolve;
+    yield* Effect.addFinalizer(() => Effect.sync(() => (journalModeProbe.reached = undefined)));
+    // Opening waits on the lock, so the query runs beside the release rather than before it.
+    const opened = yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.deepEqual(yield* sql`SELECT COUNT(*) FROM entries`.values, [[0]]);
-    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+      return yield* sql`SELECT COUNT(*) FROM entries`.values;
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })), Effect.forkChild);
+    yield* Effect.promise(() => reached.promise);
+    assert.isUndefined(opened.pollUnsafe());
+    yield* Stream.make(new TextEncoder().encode("release\n")).pipe(Stream.run(holder.stdin));
+    assert.deepEqual(yield* Fiber.join(opened), [[0]]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
