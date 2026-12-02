@@ -2868,7 +2868,6 @@ export const CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS: ReadonlyArray<string>
   claudeHobotnicaMcpTool("hobotnica_thread_list"),
   claudeHobotnicaMcpTool("hobotnica_thread_wait"),
   claudeHobotnicaMcpTool("hobotnica_worktree_status"),
-  claudeHobotnicaMcpTool("hobotnica_verify_gate_list"),
   claudeHobotnicaMcpTool("hobotnica_checkpoint_diff"),
   claudeHobotnicaMcpTool("hobotnica_worktree_list"),
   claudeHobotnicaMcpTool("hobotnica_project_list"),

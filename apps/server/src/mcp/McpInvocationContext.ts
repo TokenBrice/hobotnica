@@ -154,7 +154,6 @@ export interface McpInvocationScope {
   readonly forge?: boolean;
   readonly issueTracker?: boolean;
   readonly submitOutput?: boolean;
-  readonly verifyGateSubagentAllowed?: boolean;
   readonly workspaceAccess?: OrchestrationV2WorkspaceAccess;
 }
 
@@ -252,17 +251,6 @@ export const hasVerificationAuthority = Effect.fn("mcp.hasVerificationAuthority"
   const parentId = thread.lineage.parentThreadId;
   return parentId !== null && localVerificationMode(yield* getThreadShell(parentId));
 });
-
-export const verificationGateVisible = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return (
-    scope === undefined ||
-    (scope.thread !== undefined &&
-      scope.workspaceAccess !== "read_only" &&
-      (scope.thread.subagent !== true || scope.verifyGateSubagentAllowed === true))
-  );
-};
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError

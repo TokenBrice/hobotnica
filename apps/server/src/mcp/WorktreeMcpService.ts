@@ -35,7 +35,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -110,7 +109,6 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
-  const enrichment = yield* Effect.serviceOption(ProjectEnrichmentService);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
@@ -769,15 +767,6 @@ const make = Effect.gen(function* () {
         trackedFolders:
           project.trackedFolders?.filter((folder) => folder.folderId !== undefined) ?? [],
         scripts: resolveProjectScripts(saved, project),
-        verifyGates: {
-          approved: (saved.projectSettingsOverrides[project.id]?.verifyGates ?? []).map(
-            ({ name }) => name,
-          ),
-          proposed: Option.isSome(enrichment)
-            ? ((yield* enrichment.value.getAvailable(project.workspaceRoot, project.id))
-                .proposedVerifyGates ?? [])
-            : [],
-        },
         setupActive: yield* (
           setupScriptRunner.isActive?.(projection.thread.id) ?? Effect.succeed(false)
         ),

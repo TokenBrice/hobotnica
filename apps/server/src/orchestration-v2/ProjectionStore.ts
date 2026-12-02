@@ -12,7 +12,6 @@ import { conversationToolContent } from "@hobotnica/shared/toolOutput";
 import type { ProjectThreadAwarenessV2Input } from "@hobotnica/shared/agentAwareness";
 import {
   ChildWorkspaceArtifact,
-  type VerifyGateResult,
   applyOrchestrationV2ThreadVisit,
   pendingGuestMessageCount,
 } from "@hobotnica/contracts";
@@ -607,62 +606,6 @@ export interface ProjectionStoreV2Shape {
   readonly hasPendingDelegatedCompletion: (
     childThreadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
-  readonly getVerificationHistory: (
-    threadIds: ReadonlyArray<ThreadId>,
-  ) => Effect.Effect<
-    ReadonlyArray<{ readonly threadId: ThreadId; readonly green: boolean }>,
-    ProjectionStoreV2Error
-  >;
-  readonly getLatestVerificationReceipt: (
-    input: Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0],
-  ) => Effect.Effect<
-    { readonly itemId: TurnItemId; readonly result: VerifyGateResult } | null,
-    ProjectionStoreV2Error
-  >;
-  readonly writeVerificationLog: (input: {
-    readonly threadId: ThreadId;
-    readonly itemId: TurnItemId;
-    readonly output: string;
-    readonly truncated: boolean;
-  }) => Effect.Effect<void, ProjectionStoreV2Error>;
-  readonly readVerificationLog: (input: {
-    readonly threadId: ThreadId;
-    readonly itemId: TurnItemId;
-  }) => Effect.Effect<
-    { readonly output: string; readonly truncated: boolean } | null,
-    ProjectionStoreV2Error
-  >;
-  readonly getLatestVerification: (input: {
-    readonly threadId: ThreadId;
-    readonly gate: string;
-    readonly definitionHash: string;
-    readonly approvedAt: string;
-  }) => Effect.Effect<VerifyGateResult | null, ProjectionStoreV2Error>;
-  readonly getLatestRestorableVerification: (
-    threadId: ThreadId,
-    selection?: { readonly gate?: string | undefined; readonly runId?: RunId | undefined },
-  ) => Effect.Effect<
-    { readonly resultId: TurnItemId; readonly result: VerifyGateResult } | null,
-    ProjectionStoreV2Error
-  >;
-  readonly getVerificationFailures: (input: {
-    readonly threadId: ThreadId;
-    readonly gate: string;
-    readonly definitionHash: string;
-    readonly approvedAt: string;
-  }) => Effect.Effect<number, ProjectionStoreV2Error>;
-  readonly getVerifiedTree: (input: {
-    readonly threadId: ThreadId;
-    readonly treeOid: string;
-    readonly baseCommitOid?: string;
-    readonly policy?: Omit<
-      Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0],
-      "threadId"
-    > & {
-      readonly headSha: string;
-      readonly submoduleOids: VerifyGateResult["submoduleOids"];
-    };
-  }) => Effect.Effect<VerifyGateResult | null, ProjectionStoreV2Error>;
   readonly getNextTurnItemOrdinal: (
     threadId: ThreadId,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
@@ -6571,174 +6514,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ? cause
         : new ProjectionStoreReadError({ threadId, cause });
 
-    const verificationApprovalItems = (
-      input: Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0],
-    ) =>
-      sql`FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ${input.threadId} AND type = 'dynamic_tool'
-          AND CASE WHEN json_valid(payload_json) THEN
-            json_extract(payload_json, '$.toolName') = 'hobotnica_verify_gate'
-            AND json_extract(payload_json, '$.verifyGate.gate') = ${input.gate}
-            AND json_extract(payload_json, '$.verifyGate.definitionHash') = ${input.definitionHash}
-            AND json_extract(payload_json, '$.verificationApprovalAt') = ${input.approvedAt}
-          END`;
-
-    // An abandoned operator run has no provider run to settle its provisional receipt.
-    const getVerificationFailures: ProjectionStoreV2Shape["getVerificationFailures"] = (input) =>
-      sql<{ readonly count: number }>`
-        SELECT json_extract(payload_json, '$.verifyGate.consecutiveFailures') AS count
-        ${verificationApprovalItems(input)}
-          AND (status <> 'running' OR run_id IS NOT NULL)
-        ORDER BY ordinal DESC, turn_item_id DESC LIMIT 1
-      `.pipe(
-        Effect.map((rows) => rows[0]?.count ?? 0),
-        Effect.mapError(controlReadError(input.threadId)),
-      );
-
-    const getLatestVerificationReceipt = Effect.fn(
-      "ProjectionStoreV2.getLatestVerificationReceipt",
-    )(function* (input: Parameters<ProjectionStoreV2Shape["getLatestVerification"]>[0]) {
-      const [item] = yield* sql<PayloadRow>`
-        SELECT payload_json ${verificationApprovalItems(input)}
-          AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
-        ORDER BY ordinal DESC, turn_item_id DESC LIMIT 1
-      `.pipe(
-        Effect.flatMap(decodeRows(decodeTurnItemPayload, input.threadId)),
-        Effect.mapError(controlReadError(input.threadId)),
-      );
-      return item?.type === "dynamic_tool" && item.verifyGate !== undefined
-        ? { itemId: item.id, result: item.verifyGate }
-        : null;
-    });
-
-    const getLatestVerification: ProjectionStoreV2Shape["getLatestVerification"] = (input) =>
-      getLatestVerificationReceipt(input).pipe(Effect.map((receipt) => receipt?.result ?? null));
-
-    const writeVerificationLog: ProjectionStoreV2Shape["writeVerificationLog"] = (input) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* sql`INSERT INTO orchestration_v2_verification_logs (thread_id, item_id, output, truncated)
-          VALUES (${input.threadId}, ${input.itemId}, ${input.output}, ${input.truncated ? 1 : 0})`;
-            yield* sql`DELETE FROM orchestration_v2_verification_logs WHERE rowid IN (
-          SELECT rowid FROM orchestration_v2_verification_logs ORDER BY rowid DESC LIMIT -1 OFFSET 128
-        )`;
-          }),
-        )
-        .pipe(Effect.mapError(controlReadError(input.threadId)));
-
-    const readVerificationLog: ProjectionStoreV2Shape["readVerificationLog"] = (input) =>
-      sql<{ readonly output: string; readonly truncated: number }>`
-        SELECT output, truncated FROM orchestration_v2_verification_logs
-        WHERE thread_id = ${input.threadId} AND item_id = ${input.itemId}
-      `.pipe(
-        Effect.map(([row]) =>
-          row === undefined ? null : { output: row.output, truncated: row.truncated === 1 },
-        ),
-        Effect.mapError(controlReadError(input.threadId)),
-      );
-
-    const getLatestRestorableVerification: ProjectionStoreV2Shape["getLatestRestorableVerification"] =
-      Effect.fn("ProjectionStoreV2.getLatestRestorableVerification")(
-        function* (threadId, selection) {
-          const [item] = yield* sql<PayloadRow>`
-          SELECT item.payload_json FROM orchestration_v2_projection_turn_items AS item
-          LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id AND run.thread_id = item.thread_id
-          WHERE item.thread_id = ${threadId} AND item.type = 'dynamic_tool' AND item.status = 'completed'
-            AND run.status IS NOT 'rolled_back'
-            ${selection?.runId === undefined ? sql`` : sql`AND run.run_id = ${selection.runId}`}
-            AND CASE WHEN json_valid(item.payload_json) THEN
-              json_extract(item.payload_json, '$.toolName') = 'hobotnica_verify_gate'
-              AND json_extract(item.payload_json, '$.verifyGate.verifiedGreen') = 1
-              ${selection?.gate === undefined ? sql`` : sql`AND json_extract(item.payload_json, '$.verifyGate.gate') = ${selection.gate}`}
-              AND json_type(item.payload_json, '$.verifyGate.commitOid') = 'text'
-              AND json_type(item.payload_json, '$.verifyGate.treeOid') = 'text'
-              AND json_type(item.payload_json, '$.verifyGate.headSha') = 'text'
-              AND NOT EXISTS (
-                SELECT 1 FROM json_each(item.payload_json, '$.verifyGate.submoduleOids') AS module
-                WHERE NOT EXISTS (
-                  SELECT 1 FROM json_each(item.payload_json, '$.verifyGate.submodulePins') AS pin
-                  WHERE pin.key = module.key
-                )
-              )
-            END
-          ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
-          LIMIT 1
-        `.pipe(
-            Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)),
-            Effect.mapError(controlReadError(threadId)),
-          );
-          return item?.type === "dynamic_tool" && item.verifyGate !== undefined
-            ? { resultId: item.id, result: item.verifyGate }
-            : null;
-        },
-      );
-
-    const getVerificationHistory: ProjectionStoreV2Shape["getVerificationHistory"] = (threadIds) =>
-      threadIds.length === 0
-        ? Effect.succeed([])
-        : sql<{ readonly thread_id: string; readonly green: number | null }>`
-        SELECT t.thread_id, (
-          SELECT json_extract(item.payload_json, '$.verifyGate.verifiedGreen')
-          FROM orchestration_v2_projection_turn_items AS item
-          WHERE item.thread_id = t.thread_id AND item.type = 'dynamic_tool'
-            AND item.status IN ('completed', 'failed', 'cancelled', 'interrupted')
-            AND CASE WHEN json_valid(item.payload_json) THEN
-              json_extract(item.payload_json, '$.toolName') = 'hobotnica_verify_gate'
-              AND json_type(item.payload_json, '$.verifyGate.verifiedGreen') IN ('true', 'false')
-            END
-          ORDER BY item.ordinal DESC, item.turn_item_id DESC LIMIT 1
-        ) AS green
-        FROM orchestration_v2_projection_threads AS t
-        WHERE t.thread_id IN ${sql.in(threadIds)} AND t.deleted_at IS NULL
-      `.pipe(
-            Effect.map((rows) =>
-              rows.flatMap((row) =>
-                row.green === null
-                  ? []
-                  : [{ threadId: ThreadId.make(row.thread_id), green: row.green === 1 }],
-              ),
-            ),
-            Effect.mapError(controlReadError(threadIds[0]!)),
-          );
-
-    const getVerifiedTree: ProjectionStoreV2Shape["getVerifiedTree"] = (input) => {
-      const policy = input.policy;
-      if (policy !== undefined) {
-        return getLatestVerification({ threadId: input.threadId, ...policy }).pipe(
-          Effect.map((latest) =>
-            latest?.verifiedGreen === true &&
-            latest.treeOid === input.treeOid &&
-            latest.headSha === policy.headSha &&
-            Object.keys(latest.submoduleOids).length === Object.keys(policy.submoduleOids).length &&
-            Object.entries(policy.submoduleOids).every(
-              ([relative, module]) =>
-                latest.submoduleOids[relative]?.treeOid === module.treeOid &&
-                latest.submoduleOids[relative]?.commitOid === module.commitOid,
-            )
-              ? latest
-              : null,
-          ),
-        );
-      }
-      return sql<PayloadRow>`
-        SELECT payload_json FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ${input.threadId} AND type = 'dynamic_tool'
-          AND CASE WHEN json_valid(payload_json) THEN
-            json_extract(payload_json, '$.toolName') = 'hobotnica_verify_gate'
-            AND json_extract(payload_json, '$.verifyGate.verifiedGreen') = 1
-            AND json_extract(payload_json, '$.verifyGate.treeOid') = ${input.treeOid}
-            ${input.baseCommitOid === undefined ? sql`` : sql`AND json_extract(payload_json, '$.verifyGate.commitOid') = ${input.baseCommitOid}`}
-          END
-        ORDER BY ordinal DESC, turn_item_id DESC
-        LIMIT 1
-      `.pipe(
-        Effect.flatMap(decodeRows(decodeTurnItemPayload, input.threadId)),
-        Effect.map(([item]) => (item?.type === "dynamic_tool" ? (item.verifyGate ?? null) : null)),
-        Effect.mapError(controlReadError(input.threadId)),
-      );
-    };
-
     const getPendingNativeUserInputs: ProjectionStoreV2Shape["getPendingNativeUserInputs"] = (
       threadId,
       providerTurnId,
@@ -12120,14 +11895,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
-      getVerificationHistory: readOnReader(getVerificationHistory),
-      getLatestRestorableVerification: readOnReader(getLatestRestorableVerification),
-      getLatestVerification: readOnReader(getLatestVerification),
-      getLatestVerificationReceipt: readOnReader(getLatestVerificationReceipt),
-      writeVerificationLog,
-      readVerificationLog: readOnReader(readVerificationLog),
-      getVerificationFailures: readOnReader(getVerificationFailures),
-      getVerifiedTree: readOnReader(getVerifiedTree),
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
       getTurnItem: readOnReader(getTurnItem),
       getMessagesById: readOnReader(getMessagesById),

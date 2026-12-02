@@ -51,7 +51,6 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 - [Messages and context](./composer.md) — Composer, attachments, queueing/steering, slash commands, and model picker.
 - [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
 - [Subagents and Fleet Rail](./subagents.md) — Parallel delegated and provider-native subagents, waves and team rosters, Live Child Inspector, Council Compare, and ClaudeVille bridge.
-- [Verification gates](./verify-gates.md) — Operator-approved checks from `hobotnica.json` that prove a worktree is green and can be required before pull requests are created or merged.
 - [Source control (GitHub)](./source-control.md) — GitHub authentication, adding/cloning projects, PR pills, linked PRs, and PR watching.
 - [Visual replies (HTML renders)](./html-renders.md) — Sandboxed inline HTML charts, diagrams, and mockups.
 

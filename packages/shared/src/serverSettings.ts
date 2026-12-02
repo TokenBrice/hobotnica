@@ -268,7 +268,6 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
-    const storedVerifyGates = current[projectId]?.verifyGates;
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
@@ -276,9 +275,6 @@ function mergeProjectSettingsOverridesPatch(
       ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
         ? {}
         : { providerInstances: storedProviderInstances }),
-      ...(Object.hasOwn(entry, "verifyGates") || storedVerifyGates === undefined
-        ? {}
-        : { verifyGates: storedVerifyGates }),
     });
   }
   return Object.fromEntries(next);

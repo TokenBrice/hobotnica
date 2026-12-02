@@ -57,7 +57,7 @@ export const tryWorkspaceLeases = <A, E, R>(
 // restores call Git work that leases the project root.
 interface Reservation {
   readonly roots: ReadonlyArray<string>;
-  readonly kind: "restore" | "cleanup" | "layout" | "verification" | "turn-start";
+  readonly kind: "restore" | "cleanup" | "layout" | "turn-start";
   readonly nonblocking: boolean;
 }
 
@@ -225,12 +225,7 @@ const withFreshReservation =
 
 export const withTurnStartReservation = withReservation("turn-start", Effect.never);
 
-export const withVerificationReservation = withReservation("verification", Effect.never);
-
 export const withFreshTurnStartReservation = withFreshReservation<never>(withTurnStartReservation);
-export const withFreshVerificationReservation = withFreshReservation<never>(
-  withVerificationReservation,
-);
 export const withFreshCheckpointReservation = withFreshReservation<never>(
   withCheckpointRestoreReservation,
 );

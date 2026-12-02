@@ -22,7 +22,6 @@ import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
 import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import * as EventSink from "./EventSink.ts";
 import { truncateUtf8Head } from "./storageCaps.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -75,9 +74,6 @@ const make = Effect.gen(function* () {
   );
   const sink = Option.getOrUndefined(yield* Effect.serviceOption(EventSink.EventSinkV2));
   const git = Option.getOrUndefined(yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver));
-  const verification = Option.getOrUndefined(
-    yield* Effect.serviceOption(VerificationOracleService),
-  );
   const observer = yield* RunFinalizationObserver;
   const refreshes = yield* FiberSet.make<void>();
   // Many seats can finish in one folder at once: one refresh runs per folder, and the latest
@@ -202,12 +198,6 @@ const make = Effect.gen(function* () {
           reason: "The worktree status exceeded the capture limit.",
         } as const;
       const dirtyFileCount = dirty.stdout.split("\0").filter(Boolean).length;
-      const verified =
-        dirtyFileCount === 0 &&
-        (yield* (
-          verification?.matchesFinalWorkspace(input.threadId, worktreePath, headCommitSha) ??
-          Effect.succeed(false)
-        ));
       return {
         status: "ready",
         branch,
@@ -216,7 +206,6 @@ const make = Effect.gen(function* () {
         headCommitSha,
         commitCount: Number(count.stdout.trim()),
         dirtyFileCount,
-        ...(verified ? { verifyGateStatus: "green" as const } : {}),
         diffStat: truncateUtf8Head(diff.stdout.trimEnd(), 1024, ""),
       } as const;
     }).pipe(

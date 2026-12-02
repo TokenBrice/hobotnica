@@ -114,11 +114,6 @@ const TurnCheckpointModal = retryableLazy(() =>
     default: mod.TurnCheckpointModal,
   })),
 );
-const VerifyGateDiffModal = retryableLazy(() =>
-  import("./components/VerifyGateDiffModal.tsx").then((mod) => ({
-    default: mod.VerifyGateDiffModal,
-  })),
-);
 const VisualRoundCompare = retryableLazy(() =>
   import("./components/VisualRoundCompare.tsx").then((mod) => ({
     default: mod.VisualRoundCompare,
@@ -266,7 +261,6 @@ function CockpitWorkspace() {
   const settingsModalOpen = useCockpitStore((state) => state.settingsModalOpen);
   const settingsModalTab = useCockpitStore((state) => state.settingsModalTab);
   const turnDiffTarget = useCockpitStore((state) => state.turnDiffTarget);
-  const verifyGateDiffTarget = useCockpitStore((state) => state.verifyGateDiffTarget);
   const lastError = useCockpitStore((state) => state.lastError);
   const setLastError = useCockpitStore((state) => state.setLastError);
   const selectThread = useCockpitStore((state) => state.selectThread);
@@ -379,7 +373,6 @@ function CockpitWorkspace() {
     addProjectModalOpen ||
     commandPaletteOpen ||
     attentionInboxOpen ||
-    verifyGateDiffTarget !== null ||
     turnDiffTarget !== null;
   const hasPendingInUnloadedActiveThread = Boolean(
     activeThreadId &&
@@ -733,8 +726,6 @@ function CockpitWorkspace() {
           return false;
         }
 
-        if (currentState.verifyGateDiffTarget !== null) return false;
-
         const jumpToOldest = matchesLetterShortcut(shortcut, "u", "KeyU");
         if (jumpToOldest || matchesLetterShortcut(shortcut, "i", "KeyI")) {
           void loadAttentionInbox()
@@ -779,11 +770,6 @@ function CockpitWorkspace() {
         }
         if (currentState.turnDiffTarget !== null) {
           currentState.openTurnDiff(null);
-          return true;
-        }
-        if (currentState.verifyGateDiffTarget !== null) {
-          if (currentState.verifyGateConfirming) currentState.setVerifyGateConfirming(false);
-          else currentState.openVerifyGateDiff(null);
           return true;
         }
         if (currentState.saveRosterTarget !== null) {
@@ -1524,18 +1510,6 @@ function CockpitWorkspace() {
               onTabChange={setSettingsModalTab}
               onClose={closeSettingsModal}
             />
-          </Suspense>
-        </PanelErrorBoundary>
-      ) : null}
-
-      {verifyGateDiffTarget !== null ? (
-        <PanelErrorBoundary
-          panelName="Verification diff"
-          overlay={true}
-          onDismiss={() => useCockpitStore.getState().openVerifyGateDiff(null)}
-        >
-          <Suspense fallback={null}>
-            <VerifyGateDiffModal target={verifyGateDiffTarget} />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}

@@ -12,7 +12,6 @@ import {
   type ProjectTrackedFolder,
   ProviderInstanceId,
 } from "@hobotnica/contracts";
-import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
 import { projectFolderId } from "@hobotnica/shared/git";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -27,7 +26,6 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
-import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import {
@@ -665,53 +663,6 @@ it.layer(layerTest)("ProjectService", (it) => {
       assert.deepEqual((yield* settings.getSettings).projectSettingsOverrides[projectId], {
         defaultThreadEnvMode: "worktree",
         defaultModelSelection: modelSelection,
-      });
-    }),
-  );
-
-  it.effect("keeps gate consent revoked when a project update races the settings write", () =>
-    Effect.gen(function* () {
-      const service = yield* ProjectService.ProjectService;
-      const settings = yield* ServerSettings.ServerSettingsService;
-      const projectId = ProjectId.make("project:revoke-gate");
-      yield* service.create({
-        commandId: CommandId.make("create:revoke-gate"),
-        projectId,
-        title: "Gates",
-        workspaceRoot: "/work/revoke-gate",
-      });
-      const commitSettings = settings.updateSettings;
-      yield* commitSettings({
-        projectSettingsOverrides: {
-          [projectId]: {
-            verifyGates: [
-              {
-                name: "test",
-                command: "true",
-                definitionHash: verifyGateDefinitionHash({ name: "test", command: "true" }),
-                approvedAt: "2026-06-20T12:00:00.000Z",
-              },
-            ],
-          },
-        },
-      });
-      const update = vi
-        .spyOn(settings, "updateSettings")
-        .mockImplementationOnce((patch) =>
-          commitSettings({ projectSettingsOverrides: { [projectId]: { verifyGates: [] } } }).pipe(
-            Effect.andThen(commitSettings(patch)),
-          ),
-        );
-      yield* service
-        .update({
-          commandId: CommandId.make("autopull:revoke-gate"),
-          projectId,
-          autoPull: false,
-        })
-        .pipe(Effect.ensuring(Effect.sync(() => update.mockRestore())));
-      assert.deepInclude((yield* settings.getSettings).projectSettingsOverrides[projectId], {
-        defaultAutoPull: false,
-        verifyGates: [],
       });
     }),
   );

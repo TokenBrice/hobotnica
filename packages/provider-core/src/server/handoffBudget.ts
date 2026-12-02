@@ -176,10 +176,7 @@ export function historicalMessage(
       break;
     case "dynamic_tool":
       if (item.toolName === null) return null;
-      text =
-        item.verifyGate === undefined
-          ? `Tool ${item.toolName}: ${item.status}`
-          : `Verification ${item.verifyGate.gate}: ${item.verifyGate.verifiedGreen ? "verified green" : (item.verifyGate.verificationReason ?? item.status)}`;
+      text = `Tool ${item.toolName}: ${item.status}`;
       break;
     default:
       return null;

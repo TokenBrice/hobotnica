@@ -1338,21 +1338,6 @@ function timelineItem(input: {
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
-  const verifyGate =
-    item.type === "dynamic_tool" && item.completedAt !== null && item.verifyGate !== undefined
-      ? {
-          receipt: { threadId: input.row.sourceThreadId, itemId: input.row.sourceItemId },
-          gate: item.verifyGate.gate,
-          definitionHash: item.verifyGate.definitionHash,
-          ...(item.verificationApprovalAt === undefined
-            ? {}
-            : { approvalAt: item.verificationApprovalAt }),
-          verdict: item.verifyGate.verifiedGreen ? ("green" as const) : ("failed" as const),
-          trigger: item.verifyGate.trigger ?? "agent",
-          headSha: item.verifyGate.headSha,
-          commitOid: item.verifyGate.commitOid,
-        }
-      : undefined;
   return {
     position: input.row.position,
     visibility: input.row.visibility,
@@ -1371,7 +1356,6 @@ function timelineItem(input: {
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
     nextTextOffset: textTruncated ? end : null,
-    ...(verifyGate === undefined ? {} : { verifyGate }),
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
   };
 }

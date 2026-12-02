@@ -1,4 +1,3 @@
-import { VerifyGateRequiredError } from "./verifyGate.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
@@ -346,7 +345,6 @@ export const GitRunStackedActionResult = Schema.Struct({
   }),
   pr: Schema.Struct({
     status: GitPrStepStatus,
-    verificationWarning: Schema.optional(Schema.String),
     url: Schema.optional(Schema.String),
     number: Schema.optional(PositiveInt),
     baseBranch: Schema.optional(GitRefName),
@@ -444,7 +442,6 @@ export class GitPullRequestMaterializationError extends Schema.TaggedError<GitPu
 }
 
 export const GitManagerServiceError = Schema.Union([
-  VerifyGateRequiredError,
   GitManagerError,
   GitPullRequestMaterializationError,
   GitCommandError,

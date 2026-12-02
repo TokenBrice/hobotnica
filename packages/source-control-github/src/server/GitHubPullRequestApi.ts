@@ -1,4 +1,3 @@
-import { VerifyGateRequiredError } from "@hobotnica/contracts";
 import { isCommitSha, normalizeHost } from "@hobotnica/source-control-core/server/pullRequestUtils";
 import {
   diffFileSection,
@@ -316,7 +315,6 @@ export class GitHubBranchDeletionRefusedError extends Schema.TaggedError<GitHubB
 }
 
 export type GitHubPullRequestApiError =
-  | VerifyGateRequiredError
   | GitHubBranchDeletionRefusedError
   | GitHubStackActionError
   | GitHubRequestPolicy.GitHubApiError
@@ -797,7 +795,6 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly stackNumber?: number;
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       readonly expectedHeadSha?: string;
-      readonly verificationGates?: ReadonlyArray<string>;
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
@@ -3029,21 +3026,6 @@ export const make = Effect.gen(function* () {
           state.isMergeQueueEnabled === true ||
           (action === "enable-auto-merge" &&
             !IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus?.toUpperCase() ?? ""));
-        if (
-          input.verificationGates !== undefined &&
-          (auto || input.expectedHeadSha !== state.headRefOid)
-        ) {
-          return yield* new VerifyGateRequiredError({
-            action: "pr_merge",
-            gates: input.verificationGates.map((gate) => ({
-              gate,
-              status: "stale",
-              reason: auto
-                ? "Required verification prevents deferred merge through the merge queue."
-                : "The pull request head changed after verification.",
-            })),
-          });
-        }
         const merge = {
           pullRequestId: state.id,
           mergeMethod: GRAPHQL_MERGE_METHODS[input.mergeMethod ?? "merge"] ?? "MERGE",

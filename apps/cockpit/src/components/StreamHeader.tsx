@@ -54,11 +54,6 @@ import { readViewportWidth, resolveEffectiveFleetOpen } from "../state/workspace
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 
-const StreamVerificationControls = retryableLazy(() =>
-  import("./StreamVerificationControls.tsx").then((mod) => ({
-    default: mod.StreamVerificationControls,
-  })),
-);
 const PullRequestPill = retryableLazy(() =>
   import("./PullRequestPill.tsx").then((mod) => ({ default: mod.PullRequestPill })),
 );
@@ -130,11 +125,6 @@ export const StreamHeader = memo(function StreamHeader({
   const thread = projectedThread ?? shellThread;
   const project = useCockpitStore((state) =>
     thread ? (state.shell.projectsById[thread.projectId] ?? null) : null,
-  );
-  const hasVerifyGates = useCockpitStore(
-    (state) =>
-      thread !== null &&
-      (state.settings?.projectSettingsOverrides?.[thread.projectId]?.verifyGates?.length ?? 0) > 0,
   );
   const activeRun = useCockpitStore((state) => selectActiveRun(state.activeThread.projection));
   const runLedger = useCockpitStore((state) => state.activeThread.projection?.runLedger);
@@ -586,18 +576,7 @@ export const StreamHeader = memo(function StreamHeader({
               </button>
             ) : null}
 
-            {hasVerifyGates ? (
-              <PanelErrorBoundary panelName="Verification" inline={true}>
-                <Suspense fallback={null}>
-                  <StreamVerificationControls
-                    key={thread.id}
-                    thread={thread}
-                    showPullRequest={showPullRequest}
-                    checkout={JSON.stringify([cwd, observed?.branch, thread.branch, activeRun?.id])}
-                  />
-                </Suspense>
-              </PanelErrorBoundary>
-            ) : showPullRequest ? (
+            {showPullRequest ? (
               <PanelErrorBoundary panelName="Pull Requests" inline={true}>
                 <Suspense fallback={null}>
                   <PullRequestPill thread={thread} />

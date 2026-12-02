@@ -1,12 +1,4 @@
-import type {
-  ProjectId,
-  ProposedVerifyGate,
-  ProviderInteractionMode,
-  RepositoryIdentity,
-  TeamRoster,
-} from "@hobotnica/contracts";
-import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
-import { ServerSettingsService } from "../serverSettings.ts";
+import type { ProviderInteractionMode, RepositoryIdentity, TeamRoster } from "@hobotnica/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -35,7 +27,6 @@ const DEFAULT_FAILURE_TTL = Duration.seconds(5);
 export interface ProjectEnrichment {
   readonly repositoryIdentity: RepositoryIdentity | null;
   readonly fileDefaultInteractionMode?: ProviderInteractionMode | null;
-  readonly proposedVerifyGates?: ReadonlyArray<ProposedVerifyGate>;
   readonly repoTeamRosters?: ReadonlyArray<TeamRoster>;
   readonly faviconPath: string | null;
   readonly repositoryIdentityResolved: boolean;
@@ -58,10 +49,7 @@ export class ProjectEnrichmentService extends Context.Service<
   {
     readonly peek: (workspaceRoot: string) => Effect.Effect<ProjectEnrichment>;
     readonly request: (workspaceRoot: string) => Effect.Effect<void>;
-    readonly getAvailable: (
-      workspaceRoot: string,
-      projectId?: ProjectId,
-    ) => Effect.Effect<ProjectEnrichment>;
+    readonly getAvailable: (workspaceRoot: string) => Effect.Effect<ProjectEnrichment>;
     readonly readRepositoryIdentity: (
       workspaceRoot: string,
     ) => Effect.Effect<RepositoryIdentity | null>;
@@ -105,7 +93,6 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
   const repositoryIdentityResolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const faviconResolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
   const projectFiles = yield* ProjectFileLoader.make;
-  const settings = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const cacheCapacity = Math.max(1, options.cacheCapacity ?? DEFAULT_CACHE_CAPACITY);
   const maxPending = Math.max(1, options.maxPending ?? DEFAULT_MAX_PENDING);
   const concurrency = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY);
@@ -327,41 +314,14 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
   );
 
   const getAvailable: ProjectEnrichmentService["Service"]["getAvailable"] = Effect.fnUntraced(
-    function* (workspaceRoot, projectId) {
+    function* (workspaceRoot) {
       const available = yield* peek(workspaceRoot);
       const file = Option.getOrUndefined(yield* Cache.get(projectFileCache, workspaceRoot));
-      const proposals = file?.verifyGates;
-      const approved =
-        proposals === undefined || settings === undefined || projectId === undefined
-          ? undefined
-          : (yield* settings.getSettings.pipe(Effect.option)).pipe(
-              Option.map((value) => value.projectSettingsOverrides[projectId]?.verifyGates),
-              Option.getOrUndefined,
-            );
       yield* request(workspaceRoot);
       return {
         ...available,
         fileDefaultInteractionMode: file?.defaultInteractionMode ?? null,
         ...(file?.teamRosters?.length ? { repoTeamRosters: file.teamRosters } : {}),
-        ...(proposals === undefined
-          ? {}
-          : {
-              proposedVerifyGates: proposals.map((gate): ProposedVerifyGate => {
-                const definitionHash = verifyGateDefinitionHash(gate);
-                const existing = approved?.find((entry) => entry.name === gate.name);
-                return {
-                  ...gate,
-                  definitionHash,
-                  approvalStatus:
-                    existing === undefined
-                      ? "unapproved"
-                      : existing.definitionHash === definitionHash &&
-                          verifyGateDefinitionHash(existing) === definitionHash
-                        ? "matches"
-                        : "differs",
-                };
-              }),
-            }),
       };
     },
   );

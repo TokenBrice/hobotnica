@@ -2,7 +2,7 @@
 
 Report security vulnerabilities privately via **GitHub Security Advisories** (the repository's **Security -> Advisories -> Report a vulnerability** flow). Please do not disclose vulnerabilities in public issues or pull requests until a fix has shipped. See [`.github/SECURITY.md`](.github/SECURITY.md) for disclosure expectations.
 
-The rest of this document defines Hobotnica's threat model, trust boundaries, enforcement locations, and audit rules for maintainers and contributors. See [`docs/internals/04_environment-auth.md`](docs/internals/04_environment-auth.md) for auth mechanics, [`08_mcp-tools.md`](docs/internals/08_mcp-tools.md) for MCP tool authoring, and [`10_workspaces-verification.md`](docs/internals/10_workspaces-verification.md) for worktree and verification-gate mechanics. This file owns the trust model; those docs link here instead of restating it.
+The rest of this document defines Hobotnica's threat model, trust boundaries, enforcement locations, and audit rules for maintainers and contributors. See [`docs/internals/04_environment-auth.md`](docs/internals/04_environment-auth.md) for auth mechanics, [`08_mcp-tools.md`](docs/internals/08_mcp-tools.md) for MCP tool authoring, and [`10_workspaces-verification.md`](docs/internals/10_workspaces-verification.md) for worktree mechanics. This file owns the trust model; those docs link here instead of restating it.
 
 ## Threat model
 
@@ -52,44 +52,6 @@ PID of the connected peer before the parent sends the owner token over stdin.
 `POST /api/cockpit/focus` accepts owner or ClaudeVille bridge bearers, rejects all cookies,
 and checks loopback and the 8 KiB body limit. Owner focus targets go only to visible
 subscribers bound to an authenticated local owner WebSocket.
-
-## Operator-approved verification gates
-
-`hobotnica.json` can propose verification commands. The local operator approves an exact definition
-through project settings. The server checks a SHA-256 digest on approval and again before execution.
-The digest covers the stored name, exact command, workspace-relative cwd, timeout, isolation flag,
-and consecutive-failure cap. Omitted values hash as their defaults (`.`, 60 seconds, in-place, and
-three failures). Nonempty PR policy sets are sorted and appended to the digest input. Omitted and
-empty policies preserve the legacy digest. Only local owner sessions can change approvals through
-settings writes, including settings patches bundled with provider-instance mutations. Gate
-execution reads the saved approval. Changes to project or worktree `hobotnica.json` become new
-proposals.
-
-`hobotnica_verify_gate` uses the MCP `writesEnvironment` boundary. It requires a live local thread
-running Full access in Default mode, with a Full access parent for a delegated child. Linked threads
-and lower runtime ceilings are refused. The approved cwd resolves inside the thread's real Git
-worktree. Gate processes run with a scrubbed environment and a private `0700` `TMPDIR` under
-`$HOBOTNICA_HOME/verify-tmp/`. Exported checkouts also live under the server home in `verify-runs/`.
-Both paths are checked for symlinks and kept outside `/tmp` and the calling worktree.
-
-A green result requires exit code zero and matching pre- and post-run Git snapshots, including
-untracked non-ignored files and the commit and dirty tree of each populated submodule. An isolated
-run also verifies the exported checkout. These are endpoint snapshots of Git-visible content.
-Ignored build output and edits reverted before the second snapshot are outside that comparison.
-The timeline stores the result and failure count. Only verified green resets the count automatically.
-After the cap, an operator can reapprove the gate with a fresh approval timestamp or use a fresh
-thread.
-
-Thread activity reads return structured receipt metadata under the existing thread read authority.
-`hobotnica_verify_gate_list` reports approval policy, status, and eligibility to thread callers with
-orchestration capability. Discovery snapshots use private scratch indexes and object stores for the
-root repository and every populated submodule. Failed gate logs are redacted before storage and
-paged by receipt. Reads require both the calling thread and the gate to match the recorded receipt.
-The server retains at most 128 logs of 512 KiB each and reports when a stored log was truncated.
-
-Local owner sessions can inspect a bounded diff from a verified green tree recorded in that thread
-using `threads.verifyGateDiff`. The diff uses private Git scratch storage, leaves the original
-worktree and index alone, and disables external diff drivers and filters.
 
 Local owner WebSocket sessions can read recorded turn diffs through `threads.turnDiff`. The server
 resolves file selections against the recorded tree comparison and sends a bounded patch and
@@ -233,7 +195,7 @@ Malformed usage frames cannot satisfy policy admission.
 
 Read-only delegates can run shell commands without approval and have network access. On Linux,
 DSH's `bwrap` read-only profile confines local filesystem writes. Hobotnica also denies write-capable
-MCP tools for read-only runs and credentials, including in-place verification gates.
+MCP tools for read-only runs and credentials.
 The overlay disables DSH's `session-log-deepseek` upload plugin. Local JSONL history remains available
 for session resume.
 The binary and operator-configured DSH home are within the server user's trust boundary.
@@ -373,7 +335,7 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
 - **Loopback, Host, & Origin guard:** [`apps/server/src/security/LoopbackGuard.ts`](apps/server/src/security/LoopbackGuard.ts)
 - **Zero phone-home gate:** [`apps/server/src/security/noPhoneHome.test.ts`](apps/server/src/security/noPhoneHome.test.ts)
 - **MCP auth, scopes, exposure, elicitation & subagent policy:** [`apps/server/src/mcp/McpHttpServer.ts`](apps/server/src/mcp/McpHttpServer.ts), [`apps/server/src/mcp/McpSessionRegistry.ts`](apps/server/src/mcp/McpSessionRegistry.ts), [`apps/server/src/mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts), [`apps/server/src/mcp/McpInvocationContext.ts`](apps/server/src/mcp/McpInvocationContext.ts), [`apps/server/src/mcp/McpToolExposure.ts`](apps/server/src/mcp/McpToolExposure.ts), [`apps/server/src/mcp/McpClientInput.ts`](apps/server/src/mcp/McpClientInput.ts), [`apps/server/src/mcp/threadAccess.ts`](apps/server/src/mcp/threadAccess.ts), [`apps/server/src/mcp/linkOrigin.ts`](apps/server/src/mcp/linkOrigin.ts) ([authoring rules](docs/internals/08_mcp-tools.md))
-- **Verification gates & protected publishes:** [`apps/server/src/vcs/VerificationOracleService.ts`](apps/server/src/vcs/VerificationOracleService.ts), [`apps/server/src/vcs/verificationGit.ts`](apps/server/src/vcs/verificationGit.ts), [`apps/server/src/vcs/verifiedPush.ts`](apps/server/src/vcs/verifiedPush.ts) ([mechanics](docs/internals/10_workspaces-verification.md))
+- **Lease-protected publishes:** [`apps/server/src/vcs/verifiedPush.ts`](apps/server/src/vcs/verifiedPush.ts), [`apps/server/src/vcs/GitVcsDriverCore.ts`](apps/server/src/vcs/GitVcsDriverCore.ts)
 - **Checkpoints, rewind & worktree mutations:** [`apps/server/src/orchestration-v2/CheckpointOperations.ts`](apps/server/src/orchestration-v2/CheckpointOperations.ts), [`apps/server/src/workspace/TaskFolders.ts`](apps/server/src/workspace/TaskFolders.ts), [`apps/server/src/mcp/toolkits/worktree/handlers.ts`](apps/server/src/mcp/toolkits/worktree/handlers.ts)
 - **Secret requests:** [`apps/server/src/secrets/SecretRequests.ts`](apps/server/src/secrets/SecretRequests.ts)
 - **Full-history search index:** [`apps/server/src/orchestration-v2/extendedSearchIndex.ts`](apps/server/src/orchestration-v2/extendedSearchIndex.ts)

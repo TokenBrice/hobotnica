@@ -44,7 +44,7 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 }
 ```
 
-`verifyGates`, `teamRosters`, and `defaultInteractionMode` are left out of the example above; see their rows below.
+`teamRosters` and `defaultInteractionMode` are left out of the example above; see their rows below.
 
 ### Top-level fields
 
@@ -58,7 +58,6 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 | `worktreeLayout`             | Custom `{ "create": "...", "remove": "..." }` commands for multi-repo or custom worktrees (requires approval; see [Custom worktree layout](./multi-repo-projects.md#custom-worktree-layout)).                                                                                                  |
 | `scripts`                    | Up to 50 project actions (see below).                                                                                                                                                                                                                                                          |
 | `$schema`                    | Optional JSON Schema URL for editor validation, typically `https://hobotnica.local/schema/hobotnica.json`. Hobotnica does not fetch it.                                                                                                                                                        |
-| `verifyGates`                | Up to 50 verification commands that an operator must approve before they run. Only read from `hobotnica.json`, never from `t3.json`. See [Verification gates](./verify-gates.md).                                                                                                              |
 | `teamRosters`                | Shared [team rosters](./subagents.md#team-rosters): named sets of seats (provider, model, effort, isolation) that agents can delegate across when a message mentions one of the roster's `keywords`. A roster saved in **Settings → Teams & Rosters** with the same `id` overrides it locally. |
 | `defaultInteractionMode`     | `"default"` or `"plan"`: the interaction mode for new threads. A project override in `settings.json` wins; otherwise this value beats the server default.                                                                                                                                      |
 
@@ -74,6 +73,6 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 | `stopOnSettle`        | Stops this action's child processes when its thread settles.                                                                 |
 | `runOnSettle`         | Runs in the thread's worktree whenever the thread settles (skipped in main checkouts).                                       |
 
-Hobotnica ignores the removed `previewUrl` and `autoOpenPreview` fields when it reads older project files (your editor's `$schema` validation may still flag them).
+Hobotnica ignores the removed `previewUrl`, `autoOpenPreview`, and `verifyGates` fields when it reads older project files, so the rest of the file, including its scripts, still loads (your editor's `$schema` validation may still flag them).
 
 > Note: In multi-repo projects, only the project folder's `hobotnica.json` (or fallback `t3.json`) is read—nested repo config files are ignored.

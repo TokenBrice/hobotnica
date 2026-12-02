@@ -420,16 +420,6 @@ import type {
 } from "../src/threadTitle.ts";
 import type { UsageModelFilter } from "../src/usage.ts";
 import type {
-  ApprovedVerifyGate,
-  ProposedVerifyGate,
-  VerifyGateDefinition,
-  VerifyGateDiffInput,
-  VerifyGateDiffResult,
-  VerifyGateRequiredError,
-  VerifyGateResult,
-  VerifyGateStatusResult,
-} from "../src/verifyGate.ts";
-import type {
   WorktreeSetupCancelInput,
   WorktreeSetupCancelResult,
   WorktreeSetupPhase,
@@ -784,16 +774,8 @@ export type WireProjectTrackedFolder = JsonEmitted<typeof ProjectTrackedFolder>;
 export type WireProjectAddedFolder = ElementOf<FieldOf<WireProjectMutation, "trackFolders">>;
 export type WireProjectIconColor = JsonEmitted<typeof ProjectIconColor>;
 export type WireProjectIcon = NonNullable<WireProject["projectIcon"]>;
-export type WireVerifyGateDefinition = JsonEmitted<typeof VerifyGateDefinition>;
-export type WireApprovedVerifyGate = JsonEmitted<typeof ApprovedVerifyGate>;
-export type WireProposedVerifyGate = JsonEmitted<typeof ProposedVerifyGate>;
-export type WireVerifyGateResult = JsonEmitted<typeof VerifyGateResult>;
-export type WireVerifyGateRequiredError = JsonEmitted<typeof VerifyGateRequiredError>;
-export type WireVerifyGateStatusResult = JsonEmitted<typeof VerifyGateStatusResult>;
 export type WireTurnDiffInput = JsonEncoded<typeof TurnDiffInput>;
 export type WireTurnDiffResult = EncodedWsRpcMap["threads.turnDiff"]["response"];
-export type WireVerifyGateDiffInput = JsonEncoded<typeof VerifyGateDiffInput>;
-export type WireVerifyGateDiffResult = JsonEmitted<typeof VerifyGateDiffResult>;
 export type WireOrchestrationProjectShell = JsonEmitted<typeof OrchestrationProjectShell>;
 export type WireProject = JsonEmitted<typeof Project>;
 export type WireProjectSnapshot = JsonEmitted<typeof ProjectSnapshot>;

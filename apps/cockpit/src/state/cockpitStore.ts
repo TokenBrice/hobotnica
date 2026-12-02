@@ -36,9 +36,6 @@ import type {
   WireServerDrainState,
   WireTurnDiffInput,
   WireTurnDiffResult,
-  WireVerifyGateDiffInput,
-  WireVerifyGateDiffResult,
-  WireVerifyGateStatusResult,
   WireProjectCloneStartResult,
   WireProjectCreateNewInput,
   WireProjectCreateNewResult,
@@ -174,14 +171,6 @@ import {
 export type CockpitAuthStatus = "unknown" | "authenticated" | "unauthenticated";
 
 export type SettingsModalTab = "providers" | "general" | "teams" | "keybindings" | "bridge";
-
-export interface VerifyGateDiffTarget {
-  readonly threadId: string;
-  readonly gate: string;
-  readonly treeOid: string;
-  readonly baseCommitOid?: string;
-  readonly resultId?: string;
-}
 
 export interface ChunkReloadState {
   readonly reloadedRecently: boolean;
@@ -440,9 +429,6 @@ export interface CockpitStoreState {
   readonly bundleBuildInfo: WireServerBuildInfo | null;
   readonly chunkReloadRequired: ChunkReloadState | null;
   readonly turnDiffTarget: Pick<WireTurnDiffInput, "threadId" | "runId"> | null;
-  readonly verifyGateDiffTarget: VerifyGateDiffTarget | null;
-  readonly verifyGateConfirming: boolean;
-  readonly setVerifyGateConfirming: (confirming: boolean) => void;
 
   readonly markWindowPresence: () => void;
   readonly openThreadLink: (threadId: string) => void;
@@ -464,20 +450,11 @@ export interface CockpitStoreState {
   readonly getQuotaPools: () => Promise<
     WireWsUnaryRpcMap["orchestration.getQuotaPools"]["response"]
   >;
-  readonly fetchVerifyGateStatus: (threadId: string) => Promise<WireVerifyGateStatusResult>;
-  readonly runVerifyGate: (threadId: string, gate: string) => Promise<void>;
-  readonly fetchVerifyGateHistory: (
-    threadIds: ReadonlyArray<string>,
-  ) => Promise<Readonly<Record<string, boolean>>>;
   readonly applyCheckpoint: (
     input: WireWsUnaryRpcMap["threads.applyCheckpoint"]["payload"],
   ) => Promise<WireWsUnaryRpcMap["threads.applyCheckpoint"]["response"]>;
   readonly fetchTurnDiff: (input: WireTurnDiffInput) => Promise<WireTurnDiffResult>;
   readonly openTurnDiff: (target: Pick<WireTurnDiffInput, "threadId" | "runId"> | null) => void;
-  readonly fetchVerifyGateDiff: (
-    input: WireVerifyGateDiffInput,
-  ) => Promise<WireVerifyGateDiffResult>;
-  readonly openVerifyGateDiff: (target: VerifyGateDiffTarget | null) => void;
   readonly signInWithToken: (token: string) => Promise<void>;
   readonly signOut: () => Promise<void>;
   readonly selectThread: (threadId: string | null) => void;
@@ -2966,8 +2943,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       bundleBuildInfo: null,
       chunkReloadRequired: null,
       turnDiffTarget: null,
-      verifyGateDiffTarget: null,
-      verifyGateConfirming: false,
 
       flushUnsavedWork: () => {
         flushPersistedDrafts();
@@ -3005,35 +2980,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       switchQuotaAndContinue: (input) =>
         requireConnectedClient().callUnaryWithRetry("orchestration.switchQuotaAndContinue", input),
       getQuotaPools: () => requireConnectedClient().callUnary("orchestration.getQuotaPools", {}),
-      fetchVerifyGateStatus: (threadId) =>
-        requireConnectedClient().callUnary("threads.verifyGateStatus", { threadId }),
-      runVerifyGate: async (threadId, gate) => {
-        await requireConnectedClient().callUnary("threads.runVerifyGate", { threadId, gate });
-      },
-      fetchVerifyGateHistory: async (threadIds) => {
-        const client = requireConnectedClient();
-        const batches = [];
-        for (let offset = 0; offset < threadIds.length; offset += 64) {
-          batches.push(
-            client.callUnary("threads.verifyGateHistory", {
-              threadIds: threadIds.slice(offset, offset + 64),
-            }),
-          );
-        }
-        return Object.fromEntries(
-          (await Promise.all(batches)).flat().map(({ threadId, green }) => [threadId, green]),
-        );
-      },
       applyCheckpoint: (input) =>
         requireConnectedClient().callUnary("threads.applyCheckpoint", input),
       fetchTurnDiff: (input) => requireConnectedClient().callUnary("threads.turnDiff", input),
       openTurnDiff: (turnDiffTarget) => set({ turnDiffTarget }),
-      fetchVerifyGateDiff: (input) =>
-        requireConnectedClient().callUnary("threads.verifyGateDiff", input),
-
-      openVerifyGateDiff: (verifyGateDiffTarget) =>
-        set({ verifyGateDiffTarget, verifyGateConfirming: false }),
-      setVerifyGateConfirming: (verifyGateConfirming) => set({ verifyGateConfirming }),
 
       markWindowPresence: () => {
         if (rpcClient?.connectionState !== "connected") return;
@@ -5321,8 +5271,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           scrollByThreadId: {},
           lastError: null,
           turnDiffTarget: null,
-          verifyGateDiffTarget: null,
-          verifyGateConfirming: false,
         });
       },
     };

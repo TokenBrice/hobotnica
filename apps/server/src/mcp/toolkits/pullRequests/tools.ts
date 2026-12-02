@@ -1,4 +1,3 @@
-import { VerifyGateRequiredError } from "@hobotnica/contracts";
 import {
   McpCapabilityUnavailableError,
   OrchestratorMcpEnvironmentTarget,
@@ -596,7 +595,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     }),
   }),
   success: CreatePullRequestResult,
-  failure: Schema.Union([PullRequestToolError, VerifyGateRequiredError]),
+  failure: PullRequestToolError,
   dependencies: [...forgeDependencies, GitManager.GitManager],
 })
   .annotate(Tool.Title, "Create pull request")
@@ -708,7 +707,7 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
     ),
   }),
   success: MergePullRequestResult,
-  failure: Schema.Union([PullRequestToolError, VerifyGateRequiredError]),
+  failure: PullRequestToolError,
   dependencies: forgeDependencies,
 })
   .annotate(Tool.Title, "Merge pull request")

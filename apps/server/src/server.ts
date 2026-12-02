@@ -103,8 +103,6 @@ import * as LayoutCommandApprovals from "./workspace/LayoutCommandApprovals.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
-import * as VerificationOracleService from "./vcs/VerificationOracleService.ts";
-import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsAutomaticFetchInterval from "./vcs/VcsAutomaticFetchInterval.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
@@ -265,22 +263,8 @@ const layerRepositoryIdentityResolver = Layer.effect(
   }),
 ).pipe(Layer.provide(layerSourceControlProviderRegistry), Layer.provide(ProcessRunner.layer));
 
-const layerVerificationOracle = VerificationOracleService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      RuntimeLayer.layerEventSink,
-      GitVcsDriver.layerVcs,
-      ThreadCommandExecutor.layer,
-      ProjectionStoreV2.layer,
-      ProjectStore.layer,
-      TaskFolderStore.layer,
-    ),
-  ),
-);
-
 const layerPullRequestService = PullRequestService.layer.pipe(
   Layer.provide(PullRequestProviderRegistry.layer),
-  Layer.provide(layerVerificationOracle),
   Layer.provide(PullRequestReadCache.layer),
   Layer.provide(layerSourceControlProviderRegistry),
   Layer.provide(SourceControlRateLimit.layer),
@@ -296,7 +280,6 @@ const layerIssueService = Layer.merge(IssueService.layer, IssueTrackerConnection
 const layerThreadIssueService = ThreadIssueService.layer;
 
 const layerGitManager = GitManager.layer.pipe(
-  Layer.provide(layerVerificationOracle),
   Layer.provide(Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer)),
   Layer.provide(layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService))),
   Layer.provideMerge(RuntimeLayer.layerWorktreeSetupRunner),
@@ -383,7 +366,6 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService))),
-  Layer.provide(layerVerificationOracle),
   Layer.provide(layerTaskFolders),
   Layer.provide(layerVcsDriverRegistry),
   Layer.provide(layerGitWorkflow),
@@ -457,7 +439,6 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
-  layerVerificationOracle,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),

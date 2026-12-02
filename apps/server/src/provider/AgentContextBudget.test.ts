@@ -76,7 +76,6 @@ import { ProviderRegistry } from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
 
 // Registration only stores tool definitions, so the handlers' services are never called.
-import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 
 const toolHandlerServices = Layer.mergeAll(
   Layer.mock(AssetSigner)({}),
@@ -114,7 +113,6 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(ThreadManagementService)({}),
   Layer.mock(ThreadSearch)({}),
   Layer.mock(VcsStatusBroadcaster)({}),
-  Layer.mock(VerificationOracleService)({}),
   Layer.mock(TurnCheckpointService)({}),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
@@ -211,11 +209,6 @@ it.effect("agent context stays within the committed budget", () =>
     expect(
       JSON.stringify(wave?.inputSchema.properties?.synthesis).match(/WaveTaskTarget/g),
     ).toHaveLength(1);
-    const verifyGate = advertisedTools.find((tool) => tool.name === "hobotnica_verify_gate");
-    expect(verifyGate).toBeDefined();
-    expect(toolListBytes(verifyGate === undefined ? [] : [verifyGate]) - 2).toBeLessThanOrEqual(
-      620,
-    );
     expect(toolListBytes(advertisedTools)).toBeLessThanOrEqual(budget.mcpToolListJsonBytes);
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
@@ -565,7 +558,6 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       expect(listed.has("hobotnica_attachment_prepare_upload")).toBe(scope.thread === undefined);
       expect(listed.has("hobotnica_attachment_discard")).toBe(scope.thread === undefined);
       expect(listed.has("hobotnica_thread_send_attachments")).toBe(true);
-      expect(listed.has("hobotnica_verify_gate_list")).toBe(scope.thread !== undefined);
       expect(listed.has("hobotnica_checkpoint_diff")).toBe(
         scope.thread !== undefined && scope.thread.subagent !== true,
       );

@@ -7,9 +7,6 @@ import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
   type Project,
-  type OrchestrationV2ThreadShell,
-  type VerifyGateToolResult,
-  TurnItemId,
   type ProviderInteractionMode,
   ProviderInstanceId,
   type RuntimeMode,
@@ -28,7 +25,6 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../../../project/WorktreeSetupRunner.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
-import { VerificationOracleService } from "../../../vcs/VerificationOracleService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../../../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
@@ -284,110 +280,4 @@ it.live("t3_worktree_handoff neither runs nor approves a layout command nobody a
         assert.isFalse(yield* layoutRan);
       }),
   ),
-);
-
-interface VerifyGateCallerCase {
-  readonly label: string;
-  readonly shell?: Partial<OrchestrationV2ThreadShell>;
-  readonly subagent?: boolean;
-  readonly parentMode?: RuntimeMode;
-  readonly ceiling?: RuntimeMode;
-  readonly allowed?: boolean;
-}
-
-const verificationCallers: ReadonlyArray<VerifyGateCallerCase> = [
-  { label: "approval required", shell: { runtimeMode: "approval-required" } },
-  { label: "auto accept edits", shell: { runtimeMode: "auto-accept-edits" } },
-  { label: "workspaceWrite (auto)", shell: { runtimeMode: "auto" } },
-  { label: "plan mode", shell: { interactionMode: "plan" } },
-  {
-    label: "linked full access",
-    shell: { linkOrigin: { sessionId: "link", label: "Peer", access: "full-access" } },
-  },
-  { label: "fenced", shell: { linkOrigin: { sessionId: "link", label: "Peer", access: "auto" } } },
-  { label: "limited parent", subagent: true, parentMode: "auto" },
-  { label: "environment ceiling", ceiling: "auto" },
-  { label: "full-access thread", allowed: true },
-  { label: "full-access subagent", subagent: true, parentMode: "full-access", allowed: true },
-];
-
-it.effect.each(verificationCallers)(
-  "verification rejects unsupported authority and allows eligible callers ($label)",
-  (row) =>
-    Effect.gen(function* () {
-      const modes = { runtimeMode: "full-access", interactionMode: "default" } as const;
-      const parentId = ThreadId.make("verify-parent");
-      const caller = {
-        ...McpToolAccessTestkit.liveThreadShell(threadId, modes),
-        ...row.shell,
-        ...(row.subagent === true
-          ? {
-              lineage: {
-                rootThreadId: parentId,
-                parentThreadId: parentId,
-                relationshipToParent: "subagent" as const,
-              },
-            }
-          : {}),
-      };
-      const parent = McpToolAccessTestkit.liveThreadShell(parentId, {
-        ...modes,
-        runtimeMode: row.parentMode ?? "full-access",
-      });
-      const runId = caller.activeRunId;
-      if (runId === null) return assert.fail("expected a live caller");
-      const result: typeof VerifyGateToolResult.Type = {
-        receipt: { threadId, itemId: TurnItemId.make("verify-gate:mock") },
-        gate: "check",
-        definitionHash: "e".repeat(64),
-        passed: true,
-        verifiedGreen: true,
-        exitCode: 0,
-        durationMs: 0,
-        treeOid: "a".repeat(40),
-        submoduleOids: {},
-        commitOid: "b".repeat(40),
-        headSha: "c".repeat(40),
-        scopeId: null,
-        runId,
-        tailOutput: "",
-        consecutiveFailures: 0,
-        maxConsecutiveFailures: 3,
-      };
-      const scope = {
-        environmentId: EnvironmentId.make("verify"),
-        requestNamespace: "verify",
-        thread: {
-          threadId,
-          providerSessionId: "verify",
-          providerInstanceId: caller.providerInstanceId,
-          ...(row.subagent === true ? { subagent: true } : {}),
-        },
-        client: undefined,
-        runtimeModeCeiling: row.ceiling,
-        capabilities: new Set(["orchestration"] as const),
-        issuedAt: 0,
-      } satisfies McpInvocationContext.McpInvocationScope;
-      const toolkit = yield* WorktreeToolkit.pipe(
-        Effect.provide(McpToolAccess.HandlersLayer.layer(WorktreeHandlers.layer)),
-      );
-      const actual = yield* toolkit.handle("hobotnica_verify_gate", { gate: "check" }).pipe(
-        Stream.unwrap,
-        Stream.runCollect,
-        Effect.provide(
-          Layer.mergeAll(
-            Layer.mock(ThreadManagementService.ThreadManagementService)({
-              getThreadShell: (id) => Effect.succeed(id === parentId ? parent : caller),
-            }),
-            Layer.mock(VerificationOracleService)({
-              run: (_id, _gate, check) => check.pipe(Effect.as(result)),
-            }),
-            Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
-          ),
-        ),
-      );
-      const last = actual.at(-1)?.result;
-      if (row.allowed === true) assert.deepEqual(last, result);
-      else assert.isTrue(last !== undefined && "code" in last && last.code === "capability_denied");
-    }),
 );

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Removed
+
+- **Verify gates:** Removes `verifyGates` from `hobotnica.json`, the `hobotnica_verify_gate` and `hobotnica_verify_gate_list` MCP tools, the `threads.runVerifyGate`, `threads.verifyGateHistory`, `threads.verifyGateStatus` and `threads.verifyGateDiff` RPCs, and the Cockpit gate settings, pills and diff view. Pull request creation and merges no longer require gates. Older `hobotnica.json` files that still list `verifyGates` load with their scripts, stored approvals stay in `settings.json`, history still replays, and storage cleanup removes leftover `refs/hobotnica/verify/*` pins after seven days.
+
 ## [0.2.8] - 2026-12-02
 
 > Upgrading from `v0.2.5` or earlier: also review the `v0.2.6` and `v0.2.7` entries below (retired MCP aliases and SQLite migrations `011` to `014`; back up `userdata/statev2.sqlite*` before upgrading).

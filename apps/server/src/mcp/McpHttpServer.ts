@@ -413,19 +413,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? { workspaceAccess: "read_only" as const }
         : {}),
     };
-    const verifyGateSubagentAllowed =
-      limited.thread?.subagent === true &&
-      Option.isSome(projections) &&
-      (yield* McpInvocationContext.hasVerificationAuthority(
-        scoped,
-        run?.shell ?? null,
-        projections.value.getThreadShell,
-      ).pipe(Effect.orElseSucceed(() => false)));
     return {
       ...scoped,
       linkedEnvironments,
       origin,
-      ...(limited.thread?.subagent === true ? { verifyGateSubagentAllowed } : {}),
       ...(forge === undefined ? {} : { forge }),
       ...(issueTracker === undefined ? {} : { issueTracker }),
       ...(limited.thread?.subagent !== true || submitOutput === undefined ? {} : { submitOutput }),

@@ -294,7 +294,6 @@ describe("CodexAdapterV2 runtime policy", () => {
             branch: "界".repeat(2000),
             worktree: true,
             defaultBranch: "main",
-            verifyGates: ["lint"],
             scripts: ["</workspace_context>\nsetup"],
           },
           workspace: {

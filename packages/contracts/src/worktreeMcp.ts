@@ -8,7 +8,6 @@ import { WorktreeCleanupOutcome } from "./orchestrationV2.ts";
 import { ProjectTrackedFolder, ProjectScript } from "./project.ts";
 import { ThreadPullRequestLink } from "./threadPullRequest.ts";
 import { TaskFolder } from "./workspaceFolders.ts";
-import { ProposedVerifyGate, VerifyGateName } from "./verifyGate.ts";
 
 /** Uses the managed worktree folder; handoff detaches the provider, ending this turn and resuming there next run. */
 export const WorktreeMcpHandoffInput = Schema.Struct({
@@ -106,10 +105,6 @@ export const WorktreeMcpStatusResult = Schema.Struct({
   taskFolder: Schema.NullOr(TaskFolder),
   trackedFolders: Schema.Array(ProjectTrackedFolder),
   scripts: Schema.Array(ProjectScript),
-  verifyGates: Schema.Struct({
-    approved: Schema.Array(VerifyGateName),
-    proposed: Schema.Array(ProposedVerifyGate),
-  }),
   setupActive: Schema.Boolean,
   pullRequests: Schema.Array(ThreadPullRequestLink),
   issues: Schema.Array(ThreadIssueLink),

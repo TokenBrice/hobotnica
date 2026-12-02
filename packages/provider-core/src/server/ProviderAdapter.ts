@@ -83,7 +83,6 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
       branch: Schema.NullOr(Schema.String),
       worktree: Schema.Boolean,
       defaultBranch: Schema.NullOr(Schema.String),
-      verifyGates: Schema.Array(Schema.String),
       scripts: Schema.Array(Schema.String),
     }),
   ),

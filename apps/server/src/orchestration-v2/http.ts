@@ -84,7 +84,7 @@ export const layer = HttpApiBuilder.group(
           projects,
           (project) =>
             // Use available enrichment only; git probes can take a minute and exceed shell-snapshot budgets.
-            projectEnrichment.getAvailable(project.workspaceRoot, project.id).pipe(
+            projectEnrichment.getAvailable(project.workspaceRoot).pipe(
               Effect.map((enrichment) => ({
                 ...project,
                 repositoryIdentity: enrichment.repositoryIdentity,
@@ -94,9 +94,6 @@ export const layer = HttpApiBuilder.group(
                 ...(enrichment.repoTeamRosters === undefined
                   ? {}
                   : { repoTeamRosters: enrichment.repoTeamRosters }),
-                ...(enrichment.proposedVerifyGates === undefined
-                  ? {}
-                  : { proposedVerifyGates: enrichment.proposedVerifyGates }),
               })),
             ),
           { concurrency: 16 },

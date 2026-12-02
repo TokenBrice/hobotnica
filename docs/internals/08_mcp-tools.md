@@ -41,9 +41,7 @@ declaration:
   `reportsAsCaller` alone skips the workspace check, because reporting on the caller's own thread
   does not touch the checkout.
 - **`writesEnvironment` rechecks after waits.** The handler receives the check effect and must run
-  it again after any wait, since the caller's modes can change meanwhile. Verification tools add
-  `checkVerificationWrite`, which requires a live local Full access thread in Default mode
-  (`hasVerificationAuthority` in [`McpInvocationContext.ts`](../../apps/server/src/mcp/McpInvocationContext.ts)).
+  it again after any wait, since the caller's modes can change meanwhile.
 - **Visibility is an annotation, not a check.** `McpSchema.EnabledWhen` with `hiddenFromSubagents`,
   `hiddenFromOutsideClients`, or capability predicates controls listing only; the declaration still
   enforces access on every call. Building a handlers layer fails when a thread-bound tool would be

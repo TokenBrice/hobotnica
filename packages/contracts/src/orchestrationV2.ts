@@ -105,8 +105,6 @@ import {
   OrchestrationV2SubscribeSubagentTelemetryInput,
 } from "./subagentTelemetry.ts";
 
-import { VerifyGateResult } from "./verifyGate.ts";
-
 export const OrchestrationV2Actor = Schema.Literals(["user", "agent", "system"]);
 export type OrchestrationV2Actor = typeof OrchestrationV2Actor.Type;
 
@@ -542,12 +540,12 @@ export type CheckpointPhase = typeof CheckpointPhase.Type;
 export const CheckpointRequest = Schema.Union([
   Schema.Struct({ type: Schema.Literal("rewind"), runId: RunId, expectedLatestRunId: RunId }),
   Schema.Struct({ type: Schema.Literal("fork"), runId: RunId, targetThreadId: ThreadId }),
-  Schema.Struct({ type: Schema.Literal("restore_green"), expectedResultId: TrimmedNonEmptyString }),
 ]);
 export type CheckpointRequest = typeof CheckpointRequest.Type;
 
 export const CheckpointOperation = Schema.Struct({
   requestId: Schema.String,
+  // `restore_green` only appears in replayed events from removed verify gates.
   kind: Schema.Literals(["rollback", "restore", "rewind", "fork", "restore_green"]),
   phase: Schema.Union([CheckpointPhase, Schema.Literals(["pending", "running"])]),
   targetId: Schema.String,
@@ -917,7 +915,6 @@ export const ChildWorkspaceArtifact = Schema.Union([
     commitCount: NonNegativeInt,
     dirtyFileCount: NonNegativeInt,
     diffStat: Schema.String,
-    verifyGateStatus: Schema.optionalKey(Schema.Literal("green")),
   }),
   Schema.Struct({ status: Schema.Literal("unavailable"), reason: Schema.String }),
 ]);
@@ -1945,11 +1942,6 @@ export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 
 const AssistantMessagePhase = Schema.Literals(["commentary", "partial_answer", "final_answer"]);
 
-const VerifyGateTurnItemFields = {
-  verifyGate: Schema.optionalKey(VerifyGateResult),
-  verificationApprovalAt: Schema.optionalKey(IsoDateTime),
-};
-
 const OrchestrationV2TurnItemBaseFields = {
   /** Wire-only cursor for collapsed work; persisted items keep their complete history. */
   deferredWork: Schema.optionalKey(
@@ -2300,7 +2292,6 @@ export const OrchestrationV2TurnItem = Schema.Union([
     type: Schema.Literal("dynamic_tool"),
     toolName: Schema.NullOr(TrimmedNonEmptyString),
     viewedImagePath: Schema.optional(TrimmedNonEmptyString),
-    ...VerifyGateTurnItemFields,
     input: Schema.Unknown,
     output: Schema.optional(Schema.Unknown),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
@@ -3380,7 +3371,6 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     type: Schema.Literal("dynamic_tool"),
     toolName: Schema.NullOr(TrimmedNonEmptyString),
     viewedImagePath: Schema.optional(TrimmedNonEmptyString),
-    ...VerifyGateTurnItemFields,
     input: Schema.Unknown,
     output: Schema.optional(Schema.Unknown),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */

@@ -337,10 +337,6 @@
       "types": "./src/orchestrationV2Timeline.ts",
       "import": "./src/orchestrationV2Timeline.ts"
     },
-    "./verifyGate": {
-      "types": "./src/verifyGate.ts",
-      "import": "./src/verifyGate.ts"
-    },
     "./mcpIdentity": {
       "types": "./src/mcpIdentity.ts",
       "import": "./src/mcpIdentity.ts"

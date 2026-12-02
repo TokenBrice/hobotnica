@@ -33,7 +33,6 @@ Hobotnica is an independent, unofficial open-source fork of T3 Code, engineered 
 
 - **Multi-provider threads with BYO CLIs.** Drive every [supported provider](./docs/user/README.md#core-concepts) from one cockpit, with mid-thread provider and model handoff and automatic quota failover between accounts or providers.
 - **Parallel orchestration & Git workflow.** Spawn isolated Git worktrees per task (including multi-repo projects), delegate up to 100-seat waves from saved **team rosters**, monitor them in the **Fleet Rail**, drill into subagent streams in the **Live Child Inspector**, compare outputs side by side in **Council Compare**, triage approvals in the **Attention Inbox**, and track linked GitHub PRs and issues.
-- **Operator-approved verification gates.** Approve the checks a repository proposes in `hobotnica.json` once, prove worktrees green with recorded receipts, and require them before pull requests are created or merged.
 - **Checkpoints and staged releases.** Rewind or fork a thread at any turn's checkpoint, and run the Linux service from staged releases with `hobotnica update stage|activate|rollback`.
 - **Flat obsidian UI built for daily focus.** Dark-first surfaces, per-repository favicons (auto-discovered or pinned via `hobotnica.json`), sandboxed inline HTML visual replies (charts, diagrams, mockups), and masked private in-thread secret request cards.
 - **First-class Linux desktop & Hyprland integration.** Run the local server under `systemd --user` and launch into the thin native Wayland Tauri v2 shell (`hobotnica-desktop`), with automatic fallback to an isolated native Wayland Chromium `--app` window.
@@ -123,7 +122,7 @@ Key engineering and security invariants enforced by tests and build gates:
 
 ## Configuration
 
-- **Repository configuration (`hobotnica.json`):** Place a `hobotnica.json` at the root of any repository to configure its icon (`iconPath`), worktree defaults, setup/cleanup scripts, multi-repo rules, team rosters, and verification gates (see [`./hobotnica.json`](./hobotnica.json) and [Project configuration](./docs/user/hobotnica-json.md)). Existing `t3.json` files remain supported as an automatic fallback.
+- **Repository configuration (`hobotnica.json`):** Place a `hobotnica.json` at the root of any repository to configure its icon (`iconPath`), worktree defaults, setup/cleanup scripts, multi-repo rules, and team rosters (see [`./hobotnica.json`](./hobotnica.json) and [Project configuration](./docs/user/hobotnica-json.md)). Existing `t3.json` files remain supported as an automatic fallback.
 - **Environment variables (`.env.example`):** All server, logging, OTLP, desktop/launcher, provider, Hyprland, and ClaudeVille bridge options are optional and documented in [`./.env.example`](./.env.example).
 
 ## Documentation

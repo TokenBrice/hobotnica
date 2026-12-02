@@ -1,5 +1,3 @@
-import { VerifyGateRequiredError } from "@hobotnica/contracts";
-import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import { type PullRequestActionInput, SourceControlProviderKind } from "@hobotnica/contracts";
@@ -673,7 +671,6 @@ function preparePullRequestThread(
 
 function makeManager(input?: {
   providerScenario?: FakeProviderScenario;
-  verification?: Pick<VerificationOracleService["Service"], "requirePolicy">;
   pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   sourceControlProvider?: SourceControlProvider["Service"];
   textGeneration?: Partial<FakeGitTextGeneration>;
@@ -784,9 +781,6 @@ function makeManager(input?: {
 
   const layerManager = Layer.mergeAll(
     Layer.succeed(TextGeneration.TextGeneration, textGeneration),
-    input?.verification === undefined
-      ? Layer.empty
-      : Layer.mock(VerificationOracleService)(input.verification),
     Layer.mock(PullRequestService.PullRequestService)(input?.pullRequests ?? {}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(input?.providers ?? []),
@@ -5428,163 +5422,6 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     );
   });
 
-  it.effect("refuses creation before any push or forge mutation", () =>
-    Effect.gen(function* () {
-      const repoDir = yield* makeTempDir("hobotnica-verify-pr-");
-      yield* initRepo(repoDir);
-      const remoteDir = yield* createBareRemote();
-      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
-      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
-      yield* runGit(repoDir, ["checkout", "-b", "protected"]);
-      const gitCommands: string[] = [];
-      const { manager, providerCalls } = yield* makeManager({
-        gitCommands,
-        verification: {
-          requirePolicy: () =>
-            Effect.fail(
-              new VerifyGateRequiredError({
-                action: "pr_create",
-                gates: [{ gate: "check", status: "unrun", reason: "Run the gate." }],
-              }),
-            ),
-        },
-      });
-      const projectId = ProjectId.make("project-1");
-      const threadId = ThreadId.make("verifier");
-      const result = yield* manager
-        .createPullRequest({ cwd: repoDir, projectId, threadId, title: "Feature", body: "Body" })
-        .pipe(Effect.flip);
-      expect(result._tag).toBe("VerifyGateRequiredError");
-      expect(gitCommands.some((args) => /(^| )push( |$)/.test(args))).toBe(false);
-      expect(created(providerCalls)).toEqual([]);
-    }),
-  );
-
-  it.effect.each([false, true])(
-    "refuses a concurrent remote ref change before opening a protected PR (private: %s)",
-    (privatePr) =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTempDir("hobotnica-verify-pr-lease-");
-        yield* initRepo(cwd);
-        const origin = yield* createBareRemote();
-        const remote = privatePr ? yield* createBareRemote() : origin;
-        yield* runGit(cwd, ["remote", "add", "origin", origin]);
-        yield* runGit(cwd, ["push", "-u", "origin", "main"]);
-        yield* runGit(cwd, ["checkout", "-b", "protected"]);
-        const ref = "refs/heads/protected";
-        yield* runGit(cwd, ["push", remote, `HEAD:${ref}`]);
-        yield* runGit(cwd, ["commit", "--allow-empty", "-m", "Verified change"]);
-        const head = (yield* runGit(cwd, ["rev-parse", "HEAD"])).stdout.trim();
-        const reached = yield* Deferred.make<void>();
-        const release = yield* Deferred.make<void>();
-        const { manager, providerCalls } = yield* makeManager({
-          gitSpawnGate: {
-            matches: (args) =>
-              args[0] === "ls-remote" && args.includes(remote) && args.at(-1) === ref,
-            reached,
-            release,
-          },
-          verification: {
-            requirePolicy: () => Effect.succeed({ headSha: head, gates: ["check"] }),
-          },
-          ...(privatePr
-            ? {
-                providerScenario: {
-                  privateRemote: { url: remote, repository: "pingdotgg/codething-mvp.private" },
-                },
-              }
-            : {}),
-        });
-        const create = yield* manager
-          .createPullRequest({
-            cwd,
-            projectId: ProjectId.make("project-1"),
-            title: "Protected",
-            body: "Body",
-            private: privatePr,
-          })
-          .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
-        yield* Deferred.await(reached);
-        yield* runGit(cwd, [`--git-dir=${remote}`, "update-ref", "-d", ref]);
-        yield* Deferred.succeed(release, undefined);
-        expect((yield* Fiber.join(create)).message).toContain("Could not push");
-        expect(created(providerCalls)).toEqual([]);
-        expect((yield* runGit(cwd, ["ls-remote", remote, ref])).stdout).toBe("");
-      }),
-  );
-
-  it.effect.each([
-    { private: false, moved: false },
-    { private: false, moved: true },
-    { private: true, moved: false },
-    { private: true, moved: true },
-  ])("preserves the created PR when head reconciliation fails ($private, $moved)", (scenario) =>
-    Effect.gen(function* () {
-      const cwd = yield* makeTempDir("hobotnica-verify-pr-reconcile-");
-      yield* initRepo(cwd);
-      const remote = yield* createBareRemote();
-      yield* runGit(cwd, ["remote", "add", "origin", remote]);
-      yield* runGit(cwd, ["push", "-u", "origin", "main"]);
-      yield* runGit(cwd, ["checkout", "-b", "protected"]);
-      const publishRemote = scenario.private ? yield* createBareRemote() : remote;
-      yield* runGit(cwd, ["push", publishRemote, "HEAD:refs/heads/protected"]);
-      yield* runGit(cwd, ["commit", "--allow-empty", "-m", "Verified change"]);
-      const head = (yield* runGit(cwd, ["rev-parse", "HEAD"])).stdout.trim();
-      const createdPr = {
-        number: 9,
-        title: "Protected",
-        url: "https://github.com/pingdotgg/codething-mvp/pull/9",
-        headSha: head,
-        headRefName: "protected",
-        baseRefName: "main",
-      };
-      const privateRemote = { url: publishRemote, repository: "pingdotgg/codething-mvp.private" };
-      const gitCommands: string[] = [];
-      const { manager, providerCalls } = yield* makeManager({
-        gitCommands,
-        verification: { requirePolicy: () => Effect.succeed({ headSha: head, gates: ["check"] }) },
-        providerScenario: {
-          createdPullRequest: createdPr,
-          ...(scenario.private ? { privateRemote } : {}),
-          ...(scenario.moved
-            ? {
-                prListSequence: [
-                  [],
-                  [
-                    {
-                      ...createdPr,
-                      headSha: "f".repeat(40),
-                      ...(scenario.private
-                        ? { headRepositoryNameWithOwner: privateRemote.repository }
-                        : {}),
-                    },
-                  ],
-                ],
-              }
-            : { failListingAfterCreate: true }),
-        },
-      });
-      const result = yield* manager.createPullRequest({
-        cwd,
-        projectId: ProjectId.make("project-1"),
-        title: createdPr.title,
-        body: "Body",
-        private: scenario.private,
-      });
-      expect(result).toMatchObject({ status: "created", number: 9, url: createdPr.url });
-      expect(result.verificationWarning).toContain(
-        scenario.moved ? "head differs from the verified commit" : "head could not be confirmed",
-      );
-      expect(created(providerCalls)).toHaveLength(1);
-      expect(
-        gitCommands.some((command) => command.includes("--force-with-lease=refs/heads/protected:")),
-      ).toBe(true);
-      expect(
-        (yield* runGit(cwd, ["ls-remote", publishRemote, "refs/heads/protected"])).stdout,
-      ).toContain(head);
-    }),
-  );
-
   it.effect("createPullRequest pushes the branch before opening its PR", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
@@ -5593,7 +5430,6 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
       yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
       yield* runGit(repoDir, ["checkout", "-b", "feature/unpushed"]);
-      const oldHead = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
       NodeFS.writeFileSync(NodePath.join(repoDir, "first.txt"), "first\n");
       yield* runGit(repoDir, ["add", "first.txt"]);
       yield* runGit(repoDir, ["commit", "-m", "First commit"]);
@@ -5603,26 +5439,6 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         );
       const localHead = () =>
         runGit(repoDir, ["rev-parse", "HEAD"]).pipe(Effect.map((result) => result.stdout.trim()));
-
-      // A checkout that moved after verification can only push the verified object.
-      const verified = yield* makeManager({
-        verification: {
-          requirePolicy: () => Effect.succeed({ headSha: oldHead, gates: ["check"] }),
-        },
-        providerScenario: { prListSequence: [[], []] },
-      });
-      const mismatch = yield* verified.manager
-        .createPullRequest({
-          cwd: repoDir,
-          projectId: ProjectId.make("project-1"),
-          title: "Feature",
-          body: "Body",
-        })
-        .pipe(Effect.flip);
-      expect(mismatch._tag).toBe("VerifyGateRequiredError");
-      expect(yield* remoteHead("feature/unpushed")).toBe(oldHead);
-      yield* runGit(repoDir, ["branch", "--unset-upstream"]);
-      yield* runGit(repoDir, ["push", "origin", "--delete", "feature/unpushed"]);
 
       // A branch without an upstream is published first.
       const unpublished = yield* makeManager({ providerScenario: { prListSequence: [[], []] } });

@@ -133,7 +133,7 @@ const SENSITIVE_ENV_KEY_PATTERN =
   /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|AUTH_?KEY|CLIENT_SECRET|CREDENTIALS?|COOKIE|SESSION_KEY|SIGNING_KEY)(?:$|_)/iu;
 const SCRUBBED_ENV_KEYS = new Set(["ELECTRON_RUN_AS_NODE", "AUTHORIZATION", "PROXY_AUTHORIZATION"]);
 
-export function sanitizeWorktreeScriptEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function sanitizeWorktreeScriptEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;

@@ -15,7 +15,6 @@ Open **Settings** anytime with `Ctrl+,` (`Cmd+,` on macOS) or from the Navigatio
     - **Auto-settle inactive threads after (days)**: Blank disables; whole number from `1` to `90` days settles idle threads automatically.
     - **Auto-settle thread on PR merge**: Automatically settles a thread once its linked GitHub PR merges.
     - **Show raw delegation tool calls in timeline**: Displays low-level subagent dispatch/status tool rows alongside delegation wave cards.
-  - **Verification gates**: Approve, run, and inspect the checks a project proposes in `hobotnica.json` (see [Verification gates](./verify-gates.md)).
   - **Integrations**: The ClaudeVille bridge (loopback target `127.0.0.1:4000`, protocol `hobotnica-telemetry.v1`, Hyprland window class, token path, live eligible subagent count, and a **Test Connection** button), **Show ClaudeVille agent portraits**, and **Wayland / Hyprland presence**.
   - **Open settings.json in editor**: Opens `userdata/settings.json` directly in your configured editor for advanced server settings.
 - **Teams & Rosters**: Create, edit, and delete [team rosters](./subagents.md#team-rosters), and override rosters a repository shares in `hobotnica.json`.

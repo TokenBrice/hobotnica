@@ -131,12 +131,12 @@ export interface WireSnapShotAccessibilityBounds {
 }
 
 export interface WireSnapShotAccessibilityState {
-  readonly checked?: "mixed" | "off" | "on";
   readonly enabled?: boolean;
   readonly active?: boolean;
   readonly focused?: boolean;
   readonly visible?: boolean;
   readonly busy?: boolean;
+  readonly checked?: "mixed" | "off" | "on";
   readonly editable?: boolean;
   readonly expanded?: boolean;
   readonly selected?: boolean;
@@ -349,7 +349,6 @@ export type WireComposerContextRecord =
   | {
       readonly kind: "review-comment";
       readonly text: string;
-      readonly diff: string;
       readonly filePath: string;
       readonly version: 1;
       readonly label: string;
@@ -359,6 +358,7 @@ export type WireComposerContextRecord =
       readonly startIndex: number;
       readonly endIndex: number;
       readonly rangeLabel: string;
+      readonly diff: string;
       readonly pullRequest?: WirePullRequestContextMetadata;
       readonly fenceLanguage?: string;
     }
@@ -499,8 +499,8 @@ export interface WirePullRequestActor {
 export interface WirePullRequestCheck {
   readonly name: string;
   readonly description: string | null;
-  readonly status: WirePullRequestCheckStatus;
   readonly url: string | null;
+  readonly status: WirePullRequestCheckStatus;
   readonly required?: boolean;
   readonly checkRunId?: string;
   readonly placeholder?: boolean;
@@ -525,7 +525,6 @@ export interface WirePullRequestSummary {
   readonly headBranch: string;
   readonly baseBranch: string;
   readonly headSha?: string;
-  readonly changedFiles?: number;
   readonly isDraft?: boolean;
   readonly baseSha?: string;
   readonly closedAt?: string | null;
@@ -534,6 +533,7 @@ export interface WirePullRequestSummary {
   readonly author?: WirePullRequestActor | null;
   readonly additions?: number;
   readonly deletions?: number;
+  readonly changedFiles?: number;
   readonly reviewDecision?: WirePullRequestReviewDecision | null;
   readonly checksState?: WirePullRequestChecksState | null;
   readonly mergeability?: WirePullRequestMergeability;
@@ -571,12 +571,12 @@ export interface WireThreadPullRequestSnapshot {
   readonly headBranch: string;
   readonly baseBranch: string;
   readonly syncedAt: string;
-  readonly changedFiles?: number;
   readonly closedAt?: string | null;
   readonly mergedAt?: string | null;
   readonly author?: WirePullRequestActor | null;
   readonly additions?: number;
   readonly deletions?: number;
+  readonly changedFiles?: number;
   readonly reviewDecision?: WirePullRequestReviewDecision | null;
   readonly checksState?: WirePullRequestChecksState | null;
   readonly mergeability?: WirePullRequestMergeability;
@@ -608,11 +608,11 @@ export type WirePullRequestWatchUntil = "checks" | "merged";
 
 export interface WireThreadPullRequestWatch {
   readonly headSha: string | null;
-  readonly passed: boolean;
   readonly startedAt: string;
   readonly conflicting: boolean;
   readonly failedChecks: ReadonlyArray<string>;
   readonly remarkIds: ReadonlyArray<string>;
+  readonly passed: boolean;
   readonly remarksThrough: string;
   readonly wakes: number;
   readonly rebaseRequired?: boolean;
@@ -753,136 +753,6 @@ export type WireProjectIcon =
       readonly text: string;
     };
 
-export interface WireVerifyGateDefinition {
-  readonly name: string;
-  readonly command: string;
-  readonly maxConsecutiveFailures?: number;
-  readonly cwd?: string;
-  readonly timeoutMs?: number;
-  readonly isolatedCheckout?: boolean;
-  readonly requireBefore?: ReadonlyArray<"pr_create" | "pr_merge">;
-  readonly autoRunOn?: ReadonlyArray<"pre_pr">;
-}
-
-export interface WireApprovedVerifyGate {
-  readonly name: string;
-  readonly command: string;
-  readonly definitionHash: string;
-  readonly approvedAt: string;
-  readonly maxConsecutiveFailures?: number;
-  readonly cwd?: string;
-  readonly timeoutMs?: number;
-  readonly isolatedCheckout?: boolean;
-  readonly requireBefore?: ReadonlyArray<"pr_create" | "pr_merge">;
-  readonly autoRunOn?: ReadonlyArray<"pre_pr">;
-}
-
-export interface WireProposedVerifyGate {
-  readonly name: string;
-  readonly command: string;
-  readonly definitionHash: string;
-  readonly approvalStatus: "differs" | "matches" | "unapproved";
-  readonly maxConsecutiveFailures?: number;
-  readonly cwd?: string;
-  readonly timeoutMs?: number;
-  readonly isolatedCheckout?: boolean;
-  readonly requireBefore?: ReadonlyArray<"pr_create" | "pr_merge">;
-  readonly autoRunOn?: ReadonlyArray<"pre_pr">;
-}
-
-export interface WireVerifyGateResult {
-  readonly headSha: string | null;
-  readonly runId: string | null;
-  readonly gate: string;
-  readonly exitCode: number | null;
-  readonly treeOid: string | null;
-  readonly submoduleOids: {
-    readonly [key: string]: {
-      readonly commitOid: string;
-      readonly treeOid: string;
-    };
-  };
-  readonly commitOid: string | null;
-  readonly scopeId: string | null;
-  readonly definitionHash: string;
-  readonly passed: boolean;
-  readonly verifiedGreen: boolean;
-  readonly durationMs: number;
-  readonly tailOutput: string;
-  readonly consecutiveFailures: number;
-  readonly maxConsecutiveFailures: number;
-  readonly verificationReason?:
-    | "aborted"
-    | "command_failed"
-    | "command_unavailable"
-    | "isolated_export_mutated_during_gate"
-    | "isolated_export_unavailable"
-    | "submodule_snapshot_unavailable"
-    | "timed_out"
-    | "workspace_mutated_during_gate"
-    | "workspace_snapshot_unavailable";
-  readonly submodulePins?: {
-    readonly [key: string]: {
-      readonly pinCommitOid: string;
-      readonly commonDirHash: string;
-    };
-  };
-  readonly trigger?: "agent" | "operator" | "pre_pr";
-  readonly headOutput?: string;
-  readonly mutatedFiles?: ReadonlyArray<string>;
-  readonly mutationDetail?:
-    | "commit_only"
-    | "dirty_submodules"
-    | "isolated_export_mutated_during_gate"
-    | "working_tree_changed";
-}
-
-export interface WireVerifyGateRequiredError {
-  readonly _tag: "VerifyGateRequiredError";
-  readonly action: "pr_create" | "pr_merge";
-  readonly gates: ReadonlyArray<{
-    readonly gate: string;
-    readonly status: "failed" | "green" | "stale" | "unrun";
-    readonly reason: string;
-  }>;
-}
-
-export interface WireVerifyGateStatusResult {
-  readonly freshness: "checked";
-  readonly snapshotUnavailable: boolean;
-  readonly headSha: string | null;
-  readonly matchesCommit: boolean;
-  readonly proposedGates: ReadonlyArray<WireProposedVerifyGate>;
-  readonly gates: ReadonlyArray<{
-    readonly command: string;
-    readonly gate: string;
-    readonly consecutiveFailures: number;
-    readonly maxConsecutiveFailures: number;
-    readonly receipt: WireOrchestrationV2SubscribeCommandOutputInput | null;
-    readonly cwd: string;
-    readonly timeoutMs: number;
-    readonly isolatedCheckout: boolean;
-    readonly requireBefore: ReadonlyArray<"pr_create" | "pr_merge">;
-    readonly autoRunOn: ReadonlyArray<"pre_pr">;
-    readonly lastDurationMs: number | null;
-    readonly canRun: boolean;
-    readonly running: boolean;
-    readonly lastExitCode: number | null;
-    readonly status: "failed" | "green" | "stale" | "unrun";
-    readonly refusalReason?: string;
-    readonly lastVerificationReason?:
-      | "aborted"
-      | "command_failed"
-      | "command_unavailable"
-      | "isolated_export_mutated_during_gate"
-      | "isolated_export_unavailable"
-      | "submodule_snapshot_unavailable"
-      | "timed_out"
-      | "workspace_mutated_during_gate"
-      | "workspace_snapshot_unavailable";
-  }>;
-}
-
 export interface WireTurnDiffInput {
   readonly runId: string;
   readonly threadId: string;
@@ -899,22 +769,6 @@ export interface WireTurnDiffResult {
   readonly files: ReadonlyArray<string>;
   readonly patch: string;
   readonly truncated: boolean;
-}
-
-export interface WireVerifyGateDiffInput {
-  readonly threadId: string;
-  readonly treeOid: string;
-  readonly baseCommitOid?: string;
-  readonly resultId?: string;
-}
-
-export interface WireVerifyGateDiffResult {
-  readonly headSha: string;
-  readonly treeOid: string;
-  readonly changedFiles: ReadonlyArray<string>;
-  readonly diff: string;
-  readonly truncated: boolean;
-  readonly restoreResultId?: string;
 }
 
 export interface WireOrchestrationProjectShell {
@@ -950,7 +804,6 @@ export interface WireOrchestrationProjectShell {
   readonly archivedAt?: string | null;
   readonly hasCustomTitle?: boolean;
   readonly fileDefaultInteractionMode?: WireProviderInteractionMode | null;
-  readonly proposedVerifyGates?: ReadonlyArray<WireProposedVerifyGate>;
   readonly repoTeamRosters?: ReadonlyArray<WireTeamRoster>;
 }
 
@@ -1260,8 +1113,8 @@ export type WireProviderCredentialOwner = "hobotnica" | "provider";
 
 export interface WireProviderAuthState {
   readonly instanceId: string;
-  readonly message: string | null;
   readonly expiresAt: string | null;
+  readonly message: string | null;
   readonly phase: WireProviderAuthPhase;
   readonly flowId: string | null;
   readonly authorizationUrl: string | null;
@@ -1494,8 +1347,8 @@ export interface WireThreadTitleRegeneration {
 export type WireThreadTitleRegenerationStatus = "failed" | "renamed" | "unchanged";
 
 export interface WireLastThreadTitleRegeneration {
-  readonly status: WireThreadTitleRegenerationStatus;
   readonly requestId: string;
+  readonly status: WireThreadTitleRegenerationStatus;
   readonly completedAt: string;
   readonly message?: string;
 }
@@ -1671,8 +1524,8 @@ export interface WireCheckpointOperation {
 export interface WireOrchestrationV2ThreadShell {
   readonly id: string;
   readonly providerInstanceId: string;
-  readonly status: WireOrchestrationV2ShellThreadStatus;
   readonly createdAt: string;
+  readonly status: WireOrchestrationV2ShellThreadStatus;
   readonly runtimeMode: WireRuntimeMode;
   readonly interactionMode: WireProviderInteractionMode;
   readonly updatedAt: string;
@@ -1984,7 +1837,6 @@ export type WireChildWorkspaceArtifact =
       readonly commitCount: number;
       readonly dirtyFileCount: number;
       readonly diffStat: string;
-      readonly verifyGateStatus?: "green";
     }
   | {
       readonly status: "unavailable";
@@ -2204,8 +2056,8 @@ export interface WireOrchestrationV2WorkflowAgent {
   readonly index: number;
   readonly model?: string;
   readonly childThreadId?: string;
-  readonly durationMs?: number;
   readonly startedAt?: number;
+  readonly durationMs?: number;
   readonly prompt?: string;
   readonly completedAt?: number;
   readonly toolCalls?: number;
@@ -2437,8 +2289,8 @@ export interface WireOrchestrationV2ProviderSession {
   readonly model: string | null;
   readonly providerInstanceId: string;
   readonly cwd: string;
-  readonly status: "error" | "ready" | "running" | "starting" | "stopped" | "waiting";
   readonly createdAt: string;
+  readonly status: "error" | "ready" | "running" | "starting" | "stopped" | "waiting";
   readonly capabilities: WireOrchestrationV2ProviderCapabilities;
   readonly driver: string;
   readonly updatedAt: string;
@@ -2547,8 +2399,8 @@ export interface WireOrchestrationV2ProviderThreadNativeMetadata {
 export interface WireOrchestrationV2ProviderThread {
   readonly id: string;
   readonly providerInstanceId: string;
-  readonly status: "active" | "archived" | "closed" | "error" | "idle" | "not_loaded";
   readonly createdAt: string;
+  readonly status: "active" | "archived" | "closed" | "error" | "idle" | "not_loaded";
   readonly driver: string;
   readonly updatedAt: string;
   readonly forkedFrom: {
@@ -2604,8 +2456,8 @@ export type WireOrchestrationV2RuntimeRequestResponseCapability =
 export interface WireOrchestrationV2RuntimeRequest {
   readonly kind: WireOrchestrationV2RuntimeRequestKind;
   readonly id: string;
-  readonly status: "cancelled" | "expired" | "pending" | "resolved";
   readonly createdAt: string;
+  readonly status: "cancelled" | "expired" | "pending" | "resolved";
   readonly nodeId: string;
   readonly providerTurnId: string | null;
   readonly nativeRequestRef: WireOrchestrationV2ProviderRef | null;
@@ -2766,8 +2618,8 @@ export type WireOrchestrationV2ContextHandoffStrategy =
 export interface WireOrchestrationV2ContextHandoff {
   readonly id: string;
   readonly threadId: string;
-  readonly status: "failed" | "pending" | "ready" | "superseded";
   readonly createdAt: string;
+  readonly status: "failed" | "pending" | "ready" | "superseded";
   readonly updatedAt: string;
   readonly targetRunId: string;
   readonly fromProviderThreadIds: ReadonlyArray<string>;
@@ -2838,6 +2690,8 @@ export interface WireOrchestrationV2ContextTransfer {
   readonly id: string;
   readonly sourceThreadId: string;
   readonly error: string | null;
+  readonly targetThreadId: string;
+  readonly createdAt: string;
   readonly status:
     | "consumed"
     | "failed"
@@ -2845,8 +2699,6 @@ export interface WireOrchestrationV2ContextTransfer {
     | "resolved_native"
     | "resolved_portable"
     | "superseded";
-  readonly targetThreadId: string;
-  readonly createdAt: string;
   readonly updatedAt: string;
   readonly createdBy: WireOrchestrationV2Actor;
   readonly targetRunId: string | null;
@@ -3256,8 +3108,8 @@ export interface WireOrchestrationV2UserInputRequestTurnItem {
   readonly id: string;
   readonly runId: string | null;
   readonly threadId: string;
-  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly requestId: string;
+  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly startedAt: string | null;
   readonly updatedAt: string;
   readonly title: string | null;
@@ -3326,8 +3178,8 @@ export interface WireOrchestrationV2CommandExecutionTurnItem {
   readonly nativeItemRef: WireOrchestrationV2ProviderRef | null;
   readonly parentItemId: string | null;
   readonly monitor?: boolean;
-  readonly exitCode?: number;
   readonly output?: string;
+  readonly exitCode?: number;
   readonly deferredWork?: WireOrchestrationV2TurnItemDeferredWork;
   readonly toolNonExecutionKind?: string;
   readonly toolSurface?: WireToolActivitySurface;
@@ -3393,8 +3245,8 @@ export interface WireOrchestrationV2ApprovalRequestTurnItem {
   readonly id: string;
   readonly runId: string | null;
   readonly threadId: string;
-  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly requestId: string;
+  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly startedAt: string | null;
   readonly updatedAt: string;
   readonly title: string | null;
@@ -3585,8 +3437,8 @@ export interface WireOrchestrationV2ForkTurnItem {
   readonly id: string;
   readonly runId: string | null;
   readonly threadId: string;
-  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly targetThreadId: string;
+  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly startedAt: string | null;
   readonly updatedAt: string;
   readonly title: string | null;
@@ -3610,8 +3462,8 @@ export interface WireOrchestrationV2ThreadCreatedTurnItem {
   readonly id: string;
   readonly runId: string | null;
   readonly threadId: string;
-  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly targetThreadId: string;
+  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly startedAt: string | null;
   readonly updatedAt: string;
   readonly title: string | null;
@@ -3637,8 +3489,8 @@ export interface WireOrchestrationV2SecretRequestTurnItem {
   readonly id: string;
   readonly runId: string | null;
   readonly threadId: string;
-  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly label: string;
+  readonly status: WireOrchestrationV2TurnItemStatus;
   readonly reason: string;
   readonly startedAt: string | null;
   readonly updatedAt: string;
@@ -3812,8 +3664,6 @@ export interface WireOrchestrationV2DynamicToolTurnItem {
   readonly toolSource?: WireToolActivitySource;
   readonly outputOmitted?: boolean;
   readonly viewedImagePath?: string;
-  readonly verifyGate?: WireVerifyGateResult;
-  readonly verificationApprovalAt?: string;
 }
 
 export type WireOrchestrationV2TurnItem =
@@ -3864,6 +3714,7 @@ export interface WireRunLedgerRollup {
 }
 
 export interface WireOrchestrationV2WaveSynthesis {
+  readonly createdAt: string;
   readonly status:
     | "cancelled"
     | "completed"
@@ -3873,7 +3724,6 @@ export interface WireOrchestrationV2WaveSynthesis {
     | "scheduled"
     | "skipped"
     | "waiting";
-  readonly createdAt: string;
   readonly parentRunId: string;
   readonly seatIndex: number;
   readonly taskId?: string;
@@ -5213,9 +5063,9 @@ export type WireServerProviderAuthStatus = "authenticated" | "unauthenticated" |
 export type WireServerProviderAvailability = "available" | "unavailable";
 
 export interface WireAcpRegistryUrlAuthAction {
-  readonly message: string;
   readonly elicitationId: string;
   readonly url: string;
+  readonly message: string;
   readonly createdAt?: string;
   readonly expiresAt?: string;
 }
@@ -5404,15 +5254,14 @@ export interface WireServerProviderUpdateState {
 
 export interface WireProviderStatus {
   readonly instanceId: string;
-  readonly status: WireServerProviderState;
   readonly version: string | null;
+  readonly status: WireServerProviderState;
   readonly models: ReadonlyArray<WireServerProviderModel>;
   readonly enabled: boolean;
   readonly checkedAt: string;
   readonly driver: string;
   readonly installed: boolean;
   readonly auth: WireServerProviderAuth;
-  readonly message?: string;
   readonly displayName?: string;
   readonly accentColor?: string;
   readonly iconUrl?: string;
@@ -5442,6 +5291,7 @@ export interface WireProviderStatus {
     readonly shadowHomePath: string | null;
   };
   readonly installedVersion?: string | null;
+  readonly message?: string;
   readonly modelRefreshError?: string;
   readonly availability?: WireServerProviderAvailability;
   readonly unavailableReason?: string;
@@ -5463,14 +5313,13 @@ export interface WireProviderStatus {
 
 export interface WireProviderStatusDelta {
   readonly instanceId: string;
-  readonly status: WireServerProviderState;
   readonly version: string | null;
+  readonly status: WireServerProviderState;
   readonly enabled: boolean;
   readonly checkedAt: string;
   readonly driver: string;
   readonly installed: boolean;
   readonly auth: WireServerProviderAuth;
-  readonly message?: string;
   readonly displayName?: string;
   readonly accentColor?: string;
   readonly iconUrl?: string;
@@ -5500,6 +5349,7 @@ export interface WireProviderStatusDelta {
     readonly shadowHomePath: string | null;
   };
   readonly installedVersion?: string | null;
+  readonly message?: string;
   readonly modelRefreshError?: string;
   readonly availability?: WireServerProviderAvailability;
   readonly unavailableReason?: string;
@@ -5761,8 +5611,8 @@ export interface WireServerObservability {
 }
 
 export interface WireServerEventLoopStall {
-  readonly durationMs: number;
   readonly detectedAt: string;
+  readonly durationMs: number;
   readonly cpuCount: number;
   readonly loadAverage?: number;
 }
@@ -5990,7 +5840,6 @@ export interface WireProjectSettingsOverrides {
       readonly enabled?: boolean;
     };
   };
-  readonly verifyGates?: ReadonlyArray<WireApprovedVerifyGate>;
   readonly [key: string]: unknown;
 }
 
@@ -6376,7 +6225,6 @@ export interface WireClientServerSettingsPatch {
           readonly enabled?: boolean;
         };
       };
-      readonly verifyGates?: ReadonlyArray<WireApprovedVerifyGate>;
       readonly [key: string]: unknown;
     } | null;
   };
@@ -6768,8 +6616,8 @@ export interface WireAttachmentDeleteInput {
 export interface WireCommandOutputFrame {
   readonly kind: "append" | "replace";
   readonly text: string;
-  readonly running: boolean;
   readonly truncated: boolean;
+  readonly running: boolean;
   readonly droppedLines?: number;
 }
 
@@ -7363,75 +7211,6 @@ export interface WireWsUnaryRpcMap {
     };
     readonly stream: false;
   };
-  readonly "threads.verifyGateHistory": {
-    readonly payload: {
-      readonly threadIds: ReadonlyArray<string>;
-    };
-    readonly response: ReadonlyArray<{
-      readonly threadId: string;
-      readonly green: boolean;
-    }>;
-    readonly stream: false;
-  };
-  readonly "threads.runVerifyGate": {
-    readonly payload: {
-      readonly threadId: string;
-      readonly gate: string;
-    };
-    readonly response: {
-      readonly headSha: string | null;
-      readonly runId: string | null;
-      readonly gate: string;
-      readonly exitCode: number | null;
-      readonly treeOid: string | null;
-      readonly submoduleOids: {
-        readonly [key: string]: {
-          readonly commitOid: string;
-          readonly treeOid: string;
-        };
-      };
-      readonly commitOid: string | null;
-      readonly scopeId: string | null;
-      readonly definitionHash: string;
-      readonly passed: boolean;
-      readonly verifiedGreen: boolean;
-      readonly durationMs: number;
-      readonly tailOutput: string;
-      readonly consecutiveFailures: number;
-      readonly maxConsecutiveFailures: number;
-      readonly receipt: WireOrchestrationV2SubscribeCommandOutputInput;
-      readonly verificationReason?:
-        | "aborted"
-        | "command_failed"
-        | "command_unavailable"
-        | "isolated_export_mutated_during_gate"
-        | "isolated_export_unavailable"
-        | "submodule_snapshot_unavailable"
-        | "timed_out"
-        | "workspace_mutated_during_gate"
-        | "workspace_snapshot_unavailable";
-      readonly submodulePins?: {
-        readonly [key: string]: {
-          readonly pinCommitOid: string;
-          readonly commonDirHash: string;
-        };
-      };
-      readonly trigger?: "agent" | "operator" | "pre_pr";
-      readonly headOutput?: string;
-      readonly mutatedFiles?: ReadonlyArray<string>;
-      readonly mutationDetail?:
-        | "commit_only"
-        | "dirty_submodules"
-        | "isolated_export_mutated_during_gate"
-        | "working_tree_changed";
-    };
-    readonly stream: false;
-  };
-  readonly "threads.verifyGateStatus": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
-    readonly response: WireVerifyGateStatusResult;
-    readonly stream: false;
-  };
   readonly "threads.turnDiff": {
     readonly payload: WireTurnDiffInput;
     readonly response: WireTurnDiffResult;
@@ -7448,10 +7227,6 @@ export interface WireWsUnaryRpcMap {
             readonly targetThreadId: string;
           }
         | {
-            readonly type: "restore_green";
-            readonly expectedResultId: string;
-          }
-        | {
             readonly type: "resume";
             readonly requestId: string;
           }
@@ -7465,11 +7240,6 @@ export interface WireWsUnaryRpcMap {
       readonly requestId: string;
       readonly sequence: number;
     };
-    readonly stream: false;
-  };
-  readonly "threads.verifyGateDiff": {
-    readonly payload: WireVerifyGateDiffInput;
-    readonly response: WireVerifyGateDiffResult;
     readonly stream: false;
   };
   readonly "projects.ensureScratch": {
@@ -7795,75 +7565,6 @@ export interface WireWsRpcMap {
     };
     readonly stream: false;
   };
-  readonly "threads.verifyGateHistory": {
-    readonly payload: {
-      readonly threadIds: ReadonlyArray<string>;
-    };
-    readonly response: ReadonlyArray<{
-      readonly threadId: string;
-      readonly green: boolean;
-    }>;
-    readonly stream: false;
-  };
-  readonly "threads.runVerifyGate": {
-    readonly payload: {
-      readonly threadId: string;
-      readonly gate: string;
-    };
-    readonly response: {
-      readonly headSha: string | null;
-      readonly runId: string | null;
-      readonly gate: string;
-      readonly exitCode: number | null;
-      readonly treeOid: string | null;
-      readonly submoduleOids: {
-        readonly [key: string]: {
-          readonly commitOid: string;
-          readonly treeOid: string;
-        };
-      };
-      readonly commitOid: string | null;
-      readonly scopeId: string | null;
-      readonly definitionHash: string;
-      readonly passed: boolean;
-      readonly verifiedGreen: boolean;
-      readonly durationMs: number;
-      readonly tailOutput: string;
-      readonly consecutiveFailures: number;
-      readonly maxConsecutiveFailures: number;
-      readonly receipt: WireOrchestrationV2SubscribeCommandOutputInput;
-      readonly verificationReason?:
-        | "aborted"
-        | "command_failed"
-        | "command_unavailable"
-        | "isolated_export_mutated_during_gate"
-        | "isolated_export_unavailable"
-        | "submodule_snapshot_unavailable"
-        | "timed_out"
-        | "workspace_mutated_during_gate"
-        | "workspace_snapshot_unavailable";
-      readonly submodulePins?: {
-        readonly [key: string]: {
-          readonly pinCommitOid: string;
-          readonly commonDirHash: string;
-        };
-      };
-      readonly trigger?: "agent" | "operator" | "pre_pr";
-      readonly headOutput?: string;
-      readonly mutatedFiles?: ReadonlyArray<string>;
-      readonly mutationDetail?:
-        | "commit_only"
-        | "dirty_submodules"
-        | "isolated_export_mutated_during_gate"
-        | "working_tree_changed";
-    };
-    readonly stream: false;
-  };
-  readonly "threads.verifyGateStatus": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
-    readonly response: WireVerifyGateStatusResult;
-    readonly stream: false;
-  };
   readonly "threads.turnDiff": {
     readonly payload: WireTurnDiffInput;
     readonly response: WireTurnDiffResult;
@@ -7880,10 +7581,6 @@ export interface WireWsRpcMap {
             readonly targetThreadId: string;
           }
         | {
-            readonly type: "restore_green";
-            readonly expectedResultId: string;
-          }
-        | {
             readonly type: "resume";
             readonly requestId: string;
           }
@@ -7897,11 +7594,6 @@ export interface WireWsRpcMap {
       readonly requestId: string;
       readonly sequence: number;
     };
-    readonly stream: false;
-  };
-  readonly "threads.verifyGateDiff": {
-    readonly payload: WireVerifyGateDiffInput;
-    readonly response: WireVerifyGateDiffResult;
     readonly stream: false;
   };
   readonly "projects.ensureScratch": {
@@ -8242,11 +7934,7 @@ export type WireWsUnaryRpcTag =
   | "system.cancelDrain"
   | "system.requestDrainAndRestart"
   | "threads.applyCheckpoint"
-  | "threads.runVerifyGate"
   | "threads.turnDiff"
-  | "threads.verifyGateDiff"
-  | "threads.verifyGateHistory"
-  | "threads.verifyGateStatus"
   | "vcs.listRefs"
   | "vcs.removeWorktree"
   | "workspace.addTaskFolderRepository";

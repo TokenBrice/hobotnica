@@ -673,18 +673,6 @@
               }
             ],
             "fileDefaultInteractionMode": "plan",
-            "proposedVerifyGates": [
-              {
-                "name": "unit",
-                "command": "vp test run",
-                "cwd": ".",
-                "timeoutMs": 60000,
-                "isolatedCheckout": false,
-                "maxConsecutiveFailures": 3,
-                "definitionHash": "a737b2dab116925fd85e9a7c03c3f9ac04abb6f87c974bdfe6d8c040fdb0e4d4",
-                "approvalStatus": "matches"
-              }
-            ],
             "repoTeamRosters": [
               {
                 "id": "repo-council",
@@ -771,18 +759,6 @@
           }
         ],
         "fileDefaultInteractionMode": "plan",
-        "proposedVerifyGates": [
-          {
-            "name": "unit",
-            "command": "vp test run",
-            "cwd": ".",
-            "timeoutMs": 60000,
-            "isolatedCheckout": false,
-            "maxConsecutiveFailures": 3,
-            "definitionHash": "a737b2dab116925fd85e9a7c03c3f9ac04abb6f87c974bdfe6d8c040fdb0e4d4",
-            "approvalStatus": "matches"
-          }
-        ],
         "repoTeamRosters": [
           {
             "id": "repo-council",
@@ -1312,18 +1288,6 @@
             }
           ],
           "fileDefaultInteractionMode": "plan",
-          "proposedVerifyGates": [
-            {
-              "name": "unit",
-              "command": "vp test run",
-              "cwd": ".",
-              "timeoutMs": 60000,
-              "isolatedCheckout": false,
-              "maxConsecutiveFailures": 3,
-              "definitionHash": "a737b2dab116925fd85e9a7c03c3f9ac04abb6f87c974bdfe6d8c040fdb0e4d4",
-              "approvalStatus": "matches"
-            }
-          ],
           "repoTeamRosters": [
             {
               "id": "repo-council",
@@ -4302,61 +4266,6 @@
           "occurredAt": "2026-06-20T12:03:00.000Z",
           "type": "turn-item.updated",
           "payload": {
-            "id": "item-r2-verify-gate",
-            "threadId": "thread-main-1",
-            "runId": "run-2",
-            "nodeId": "node-root-2",
-            "providerThreadId": "pthread-claude-2",
-            "providerTurnId": "pturn-2",
-            "nativeItemRef": null,
-            "parentItemId": null,
-            "ordinal": 2000090,
-            "status": "completed",
-            "title": "unit",
-            "startedAt": "2026-06-20T12:02:00.000Z",
-            "completedAt": "2026-06-20T12:03:00.000Z",
-            "updatedAt": "2026-06-20T12:03:00.000Z",
-            "type": "dynamic_tool",
-            "toolName": "hobotnica_verify_gate",
-            "verifyGate": {
-              "gate": "unit",
-              "definitionHash": "a737b2dab116925fd85e9a7c03c3f9ac04abb6f87c974bdfe6d8c040fdb0e4d4",
-              "passed": true,
-              "verifiedGreen": true,
-              "exitCode": 0,
-              "durationMs": 420,
-              "treeOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "submoduleOids": {
-                "vendor": {
-                  "commitOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                  "treeOid": "cccccccccccccccccccccccccccccccccccccccc"
-                }
-              },
-              "commitOid": "dddddddddddddddddddddddddddddddddddddddd",
-              "headSha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-              "scopeId": null,
-              "runId": "run-2",
-              "tailOutput": "Tests passed.",
-              "consecutiveFailures": 0,
-              "maxConsecutiveFailures": 3
-            },
-            "verificationApprovalAt": "2026-06-20T12:00:00.000Z",
-            "input": {
-              "gate": "unit"
-            }
-          }
-        }
-      },
-      {
-        "kind": "event",
-        "sequence": 128,
-        "event": {
-          "id": "evt-128",
-          "threadId": "thread-main-1",
-          "runId": "run-2",
-          "occurredAt": "2026-06-20T12:03:00.000Z",
-          "type": "turn-item.updated",
-          "payload": {
             "id": "item-r2-web-search",
             "threadId": "thread-main-1",
             "runId": "run-2",
@@ -4385,9 +4294,9 @@
       },
       {
         "kind": "event",
-        "sequence": 129,
+        "sequence": 128,
         "event": {
-          "id": "evt-129",
+          "id": "evt-128",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:04:00.000Z",
@@ -4421,9 +4330,9 @@
       },
       {
         "kind": "event",
-        "sequence": 130,
+        "sequence": 129,
         "event": {
-          "id": "evt-130",
+          "id": "evt-129",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4456,9 +4365,9 @@
       },
       {
         "kind": "event",
-        "sequence": 131,
+        "sequence": 130,
         "event": {
-          "id": "evt-131",
+          "id": "evt-130",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4506,9 +4415,9 @@
       },
       {
         "kind": "event",
-        "sequence": 132,
+        "sequence": 131,
         "event": {
-          "id": "evt-132",
+          "id": "evt-131",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4537,9 +4446,9 @@
       },
       {
         "kind": "event",
-        "sequence": 133,
+        "sequence": 132,
         "event": {
-          "id": "evt-133",
+          "id": "evt-132",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4601,9 +4510,9 @@
       },
       {
         "kind": "event",
-        "sequence": 134,
+        "sequence": 133,
         "event": {
-          "id": "evt-134",
+          "id": "evt-133",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4634,9 +4543,9 @@
       },
       {
         "kind": "event",
-        "sequence": 135,
+        "sequence": 134,
         "event": {
-          "id": "evt-135",
+          "id": "evt-134",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4680,9 +4589,9 @@
       },
       {
         "kind": "event",
-        "sequence": 136,
+        "sequence": 135,
         "event": {
-          "id": "evt-136",
+          "id": "evt-135",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4716,9 +4625,9 @@
       },
       {
         "kind": "event",
-        "sequence": 137,
+        "sequence": 136,
         "event": {
-          "id": "evt-137",
+          "id": "evt-136",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4751,9 +4660,9 @@
       },
       {
         "kind": "event",
-        "sequence": 138,
+        "sequence": 137,
         "event": {
-          "id": "evt-138",
+          "id": "evt-137",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4784,9 +4693,9 @@
       },
       {
         "kind": "event",
-        "sequence": 139,
+        "sequence": 138,
         "event": {
-          "id": "evt-139",
+          "id": "evt-138",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4825,9 +4734,9 @@
       },
       {
         "kind": "event",
-        "sequence": 140,
+        "sequence": 139,
         "event": {
-          "id": "evt-140",
+          "id": "evt-139",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4858,9 +4767,9 @@
       },
       {
         "kind": "event",
-        "sequence": 141,
+        "sequence": 140,
         "event": {
-          "id": "evt-141",
+          "id": "evt-140",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4891,9 +4800,9 @@
       },
       {
         "kind": "event",
-        "sequence": 142,
+        "sequence": 141,
         "event": {
-          "id": "evt-142",
+          "id": "evt-141",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4924,9 +4833,9 @@
       },
       {
         "kind": "event",
-        "sequence": 143,
+        "sequence": 142,
         "event": {
-          "id": "evt-143",
+          "id": "evt-142",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -4964,9 +4873,9 @@
       },
       {
         "kind": "event",
-        "sequence": 144,
+        "sequence": 143,
         "event": {
-          "id": "evt-144",
+          "id": "evt-143",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -5007,9 +4916,9 @@
       },
       {
         "kind": "event",
-        "sequence": 145,
+        "sequence": 144,
         "event": {
-          "id": "evt-145",
+          "id": "evt-144",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:03:00.000Z",
@@ -5039,9 +4948,9 @@
       },
       {
         "kind": "event",
-        "sequence": 146,
+        "sequence": 145,
         "event": {
-          "id": "evt-146",
+          "id": "evt-145",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:04:00.000Z",
@@ -5071,9 +4980,9 @@
       },
       {
         "kind": "event",
-        "sequence": 147,
+        "sequence": 146,
         "event": {
-          "id": "evt-147",
+          "id": "evt-146",
           "threadId": "thread-main-1",
           "runId": "run-2",
           "occurredAt": "2026-06-20T12:05:00.000Z",
@@ -6944,22 +6853,7 @@
           "quotaAccountPools": {},
           "defaultRuntimeMode": "full-access",
           "defaultInteractionMode": "default",
-          "projectSettingsOverrides": {
-            "project-hobotnica": {
-              "verifyGates": [
-                {
-                  "name": "unit",
-                  "command": "vp test run",
-                  "cwd": ".",
-                  "timeoutMs": 60000,
-                  "isolatedCheckout": false,
-                  "maxConsecutiveFailures": 3,
-                  "definitionHash": "a737b2dab116925fd85e9a7c03c3f9ac04abb6f87c974bdfe6d8c040fdb0e4d4",
-                  "approvedAt": "2026-06-20T12:00:00.000Z"
-                }
-              ]
-            }
-          },
+          "projectSettingsOverrides": {},
           "projectSettingsFolded": false,
           "enableAgentDeviceAccess": false,
           "enableDeviceSupport": false,

@@ -1,4 +1,3 @@
-import { VerifyGateRequiredError } from "@hobotnica/contracts";
 import {
   CommandId,
   NonNegativeInt,
@@ -75,8 +74,6 @@ import {
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
   CHILD_PULL_REQUEST_REPORT_NEXT,
 } from "./tools.ts";
-
-const isVerifyGateRequiredError = Schema.is(VerifyGateRequiredError);
 
 const DiffCursor = Schema.Struct({
   sourceKind: Schema.Literals(["whole", "filesPage", "path"]),
@@ -424,16 +421,6 @@ const make = Effect.gen(function* () {
   const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
     handle: (params: P) => Effect.Effect<A, E, R>,
   ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
-
-  const verificationAuthority = Effect.context<
-    Effect.Services<typeof McpToolAccess.checkVerificationWrite>
-  >().pipe(
-    Effect.map((context) =>
-      McpToolAccess.checkVerificationWrite.pipe(Effect.provideContext(context)),
-    ),
-  );
-  const gateOrForgeFailure = (error: { readonly message: string }) =>
-    isVerifyGateRequiredError(error) ? error : forgeFailure(error);
 
   const forgeFailure = (error: { readonly message: string }) =>
     new PullRequestForgeError({ detail: error.message, cause: error });
@@ -1238,7 +1225,6 @@ const make = Effect.gen(function* () {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
         const cwd = thread.worktreePath ?? project.workspaceRoot;
-        const authority = yield* verificationAuthority;
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
@@ -1249,7 +1235,6 @@ const make = Effect.gen(function* () {
               cwd,
               projectId: project.id,
               threadId: thread.id,
-              verificationAuthority: authority,
               title: input.title,
               body: input.body,
               baseBranch: input.base,
@@ -1259,7 +1244,7 @@ const make = Effect.gen(function* () {
             })
             .pipe(
               Effect.mapError((error) =>
-                isPushHooksUnapproved(error) ? error : gateOrForgeFailure(error),
+                isPushHooksUnapproved(error) ? error : forgeFailure(error),
               ),
             );
         // The repository's push hooks are its owner's code. Below Full access the agent's own
@@ -1354,13 +1339,7 @@ const make = Effect.gen(function* () {
           ...watch,
           headSha: created.headSha ?? null,
           created: created.status === "created",
-          ...(created.verificationWarning || hooksSkipped
-            ? {
-                note: [created.verificationWarning, hooksSkipped ? PUSH_HOOKS_SKIPPED : undefined]
-                  .filter(Boolean)
-                  .join(" "),
-              }
-            : {}),
+          ...(hooksSkipped ? { note: PUSH_HOOKS_SKIPPED } : {}),
           ...(thread.lineage.relationshipToParent === "subagent"
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {}),
@@ -1530,31 +1509,27 @@ const make = Effect.gen(function* () {
           input.stack === true && expectedHeadSha !== undefined
             ? yield* stackMergeScope(ref, { expectedHeadSha })
             : undefined;
-        const authority = yield* verificationAuthority;
         const mutation = pullRequests
-          .runAction(
-            {
-              ...ref,
-              replyWithSummary: true,
-              threadId: thread.id,
-              action:
-                input.disableAutoMerge === true
-                  ? "disable-auto-merge"
-                  : input.auto === true
-                    ? "enable-auto-merge"
-                    : "merge",
-              ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
-              ...(input.method === undefined ? {} : { mergeMethod: input.method }),
-              ...(stack === undefined
-                ? {}
-                : {
-                    stackNumber: stack.stackNumber,
-                    expectedStackHeads: stack.expectedStackHeads,
-                  }),
-            },
-            authority,
-          )
-          .pipe(Effect.mapError(gateOrForgeFailure));
+          .runAction({
+            ...ref,
+            replyWithSummary: true,
+            threadId: thread.id,
+            action:
+              input.disableAutoMerge === true
+                ? "disable-auto-merge"
+                : input.auto === true
+                  ? "enable-auto-merge"
+                  : "merge",
+            ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
+            ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+            ...(stack === undefined
+              ? {}
+              : {
+                  stackNumber: stack.stackNumber,
+                  expectedStackHeads: stack.expectedStackHeads,
+                }),
+          })
+          .pipe(Effect.mapError(forgeFailure));
         const mergesStack = stack !== undefined && input.auto !== true;
         const reply = yield* input.disableAutoMerge === true
           ? mutation

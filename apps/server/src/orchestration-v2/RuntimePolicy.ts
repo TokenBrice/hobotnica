@@ -215,9 +215,6 @@ export const layerFromProjectStore: Layer.Layer<
             branch: input.thread.branch,
             worktree: input.thread.worktreePath !== null,
             defaultBranch,
-            verifyGates: (
-              saved?.projectSettingsOverrides[input.thread.projectId]?.verifyGates ?? []
-            ).map(({ name }) => name),
             scripts: scripts.map(({ name }) => name),
           },
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),

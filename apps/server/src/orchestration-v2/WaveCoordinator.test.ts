@@ -66,7 +66,6 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -378,8 +377,7 @@ it.effect.each(
     [
       "ready",
       "large diffstat",
-      "verified",
-      "different verified state",
+      "clean",
       "git failure",
       "absent",
       "queued cancellation",
@@ -393,7 +391,7 @@ it.effect.each(
     const cwd = "/child-checkout";
     const base = "a".repeat(40);
     const head = "b".repeat(40);
-    const clean = outcome === "verified" || outcome === "different verified state";
+    const clean = outcome === "clean";
     const ready = clean || outcome === "ready" || outcome === "large diffstat";
     const hasFinalizer = ready || outcome === "git failure" || outcome === "exhausted";
     const retryRecovery = wave && (outcome === "ready" || outcome === "exhausted");
@@ -438,17 +436,6 @@ it.effect.each(
       { name: `workspace-${outcome}-${wave}` },
       ProviderAdapterRegistry.layerFromAdapters([adapter]),
       { databaseLayer: database, runEffectWorker: false, finalizationGitLayer },
-    ).pipe(
-      Layer.provide(
-        Layer.mock(VerificationOracleService)({
-          matchesFinalWorkspace: (_threadId, capturedCwd, capturedHead) =>
-            Effect.sync(() => {
-              assert.equal(capturedCwd, cwd);
-              assert.equal(capturedHead, head);
-              return outcome === "verified";
-            }),
-        }),
-      ),
     );
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -647,7 +634,6 @@ it.effect.each(
           commitCount: 2,
           dirtyFileCount: clean ? 0 : 1,
         });
-        assert.equal(workspace.verifyGateStatus, outcome === "verified" ? "green" : undefined);
       } else {
         assert.equal(workspace?.status, "unavailable");
       }

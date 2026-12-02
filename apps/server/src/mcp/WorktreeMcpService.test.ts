@@ -1113,7 +1113,6 @@ describe("t3_worktree_status", () => {
         defaultBranch: "main",
         taskFolder: null,
         repositoryIdentity: null,
-        verifyGates: { approved: [], proposed: [] },
         setupActive: true,
         scripts: [],
         pullRequests: [],

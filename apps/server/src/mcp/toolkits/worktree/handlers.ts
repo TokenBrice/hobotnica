@@ -7,7 +7,6 @@ import * as Effect from "effect/Effect";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
-import { VerificationOracleService } from "../../../vcs/VerificationOracleService.ts";
 import { TurnCheckpointService } from "../../../orchestration-v2/TurnCheckpointService.ts";
 import { WorktreeToolkit } from "./tools.ts";
 
@@ -24,7 +23,7 @@ const handlers = {
       return yield* (yield* WorktreeMcpService.WorktreeMcpService).addRepository(scope, input);
     }),
   ),
-  hobotnica_checkpoint_diff: McpToolAccess.readsAsCaller(({ target, ...input }) =>
+  hobotnica_checkpoint_diff: McpToolAccess.readsAsCaller(({ target: _turn, ...input }) =>
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
       if (caller === undefined) return yield* unavailable();
@@ -39,35 +38,7 @@ const handlers = {
           message: "Use a repository-relative file path.",
         });
       }
-      const selection = { ...input, threadId: caller.id };
-      if (target === "turn") return yield* (yield* TurnCheckpointService).agentDiff(selection);
-      const diff = yield* (yield* VerificationOracleService).agentDiff(selection);
-      const paths = new Map(
-        diff.stats.map(({ path, additions, deletions }) => [path, { path, additions, deletions }]),
-      );
-      return {
-        patch: diff.diff,
-        files: diff.changedFiles.map(
-          (path) => paths.get(path) ?? { path, additions: null, deletions: null },
-        ),
-        truncated: diff.truncated,
-      };
-    }),
-  ),
-  hobotnica_verify_gate_list: McpToolAccess.readsAsCaller((input) =>
-    Effect.gen(function* () {
-      const { caller } = yield* readCaller();
-      if (caller === undefined) return yield* unavailable();
-      const service = yield* VerificationOracleService;
-      return yield* service.list(caller, McpToolAccess.checkVerificationWrite, input);
-    }),
-  ),
-  hobotnica_verify_gate: McpToolAccess.writesEnvironment(({ gate }) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "Verification");
-      const service = yield* VerificationOracleService;
-      return yield* service.run(thread.threadId, gate, McpToolAccess.checkVerificationWrite);
+      return yield* (yield* TurnCheckpointService).agentDiff({ ...input, threadId: caller.id });
     }),
   ),
   hobotnica_worktree_list: McpToolAccess.reads((input) =>

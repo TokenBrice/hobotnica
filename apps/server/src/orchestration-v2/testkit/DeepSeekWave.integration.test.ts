@@ -36,11 +36,9 @@ import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as MessageHandlers from "../../mcp/toolkits/message/handlers.ts";
 import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
-import { WorktreeToolkit } from "../../mcp/toolkits/worktree/tools.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { VerificationOracleService } from "../../vcs/VerificationOracleService.ts";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
@@ -120,7 +118,13 @@ const assertReadOnlyMcpGate = Effect.fn("DeepSeekWave.assertReadOnlyMcpGate")(
         .pipe(Effect.map(({ config }) => config.authorizationHeader));
     const readOnly = yield* issueChild("read_only");
     const toolkit = Toolkit.make(
-      WorktreeToolkit.tools.hobotnica_verify_gate,
+      Tool.make("environment_probe", {
+        description: "Checks workspace environment write authority.",
+        success: Schema.String,
+        failure: OrchestratorMcpFailure,
+        failureMode: "return",
+        dependencies: [McpInvocationContext, ThreadManagementService.ThreadManagementService],
+      }),
       Tool.make("write_probe", {
         description: "Checks workspace write authority.",
         success: Schema.String,
@@ -129,18 +133,12 @@ const assertReadOnlyMcpGate = Effect.fn("DeepSeekWave.assertReadOnlyMcpGate")(
         dependencies: [McpInvocationContext, ThreadManagementService.ThreadManagementService],
       }),
     );
-    const gateReached = "Verification gate handler reached";
+    const gateReached = "Environment handler reached";
     const layerServer = McpHttpServer.layerMcpTransport(
       McpHttpServer.toolkitRegistration(
         toolkit,
         McpToolAccess.toLayer(toolkit, {
-          hobotnica_verify_gate: McpToolAccess.writesEnvironment(() =>
-            McpToolAccess.checkVerificationWrite.pipe(
-              Effect.andThen(
-                new OrchestratorMcpFailure({ code: "invalid_request", message: gateReached }),
-              ),
-            ),
-          ),
+          environment_probe: McpToolAccess.writesEnvironment(() => Effect.succeed(gateReached)),
           write_probe: McpToolAccess.writes(() => Effect.succeed("Write handler reached")),
         }),
       ).pipe(Layer.merge(McpHttpServer.toolkitRegistration(MessageToolkit, MessageHandlers.layer))),
@@ -152,7 +150,6 @@ const assertReadOnlyMcpGate = Effect.fn("DeepSeekWave.assertReadOnlyMcpGate")(
           getThreadShell: orchestrator.getThreadShell,
         }),
       ),
-      Layer.provide(Layer.mock(VerificationOracleService)({})),
       Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
     );
     yield* HttpRouter.serve(layerServer, { disableListenLog: true, disableLogger: true }).pipe(
@@ -188,12 +185,12 @@ const assertReadOnlyMcpGate = Effect.fn("DeepSeekWave.assertReadOnlyMcpGate")(
           ),
         })
         .pipe(Effect.flatMap((response) => response.text));
-    const rejected = yield* call(readOnly, "hobotnica_verify_gate", { gate: "check" });
+    const rejected = yield* call(readOnly, "environment_probe");
     assert.notInclude(rejected, gateReached);
     assert.match(rejected, /not (available|found)|unknown tool|read-only/i);
     assert.include(yield* call(yield* issueChild(), "write_probe"), "read-only workspace access");
     if (takeover === undefined) {
-      assert.include(yield* call(parent, "hobotnica_verify_gate", { gate: "check" }), gateReached);
+      assert.include(yield* call(parent, "environment_probe"), gateReached);
       assert.include(yield* call(parent, "write_probe"), "Write handler reached");
       assert.include(
         yield* call(readOnly, "send_to_user", { message: "Review finding" }),
@@ -204,10 +201,7 @@ const assertReadOnlyMcpGate = Effect.fn("DeepSeekWave.assertReadOnlyMcpGate")(
       const writable = yield* issueChild();
       assert.include(yield* call(readOnly, "write_probe"), "read-only workspace access");
       assert.include(yield* call(writable, "write_probe"), "Write handler reached");
-      assert.include(
-        yield* call(writable, "hobotnica_verify_gate", { gate: "check" }),
-        gateReached,
-      );
+      assert.include(yield* call(writable, "environment_probe"), gateReached);
     }
   },
   Effect.scoped,

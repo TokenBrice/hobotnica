@@ -53,5 +53,3 @@ Shared vocabulary across Hobotnica. Architecture and lifecycle constraints belon
 | Checkpoint            | A saved workspace state used for diffs and restore, stored as a hidden Git ref.                                                                |
 | Workspace access      | A run's `workspaceAccess`: `"read_only"` runs (such as research delegates on drivers that support it) cannot use write MCP tools.              |
 | Provider worker pilot | Opt-in Linux mode (`HOBOTNICA_PROVIDER_WORKER_PILOT=codex`) that runs the Codex adapter in a separate systemd scope surviving server restarts. |
-| Verification gate     | An operator-approved check proposed in `hobotnica.json` `verifyGates`, run against a thread's worktree.                                        |
-| Verification receipt  | The recorded result of a gate run: status, approved definition hash, and the Git snapshot it proved green.                                     |

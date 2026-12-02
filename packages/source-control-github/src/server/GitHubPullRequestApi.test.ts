@@ -2970,31 +2970,6 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect.each([
-    { name: "the head moved", expectedHeadSha: "older", isMergeQueueEnabled: false },
-    { name: "a queue is enabled", expectedHeadSha: "abc123", isMergeQueueEnabled: true },
-  ])("refuses a verified merge when $name", ({ expectedHeadSha, isMergeQueueEnabled }) =>
-    Effect.gen(function* () {
-      route(["query PullRequestActionState", actionState({ isMergeQueueEnabled })]);
-      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
-      const refusal = yield* cli
-        .runPullRequestAction({
-          ...pullRequestInput,
-          action: "merge",
-          expectedHeadSha,
-          verificationGates: ["check"],
-        })
-        .pipe(Effect.flip);
-      expect(refusal).toMatchObject({
-        _tag: "VerifyGateRequiredError",
-        action: "pr_merge",
-        gates: [{ gate: "check", status: "stale" }],
-      });
-      expect(variablesOf("mergePullRequest(")).toEqual([]);
-      expect(variablesOf("enablePullRequestAutoMerge(")).toEqual([]);
-    }),
-  );
-
   it.effect("passes an explicitly empty body when the proposed message only credits an agent", () =>
     Effect.gen(function* () {
       route(

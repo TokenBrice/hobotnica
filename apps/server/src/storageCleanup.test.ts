@@ -25,9 +25,6 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-import * as VerificationOracle from "./vcs/VerificationOracleService.ts";
-import * as VcsProcess from "./vcs/VcsProcess.ts";
-import * as ProcessRunner from "./processRunner.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
 import * as CheckpointOperations from "./orchestration-v2/CheckpointOperations.ts";
 import * as CommandReceiptStore from "./orchestration-v2/CommandReceiptStore.ts";
@@ -37,8 +34,6 @@ import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { VcsDriver, type VcsCheckpointOps, type VcsTurnCheckpointOps } from "./vcs/VcsDriver.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
-import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
-import * as VerificationGit from "./vcs/verificationGit.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
@@ -376,10 +371,6 @@ const cleanupFixture = (
     let sessionLiveChecks = 0;
     let onLiveCheck: Effect.Effect<void> = Effect.void;
     let outboxStatus: string | null = null;
-    let verificationReceipts: ReadonlyArray<{
-      readonly root: string;
-      readonly modules: string | null;
-    }> = [];
     let branchPullRequests: Record<string, GitManager.GitBranchPullRequest> = {};
     let fullStatusCalls = 0;
     let statusCommands = 0;
@@ -396,7 +387,7 @@ const cleanupFixture = (
         ...git,
         execute: (input) =>
           Effect.gen(function* () {
-            if (input.operation !== "verificationGit") gitInspections++;
+            if (input.operation !== "legacyVerificationRefs") gitInspections++;
             if (input.args[0] === "status") statusCommands++;
             // Before Git's own clean check: inside `git worktree remove`, or on
             // Windows the same status check the removal makes before deleting.
@@ -502,12 +493,6 @@ const cleanupFixture = (
           (((strings: TemplateStringsArray) =>
             Effect.sync(() => {
               const query = strings.join("");
-              if (query.includes("$.verifyGate.verifiedGreen")) return verificationReceipts;
-              if (query.includes("AS busy"))
-                return deletedThreads.map(({ worktreePath }) => ({
-                  cwd: worktreePath ?? repo,
-                  busy: Number(outboxStatus === "pending" || openSessionCwd !== null),
-                }));
               if (query.includes("AS cwd"))
                 return [...threads, ...deletedThreads].flatMap(({ worktreePath }) =>
                   worktreePath === null ? [] : [{ cwd: worktreePath }],
@@ -562,9 +547,6 @@ const cleanupFixture = (
     );
     return {
       service: Context.get(context, StorageCleanup.StorageCleanup),
-      setVerificationReceipts: (next: typeof verificationReceipts) => {
-        verificationReceipts = next;
-      },
       repo,
       setTaskFolders: (service: typeof taskFolders) => {
         taskFolders = service;
@@ -691,96 +673,6 @@ const runCleanupTest = <A, E>(
     | Scope.Scope
   >,
 ) => effect.pipe(Effect.provide(cleanupTestLayer));
-
-it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
-  "waits for an operator verification receipt before removing its checkout",
-  () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* pausedMeasurementFixture();
-        const recordWritten = yield* Deferred.make<void>();
-        const finishGate = yield* Deferred.make<void>();
-        const thread = shell({
-          branch: "feature",
-          worktreePath: fixture.worktree,
-          activeRunId: null,
-        });
-        fixture.setThreads([thread]);
-        const fs = yield* FileSystem.FileSystem;
-        const home = yield* fs.makeTempDirectoryScoped({ directory: "/var/tmp" });
-        const definition = { name: "verify", command: "true" };
-        const approval = {
-          ...definition,
-          approvedAt: DateTime.formatIso(at(0)),
-          definitionHash: verifyGateDefinitionHash(definition),
-        };
-        const project = { projectId: thread.projectId, workspaceRoot: fixture.repo };
-        const service = yield* VerificationOracle.VerificationOracleService.pipe(
-          Effect.provide(
-            VerificationOracle.layer.pipe(
-              Layer.provideMerge(
-                Layer.mergeAll(
-                  Settings.layerTest({
-                    projectSettingsOverrides: { [thread.projectId]: { verifyGates: [approval] } },
-                  }),
-                  Layer.mock(ProjectStore.ProjectStoreV2)({
-                    get: () => Effect.succeedSome(project as never),
-                  }),
-                  Layer.mock(ProjectionStore.ProjectionStoreV2)({
-                    getThreadShell: () => Effect.succeed(thread),
-                    getShellSnapshot: () =>
-                      Effect.succeed({
-                        schemaVersion: 2,
-                        snapshotSequence: 0,
-                        threads: [],
-                        archivedThreads: [],
-                      }),
-                    getLatestVerification: () => Effect.succeed(null),
-                    getNextTurnItemOrdinal: () => Effect.succeed(1),
-                  }),
-                  Layer.mock(EventSink.EventSinkV2)({
-                    write: ({ events }) => {
-                      const item = events[0];
-                      return item?.type !== "turn-item.updated" || item.payload.status !== "running"
-                        ? Effect.succeed([])
-                        : Deferred.succeed(recordWritten, undefined).pipe(
-                            Effect.andThen(Deferred.await(finishGate)),
-                            Effect.as([]),
-                          );
-                    },
-                  }),
-                  ThreadCommandExecutor.layer,
-                  ProcessRunner.layer,
-                  GitVcsDriver.layerVcs.pipe(Layer.provide(VcsProcess.layer)),
-                ),
-              ),
-              Layer.provide(ServerConfig.layerTest(fixture.repo, home)),
-              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-            ),
-          ),
-        );
-        const gate = yield* service
-          .operatorRun(thread.id, approval.name)
-          .pipe(Effect.forkChild({ startImmediately: true }));
-        yield* Deferred.await(recordWritten);
-        const contender = yield* withWorkspaceLease(fixture.worktree, Effect.void).pipe(
-          Effect.forkChild({ startImmediately: true }),
-        );
-        expect(contender.pollUnsafe()).toBeUndefined();
-        const removal = yield* fixture.service.runNow.pipe(Effect.forkChild);
-        yield* Deferred.await(fixture.measuring);
-        yield* Deferred.succeed(fixture.resume, undefined);
-        expect(yield* fs.exists(fixture.worktree)).toBe(true);
-        yield* Deferred.succeed(finishGate, undefined);
-        expect((yield* Fiber.join(gate)).verifiedGreen).toBe(true);
-        yield* Fiber.join(contender);
-        expect((yield* Fiber.join(removal)).entries).toContainEqual(
-          expect.objectContaining({ path: fixture.worktree, outcome: "removed" }),
-        );
-      }),
-    ),
-);
 
 it.live.each(["repository", "uppercase", "bare"] as const)(
   "keeps a worktree holding an ignored nested %s",
@@ -4469,46 +4361,72 @@ describe("settled worktree rechecks", () => {
   );
 });
 
-it.effect(
-  "reports orphan verification refs while preserving retained pins and busy repositories",
-  () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const fixture = yield* cleanupFixture();
-        fixture.disable();
-        const { service, fs, repo, worktree, command } = fixture;
-        const git = yield* VerificationGit.make(yield* GitVcsDriver.GitVcsDriver);
-        const temp = yield* fs.makeTempDirectoryScoped();
-        yield* TestClock.setTime(NOW_MS);
-        const snapshot = yield* git.snapshot(worktree, temp);
-        const protectedOid = yield* git.pin(worktree, snapshot, ({ commitOid }) =>
-          Effect.succeed(commitOid),
-        );
-        yield* TestClock.adjust("1 second");
-        const orphan = yield* git.pin(worktree, snapshot, ({ commitOid }) =>
-          Effect.succeed(commitOid),
-        );
-        fixture.setVerificationReceipts([{ root: protectedOid, modules: null }]);
-        yield* TestClock.adjust("8 days");
-        expect(
-          (yield* service.runNow).entries.filter((entry) => entry.kind === "verification-ref"),
-        ).toEqual([]);
-        fixture.setThreads([]);
-        expect(
-          (yield* service.runNow).entries.filter((entry) => entry.kind === "verification-ref"),
-        ).toMatchObject([
-          {
-            outcome: "removed",
-            path: `refs/hobotnica/verify/${orphan}`,
+it.effect("removes verification pins left by removed verify gates once seven days old", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      const fixture = yield* cleanupFixture();
+      fixture.disable();
+      const { service, repo, worktree, command } = fixture;
+      yield* TestClock.setTime(NOW_MS);
+      const legacyPin = Effect.fn("legacyPin")(function* (ageDays: number) {
+        const date = `${Math.floor((NOW_MS - ageDays * 24 * 60 * 60 * 1000) / 1000)} +0000`;
+        const tree = (yield* command(worktree, ["rev-parse", "HEAD^{tree}"])).stdout.trim();
+        const head = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
+        const oid = (yield* git.execute({
+          operation: "cleanup-test",
+          cwd: worktree,
+          args: ["commit-tree", tree, "-p", head, "-m", "Hobotnica verification snapshot"],
+          env: {
+            GIT_AUTHOR_NAME: "Hobotnica",
+            GIT_AUTHOR_EMAIL: "verification@hobotnica.local",
+            GIT_AUTHOR_DATE: date,
+            GIT_COMMITTER_NAME: "Hobotnica",
+            GIT_COMMITTER_EMAIL: "verification@hobotnica.local",
+            GIT_COMMITTER_DATE: date,
           },
-        ]);
-        expect(
-          (yield* command(repo, [
-            "for-each-ref",
-            "--format=%(objectname)",
-            "refs/hobotnica/verify/",
-          ])).stdout.trim(),
-        ).toBe(protectedOid);
-      }),
-    ),
+        })).stdout.trim();
+        yield* command(worktree, ["update-ref", `refs/hobotnica/verify/${oid}`, oid]);
+        return oid;
+      });
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const stale = yield* legacyPin(8);
+      const recent = yield* legacyPin(1);
+      expect(
+        (yield* service.runNow).entries.filter((entry) => entry.kind === "verification-ref"),
+      ).toMatchObject([{ outcome: "removed", path: `refs/hobotnica/verify/${stale}` }]);
+      expect(
+        (yield* command(repo, [
+          "for-each-ref",
+          "--format=%(objectname)",
+          "refs/hobotnica/verify/",
+        ])).stdout.trim(),
+      ).toBe(recent);
+    }),
+  ),
+);
+
+it.effect("drops the logs and scratch folders left by removed verify gates", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      const queries: string[] = [];
+      const sql = ((strings: TemplateStringsArray) =>
+        Effect.sync(() => {
+          queries.push(strings.join(""));
+          return [];
+        })) as unknown as SqlClient.SqlClient;
+      const fixture = yield* cleanupFixture(undefined, sql);
+      fixture.disable();
+      const config = yield* ServerConfig.ServerConfig;
+      const path = yield* Path.Path;
+      const home = yield* fixture.fs.realPath(config.baseDir);
+      const run = path.join(home, "verify-runs", "run-1");
+      yield* fixture.fs.makeDirectory(run, { recursive: true });
+      yield* fixture.fs.writeFileString(path.join(run, "README.md"), "export");
+      yield* fixture.fs.makeDirectory(path.join(home, "verify-tmp"));
+      yield* fixture.service.runNow;
+      expect(yield* fixture.fs.exists(path.join(home, "verify-runs"))).toBe(false);
+      expect(yield* fixture.fs.exists(path.join(home, "verify-tmp"))).toBe(false);
+      expect(queries).toContain("DELETE FROM orchestration_v2_verification_logs");
+    }),
+  ),
 );

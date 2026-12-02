@@ -32,7 +32,7 @@ import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.test
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
-import { withWorkspaceLease, withVerificationReservation } from "./workspaceLease.ts";
+import { withWorkspaceLease, withTurnStartReservation } from "./workspaceLease.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import {
   approveLayoutCommands,
@@ -1879,12 +1879,8 @@ it.live.each([false, true])(
           "busy",
         );
         assert.equal(
-          (yield* withVerificationReservation(
-            fileSystem,
-            path,
-            path.dirname(worktreePath),
-            cleanup(),
-          )).checkouts[0]?.reason,
+          (yield* withTurnStartReservation(fileSystem, path, path.dirname(worktreePath), cleanup()))
+            .checkouts[0]?.reason,
           "busy",
         );
         if (multi) {

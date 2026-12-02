@@ -25,7 +25,6 @@ import {
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-  VerifyGateRequiredError,
   ProjectId,
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -51,7 +50,6 @@ import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import {
   withCheckpointRestoreReservation,
-  withVerificationReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -59,7 +57,6 @@ import {
   layerThreadWorktreeRestore,
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
-import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { layerNoTaskFolders, layerRealGit } from "./ProviderTurnStartService.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -3389,75 +3386,6 @@ effectIt.effect.each([
       yield* Fiber.join(startup);
       expect(order).toEqual(["checkpoint files restored", "provider session opened"]);
     }).pipe(Effect.provide(Path.layer)),
-);
-
-effectIt.effect("a stacked PR gate and provider startup do not invert checkout locks", () =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const cwd = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
-    const checking = yield* Deferred.make<void>();
-    const providerOpening = yield* Deferred.make<void>();
-    const releaseProvider = yield* Deferred.make<void>();
-    const refused = new VerifyGateRequiredError({
-      action: "pr_create",
-      gates: [{ gate: "test", status: "unrun", reason: "Provider startup owns the checkout." }],
-    });
-    const workflow = layerRealGit.pipe(
-      Layer.provide(
-        Layer.mock(VerificationOracleService)({
-          requirePolicy: () =>
-            Deferred.succeed(checking, undefined).pipe(
-              Effect.andThen(Deferred.await(providerOpening)),
-              Effect.andThen(
-                withVerificationReservation(fileSystem, path, cwd, Effect.fail(refused)),
-              ),
-            ),
-        }),
-      ),
-    );
-    yield* Effect.gen(function* () {
-      const git = yield* GitVcsDriver.GitVcsDriver;
-      const run = (args: readonly string[]) =>
-        git.execute({ operation: "ProviderTurnStartService.test", cwd, args });
-      yield* run(["init", "-b", "protected"]);
-      yield* run([
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.test",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "Initial",
-      ]);
-      const harness = makeLocalCommandHarness({
-        text: "Continue",
-        worktreePath: cwd,
-        fileSystem,
-        failReadsAfterRunning: true,
-      });
-      const open = harness.open.getMockImplementation()!;
-      harness.open.mockImplementation(() =>
-        Deferred.succeed(providerOpening, undefined).pipe(
-          Effect.andThen(Deferred.await(releaseProvider)),
-          Effect.andThen(open()),
-        ),
-      );
-      const gitWorkflow = yield* GitWorkflow.GitWorkflowService;
-      const publish = yield* gitWorkflow
-        .runStackedAction({ cwd, action: "create_pr", actionId: "pr" })
-        .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
-      yield* Deferred.await(checking);
-      const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
-      yield* Deferred.await(providerOpening);
-      expect(publish.pollUnsafe()).toBeUndefined();
-      yield* Deferred.succeed(releaseProvider, undefined);
-      yield* Fiber.join(startup);
-      expect(yield* Fiber.join(publish)).toBe(refused);
-      expect(harness.open).toHaveBeenCalledOnce();
-    }).pipe(Effect.provide(workflow));
-  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 effectIt.effect("reads current startup state after waiting for the workspace lease", () =>

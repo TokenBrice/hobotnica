@@ -5,7 +5,6 @@ import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, ProjectTrackedFolders, ReceivedProjectIcon } from "./project.ts";
 import { TeamRoster } from "./settings.ts";
-import { ProposedVerifyGate } from "./verifyGate.ts";
 import { ProviderInteractionMode } from "./providerPolicy.ts";
 
 export const OrchestrationProjectShell = Schema.Struct({
@@ -24,7 +23,6 @@ export const OrchestrationProjectShell = Schema.Struct({
   projectIcon: Schema.optional(Schema.NullOr(ReceivedProjectIcon)),
   scripts: Schema.Array(ProjectScript),
   fileDefaultInteractionMode: Schema.optional(Schema.NullOr(ProviderInteractionMode)),
-  proposedVerifyGates: Schema.optionalKey(Schema.Array(ProposedVerifyGate)),
   repoTeamRosters: Schema.optional(Schema.Array(TeamRoster)),
   // Absent from older servers; that means a single-folder project.
   trackedFolders: Schema.optional(ProjectTrackedFolders),

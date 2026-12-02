@@ -13,7 +13,7 @@ import {
   RunId,
   TaskFolder,
   ThreadId,
-  VerifyGateGitOid,
+  GitObjectId,
 } from "@hobotnica/contracts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -38,7 +38,6 @@ import * as ServerConfig from "../config.ts";
 import { assertNotStockT3Home, StockT3HomeForbiddenError } from "@hobotnica/shared/devHome";
 import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
 import * as VcsDriver from "../vcs/VcsDriver.ts";
-import { VerificationOracleService } from "../vcs/VerificationOracleService.ts";
 import {
   canonicalWorkspacePath,
   setCheckpointFence,
@@ -67,9 +66,9 @@ const Repository = Schema.Struct({
   commonDir: Schema.String,
 });
 const Snapshot = Schema.Struct({
-  indexTreeOid: VerifyGateGitOid,
-  worktreeTreeOid: VerifyGateGitOid,
-  headOid: Schema.NullOr(VerifyGateGitOid),
+  indexTreeOid: GitObjectId,
+  worktreeTreeOid: GitObjectId,
+  headOid: Schema.NullOr(GitObjectId),
   headRef: Schema.NullOr(Schema.String),
 });
 const Boundary = Schema.Struct({
@@ -81,8 +80,13 @@ const Boundary = Schema.Struct({
   originalTurns: Schema.optional(Schema.Array(Schema.String)),
   replacementSessionId: Schema.optional(Schema.String),
 });
+// Journals written before verify gates were removed may still hold an in-flight green restore.
+const LegacyRestoreGreenRequest = Schema.Struct({
+  type: Schema.Literal("restore_green"),
+  expectedResultId: Schema.String,
+});
 const Journal = Schema.Struct({
-  request: CheckpointRequest,
+  request: Schema.Union([CheckpointRequest, LegacyRestoreGreenRequest]),
   roots: Schema.Array(Schema.String),
   cwd: Schema.String,
   checkpointId: CheckpointId,
@@ -188,9 +192,6 @@ const make = Effect.gen(function* () {
   const folders = Option.getOrUndefined(yield* Effect.serviceOption(TaskFolderStore));
   const events = yield* EventSink.EventSinkV2;
   const checkpoints = yield* TurnCheckpointService.TurnCheckpointService;
-  const verification = Option.getOrUndefined(
-    yield* Effect.serviceOption(VerificationOracleService),
-  );
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threadLocks = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -253,23 +254,6 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     request: CheckpointRequest,
   ) {
-    if (request.type === "restore_green") {
-      if (verification === undefined)
-        return yield* error("unavailable", "Verification restore is unavailable.");
-      const { cwd, repositories, pinDirectories } = yield* verification.greenRestorePlan(
-        threadId,
-        request.expectedResultId,
-      );
-      return {
-        request,
-        cwd,
-        repositories,
-        pinDirectories,
-        roots: repositories.map(({ checkout }) => checkout.cwd),
-        checkpointId: CheckpointId.make(`verify:${request.expectedResultId}`),
-        affectedRunIds: [],
-      };
-    }
     const projection = yield* projections.getThreadRecords(threadId, [
       "runs",
       "providerSessions",
@@ -982,36 +966,10 @@ const make = Effect.gen(function* () {
     yield* assertNoPeers(row, journal);
     if (row.phase === "requested") {
       if (journal.request.type === "restore_green" && !journal.greenTargetsPrepared) {
-        if (verification === undefined)
-          return yield* error("unavailable", "Verification restore is unavailable.");
-        const plan = yield* verification.greenRestorePlan(
-          row.thread_id,
-          journal.request.expectedResultId,
+        return yield* error(
+          "unavailable",
+          "Verify gates were removed, so this restore cannot run.",
         );
-        if (
-          plan.repositories.length !== journal.repositories.length ||
-          plan.repositories.some((repo, index) => {
-            const recorded = journal.repositories[index];
-            return (
-              recorded === undefined ||
-              !equalIdentity(repo.checkout, recorded.checkout) ||
-              !equalSnapshot(repo.target, recorded.target)
-            );
-          })
-        ) {
-          return yield* error(
-            "conflict",
-            "The verified checkout changed after the restore request.",
-          );
-        }
-        const repositories = yield* verification.verifyGreenRestorePins(plan);
-        for (const repo of repositories) {
-          const ref = operationPin(row, repo.id, "after");
-          yield* git.removeUnsealed(repo.checkout, ref);
-          yield* git.pinSnapshot(repo.checkout, ref, repo.target);
-        }
-        journal = { ...journal, repositories, greenTargetsPrepared: true };
-        row = yield* advance(row, "requested", journal);
       }
       const prepared = { ...journal, repositories: [...journal.repositories] };
       for (const [index, repo] of prepared.repositories.entries()) {

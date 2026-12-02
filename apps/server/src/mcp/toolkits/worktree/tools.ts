@@ -4,11 +4,6 @@ import {
   WorktreeMcpCleanupResult,
   WorkspaceAddTaskFolderRepositoryInput,
   TaskFolder,
-  VerifyGateFailure,
-  VerifyGateName,
-  VerifyGateListResult,
-  VerifyGateListInput,
-  VerifyGateToolResult,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   VcsListRefsInput,
@@ -19,7 +14,6 @@ import {
   ThreadId,
   RunId,
   TurnDiffError,
-  VerifyGateError,
 } from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -27,10 +21,6 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import {
-  VerificationOracleService,
-  verifyGateToolName,
-} from "../../../vcs/VerificationOracleService.ts";
 import { TurnCheckpointService } from "../../../orchestration-v2/TurnCheckpointService.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 
@@ -139,44 +129,11 @@ const WorktreeListTool = Tool.make("hobotnica_worktree_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
-const VerifyGateTool = Tool.make(verifyGateToolName, {
-  description: "Run an operator-approved verification gate in this thread.",
-  parameters: Schema.Struct({ gate: VerifyGateName }),
-  success: VerifyGateToolResult,
-  failure: Schema.Union([VerifyGateFailure, OrchestratorMcpFailure]),
-  failureMode: "return",
-  dependencies: [
-    McpInvocationContext.McpInvocationContext,
-    ThreadManagementService.ThreadManagementService,
-    VerificationOracleService,
-  ],
-})
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Idempotent, false)
-  .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.verificationGateVisible);
-
-const VerifyGateListTool = Tool.make("hobotnica_verify_gate_list", {
-  description: "List gates and proposals or page a receipt log.",
-  parameters: VerifyGateListInput,
-  success: VerifyGateListResult,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies: [
-    McpInvocationContext.McpInvocationContext,
-    ThreadManagementService.ThreadManagementService,
-    VerificationOracleService,
-  ],
-})
-  .annotate(Tool.Readonly, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
 const CheckpointDiffTool = Tool.make("hobotnica_checkpoint_diff", {
-  description: "Read this thread’s turn or verified green diff.",
+  description: "Read this thread’s turn diff.",
   parameters: Schema.Struct({
-    target: Schema.Literals(["turn", "green"]),
+    target: Schema.Literal("turn"),
     runId: Schema.optionalKey(RunId),
-    gate: Schema.optionalKey(VerifyGateName),
     repository: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
     path: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
   }),
@@ -200,9 +157,9 @@ const CheckpointDiffTool = Tool.make("hobotnica_checkpoint_diff", {
       ),
     ),
   }),
-  failure: Schema.Union([OrchestratorMcpFailure, TurnDiffError, VerifyGateError]),
+  failure: Schema.Union([OrchestratorMcpFailure, TurnDiffError]),
   failureMode: "return",
-  dependencies: [...dependencies, TurnCheckpointService, VerificationOracleService],
+  dependencies: [...dependencies, TurnCheckpointService],
 })
   .annotate(Tool.Readonly, true)
   .annotate(
@@ -220,6 +177,4 @@ export const WorktreeToolkit = Toolkit.make(
   WorktreeAddRepoTool,
   WorktreeStatusTool,
   WorktreeListTool,
-  VerifyGateTool,
-  VerifyGateListTool,
 );

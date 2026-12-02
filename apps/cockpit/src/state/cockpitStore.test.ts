@@ -5350,28 +5350,6 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     expect(await stopping).toEqual({ stopped: [], failed: [] });
   });
 
-  it("batches and merges verification history for more than 64 expanded children", async () => {
-    const { store, ws } = await connectedStore();
-    const threadIds = Array.from({ length: 130 }, (_, index) => `child-${index}`);
-    const history = store.getState().fetchVerifyGateHistory(threadIds);
-    const requests = ws.findRequests("threads.verifyGateHistory");
-    expect(requests.map(({ payload }) => payload.threadIds)).toEqual([
-      threadIds.slice(0, 64),
-      threadIds.slice(64, 128),
-      threadIds.slice(128),
-    ]);
-    for (const request of requests.toReversed()) {
-      const value = (request.payload.threadIds as string[]).map((threadId) => ({
-        threadId,
-        green: threadId !== "child-129",
-      }));
-      ws.receiveJson({ _tag: "Exit", requestId: request.id, exit: { _tag: "Success", value } });
-    }
-    expect(await history).toEqual(
-      Object.fromEntries(threadIds.map((threadId) => [threadId, threadId !== "child-129"])),
-    );
-  });
-
   it("pins the first buildInfo as the loaded bundle identity", async () => {
     const { store, ws } = await connectedStore();
     const cfgReq = ws.findRequests("subscribeServerConfig")[0]!;
@@ -5634,30 +5612,6 @@ describe("cockpitStore drain, build and verification RPCs", () => {
 
     store.getState().closeSettingsModal();
     expect(store.getState().settingsModalOpen).toBe(false);
-  });
-
-  it("requests the read-only verification diff with the green tree and base commit", async () => {
-    const { store, ws } = await connectedStore();
-    const pending = store.getState().fetchVerifyGateDiff({
-      threadId: "thread-1",
-      treeOid: "d".repeat(40),
-      baseCommitOid: "e".repeat(40),
-    });
-    const req = ws.findRequests("threads.verifyGateDiff")[0]!;
-    expect(req.payload).toEqual({
-      threadId: "thread-1",
-      treeOid: "d".repeat(40),
-      baseCommitOid: "e".repeat(40),
-    });
-    const result = {
-      diff: "",
-      truncated: false,
-      treeOid: "d".repeat(40),
-      headSha: "f".repeat(40),
-      changedFiles: [],
-    };
-    ws.receiveJson({ _tag: "Exit", requestId: req.id, exit: { _tag: "Success", value: result } });
-    await expect(pending).resolves.toEqual(result);
   });
 
   it("flushes debounced composer drafts before reloading the UI", async () => {

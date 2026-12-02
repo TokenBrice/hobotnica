@@ -945,20 +945,6 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       "paused_task",
     );
     expect(fixture.shellHttp.snapshot.projects[0]?.fileDefaultInteractionMode).toBe("plan");
-    expect(fixture.shellHttp.snapshot.projects[0]?.proposedVerifyGates?.[0]).toMatchObject({
-      name: "unit",
-      command: "vp test run",
-      approvalStatus: "matches",
-    });
-    expect(
-      fixture.threadStream.events.some(
-        (entry) =>
-          entry.kind === "event" &&
-          entry.event.type === "turn-item.updated" &&
-          entry.event.payload.type === "dynamic_tool" &&
-          entry.event.payload.verifyGate?.verifiedGreen === true,
-      ),
-    ).toBe(true);
     expect(fixture.shellHttp.resumable.resumable).toBe(true);
 
     // 3. Thread stream (full, bounded, compacted ID table, events, forward compatibility)

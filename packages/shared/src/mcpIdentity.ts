@@ -152,8 +152,6 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "hobotnica_worktree_add_repo",
   "hobotnica_worktree_status",
   "hobotnica_worktree_list",
-  "hobotnica_verify_gate",
-  "hobotnica_verify_gate_list",
   "hobotnica_checkpoint_diff",
 ]);
 

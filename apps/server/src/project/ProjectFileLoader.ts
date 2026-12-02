@@ -14,12 +14,8 @@ import {
 } from "@hobotnica/contracts";
 import { fromLenientJson } from "@hobotnica/shared/schemaJson";
 
+// Unknown keys such as the removed `verifyGates` are dropped so older files keep their scripts.
 const decodeProjectFileJson = Schema.decodeEffect(fromLenientJson(PersistedProjectFile));
-const decodeLegacyProjectFileJson = Schema.decodeEffect(
-  fromLenientJson(
-    PersistedProjectFile.mapFields(({ verifyGates: _proposalOnly, ...legacy }) => legacy),
-  ),
-);
 
 export class ProjectFileLoadError extends Schema.TaggedError<ProjectFileLoadError>()(
   "ProjectFileLoadError",
@@ -80,11 +76,7 @@ export const make = Effect.gen(function* () {
           }),
         );
         if (Option.isNone(raw)) continue;
-        const decode =
-          fileName === HOBOTNICA_PROJECT_FILE_NAME
-            ? decodeProjectFileJson
-            : decodeLegacyProjectFileJson;
-        return yield* decode(raw.value).pipe(
+        return yield* decodeProjectFileJson(raw.value).pipe(
           Effect.asSome,
           Effect.catchTags({
             SchemaError: (error) =>

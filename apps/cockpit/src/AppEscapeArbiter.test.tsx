@@ -550,57 +550,6 @@ describe("App topmost-layer Escape arbiter", () => {
     expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
   });
 
-  it("guards attention shortcuts while the verification diff is open", async () => {
-    await act(async () => {
-      root.render(<App />);
-      await vi.dynamicImportSettled();
-    });
-    const pressAlt = (key: string, beforeLoad?: () => void) =>
-      act(async () => {
-        window.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, cancelable: true }));
-        beforeLoad?.();
-        await vi.dynamicImportSettled();
-      });
-    const review = {
-      ...threadShell,
-      id: "thread-review",
-      pendingRuntimeRequest: { id: "approval-1", kind: "file-change" as const, createdAt: T0 },
-    };
-    const openVerifyDiff = () =>
-      useCockpitStore
-        .getState()
-        .openVerifyGateDiff({ threadId: threadShell.id, gate: "typecheck", treeOid: "oid-1" });
-    act(() => {
-      useCockpitStore.setState(({ shell }) => ({
-        shell: { ...shell, threadsById: { ...shell.threadsById, [review.id]: review } },
-      }));
-      const state = useCockpitStore.getState();
-      state.jumpToAttention(threadShell.id);
-      openVerifyDiff();
-    });
-    await pressAlt("i");
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
-    await pressAlt("u");
-    expect(useCockpitStore.getState().activeThreadId).toBe(threadShell.id);
-    await pressAlt("r");
-    expect(useCockpitStore.getState().attentionReturnPoint).not.toBeNull();
-
-    act(() => useCockpitStore.getState().setVerifyGateConfirming(true));
-    pressEscape();
-    expect(useCockpitStore.getState().verifyGateConfirming).toBe(false);
-    expect(useCockpitStore.getState().verifyGateDiffTarget).not.toBeNull();
-    pressEscape();
-    expect(useCockpitStore.getState().verifyGateDiffTarget).toBeNull();
-    await pressAlt("r");
-    expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
-
-    await pressAlt("i", openVerifyDiff);
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
-    pressEscape();
-    await pressAlt("u", openVerifyDiff);
-    expect(useCockpitStore.getState().activeThreadId).toBe(threadShell.id);
-  });
-
   it("guards shortcuts and closes the turn diff after the attention inbox", async () => {
     const firstTarget = { threadId: threadShell.id, runId: "run-1" };
     const firstRequest =

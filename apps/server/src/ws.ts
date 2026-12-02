@@ -26,7 +26,6 @@ import * as Schedule from "effect/Schedule";
 import { CheckpointOperations } from "./orchestration-v2/CheckpointOperations.ts";
 import * as TurnCheckpointService from "./orchestration-v2/TurnCheckpointService.ts";
 import { ApplyCheckpointError, TurnDiffError } from "@hobotnica/contracts";
-import { VerificationOracleService } from "./vcs/VerificationOracleService.ts";
 import * as DrainService from "./orchestration-v2/DrainService.ts";
 import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
@@ -66,7 +65,6 @@ import {
   ProviderSetupError,
   type ServerConfig as ClientServerConfig,
   ServerDrainError,
-  VerifyGateError,
   type ServerConfigStreamEvent,
   type ServerProvider,
   serverProviderDeltas,
@@ -591,7 +589,7 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
       Effect.forEach(
         projects,
         (project) =>
-          projectEnrichment.getAvailable(project.workspaceRoot, project.id).pipe(
+          projectEnrichment.getAvailable(project.workspaceRoot).pipe(
             Effect.map((enrichment) => ({
               project: {
                 ...project,
@@ -602,9 +600,6 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
                 ...(enrichment.repoTeamRosters === undefined
                   ? {}
                   : { repoTeamRosters: enrichment.repoTeamRosters }),
-                ...(enrichment.proposedVerifyGates === undefined
-                  ? {}
-                  : { proposedVerifyGates: enrichment.proposedVerifyGates }),
               },
               repositoryIdentityResolved: enrichment.repositoryIdentityResolved,
             })),
@@ -1508,9 +1503,6 @@ export const layerWsRpc = (
       const turnCheckpoints = Option.getOrUndefined(
         yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
       );
-      const verification = Option.getOrUndefined(
-        yield* Effect.serviceOption(VerificationOracleService),
-      );
 
       const localOwnerRequired = () =>
         new EnvironmentAuthorizationError({
@@ -1532,26 +1524,6 @@ export const layerWsRpc = (
             );
 
       return ServerWsRpcGroup.of({
-        [WS_METHODS.threadsRunVerifyGate]: (input) =>
-          !localOwner
-            ? Effect.fail(new VerifyGateError({ code: "owner_required" }))
-            : verification === undefined
-              ? Effect.fail(new VerifyGateError({ code: "workspace_unavailable" }))
-              : verification.operatorRun(input.threadId, input.gate),
-        [WS_METHODS.threadsVerifyGateHistory]: ({ threadIds }) =>
-          !localOwner
-            ? Effect.fail(new VerifyGateError({ code: "owner_required" }))
-            : verification === undefined
-              ? Effect.fail(new VerifyGateError({ code: "workspace_unavailable" }))
-              : verification
-                  .history(threadIds)
-                  .pipe(Effect.mapError(() => new VerifyGateError({ code: "not_recorded" }))),
-        [WS_METHODS.threadsVerifyGateStatus]: (input) =>
-          !localOwner
-            ? Effect.fail(new VerifyGateError({ code: "owner_required" }))
-            : verification === undefined
-              ? Effect.fail(new VerifyGateError({ code: "workspace_unavailable" }))
-              : verification.status(input.threadId),
         [WS_METHODS.threadsApplyCheckpoint]: (input) =>
           !localOwner
             ? Effect.fail(new ApplyCheckpointError({ code: "owner_required" }))
@@ -1568,12 +1540,6 @@ export const layerWsRpc = (
             ? Effect.fail(new TurnDiffError({ code: "owner_required" }))
             : (turnCheckpoints?.diff(input) ??
               Effect.fail(new TurnDiffError({ code: "diff_unavailable" }))),
-        [WS_METHODS.threadsVerifyGateDiff]: (input) =>
-          !localOwner
-            ? Effect.fail(new VerifyGateError({ code: "owner_required" }))
-            : verification === undefined
-              ? Effect.fail(new VerifyGateError({ code: "diff_unavailable" }))
-              : verification.diff(input),
         [WS_METHODS.systemRequestDrainAndRestart]: (input) =>
           ownerDrain((service) => service.request(input)),
         [WS_METHODS.workspaceAddTaskFolderRepository]: (input) =>
@@ -2123,8 +2089,8 @@ export const layerWsRpc = (
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({ patch, providerInstanceMutation }) {
             const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(patch, localOwner)
-              : serverSettings.updateProviderInstance(providerInstanceMutation, patch, localOwner);
+              ? serverSettings.updateSettings(patch)
+              : serverSettings.updateProviderInstance(providerInstanceMutation, patch);
             if (
               providerInstanceMutator !== undefined &&
               (providerInstanceMutation !== undefined ||
@@ -2177,10 +2143,7 @@ export const layerWsRpc = (
         [WS_METHODS.pullRequestsChecks]: (input) =>
           withPullRequestViewer(input, pullRequests.checks(input)),
         [WS_METHODS.pullRequestsRunAction]: (input) =>
-          withPullRequestViewer(
-            input,
-            pullRequests.runAction(input, localOwner ? undefined : null),
-          ).pipe(
+          withPullRequestViewer(input, pullRequests.runAction(input)).pipe(
             Effect.tap(() =>
               resolvePullRequestSyncKey(input).pipe(
                 Effect.flatMap((key) =>

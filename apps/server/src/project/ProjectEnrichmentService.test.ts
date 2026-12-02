@@ -1,8 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProjectId, type RepositoryIdentity } from "@hobotnica/contracts";
-import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
-import * as Settings from "../serverSettings.ts";
+import type { RepositoryIdentity } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -56,81 +54,52 @@ const layer = (
     Layer.provide(Layer.merge(metadataLayer, NodeServices.layer)),
   );
 
-it.effect(
-  "reads repo rosters and classifies proposed verification gates on the project shell",
-  () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const service = yield* ProjectEnrichment.ProjectEnrichmentService;
-      const settings = yield* Settings.ServerSettingsService;
-      const projectId = ProjectId.make("project-proposals");
-      const approved = { name: "approved", command: "vp test run" };
-      const verifyGates = [
-        approved,
-        { name: "edited", command: "exit 0" },
-        { name: "new", command: "printf hello" },
-      ];
-      const approvedAt = "2026-11-01T10:00:00.000Z";
-      yield* settings.updateSettings({
-        projectSettingsOverrides: {
-          [projectId]: {
-            verifyGates: [approved, { name: "edited", command: "exit 1" }].map((gate) => ({
-              ...gate,
-              approvedAt,
-              definitionHash: verifyGateDefinitionHash(gate),
-            })),
-          },
-        },
-      });
-      const root = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "hobotnica-project-rosters-",
-      });
-      const repoTeamRosters = [
-        {
-          id: "repo-review",
-          name: "Repo Review",
-          keywords: ["review"],
-          seats: [{ id: "reviewer", label: "Reviewer" }],
-        },
-      ];
-      yield* fileSystem.writeFileString(
-        path.join(root, "hobotnica.json"),
-        JSON.stringify({
-          teamRosters: repoTeamRosters,
-          defaultInteractionMode: "plan",
-          verifyGates,
-        }),
-      );
-      const enrichment = yield* service.getAvailable(root, projectId);
-      assert.deepEqual(enrichment.repoTeamRosters, repoTeamRosters);
-      assert.equal(enrichment.fileDefaultInteractionMode, "plan");
-      assert.deepEqual(
-        enrichment.proposedVerifyGates?.map(({ approvalStatus }) => approvalStatus),
-        ["matches", "differs", "unapproved"],
-      );
-      assert.deepEqual(
-        enrichment.proposedVerifyGates?.map(({ approvalStatus: _status, ...gate }) => gate),
-        verifyGates.map((gate) => ({ ...gate, definitionHash: verifyGateDefinitionHash(gate) })),
-      );
-    }).pipe(
-      Effect.provide(
-        Layer.merge(
-          NodeServices.layer,
-          layer(
-            Layer.merge(
-              Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
-                resolve: () => Effect.succeed(null),
-              }),
-              Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
-                invalidate: () => Effect.void,
-                resolvePath: () => Effect.succeed(null),
-              }),
-            ),
+it.effect("reads repo rosters and ignores the removed verifyGates key on the project shell", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+    const root = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "hobotnica-project-rosters-",
+    });
+    const repoTeamRosters = [
+      {
+        id: "repo-review",
+        name: "Repo Review",
+        keywords: ["review"],
+        seats: [{ id: "reviewer", label: "Reviewer" }],
+      },
+    ];
+    yield* fileSystem.writeFileString(
+      path.join(root, "hobotnica.json"),
+      JSON.stringify({
+        teamRosters: repoTeamRosters,
+        defaultInteractionMode: "plan",
+        verifyGates: [{ name: "check", command: "vp test run" }],
+      }),
+    );
+    const enrichment = yield* service.getAvailable(root);
+    assert.deepEqual(enrichment.repoTeamRosters, repoTeamRosters);
+    assert.equal(enrichment.fileDefaultInteractionMode, "plan");
+    assert.notProperty(enrichment, "proposedVerifyGates");
+  }).pipe(
+    Effect.provide(
+      Layer.merge(
+        NodeServices.layer,
+        layer(
+          Layer.merge(
+            Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+              resolve: () => Effect.succeed(null),
+            }),
+            Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+              invalidate: () => Effect.void,
+              resolvePath: () => Effect.succeed(null),
+            }),
           ),
-        ).pipe(Layer.provideMerge(Settings.layerTest())),
+        ),
       ),
     ),
+  ),
 );
 
 it.effect("publishes repository completion while favicon enrichment is still pending", () =>

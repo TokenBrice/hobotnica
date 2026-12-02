@@ -9,7 +9,7 @@ import {
   type TurnDiffInput,
   type TurnDiffResult,
   type TurnCheckpointSummary,
-  VerifyGateGitOid,
+  GitObjectId,
 } from "@hobotnica/contracts";
 import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -29,9 +29,9 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
 const Snapshot = Schema.Struct({
-  indexTreeOid: VerifyGateGitOid,
-  worktreeTreeOid: VerifyGateGitOid,
-  headOid: Schema.NullOr(VerifyGateGitOid),
+  indexTreeOid: GitObjectId,
+  worktreeTreeOid: GitObjectId,
+  headOid: Schema.NullOr(GitObjectId),
   headRef: Schema.NullOr(Schema.String),
 });
 const Manifest = Schema.Struct({

@@ -5,8 +5,6 @@ import {
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
   StorageCleanupReportEntry,
-  VerifyGateGitOid,
-  VerifyGateSubmodulePins,
 } from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -58,7 +56,7 @@ import * as Settings from "./serverSettings.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr, worktreeOperationMarkers } from "./vcs/GitVcsDriverCore.ts";
-import * as VerificationGit from "./vcs/verificationGit.ts";
+import * as LegacyVerificationRefs from "./vcs/legacyVerificationRefs.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import {
@@ -70,11 +68,6 @@ import {
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import { isNetworkPath } from "@hobotnica/shared/path";
-
-const isVerificationOid = Schema.is(VerifyGateGitOid);
-const decodeSubmodulePins = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(VerifyGateSubmodulePins),
-);
 
 const decodeCleanupThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJson),
@@ -343,7 +336,7 @@ const make = Effect.gen(function* () {
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const sql = yield* SqlClient.SqlClient;
   const git = yield* GitVcsDriver.GitVcsDriver;
-  const verificationGit = yield* VerificationGit.make(git);
+  const legacyVerificationRefs = yield* LegacyVerificationRefs.make(git);
   const gitManager = yield* GitManager.GitManager;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile;
@@ -2002,109 +1995,31 @@ const make = Effect.gen(function* () {
     return { waiting, kept };
   });
 
-  const deletedVerificationCheckouts = sql<{
-    readonly cwd: string;
-    readonly busy: number;
-  }>`
-    SELECT COALESCE(
-      CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END,
-      p.workspace_root
-    ) AS cwd,
-      EXISTS (
-        SELECT 1 FROM orchestration_v2_effect_outbox AS effect
-        WHERE effect.thread_id = t.thread_id AND effect.status IN ('pending', 'running')
-          AND effect.effect_type NOT IN ('thread-content.purge', 'thread-title.generate')
-      ) OR EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_provider_sessions AS session
-        WHERE session.thread_id = t.thread_id AND session.status NOT IN ('stopped', 'error')
-      ) AS busy
-    FROM orchestration_v2_projection_threads AS t
-    JOIN projection_projects AS p ON p.project_id = t.project_id
-    WHERE t.deleted_at IS NOT NULL
-  `.pipe(NodeSqliteClient.readOnly);
-
-  const readRetainedVerificationPins = Effect.fn("StorageCleanup.readRetainedVerificationPins")(
-    function* () {
-      // The projection retains archived receipts and deleted sources still reachable through forks or delegation.
-      const rows = yield* sql<{ readonly root: string | null; readonly modules: string | null }>`
-      SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.verifyGate.commitOid') END AS root,
-             CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.verifyGate.submodulePins') END AS modules
-      FROM orchestration_v2_projection_turn_items
-      WHERE type = 'dynamic_tool' AND CASE WHEN json_valid(payload_json) THEN
-        json_extract(payload_json, '$.toolName') = 'hobotnica_verify_gate'
-        AND json_extract(payload_json, '$.verifyGate.verifiedGreen') = 1
-      ELSE 1 END
-    `.pipe(NodeSqliteClient.readOnly);
-      const retained = new Set<string>();
-      for (const { root, modules } of rows) {
-        if (!isVerificationOid(root)) return null;
-        retained.add(root);
-        if (modules === null) continue;
-        const decoded = yield* decodeSubmodulePins(modules).pipe(Effect.option);
-        if (Option.isNone(decoded)) return null;
-        for (const { pinCommitOid } of Object.values(decoded.value)) retained.add(pinCommitOid);
-      }
-      return retained;
-    },
-  );
-
   const cleanVerificationRefs = Effect.fn("StorageCleanup.cleanVerificationRefs")(function* (
-    serverSettings: ServerSettings,
     now: number,
     entries: StorageCleanupReportEntry[],
   ) {
     if ((yield* resolveWorktreeHobotnicaHome(config.baseDir)) === path.resolve(config.baseDir))
       return;
     const projects = yield* projectStore.list({ includeDeleted: true });
-    const rootByProject = new Map(
-      projects.map((project) => [project.projectId, project.workspaceRoot]),
-    );
     const checkouts = yield* sql<{ readonly cwd: string }>`
       SELECT DISTINCT json_extract(payload_json, '$.worktreePath') AS cwd
       FROM orchestration_v2_projection_threads
       WHERE CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.worktreePath') = 'text' END
     `.pipe(NodeSqliteClient.readOnly);
-    const directories = new Map<string, Set<string>>();
-    const rootsByDirectory = new Map<string, Set<string>>();
+    const repositories = new Set<string>();
     for (const cwd of new Set([
       ...projects.map((project) => project.workspaceRoot),
       ...checkouts.map((row) => row.cwd),
     ])) {
-      const listed = yield* verificationGit
+      for (const directory of yield* legacyVerificationRefs
         .repositoryDirectories(cwd)
-        .pipe(Effect.orElseSucceed(() => []));
-      const root = listed[0];
-      if (root === undefined) continue;
-      directories.set(pathKey(cwd), new Set(listed));
-      for (const directory of listed) {
-        const roots = rootsByDirectory.get(directory) ?? new Set<string>();
-        roots.add(root);
-        rootsByDirectory.set(directory, roots);
+        .pipe(Effect.orElseSucceed(() => []))) {
+        repositories.add(directory);
       }
     }
-    for (const [directory, roots] of rootsByDirectory) {
-      const retained = Effect.gen(function* () {
-        const { threads } = yield* readThreads();
-        const active = threads.flatMap((thread) => {
-          if (thread.settledAt !== null && threadIdle(thread, now, serverSettings)) return [];
-          const cwd = thread.worktreePath ?? rootByProject.get(thread.projectId);
-          return cwd === undefined ? [] : [cwd];
-        });
-        const deleted = yield* deletedVerificationCheckouts;
-        for (const cwd of new Set([
-          ...active,
-          ...deleted.filter((row) => row.busy === 1).map((row) => row.cwd),
-        ])) {
-          const known = directories.get(pathKey(cwd));
-          if (known?.has(directory) || [...roots].some((root) => known?.has(root))) return null;
-          const common = yield* verificationGit
-            .commonDirectory(cwd)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (common !== null && roots.has(common)) return null;
-        }
-        return yield* readRetainedVerificationPins();
-      });
-      const removed = yield* verificationGit.prune(directory, now, retained).pipe(
+    for (const directory of repositories) {
+      const removed = yield* legacyVerificationRefs.prune(directory, now).pipe(
         Effect.catch((error) => {
           entries.push({
             kind: "verification-ref",
@@ -2124,7 +2039,7 @@ const make = Effect.gen(function* () {
         entries.push({
           kind: "verification-ref",
           outcome: "removed",
-          reason: "Removed an unreferenced verification pin older than seven days.",
+          reason: "Removed a verification pin older than seven days left by removed verify gates.",
           path: ref,
           projectPath: directory,
           threadId: null,
@@ -2135,6 +2050,20 @@ const make = Effect.gen(function* () {
       }
     }
   });
+
+  // The removed verify gates kept failure logs and private scratch folders in the server home.
+  const cleanVerificationLeftovers = Effect.fn("StorageCleanup.cleanVerificationLeftovers")(
+    function* () {
+      yield* sql`DELETE FROM orchestration_v2_verification_logs`;
+      const home = yield* fs.realPath(config.baseDir);
+      for (const name of ["verify-tmp", "verify-runs"]) {
+        const directory = path.join(home, name);
+        const stat = yield* fs.lstat(directory).pipe(Effect.option);
+        if (Option.isNone(stat) || stat.value.type !== "Directory") continue;
+        yield* fs.remove(directory, { recursive: true });
+      }
+    },
+  );
 
   const cleanFiles = Effect.fn("StorageCleanup.cleanFiles")(function* (
     root: string,
@@ -2194,8 +2123,11 @@ const make = Effect.gen(function* () {
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
-    yield* cleanVerificationRefs(serverSettings, now, entries).pipe(
+    yield* cleanVerificationRefs(now, entries).pipe(
       Effect.catch((error) => Effect.logWarning("verification ref cleanup failed", { error })),
+    );
+    yield* cleanVerificationLeftovers().pipe(
+      Effect.catch((error) => Effect.logWarning("verification leftover cleanup failed", { error })),
     );
     yield* retryLeftovers(entries).pipe(
       Effect.catch((error) =>

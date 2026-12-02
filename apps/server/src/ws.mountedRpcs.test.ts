@@ -1,7 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
-import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as SecretResolver from "@hobotnica/secret-provider-core/server/SecretResolver";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
@@ -12,7 +11,6 @@ import {
   GuestMessageId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
-  OrchestratorMcpFailure,
   PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES,
   ProjectId,
   ProviderDriverKind,
@@ -20,7 +18,6 @@ import {
   PublicOrchestrationV2Command,
   RunId,
   ThreadId,
-  VerifyGateError,
   WS_METHODS,
   WsRpcGroup,
   WsServerRefreshProvidersRpc,
@@ -85,7 +82,6 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { TurnCheckpointService } from "./orchestration-v2/TurnCheckpointService.ts";
 import { TurnDiffError } from "@hobotnica/contracts";
-import { VerificationOracleService } from "./vcs/VerificationOracleService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
@@ -144,11 +140,7 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "system.cancelDrain",
   "system.requestDrainAndRestart",
   "threads.applyCheckpoint",
-  "threads.runVerifyGate",
   "threads.turnDiff",
-  "threads.verifyGateDiff",
-  "threads.verifyGateHistory",
-  "threads.verifyGateStatus",
   "vcs.listRefs",
   "vcs.removeWorktree",
   "workspace.addTaskFolderRepository",
@@ -211,7 +203,7 @@ describe("mounted WS RPC surface", () => {
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(59);
+    expect(serverTags).toHaveLength(55);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
@@ -841,83 +833,52 @@ describe("server.refreshProviders", () => {
     ["local-owner", "not_recorded"],
     ["local-browser", "not_recorded"],
     ["linked-client", "owner_required"],
-  ] as const)(
-    "requires a local owner session for checkpoint and verification RPCs (%s)",
-    ([subject, code]) =>
-      Effect.gen(function* () {
-        const threadId = ThreadId.make("thread");
-        const requests = [
-          { tag: WS_METHODS.threadsTurnDiff, payload: { threadId, runId: "run" } },
-          { tag: WS_METHODS.threadsVerifyGateDiff, payload: { threadId, treeOid: "a".repeat(40) } },
-          { tag: WS_METHODS.threadsRunVerifyGate, payload: { threadId, gate: "check" } },
-          { tag: WS_METHODS.threadsVerifyGateStatus, payload: { threadId } },
-        ];
-        const rpcs = requests.map(({ tag }) => WsRpcGroup.requests.get(tag)!);
-        const services = Layer.merge(
-          makeUnusedWsServices({
-            providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-            providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
-          }),
-          Layer.merge(
-            Layer.mock(TurnCheckpointService)({
-              diff: () => Effect.fail(new TurnDiffError({ code: "not_recorded" })),
-            }),
-            Layer.mock(VerificationOracleService)({
-              diff: () => Effect.fail(new VerifyGateError({ code: "not_recorded" })),
-              operatorRun: () =>
-                Effect.fail(
-                  new OrchestratorMcpFailure({
-                    code: "invalid_request",
-                    message: "Thread is unavailable.",
-                  }),
-                ),
-              status: () =>
-                Effect.fail(
-                  new OrchestratorMcpFailure({
-                    code: "invalid_request",
-                    message: "Thread is unavailable.",
-                  }),
-                ),
-            }),
-          ),
-        );
-        const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
-        const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(...rpcs), {
-          ...WS_RPC_SERVER_OPTIONS,
-          onFromServer: (response) =>
-            response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
-        }).pipe(
-          Effect.provide(
-            layerWsRpc(
-              {
-                sessionId: AuthSessionId.make("verify-diff"),
-                subject,
-                method: "browser-session-cookie",
-                scopes: [],
-              },
-              { secretReferences: true },
-            ).pipe(Layer.provide(services)),
-          ),
-        );
-        for (const request of requests) {
-          yield* server.write(0, {
-            ...request,
-            _tag: "Request",
-            id: RpcMessage.RequestId(request.tag),
-            headers: Headers.empty,
-          });
-          const exit = yield* Queue.take(exits);
-          expect(Exit.findErrorOption(exit)).toMatchObject({
-            _tag: "Some",
-            value:
-              request.tag === WS_METHODS.threadsTurnDiff
-                ? { _tag: "TurnDiffError", code }
-                : code === "owner_required" || request.tag === WS_METHODS.threadsVerifyGateDiff
-                  ? { _tag: "VerifyGateError", code }
-                  : { _tag: "OrchestratorMcpFailure", code: "invalid_request" },
-          });
-        }
-      }).pipe(Effect.scoped),
+  ] as const)("requires a local owner session for checkpoint RPCs (%s)", ([subject, code]) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread");
+      const requests = [{ tag: WS_METHODS.threadsTurnDiff, payload: { threadId, runId: "run" } }];
+      const rpcs = requests.map(({ tag }) => WsRpcGroup.requests.get(tag)!);
+      const services = Layer.merge(
+        makeUnusedWsServices({
+          providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+        }),
+        Layer.mock(TurnCheckpointService)({
+          diff: () => Effect.fail(new TurnDiffError({ code: "not_recorded" })),
+        }),
+      );
+      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+      const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(...rpcs), {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+      }).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("turn-diff"),
+              subject,
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            { secretReferences: true },
+          ).pipe(Layer.provide(services)),
+        ),
+      );
+      for (const request of requests) {
+        yield* server.write(0, {
+          ...request,
+          _tag: "Request",
+          id: RpcMessage.RequestId(request.tag),
+          headers: Headers.empty,
+        });
+        const exit = yield* Queue.take(exits);
+        expect(Exit.findErrorOption(exit)).toMatchObject({
+          _tag: "Some",
+          value: { _tag: "TurnDiffError", code },
+        });
+      }
+    }).pipe(Effect.scoped),
   );
 
   it.effect.each([
@@ -1129,21 +1090,8 @@ describe("server.refreshProviders", () => {
         const reconciledMaps: Array<Readonly<Record<string, unknown>>> = [];
         let reconcileCompleted = false;
 
-        const projectId = ProjectId.make("verify-project");
-        const gate = { name: "ci", command: "true" };
         const services = makeUnusedWsServices({
           serverSettings: ServerSettings.layerTest({
-            projectSettingsOverrides: {
-              [projectId]: {
-                verifyGates: [
-                  {
-                    ...gate,
-                    definitionHash: verifyGateDefinitionHash(gate),
-                    approvedAt: "2026-11-29T00:00:00.000Z",
-                  },
-                ],
-              },
-            },
             providerInstances: {
               [antigravityId]: {
                 driver: ProviderDriverKind.make("antigravity"),
@@ -1189,35 +1137,6 @@ describe("server.refreshProviders", () => {
             ).pipe(Layer.provide(services)),
           ),
         );
-
-        const reset = { projectSettingsOverrides: { [projectId]: null } };
-        for (const [id, payload] of [
-          ["reset-project", { patch: reset }],
-          [
-            "reset-with-provider",
-            {
-              patch: reset,
-              providerInstanceMutation: {
-                operation: "upsert",
-                instanceId: antigravityId,
-                instance: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
-              },
-            },
-          ],
-        ] as const) {
-          yield* server.write(0, {
-            _tag: "Request",
-            id: RpcMessage.RequestId(id),
-            tag: WS_METHODS.serverUpdateSettings,
-            payload,
-            headers: Headers.empty,
-          });
-          expect(Exit.findErrorOption(yield* Queue.take(exits))).toMatchObject({
-            _tag: "Some",
-            value: { _tag: "ServerSettingsError", operation: "approve-verify-gates" },
-          });
-          expect(reconciledMaps).toHaveLength(0);
-        }
 
         // Non-provider settings patch does not invoke reconcile.
         yield* server.write(0, {

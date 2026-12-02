@@ -2,7 +2,7 @@ import * as NodeBuffer from "node:buffer";
 import {
   TURN_DIFF_FILE_LIMIT,
   TURN_DIFF_PATCH_BYTES,
-  VerifyGateGitOid,
+  GitObjectId,
   VcsCheckpointStorageError,
 } from "@hobotnica/contracts";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
@@ -20,7 +20,7 @@ import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import { makeManagedGit } from "./managedGit.ts";
 import type { VcsDriver, VcsTurnCheckpointOps, VcsTurnRepository } from "./VcsDriver.ts";
 
-const isOid = Schema.is(VerifyGateGitOid);
+const isOid = Schema.is(GitObjectId);
 const indexBytes = 16 * 1024 * 1024;
 const operation = "turnCheckpointGit";
 const isTurnSlot = (ref: string) =>

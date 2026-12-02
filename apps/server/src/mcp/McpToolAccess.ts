@@ -345,29 +345,6 @@ const checkEnvironmentWrite = (linkedCallers?: "allowed") =>
     ),
   );
 
-const verifyAuthority = Effect.fn("mcp.verifyGateAuthority")(function* ({
-  caller,
-  scope,
-  threads,
-}: Caller) {
-  const refusal = new OrchestratorMcpFailure({
-    code: "capability_denied",
-    message: "Verification requires a live local full-access thread in default interaction mode.",
-  });
-  if (
-    caller === undefined ||
-    !(yield* McpInvocationContext.hasVerificationAuthority(
-      scope,
-      caller,
-      threads.getThreadShell,
-    ).pipe(Effect.mapError(unavailable)))
-  )
-    return yield* refusal;
-  return caller;
-});
-
-export const checkVerificationWrite = checkEnvironmentWrite().pipe(Effect.flatMap(verifyAuthority));
-
 /** Recheck after waits before writing; caller modes may have changed. */
 export const writesEnvironment = <P, A, E, R>(
   handle: (

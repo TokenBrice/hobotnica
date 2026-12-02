@@ -7,7 +7,6 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
-  type VerifyGateResult,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -675,7 +674,7 @@ it("readThread does not attribute the /compact T3 Code sends before a stale send
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it("reads a child's legacy verification receipt independently of activity text paging", async () => {
+it("reads a child's removed verify gate item as a plain tool item across text pages", async () => {
   const parent = idleThreadProjection(liveThreadShell(parentThreadId));
   const child = {
     ...liveThreadShell(childThreadId),
@@ -686,7 +685,7 @@ it("reads a child's legacy verification receipt independently of activity text p
     },
   };
   const receipt = { threadId: childThreadId, itemId: TurnItemId.make("verify-gate:legacy") };
-  const result: VerifyGateResult = {
+  const result = {
     gate: "ci",
     definitionHash: "d".repeat(64),
     passed: true,
@@ -703,7 +702,7 @@ it("reads a child's legacy verification receipt independently of activity text p
     consecutiveFailures: 0,
     maxConsecutiveFailures: 3,
   };
-  let item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }> = {
+  const item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }> = {
     id: receipt.itemId,
     threadId: childThreadId,
     runId: childRunId,
@@ -722,8 +721,6 @@ it("reads a child's legacy verification receipt independently of activity text p
     toolName: "hobotnica_verify_gate",
     input: { gate: "ci" },
     output: result,
-    verificationApprovalAt: DateTime.formatIso(now),
-    verifyGate: result,
   };
   let deleted = false;
   let timelineReads = 0;
@@ -782,32 +779,18 @@ it("reads a child's legacy verification receipt independently of activity text p
           Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         );
 
-    const expected = {
-      receipt,
-      gate: "ci",
-      definitionHash: result.definitionHash,
-      approvalAt: DateTime.formatIso(now),
-      verdict: "green",
-      trigger: "agent",
-      headSha: result.headSha,
-      commitOid: result.commitOid,
-    };
-    expect(yield* read()).toMatchObject({ items: [{ textTruncated: true, verifyGate: expected }] });
-    expect(yield* read(makeScope(), 1)).toMatchObject({
-      items: [{ textTruncated: true, verifyGate: expected }],
-    });
-
-    item = { ...item, runId: null, verifyGate: { ...result, runId: null, trigger: "operator" } };
-    expect(yield* read()).toMatchObject({
-      items: [{ runId: null, verifyGate: { ...expected, trigger: "operator" } }],
-    });
+    for (const textOffset of [0, 1]) {
+      const page = yield* read(makeScope(), textOffset);
+      expect(page).toMatchObject({ items: [{ textTruncated: true, type: "dynamic_tool" }] });
+      expect(page).not.toHaveProperty("items.0.verifyGate");
+    }
 
     expect(yield* read({ ...makeScope(), capabilities: new Set() })).toMatchObject({
       code: "capability_denied",
     });
     deleted = true;
     expect(yield* read()).toMatchObject({ code: "thread_not_found" });
-    expect(timelineReads).toBe(3);
+    expect(timelineReads).toBe(2);
   }).pipe(
     Effect.provide(layerOrchestratorService.pipe(Layer.provideMerge(services))),
     Effect.runPromise,

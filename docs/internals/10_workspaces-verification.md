@@ -1,11 +1,10 @@
 # Workspaces and verification
 
 This doc owns the engineering mechanics of task folders (single and multi-repo worktrees), the
-workspace fences that keep concurrent operations apart, project file loading, and operator-approved
-verification gates. Who may call what, and why, is in [SECURITY.md](../../SECURITY.md)
-([Managed worktree mutations](../../SECURITY.md#managed-worktree-mutations) and the verification gate
-sections). User-facing behavior is in [multi-repo projects](../user/multi-repo-projects.md) and
-[verification gates](../user/verify-gates.md).
+workspace fences that keep concurrent operations apart, project file loading, and the data left by
+the removed verify gates. Who may call what, and why, is in [SECURITY.md](../../SECURITY.md)
+([Managed worktree mutations](../../SECURITY.md#managed-worktree-mutations)). User-facing behavior
+is in [multi-repo projects](../user/multi-repo-projects.md).
 
 ## Task folders
 
@@ -32,7 +31,7 @@ serializes work on a checkout:
 - **Leases** (`withWorkspaceLease`, `tryWorkspaceLeases`) are non-reentrant per-directory permits. A
   multi-root lease takes directories in sorted order to avoid lock-order inversions, and a busy root
   fails fast with `WorkspaceCheckpointFenceError`.
-- **Reservations** (`restore`, `cleanup`, `layout`, `verification`, `turn-start`) exclude each other
+- **Reservations** (`restore`, `cleanup`, `layout`, `turn-start`) exclude each other
   across overlapping roots, including symlink aliases, parents, and children
   (`workspaceRootsOverlap`). They are kept apart from leases because restores call Git work that
   itself leases the project root.
@@ -62,41 +61,25 @@ serializes work on a checkout:
 [`ProjectFileLoader.ts`](../../apps/server/src/project/ProjectFileLoader.ts) reads
 `PROJECT_FILE_NAMES` in order ([`projectFile.ts`](../../packages/contracts/src/projectFile.ts)):
 `hobotnica.json`, then `t3.json`. It never fails: a missing, unreadable, or invalid file yields no
-project file and a logged warning. The legacy `t3.json` is decoded with `verifyGates` removed, so
-only `hobotnica.json` can propose gates ([`ProjectFileLoader.test.ts`](../../apps/server/src/project/ProjectFileLoader.test.ts)).
+project file and a logged warning. Unknown keys, including the removed `verifyGates`, are dropped
+so older files keep their scripts ([`ProjectFileLoader.test.ts`](../../apps/server/src/project/ProjectFileLoader.test.ts)).
 In multi-repo projects only the project folder's file is read.
 
-## Verification gates
+## Removed verify gates
 
-- **Proposals and approvals are separate.** `hobotnica.json` proposes `verifyGates`
-  ([`verifyGate.ts`](../../packages/contracts/src/verifyGate.ts)); approvals live in the project's
-  server settings overrides (`verifyGates` in [`settings.ts`](../../packages/contracts/src/settings.ts),
-  at most 50). `verifyGateDefinitionHash` in [`shared/src/verifyGate.ts`](../../packages/shared/src/verifyGate.ts)
-  hashes the normalized definition with SHA-256, filling defaults and sorting PR policies, so an
-  omitted default and its explicit value hash the same. Proposals report `unapproved`, `matches`,
-  or `differs` against the stored approval.
-- **The approval is rechecked at execution.**
-  [`VerificationOracleService.ts`](../../apps/server/src/vcs/VerificationOracleService.ts) runs the
-  stored approval, not the file. Just before spawning it aborts if the thread, project, approval
-  hash, approval time, workspace, or real cwd changed.
-- **Scrubbed environment.** The gate runs `/bin/sh -c` with `extendEnv: false` and
-  `sanitizeWorktreeScriptEnv` ([`WorktreeSetupRunner.ts`](../../apps/server/src/project/WorktreeSetupRunner.ts)),
-  which drops `HOBOTNICA_*` and `T3CODE_*` variables, authorization headers, and names matching
-  token, secret, password, key, credential, or cookie patterns. `TMPDIR`, `TMP`, and `TEMP` point to
-  a private directory under the server home. Logs are redacted before storage.
-- **Green means unchanged.** A result is `verifiedGreen` only with exit code zero and identical Git
-  snapshots before and after, including every populated submodule. `maxConsecutiveFailures` blocks
-  further runs until a verified green or a reapproval resets the count.
-- **Submodule-safe snapshots.** [`verificationGit.ts`](../../apps/server/src/vcs/verificationGit.ts)
-  writes snapshot commits under `refs/hobotnica/verify/` and keeps submodule pins in a private
-  `hobotnica-verify-modules` store keyed by common Git directory. Storage cleanup removes only
-  orphan snapshot refs older than seven days and keeps pins that a green receipt references
+Verify gates were removed. Their stored data stays readable so upgrades never fail:
+
+- **Events and journals replay.** Historical events that carry gate receipts or
+  `verifyGateStatus` decode because struct decoding ignores the removed keys. The `restore_green`
+  checkpoint kind stays in [`orchestrationV2.ts`](../../packages/contracts/src/orchestrationV2.ts),
+  and a journaled green restore decodes in
+  [`CheckpointOperations.ts`](../../apps/server/src/orchestration-v2/CheckpointOperations.ts): one
+  whose targets were prepared finishes or rolls back, and one that was not fails as unavailable.
+  Migration `009_VerificationLogs` is unchanged.
+- **Settings keep approvals.** Stored project overrides keep unknown keys, so old `verifyGates`
+  approvals in `settings.json` survive later writes untouched.
+- **Old pins are pruned.** [`legacyVerificationRefs.ts`](../../apps/server/src/vcs/legacyVerificationRefs.ts)
+  removes snapshot refs under `refs/hobotnica/verify/` once they are older than seven days, in each
+  project repository, its submodules, and the private `hobotnica-verify-modules` store, during
+  storage cleanup
   ([`storageCleanup.test.ts`](../../apps/server/src/storageCleanup.test.ts)).
-- **`restore_green` reuses the checkpoint fence.** The `restore_green` request
-  ([`orchestrationV2.ts`](../../packages/contracts/src/orchestrationV2.ts)) plans its targets through
-  the verification service and then runs through `CheckpointOperations` with the same journal,
-  fence, and `repair_required` state as rewind. It restores the newest eligible pinned workspace and
-  index without opening a provider, refuses a root checkout, and fails safely when a pin is gone.
-
-Enforced by [`VerificationOracleService.test.ts`](../../apps/server/src/vcs/VerificationOracleService.test.ts)
-and [`verificationGit.test.ts`](../../apps/server/src/vcs/verificationGit.test.ts).

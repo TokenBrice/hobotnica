@@ -115,21 +115,6 @@ import {
 } from "./worktreeSetup.ts";
 
 import {
-  RunVerifyGateInput,
-  VerifyGateDiffInput,
-  VerifyGateDiffResult,
-  VerifyGateError,
-  VerifyGateFailure,
-  VerifyGateHistoryInput,
-  VerifyGateHistoryResult,
-  VerifyGateRequiredError,
-  VerifyGateStatusInput,
-  VerifyGateStatusResult,
-  VerifyGateToolResult,
-} from "./verifyGate.ts";
-import { OrchestratorMcpFailure } from "./orchestratorMcp.ts";
-
-import {
   TaskFolder,
   TaskFolderError,
   WorkspaceAddTaskFolderRepositoryInput,
@@ -137,12 +122,8 @@ import {
 
 export const WS_METHODS = {
   workspaceAddTaskFolderRepository: "workspace.addTaskFolderRepository",
-  threadsVerifyGateHistory: "threads.verifyGateHistory",
-  threadsRunVerifyGate: "threads.runVerifyGate",
-  threadsVerifyGateStatus: "threads.verifyGateStatus",
   threadsTurnDiff: "threads.turnDiff",
   threadsApplyCheckpoint: "threads.applyCheckpoint",
-  threadsVerifyGateDiff: "threads.verifyGateDiff",
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
@@ -274,7 +255,6 @@ const WsServerUpdateSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSettings, {
 });
 
 const PullRequestRpcError = Schema.Union([
-  VerifyGateRequiredError,
   PullRequestUnavailableError,
   PullRequestOperationError,
   EnvironmentAuthorizationError,
@@ -673,34 +653,7 @@ const WsThreadsTurnDiffRpc = Rpc.make(WS_METHODS.threadsTurnDiff, {
   error: TurnDiffError,
 });
 
-const WsThreadsVerifyGateDiffRpc = Rpc.make(WS_METHODS.threadsVerifyGateDiff, {
-  payload: VerifyGateDiffInput,
-  success: VerifyGateDiffResult,
-  error: VerifyGateError,
-});
-
-const WsThreadsRunVerifyGateRpc = Rpc.make(WS_METHODS.threadsRunVerifyGate, {
-  payload: RunVerifyGateInput,
-  success: VerifyGateToolResult,
-  error: Schema.Union([VerifyGateError, VerifyGateFailure, OrchestratorMcpFailure]),
-});
-const WsThreadsVerifyGateStatusRpc = Rpc.make(WS_METHODS.threadsVerifyGateStatus, {
-  payload: VerifyGateStatusInput,
-  success: VerifyGateStatusResult,
-  error: Schema.Union([VerifyGateError, OrchestratorMcpFailure]),
-});
-
-const WsThreadsVerifyGateHistoryRpc = Rpc.make(WS_METHODS.threadsVerifyGateHistory, {
-  payload: VerifyGateHistoryInput,
-  success: VerifyGateHistoryResult,
-  error: VerifyGateError,
-});
-
 export const WsRpcGroup = RpcGroup.make(
-  WsThreadsVerifyGateHistoryRpc,
-  WsThreadsRunVerifyGateRpc,
-  WsThreadsVerifyGateStatusRpc,
-  WsThreadsVerifyGateDiffRpc,
   WsThreadsTurnDiffRpc,
   WsApplyCheckpointRpc,
   WsServerRefreshProvidersRpc,

@@ -21,8 +21,7 @@ function attentionShortcutState() {
     state.attentionInboxOpen ||
     state.commandPaletteOpen ||
     state.settingsModalOpen ||
-    state.addProjectModalOpen ||
-    state.verifyGateDiffTarget !== null
+    state.addProjectModalOpen
   )
     return null;
   return state;

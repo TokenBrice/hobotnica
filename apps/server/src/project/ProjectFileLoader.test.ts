@@ -82,29 +82,26 @@ it.layer(layerTest)("ProjectFileLoader", (it) => {
       }),
     );
 
-    it.effect("loads verification policy proposals from hobotnica.json", () =>
+    it.effect("ignores the removed verifyGates key and keeps the file's scripts", () =>
       Effect.gen(function* () {
         const loader = yield* ProjectFileLoader.ProjectFileLoader;
         const cwd = yield* makeTempDir;
-        const content =
-          '{"verifyGates":[{"name":"ci","command":"true","requireBefore":["pr_create","pr_merge"],"autoRunOn":["pre_pr"]}]}';
-        yield* writeProjectFile(cwd, "t3.json", content);
-        expect(yield* loader.load(cwd)).toEqual(Option.some({}));
-        yield* writeProjectFile(cwd, "hobotnica.json", content);
-        expect(yield* loader.load(cwd)).toEqual(
-          Option.some({
-            verifyGates: [
-              {
-                name: "ci",
-                command: "true",
-                requireBefore: ["pr_create", "pr_merge"],
-                autoRunOn: ["pre_pr"],
-              },
-            ],
-          }),
-        );
-        yield* writeProjectFile(cwd, "hobotnica.json", content.replace("pr_merge", "pr_create"));
-        expect(yield* loader.load(cwd)).toEqual(Option.none());
+        const scripts = [
+          { name: "Setup Worktree", command: "vp i", runOnWorktreeCreate: true },
+          { name: "Dev", command: "vp run dev" },
+        ];
+        // Includes a definition the removed schema rejected (duplicate requireBefore).
+        const content = JSON.stringify({
+          verifyGates: [
+            { name: "ci", command: "true", requireBefore: ["pr_create", "pr_create"] },
+            { name: "", command: "" },
+          ],
+          scripts,
+        });
+        for (const fileName of ["t3.json", "hobotnica.json"] as const) {
+          yield* writeProjectFile(cwd, fileName, content);
+          expect(yield* loader.load(cwd)).toEqual(Option.some({ scripts }));
+        }
       }),
     );
 

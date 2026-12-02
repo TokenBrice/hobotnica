@@ -107,7 +107,6 @@ const CONTEXT_FIELD_PRIORITY = [
   "projectId",
   "branch",
   "defaultBranch",
-  "verifyGates",
   "scripts",
 ] as const satisfies ReadonlyArray<WorkspaceContextField>;
 const CONTEXT_FIELD_DISPLAY: ReadonlyArray<WorkspaceContextField | "worktree"> = [
@@ -116,7 +115,6 @@ const CONTEXT_FIELD_DISPLAY: ReadonlyArray<WorkspaceContextField | "worktree"> =
   "branch",
   "worktree",
   "defaultBranch",
-  "verifyGates",
   "scripts",
 ];
 const contextOmission = (keys: ReadonlyArray<string>) =>
