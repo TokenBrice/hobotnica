@@ -60,7 +60,8 @@ const EXCLUDED_DIRS = new Set([
  * scrubbing ambient T3CODE_*).
  */
 const ALLOWED_PRODUCTION_MATCHES: Readonly<Record<string, RegExp>> = {
-  "packages/shared/src/testing/providerEnv.ts": /^\s*"T3CODE_",\s*$/,
+  "packages/shared/src/testing/providerEnv.ts":
+    /^\s*"(?:T3CODE_|T3CODE_HOME|T3_BOOT_SERVICE_UNIT|T3_SERVICE_LAUNCHER_CONTEXT)",\s*$/,
   "apps/server/src/project/WorktreeSetupRunner.ts":
     /\/\^\(\?:T3CODE\|HOBOTNICA\)_\/iu\.test\(key\)/,
 };
