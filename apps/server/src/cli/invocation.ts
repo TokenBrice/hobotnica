@@ -14,7 +14,7 @@ import packageJson from "../../package.json" with { type: "json" };
 export type CliRunner = "npx" | "pnpm dlx" | "bunx";
 
 /** Detection is best-effort; callers must fail closed to a plain `hobotnica` command. */
-export function detectCliRunner(entryPath: string): CliRunner | null {
+function detectCliRunner(entryPath: string): CliRunner | null {
   const path = entryPath.replaceAll("\\", "/");
   if (path.includes("/_npx/")) {
     return "npx";
@@ -43,7 +43,7 @@ const decodeInstallManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(I
  * `HOBOTNICA_NPM_LAUNCHER_PATH` is inherited by child shells, so accept it only for this package
  * version to avoid claiming another `hobotnica` invocation is the npm install.
  */
-export const resolveEntryPath = Effect.gen(function* () {
+const resolveEntryPath = Effect.gen(function* () {
   const npmLauncher = (yield* HostProcess.Environment).HOBOTNICA_NPM_LAUNCHER_PATH?.trim();
   if (npmLauncher) {
     const fs = yield* FileSystem.FileSystem;
@@ -115,7 +115,7 @@ function formatCliCommand(input: {
   return `${runner} ${suggestedPackageSpec(input.version)} ${input.subcommand}`;
 }
 
-export const resolveCliCommand = (subcommand: string) =>
+const resolveCliCommand = (subcommand: string) =>
   Effect.map(resolveEntryPath, (entryPath) =>
     formatCliCommand({ subcommand, entryPath, version: packageJson.version }),
   );
@@ -209,17 +209,6 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
   const call = platform === "win32" ? `& ${quoted}` : quoted;
   return { command: withArgs(`${call} ${subcommand}`), launcher: true };
 });
-
-/** A hint's command, run against the caller's `--base-dir` when one was given. */
-export const resolveHostCliHint = (
-  subcommand: string,
-  baseDir: Option.Option<string>,
-  args: ReadonlyArray<string> = [],
-) =>
-  resolveHostCliCommand(subcommand, [
-    ...Option.match(baseDir, { onNone: () => [], onSome: (dir) => ["--base-dir", dir] }),
-    ...args,
-  ]).pipe(Effect.map(({ command }) => command));
 
 /**
  * `sudo` resets PATH on most distributions, which drops a user-installed Node

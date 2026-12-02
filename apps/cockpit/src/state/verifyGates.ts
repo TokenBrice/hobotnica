@@ -6,7 +6,7 @@ import type {
   WireVerifyGateDefinition,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-export const VERIFY_GATE_DEFAULT_CWD = ".";
+const VERIFY_GATE_DEFAULT_CWD = ".";
 export const VERIFY_GATE_DEFAULT_TIMEOUT_MS = 60_000;
 export const VERIFY_GATE_MIN_TIMEOUT_MS = 100;
 export const VERIFY_GATE_MAX_TIMEOUT_MS = 600_000;
@@ -77,7 +77,7 @@ export async function computeVerifyGateHash(
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function pickVerifyGateDefinition(gate: WireVerifyGateDefinition): WireVerifyGateDefinition {
+function pickVerifyGateDefinition(gate: WireVerifyGateDefinition): WireVerifyGateDefinition {
   return {
     name: gate.name,
     command: gate.command,

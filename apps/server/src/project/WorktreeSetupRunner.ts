@@ -239,7 +239,7 @@ interface ActiveScriptHandle {
   readonly stop: () => Effect.Effect<void>;
 }
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;

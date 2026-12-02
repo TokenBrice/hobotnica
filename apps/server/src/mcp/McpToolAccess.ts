@@ -331,25 +331,11 @@ export const either = <P, A, E, R, A2, E2, R2>(
   );
 };
 
-/**
- * `declaration`, whose result from a linked environment then goes through
- * `forwarded` here, for what this environment records about the call.
- */
-export const afterForwarding = <P, A, E, R, E2, R2>(
-  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
-  forwarded: Forwarded<P, A, E2, R2>,
-) =>
-  declare(
-    checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
-    remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
-    forwarded,
-  );
-
 const fullAccessRequired =
   "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";
 const changesEnvironment = "change projects or environment settings";
 
-export const checkEnvironmentWrite = (linkedCallers?: "allowed") =>
+const checkEnvironmentWrite = (linkedCallers?: "allowed") =>
   orchestratingCaller.pipe(
     Effect.tap((caller) =>
       linkedCallers === "allowed" ? Effect.void : assertNotLinked(caller, changesEnvironment),

@@ -13,7 +13,7 @@ import * as Effect from "effect/Effect";
 import { isAgentModePick } from "../provider/modelSupport.ts";
 
 /** How much a runtime mode allows, narrowest first. */
-export function runtimeModeRank(mode: RuntimeMode): number {
+function runtimeModeRank(mode: RuntimeMode): number {
   switch (mode) {
     case "approval-required":
       return 0;
@@ -27,7 +27,7 @@ export function runtimeModeRank(mode: RuntimeMode): number {
 }
 
 /** How much an interaction mode allows: plan, then default. */
-export function interactionModeRank(mode: ProviderInteractionMode): number {
+function interactionModeRank(mode: ProviderInteractionMode): number {
   return mode === "plan" ? 0 : 1;
 }
 
@@ -116,13 +116,6 @@ export function refuseAgentModePick(input: {
         }),
       );
 }
-
-/** `options` without the agent's own mode, for work that starts where only full access may pick one. */
-export const withoutAgentModePicks = (
-  options: ReadonlyArray<ProviderOptionSelection> | undefined,
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-): ReadonlyArray<ProviderOptionSelection> | undefined =>
-  options?.filter((selection) => !isAgentModePick(selection, descriptors));
 
 /** Every option a provider instance advertises, across its models. */
 export const providerOptionDescriptors = (

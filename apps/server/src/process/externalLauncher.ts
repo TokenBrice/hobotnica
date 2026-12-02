@@ -955,7 +955,7 @@ const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
   );
 });
 
-export function parseExternalHttpUrl(rawUrl: string): string | null {
+function parseExternalHttpUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0 || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
   let parsed: URL;

@@ -4,7 +4,6 @@ import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -152,5 +151,3 @@ export const make = Effect.gen(function* () {
 
   return KnownWorkspaces.of({ contains, assertContains });
 });
-
-export const layer = Layer.effect(KnownWorkspaces, make);

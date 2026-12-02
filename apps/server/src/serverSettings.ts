@@ -77,10 +77,7 @@ import {
   type SettingsSecret,
 } from "./settingsSecrets.ts";
 
-export {
-  resolveReviewGuideModelSelection,
-  resolveSourceControlWriterModelSelection,
-} from "@hobotnica/shared/serverSettings";
+export { resolveSourceControlWriterModelSelection } from "@hobotnica/shared/serverSettings";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
 const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));

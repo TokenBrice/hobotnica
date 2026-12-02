@@ -142,12 +142,12 @@ export const SecretStoreError = Schema.Union([
   SecretStoreEncodeError,
 ]);
 export type SecretStoreError = typeof SecretStoreError.Type;
-export const isSecretStoreError = Schema.is(SecretStoreError);
+const isSecretStoreError = Schema.is(SecretStoreError);
 
 const isPlatformError = (value: unknown): value is PlatformError.PlatformError =>
   Predicate.isTagged(value, "PlatformError");
 
-export const isSecretAlreadyExistsError = (error: SecretStoreError): boolean =>
+const isSecretAlreadyExistsError = (error: SecretStoreError): boolean =>
   "cause" in error && isPlatformError(error.cause) && error.cause.reason._tag === "AlreadyExists";
 
 export class ServerSecretStore extends Context.Service<

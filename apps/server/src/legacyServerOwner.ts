@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import * as ProcessRunner from "./processRunner.ts";
 import { windowsPowerShellPath } from "@hobotnica/shared/windowsSystem";
 
-export const legacyOwnerStartTimeCommand = (
+const legacyOwnerStartTimeCommand = (
   pid: number,
   platform: NodeJS.Platform,
   hostEnv: NodeJS.ProcessEnv,
@@ -27,7 +27,7 @@ export const legacyOwnerStartTimeCommand = (
 };
 
 // ps reports whole seconds. Unknown identity (no output) stays conservative.
-export const legacyOwnerStartedBeforeRecord = (
+const legacyOwnerStartedBeforeRecord = (
   output: string | undefined,
   recordedAt: number,
   platform: NodeJS.Platform,

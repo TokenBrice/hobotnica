@@ -21,7 +21,7 @@ import type {
 } from "@hobotnica/contracts";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
 import { resolveWorktreeCleanup } from "@hobotnica/shared/projectSettings";
-import { resolveWorktreeT3Home } from "@hobotnica/shared/devHome";
+import { resolveWorktreeHobotnicaHome } from "@hobotnica/shared/devHome";
 import { makeDrainableWorker } from "@hobotnica/shared/DrainableWorker";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -1255,7 +1255,7 @@ const make = Effect.gen(function* () {
     // A git worktree's dev home is seeded from real data, so its threads and any
     // copied settings can point at the developer's real worktrees.
     const isWorktreeDevHome =
-      (yield* resolveWorktreeT3Home(config.baseDir)) === path.resolve(config.baseDir);
+      (yield* resolveWorktreeHobotnicaHome(config.baseDir)) === path.resolve(config.baseDir);
     for (const directory of isWorktreeDevHome
       ? [config.worktreesDir]
       : managedWorktreesDirectories(
@@ -2053,7 +2053,8 @@ const make = Effect.gen(function* () {
     now: number,
     entries: StorageCleanupReportEntry[],
   ) {
-    if ((yield* resolveWorktreeT3Home(config.baseDir)) === path.resolve(config.baseDir)) return;
+    if ((yield* resolveWorktreeHobotnicaHome(config.baseDir)) === path.resolve(config.baseDir))
+      return;
     const projects = yield* projectStore.list({ includeDeleted: true });
     const rootByProject = new Map(
       projects.map((project) => [project.projectId, project.workspaceRoot]),

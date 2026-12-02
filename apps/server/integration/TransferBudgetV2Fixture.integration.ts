@@ -1,5 +1,4 @@
 import {
-  CheckpointId,
   CheckpointScopeId,
   ContextHandoffId,
   EventId,
@@ -437,12 +436,6 @@ export const STALE_TODO_SETTLED_RUNS = 40;
 export const STALE_TODO_SUBAGENTS_PER_RUN = 2;
 export const STALE_TODO_LIVE_ROWS = 600;
 const STALE_TODO_HANDOFF_HISTORY_BYTES = 256 * 1024;
-const staleTodoCheckpointId = (index: number) =>
-  CheckpointId.make(`checkpoint:thread:${STALE_TODO_THREAD_ID}:ordinal:${index + 1}`);
-/** The checkpoint clients read the last finished turn's diff from. */
-export const STALE_TODO_LAST_FINISHED_CHECKPOINT_ID = staleTodoCheckpointId(
-  STALE_TODO_SETTLED_RUNS - 1,
-);
 const staleTodoRunId = (index: number) =>
   RunId.make(`run:thread:${STALE_TODO_THREAD_ID}:ordinal:${index + 1}`);
 export const STALE_TODO_LIVE_RUN_ID = staleTodoRunId(STALE_TODO_SETTLED_RUNS);

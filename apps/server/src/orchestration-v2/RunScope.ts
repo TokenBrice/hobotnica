@@ -12,7 +12,7 @@ import * as Schema from "effect/Schema";
 
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 
-export const ROOT_RUN_SCOPE_NAME = "root";
+const ROOT_RUN_SCOPE_NAME = "root";
 
 export class RunScopePrepareError extends Schema.TaggedError<RunScopePrepareError>()(
   "RunScopePrepareError",

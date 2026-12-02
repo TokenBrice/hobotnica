@@ -73,7 +73,7 @@ function preBoundRawInput(value: string, maxCodeUnits: number): string {
     : value.slice(0, end);
 }
 
-export function sanitizeExternalInlineText(value: string): string {
+function sanitizeExternalInlineText(value: string): string {
   return value
     .replace(/[\r\n\t]+/gu, " ")
     .replace(CONTROL_AND_BIDI_RE, "")
@@ -81,7 +81,7 @@ export function sanitizeExternalInlineText(value: string): string {
     .trim();
 }
 
-export function sanitizeExternalMultilineText(value: string): string {
+function sanitizeExternalMultilineText(value: string): string {
   return value
     .replace(/\r\n?/gu, "\n")
     .replace(CONTROL_AND_BIDI_RE, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));

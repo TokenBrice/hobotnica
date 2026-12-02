@@ -81,13 +81,11 @@ const logWebSocketEventsFlag = Flag.Boolean("log-websocket-events").pipe(
   Flag.optional,
 );
 
-export const traceFileConfig = Config.String("HOBOTNICA_TRACE_FILE").pipe(
+const traceFileConfig = Config.String("HOBOTNICA_TRACE_FILE").pipe(
   Config.option,
   Config.map(Option.getOrUndefined),
 );
-export const traceMaxFilesConfig = Config.Int("HOBOTNICA_TRACE_MAX_FILES").pipe(
-  Config.withDefault(10),
-);
+const traceMaxFilesConfig = Config.Int("HOBOTNICA_TRACE_MAX_FILES").pipe(Config.withDefault(10));
 
 const serverLocationConfig = {
   hobotnicaHome: Config.String("HOBOTNICA_HOME").pipe(

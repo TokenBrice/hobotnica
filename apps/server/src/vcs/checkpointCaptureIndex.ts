@@ -45,30 +45,9 @@ const scopeOf = (checkpointRef: string) =>
 const hex = (value: string) => (Hash.string(value) >>> 0).toString(16).padStart(8, "0");
 
 /** Names every capture index of a scope, whatever folder it captured. */
-export const scopeDirectoryPrefix = (scopeRefPrefix: string) => `${hex(scopeRefPrefix)}-`;
+const scopeDirectoryPrefix = (scopeRefPrefix: string) => `${hex(scopeRefPrefix)}-`;
 
-export const storeRoot = (path: Path.Path, gitCommonDir: string) =>
-  path.join(gitCommonDir, DIRECTORY);
-
-/** Removes the capture indexes of scopes whose refs were deleted. */
-export const removeForScopes = Effect.fn("GitVcsDriver.checkpoints.removeCaptureIndexes")(
-  function* (
-    fileSystem: FileSystem.FileSystem,
-    path: Path.Path,
-    gitCommonDir: string,
-    scopeRefPrefixes: Iterable<string>,
-  ) {
-    const root = storeRoot(path, gitCommonDir);
-    const prefixes = [...scopeRefPrefixes].map(scopeDirectoryPrefix);
-    const entries = yield* fileSystem.readDirectory(root);
-    yield* Effect.forEach(
-      entries.filter((entry) => prefixes.some((prefix) => entry.startsWith(prefix))),
-      (entry) => fileSystem.remove(path.join(root, entry), { recursive: true, force: true }),
-      { discard: true },
-    );
-  },
-  (effect) => Effect.ignore(effect),
-);
+const storeRoot = (path: Path.Path, gitCommonDir: string) => path.join(gitCommonDir, DIRECTORY);
 
 /**
  * The value Git uses for `key` in `git config --null --get-regexp` output: the last one, as local

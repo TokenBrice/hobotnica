@@ -86,7 +86,7 @@ export const foldedMessageSearchText = (sql: SqlClient.SqlClient, row = "message
  * migration 81. Migration 69's backfill uses it. `payload` is the message's
  * JSON column.
  */
-export const indexedMessageText = (sql: SqlClient.SqlClient, payload: string) =>
+const indexedMessageText = (sql: SqlClient.SqlClient, payload: string) =>
   sql.literal(foldApostrophes(`json_extract(${payload}, '$.text')`));
 
 // What the index stores: a message's readable text with apostrophes folded.
@@ -149,20 +149,6 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
         DELETE FROM orchestration_v2_message_search WHERE rowid = old.rowid;
       END
     `;
-  },
-);
-
-/** Replaces the search triggers with their current definition, where the index exists. */
-export const recreateMessageSearchTriggers = Effect.fn("MessageSearchIndex.recreateTriggers")(
-  function* (sql: SqlClient.SqlClient) {
-    const index = yield* sql`
-      SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'
-    `;
-    if (index.length === 0) return;
-    yield* sql`DROP TRIGGER orchestration_v2_message_search_insert`;
-    yield* sql`DROP TRIGGER orchestration_v2_message_search_update`;
-    yield* sql`DROP TRIGGER orchestration_v2_message_search_delete`;
-    yield* createMessageSearchTriggers(sql);
   },
 );
 

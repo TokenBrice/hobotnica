@@ -1,12 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 
-export const CLAUDEVILLE_PORTRAIT_MOODS = [
-  "working",
-  "reviewing",
-  "blocked",
-  "paused",
-  "done",
-] as const;
+const CLAUDEVILLE_PORTRAIT_MOODS = ["working", "reviewing", "blocked", "paused", "done"] as const;
 export type ClaudeVillePortraitMood = (typeof CLAUDEVILLE_PORTRAIT_MOODS)[number];
 
 export function isClaudeVillePortraitMood(value: unknown): value is ClaudeVillePortraitMood {

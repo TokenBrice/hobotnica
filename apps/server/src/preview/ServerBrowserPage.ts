@@ -107,7 +107,7 @@ const TARGET_COUNT_MS = 250;
 const MAX_TARGET_CHARS = 200;
 
 const pageRefs = new WeakMap<Page, { generation: string; refs: Map<string, string> }>();
-export const makeRefAllocator = () => {
+const makeRefAllocator = () => {
   const epoch = NodeCrypto.randomBytes(2).toString("hex");
   // The randomized starting point also covers collisions in the short display epoch.
   let sequence = NodeCrypto.randomBytes(4).readUInt32BE();

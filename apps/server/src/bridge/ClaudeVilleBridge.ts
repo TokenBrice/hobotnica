@@ -39,7 +39,7 @@ import { makeVerifiedLoopbackClient } from "./loopbackPeerUid.ts";
 export const DEFAULT_CLAUDEVILLE_BASE_URL = "http://127.0.0.1:4000";
 export const CLAUDEVILLE_PROTOCOL_VERSION = "hobotnica-telemetry.v1";
 export const CLAUDEVILLE_TOKEN_FILENAME = "claudeville-bridge-token";
-export const CLAUDEVILLE_SNAPSHOT_MAX_BYTES = 240 * 1024;
+const CLAUDEVILLE_SNAPSHOT_MAX_BYTES = 240 * 1024;
 export const CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES = 256 * 1024;
 
 export const CLAUDEVILLE_BRIDGE_TITLE_MAX_CHARS = 256;
@@ -348,7 +348,7 @@ export function resolveLoopbackClaudeVilleUrl(rawUrl: string | undefined): strin
   }
 }
 
-export function isBridgeEligibleEntry(entry: SubagentTelemetryEntry): boolean {
+function isBridgeEligibleEntry(entry: SubagentTelemetryEntry): boolean {
   return entry.origin !== "provider_native";
 }
 

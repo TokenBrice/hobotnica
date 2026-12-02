@@ -71,7 +71,7 @@ export const CANONICAL_PROVIDER_META: Readonly<Record<CanonicalProviderKey, Prov
   },
 };
 
-export const CANONICAL_PROVIDER_LIST: ReadonlyArray<ProviderVisualMeta> = [
+const CANONICAL_PROVIDER_LIST: ReadonlyArray<ProviderVisualMeta> = [
   CANONICAL_PROVIDER_META.codex,
   CANONICAL_PROVIDER_META.claude,
   CANONICAL_PROVIDER_META.gemini,

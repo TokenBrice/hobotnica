@@ -65,8 +65,6 @@ export class LocalAuthCredentialError extends Schema.TaggedError<LocalAuthCreden
   }
 }
 
-export const isLocalAuthCredentialError = Schema.is(LocalAuthCredentialError);
-
 export interface LocalAuthSession {
   readonly sessionId: AuthSessionId;
   readonly subject: string;
@@ -158,7 +156,7 @@ export class LocalAuth extends Context.Service<
   }
 >()("hobotnica/security/LocalAuth") {}
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);

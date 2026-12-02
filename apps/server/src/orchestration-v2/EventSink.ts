@@ -345,7 +345,7 @@ function makeThreadRoutes<A>(makePubSub: Effect.Effect<PubSub.PubSub<A>>) {
   };
 }
 
-export function makeThreadEventRoutes() {
+function makeThreadEventRoutes() {
   const routes = makeThreadRoutes(PubSub.unbounded<OrchestrationV2StoredEvent>());
   const publish = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
     routes.active()

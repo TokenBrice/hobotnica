@@ -43,7 +43,7 @@ export interface UseFollowBottomResult {
   readonly releaseFollow: () => void;
 }
 
-export const SCROLL_ANCHOR_ATTRIBUTE = "data-scroll-anchor";
+const SCROLL_ANCHOR_ATTRIBUTE = "data-scroll-anchor";
 
 const DEFAULT_FOLLOW_EPSILON_PX = 4;
 const DEFAULT_JUMP_THRESHOLD_PX = 160;

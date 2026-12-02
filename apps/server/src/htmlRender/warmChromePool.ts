@@ -14,7 +14,7 @@ const MIB = 1024 ** 2;
 type Browser = Effect.Success<ReturnType<typeof launchBrowser>>;
 type LaunchInput = Parameters<typeof launchBrowser>[0];
 
-export const readProcessTreeRss = Effect.fn("warmChromePool.readProcessTreeRss")(
+const readProcessTreeRss = Effect.fn("warmChromePool.readProcessTreeRss")(
   function* (rootPid: number) {
     const fs = yield* FileSystem.FileSystem;
     const entries = yield* fs.readDirectory("/proc");

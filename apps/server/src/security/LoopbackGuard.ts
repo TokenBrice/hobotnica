@@ -232,7 +232,7 @@ export function rejectionResponse(
   );
 }
 
-export function resolvePolicyFromConfig(
+function resolvePolicyFromConfig(
   config: Pick<ServerConfig.ServerConfig["Service"], "port" | "devUrl" | "devAllowedOrigins">,
   boundPort?: number,
   allowNonLoopback?: boolean,

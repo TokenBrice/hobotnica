@@ -31,13 +31,6 @@ const fromKey = <E>(mac: Mac.Mac["Service"], key: Effect.Effect<Mac.Key, E>): Pa
   },
 });
 
-/** A signer for secret bytes the caller already holds. */
-export const fromSecret = Effect.fn("PayloadSigner.fromSecret")(function* (secret: Uint8Array) {
-  const mac = yield* Mac.Mac;
-  const key = yield* Mac.key(Mac.hmacSha256, secret).pipe(Effect.orDie);
-  return fromKey(mac, Effect.succeed(key));
-});
-
 /** A signer keyed by a named server secret, loaded on first use so store failures reach callers. */
 export const make = Effect.fn("PayloadSigner.make")(function* (secretName: string) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;

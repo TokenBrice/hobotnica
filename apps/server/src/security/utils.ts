@@ -11,7 +11,7 @@ export function sessionCookieName(port?: number): string {
     : SESSION_COOKIE_NAME;
 }
 
-export function isSessionCookieName(name: string): boolean {
+function isSessionCookieName(name: string): boolean {
   if (name === SESSION_COOKIE_NAME) return true;
   if (!name.startsWith(`${SESSION_COOKIE_NAME}_`)) return false;
   const suffix = name.slice(SESSION_COOKIE_NAME.length + 1);
@@ -75,10 +75,7 @@ export function parseBearerToken(
   return token.length > 0 ? token : undefined;
 }
 
-export function parseCookieHeader(
-  header: string | undefined,
-  cookieName: string,
-): string | undefined {
+function parseCookieHeader(header: string | undefined, cookieName: string): string | undefined {
   if (!header) return undefined;
   for (const part of header.split(";")) {
     const separator = part.indexOf("=");

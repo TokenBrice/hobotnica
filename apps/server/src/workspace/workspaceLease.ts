@@ -30,7 +30,7 @@ const useLease = <A, E, R>(
 export const withWorkspaceLease = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
   useLease(cwd, (lease) => lease.withPermit(effect));
 
-export const tryWorkspaceLease = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
+const tryWorkspaceLease = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
   useLease(cwd, (lease) => lease.withPermitsIfAvailable(1)(effect)).pipe(
     Effect.flatMap(
       Option.match({
@@ -188,7 +188,7 @@ export const tryWorkspaceCleanupReservation = withReservation(
   true,
 );
 
-export const withWorkspaceLayoutReservation = withReservation(
+const withWorkspaceLayoutReservation = withReservation(
   "layout",
   Effect.fail(new WorkspaceCheckpointFenceError()),
 );

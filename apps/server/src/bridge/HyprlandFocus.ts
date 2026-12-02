@@ -15,7 +15,7 @@ export const DEFAULT_HYPRLAND_WINDOW_CLASSES: ReadonlyArray<string> = [
   "hobotnica-desktop",
   "chrome-127.0.0.1__-Hobotnica",
 ];
-export const HYPRLAND_FOCUS_DEBOUNCE_MS = 500;
+const HYPRLAND_FOCUS_DEBOUNCE_MS = 500;
 const HYPRLAND_WINDOW_CLASS_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/;
 const HYPRLAND_FOCUS_TIMEOUT_MS = 1_500;
 const HYPRLAND_LUA_MIN_MINOR = 57;

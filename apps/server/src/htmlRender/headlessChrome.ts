@@ -172,7 +172,7 @@ const Measured = Schema.Struct({ result: Schema.Struct({ value: Schema.Finite })
 // Effect's spawner names the signal that ended a child only in its error message.
 const EXIT_SIGNAL = /signal: '(SIG[A-Z0-9]+)'/;
 
-export function parseLinuxProcStat(
+function parseLinuxProcStat(
   stat: string,
 ): { readonly state: string; readonly pgrp: number } | undefined {
   const closeParen = stat.lastIndexOf(")");

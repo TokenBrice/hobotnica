@@ -1,8 +1,4 @@
-import {
-  assertNotStockT3Home,
-  assertNotStockT3HomeSync,
-  StockT3HomeForbiddenError,
-} from "@hobotnica/shared/devHome";
+import { assertNotStockT3Home, StockT3HomeForbiddenError } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import {
   buildEnvironmentCaptureCommand,
@@ -278,7 +274,7 @@ export const expandHomePath = Effect.fn(function* (input: string) {
   return input;
 });
 
-export { assertNotStockT3Home, assertNotStockT3HomeSync, StockT3HomeForbiddenError };
+export { assertNotStockT3Home, StockT3HomeForbiddenError };
 
 export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
   const { join, resolve } = yield* Path.Path;

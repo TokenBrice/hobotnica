@@ -48,9 +48,9 @@ import {
   truncateBoundedText,
 } from "./subagentDiagnostics.ts";
 
-export const SUBAGENT_HUB_MAX_ENTRIES = 256;
-export const SUBAGENT_HUB_COCKPIT_THROTTLE_MS = 250;
-export const SUBAGENT_HUB_BRIDGE_THROTTLE_MS = 125;
+const SUBAGENT_HUB_MAX_ENTRIES = 256;
+const SUBAGENT_HUB_COCKPIT_THROTTLE_MS = 250;
+const SUBAGENT_HUB_BRIDGE_THROTTLE_MS = 125;
 const MAX_WAVE_TRACKERS = 512;
 const MAX_THREAD_META = 1024;
 const MAX_SESSION_META = 1024;

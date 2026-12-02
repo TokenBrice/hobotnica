@@ -46,11 +46,11 @@ function resolveDocumentRoot(override?: HTMLElement | null): HTMLElement | null 
   return globalThis.document?.documentElement ?? null;
 }
 
-export function isValidThemeTokenKey(key: string): boolean {
+function isValidThemeTokenKey(key: string): boolean {
   return key.length <= 64 && THEME_TOKEN_KEY_RE.test(key);
 }
 
-export function isValidThemeTokenValue(value: unknown): value is string {
+function isValidThemeTokenValue(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
   if (trimmed.length === 0 || trimmed.length > MAX_TOKEN_VALUE_LENGTH) return false;
@@ -82,7 +82,7 @@ export function sanitizeThemeTokenMap(raw: unknown): Record<string, string> {
   return result;
 }
 
-export function applyRootThemeTokens(
+function applyRootThemeTokens(
   tokens: Readonly<Record<string, string>>,
   rootOverride?: HTMLElement | null,
 ): Record<string, string> {
@@ -113,7 +113,7 @@ export function clearRootThemeTokens(rootOverride?: HTMLElement | null): void {
   appliedRootThemeKeys.clear();
 }
 
-export function readCachedCaelestiaTheme(
+function readCachedCaelestiaTheme(
   storageOverride?: StorageLike | null,
 ): CachedCaelestiaTheme | null {
   const storage = resolveStorage(storageOverride);
@@ -144,7 +144,7 @@ export function readCachedCaelestiaTheme(
   };
 }
 
-export function clearCachedCaelestiaTheme(storageOverride?: StorageLike | null): void {
+function clearCachedCaelestiaTheme(storageOverride?: StorageLike | null): void {
   const storage = resolveStorage(storageOverride);
   if (storage === null) return;
   try {

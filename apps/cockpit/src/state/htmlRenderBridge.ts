@@ -23,7 +23,7 @@ export type HtmlRenderBridgeEvent =
 export const MCP_APP_DOCUMENT_MESSAGE = "t3-mcp-app-document";
 export const BOARD_READY_METHOD = "hobotnica/notifications/board-ready";
 export const BOARD_SELECTION_CHANGED_METHOD = "hobotnica/notifications/board-selection-changed";
-export const BOARD_SET_SELECTION_METHOD = "hobotnica/notifications/board-set-selection";
+const BOARD_SET_SELECTION_METHOD = "hobotnica/notifications/board-set-selection";
 
 export type BoardSelectionState = "pick" | "reject" | "like" | "note";
 
@@ -34,7 +34,7 @@ export interface BoardSelectionItem {
   readonly note?: string;
 }
 
-export const BOARD_SELECTION_MAX_BYTES = 16_384;
+const BOARD_SELECTION_MAX_BYTES = 16_384;
 export const BOARD_SELECTION_MAX_ITEMS = 64;
 const BOARD_ID_MAX = 64;
 const BOARD_LABEL_MAX = 120;
@@ -49,7 +49,7 @@ export function boardSelectionKey(producingThreadId: string, attachmentId: strin
   return `${producingThreadId}::${attachmentId}`;
 }
 
-export function sanitizeBoardText(raw: string): string {
+function sanitizeBoardText(raw: string): string {
   return raw.replace(UNSAFE_TEXT_CHARS, "").trim();
 }
 
@@ -77,7 +77,7 @@ function isFlatBoardEntry(entry: unknown): boolean {
   return true;
 }
 
-export function parseBoardSelectionItems(raw: unknown): ReadonlyArray<BoardSelectionItem> | null {
+function parseBoardSelectionItems(raw: unknown): ReadonlyArray<BoardSelectionItem> | null {
   if (!Array.isArray(raw) || raw.length > BOARD_SELECTION_MAX_ITEMS) return null;
   for (const entry of raw) if (!isFlatBoardEntry(entry)) return null;
   try {
@@ -130,7 +130,7 @@ function isSafeLightboxImageUrl(raw: string): boolean {
   return false;
 }
 
-export function isBareEscape(ev: ForwardedShortcutEvent): boolean {
+function isBareEscape(ev: ForwardedShortcutEvent): boolean {
   return ev.key === "Escape" && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
 }
 

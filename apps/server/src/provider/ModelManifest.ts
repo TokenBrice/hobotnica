@@ -162,8 +162,6 @@ export const layerBundledOnly = Layer.succeed(ModelManifest, BundledOnlyModelMan
 
 export const make = Effect.succeed(ModelManifest.of(BundledOnlyModelManifest));
 
-export const layer = layerBundledOnly;
-
 export const layerTest = Layer.suspend(() =>
   layerModelCatalog.pipe(Layer.provideMerge(layerBundledOnly)),
 );
