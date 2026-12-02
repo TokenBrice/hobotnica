@@ -171,6 +171,7 @@ export function delegatedVerdict(result: DelegatedStructuredResult) {
 
 interface DelegatedWakeResult {
   readonly cancellationReason?: OrchestrationV2Subagent["cancellationReason"];
+  readonly seatIndex?: number;
   readonly taskId: string | null;
   readonly childThreadId: ThreadId | null;
   readonly status: string;
@@ -181,19 +182,91 @@ interface DelegatedWakeResult {
   readonly workspace?: OrchestrationV2Subagent["workspace"];
 }
 
+const MAX_SUMMARY_EXCERPT_UNITS = 1_500;
+// Below this even share per seat, excerpts stop being useful and a wave wake lists pointers only.
+export const MIN_USEFUL_EXCERPT_BYTES = 256;
+export const WAVE_PAGE_HINT = "Page full outcomes with task_status({ waveId, cursor }).";
+
+/** The longest prefix of `text`, at most `maxUnits` UTF-16 units and never splitting a pair, that `fits`. */
+export function longestExcerpt(
+  text: string,
+  maxUnits: number,
+  fits: (excerpt: string) => boolean,
+): string | undefined {
+  let best: string | undefined;
+  let low = 1;
+  let high = Math.min(maxUnits, text.length);
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = text.slice(0, splitsSurrogatePair(text, mid) ? mid - 1 : mid);
+    // A probe inside the first pair is empty; a longer prefix can still fit.
+    if (candidate === "" || fits(candidate)) {
+      if (candidate !== "") best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return best;
+}
+
+export function shareBytesEvenly<T>(
+  items: ReadonlyArray<T>,
+  budget: number,
+  fullCost: (item: T) => number,
+  spend: (item: T, share: number) => number,
+): number {
+  let remaining = budget;
+  const ordered = items
+    .map((item) => ({ item, cost: fullCost(item) }))
+    .toSorted((left, right) => left.cost - right.cost);
+  for (const [index, { item }] of ordered.entries()) {
+    remaining -= spend(item, Math.floor(remaining / (ordered.length - index)));
+  }
+  return remaining;
+}
+
+export const statusCounts = (statuses: ReadonlyArray<string>) => {
+  const counts: Record<string, number> = { total: statuses.length };
+  for (const status of statuses) counts[status] = (counts[status] ?? 0) + 1;
+  return counts;
+};
+
 export function delegatedWakeDetail(
   heading: string,
   results: ReadonlyArray<DelegatedWakeResult>,
+  wave?: { readonly waveId: string },
 ): { text: string; summaryTruncated: boolean } {
-  const detail = formatDelegatedWake(heading, results);
-  return detail.summaryTruncated
-    ? formatDelegatedWake(`${heading} Use task_status with taskId for full results.`, results)
-    : detail;
+  const detail = formatDelegatedWake(heading, results, wave, "auto");
+  if (!detail.summaryTruncated) return detail;
+  const hint = detail.pointerOnly
+    ? WAVE_PAGE_HINT
+    : "Use task_status with taskId for full results.";
+  const { text, summaryTruncated } = formatDelegatedWake(
+    `${heading} ${hint}`,
+    results,
+    wave,
+    detail.pointerOnly ? "pointer" : "detail",
+  );
+  return { text, summaryTruncated };
 }
 
-function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWakeResult>) {
+const summaryExcerpt = (summary: string) =>
+  summary.slice(
+    0,
+    splitsSurrogatePair(summary, MAX_SUMMARY_EXCERPT_UNITS)
+      ? MAX_SUMMARY_EXCERPT_UNITS - 1
+      : MAX_SUMMARY_EXCERPT_UNITS,
+  );
+
+function formatDelegatedWake(
+  heading: string,
+  results: ReadonlyArray<DelegatedWakeResult>,
+  wave: { readonly waveId: string } | undefined,
+  mode: "auto" | "pointer" | "detail",
+): { text: string; summaryTruncated: boolean; pointerOnly: boolean } {
   const entries = results.map(
-    ({ label, summary, structuredResult, remoteChild, workspace, ...result }) => {
+    ({ label, summary, structuredResult, remoteChild, workspace, seatIndex, ...result }) => {
       const ref =
         remoteChild ??
         (result.childThreadId === null
@@ -204,17 +277,18 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
         structured.status === "accepted"
           ? { status: structured.status, sourceRunId: structured.sourceRunId, valueOmitted: true }
           : structured;
-      const boundedLabel = label === undefined ? undefined : truncateUtf8Head(label, 96, "…");
       const core = {
+        seatIndex,
         taskId: result.taskId,
         status: result.status,
         cancellationReason: result.cancellationReason,
         workspace: workspace === undefined ? undefined : { status: workspace.status },
       };
       const base = {
+        seatIndex,
         taskId: core.taskId,
         childThreadId: result.childThreadId,
-        label: boundedLabel,
+        label: undefined,
         status: core.status,
         cancellationReason: core.cancellationReason,
         structuredResult: structuredHandle,
@@ -225,18 +299,15 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
               ? undefined
               : { status: workspace.status },
       };
-      const display = {
-        ...base,
-        label,
-        link: ref === null ? null : formatThreadLink(ref, remoteChild?.title),
-      };
       const line = JSON.stringify(core);
       return {
         core,
         base,
-        display,
+        label,
+        shortLabel: label === undefined ? undefined : truncateUtf8Head(label, 96, "…"),
+        link: ref === null ? null : formatThreadLink(ref, remoteChild?.title),
         structured,
-        summary,
+        summary: summary ?? "",
         workspace,
         line,
         bytes: Buffer.byteLength(line) + 1,
@@ -245,63 +316,127 @@ function formatDelegatedWake(heading: string, results: ReadonlyArray<DelegatedWa
   );
   const overflowNotice = (count: number) => `\n...and ${count} more seats`;
   const coreBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
-  const reserve =
-    coreBytes > MAX_DELEGATED_RESULT_BYTES ? Buffer.byteLength(overflowNotice(results.length)) : 0;
-  const boundedHeading = truncateUtf8Head(
-    heading,
-    MAX_DELEGATED_RESULT_BYTES - (reserve === 0 ? coreBytes : reserve),
-    "",
-  );
-  let remaining = MAX_DELEGATED_RESULT_BYTES - reserve - Buffer.byteLength(boundedHeading);
-  let count = 0;
-  for (const entry of entries) {
-    if (entry.bytes > remaining) break;
-    count += 1;
-    remaining -= entry.bytes;
-  }
+  /** Fits the heading and as many core lines as `reserved` bytes leave room for. */
+  const layout = (reserved: number) => {
+    const overflowing = coreBytes + reserved > MAX_DELEGATED_RESULT_BYTES;
+    const reserve =
+      reserved + (overflowing ? Buffer.byteLength(overflowNotice(results.length)) : 0);
+    const boundedHeading = truncateUtf8Head(
+      heading,
+      MAX_DELEGATED_RESULT_BYTES - (overflowing ? reserve : coreBytes + reserve),
+      "",
+    );
+    let remaining = MAX_DELEGATED_RESULT_BYTES - reserve - Buffer.byteLength(boundedHeading);
+    let count = 0;
+    for (const entry of entries) {
+      if (entry.bytes > remaining) break;
+      count += 1;
+      remaining -= entry.bytes;
+    }
+    const text = (prefix: ReadonlyArray<string>, lines: ReadonlyArray<string>) =>
+      [boundedHeading, ...prefix, ...lines].join("\n") +
+      (count < results.length ? overflowNotice(results.length - count) : "");
+    return { boundedHeading, remaining, count, text };
+  };
+  const pointer = () => {
+    const countsLine = JSON.stringify({
+      waveId: wave?.waveId,
+      counts: statusCounts(results.map(({ status }) => status)),
+    });
+    const { count, text } = layout(Buffer.byteLength(countsLine) + 1);
+    return {
+      text: text(
+        [countsLine],
+        entries.slice(0, count).map(({ line }) => line),
+      ),
+      summaryTruncated: true,
+      pointerOnly: true,
+    };
+  };
+  if (mode === "pointer" && wave !== undefined) return pointer();
+  const { boundedHeading, count, text, ...fitted } = layout(0);
+  let remaining = fitted.remaining;
   let summaryTruncated = count < results.length || boundedHeading !== heading;
   type Entry = (typeof entries)[number];
-  type Detail = Entry["core"] &
-    Partial<Pick<Entry["display"], "childThreadId" | "link">> & {
-      label?: string | undefined;
-      structuredResult?: Entry["base"]["structuredResult"] | DelegatedStructuredResult;
-      summary?: string;
-    };
+  type Detail = { readonly [key: string]: unknown };
   const included: Array<Entry & { detail: Detail }> = entries
     .slice(0, count)
     .map((entry) => ({ ...entry, detail: entry.core }));
+  const extraBytes = (entry: (typeof included)[number], detail: Detail) =>
+    Buffer.byteLength(JSON.stringify(detail)) - Buffer.byteLength(entry.line);
+  const apply = (entry: (typeof included)[number], detail: Detail) => {
+    const extra = extraBytes(entry, detail);
+    entry.detail = detail;
+    entry.line = JSON.stringify(detail);
+    return extra;
+  };
   const fit = (entry: (typeof included)[number], detail: Detail) => {
-    const line = JSON.stringify(detail);
-    const extra = Buffer.byteLength(line) - Buffer.byteLength(entry.line);
+    const extra = extraBytes(entry, detail);
     if (extra > remaining) {
       summaryTruncated = true;
       return;
     }
-    entry.detail = detail;
-    entry.line = line;
-    remaining -= extra;
+    remaining -= apply(entry, detail);
   };
-  for (const field of ["base", "display"] as const) {
-    for (const entry of included) fit(entry, entry[field]);
+  const summarized = included.filter(({ summary }) => summary !== "");
+  const baseCost = included.reduce(
+    (sum, entry) => sum + Math.max(0, extraBytes(entry, entry.base)),
+    0,
+  );
+  if (
+    mode === "auto" &&
+    wave !== undefined &&
+    (count < results.length ||
+      (summarized.length > 0 &&
+        (remaining - baseCost) / summarized.length < MIN_USEFUL_EXCERPT_BYTES))
+  ) {
+    return pointer();
   }
+  for (const entry of included) fit(entry, entry.base);
+  // Values within an even share, such as verdicts, stay inline ahead of summaries; larger ones
+  // take what summaries leave, in seat order.
+  const accepted = included.filter(({ structured }) => structured.status === "accepted");
+  const structuredDetail = (entry: (typeof included)[number]) => ({
+    ...entry.detail,
+    structuredResult: entry.structured,
+  });
+  const structuredShare = included.length === 0 ? 0 : Math.floor(remaining / included.length);
+  for (const entry of accepted) {
+    if (extraBytes(entry, structuredDetail(entry)) <= structuredShare) {
+      remaining -= apply(entry, structuredDetail(entry));
+    }
+  }
+  remaining = shareBytesEvenly(
+    summarized,
+    remaining,
+    (entry) => extraBytes(entry, { ...entry.detail, summary: summaryExcerpt(entry.summary) }),
+    (entry, share) => {
+      const excerpt = longestExcerpt(
+        entry.summary,
+        MAX_SUMMARY_EXCERPT_UNITS,
+        (candidate) => extraBytes(entry, { ...entry.detail, summary: candidate }) <= share,
+      );
+      summaryTruncated ||= excerpt !== entry.summary;
+      return excerpt === undefined ? 0 : apply(entry, { ...entry.detail, summary: excerpt });
+    },
+  );
   for (const entry of included) {
-    if (entry.structured.status === "accepted") {
-      fit(entry, { ...entry.detail, structuredResult: entry.structured });
-    }
-    const { summary } = entry;
-    if (summary != null && summary !== "") {
-      const excerpt = summary.slice(0, splitsSurrogatePair(summary, 1500) ? 1499 : 1500);
-      summaryTruncated ||= excerpt !== summary;
-      fit(entry, { ...entry.detail, summary: excerpt });
-    }
+    if (entry.shortLabel !== undefined) fit(entry, { ...entry.detail, label: entry.shortLabel });
+  }
+  for (const entry of included)
+    fit(entry, { ...entry.detail, label: entry.label, link: entry.link });
+  for (const entry of accepted) {
+    if (entry.detail.structuredResult !== entry.structured) fit(entry, structuredDetail(entry));
   }
   for (const entry of included) {
     if (entry.workspace !== undefined) fit(entry, { ...entry.detail, workspace: entry.workspace });
   }
   return {
-    text:
-      [boundedHeading, ...included.map(({ line }) => line)].join("\n") +
-      (count < results.length ? overflowNotice(results.length - count) : ""),
+    text: text(
+      [],
+      included.map(({ line }) => line),
+    ),
     summaryTruncated,
+    pointerOnly: false,
   };
 }

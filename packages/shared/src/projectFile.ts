@@ -1,11 +1,11 @@
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
-import { ProjectFile, PROJECT_FILE_SCHEMA_URL } from "@hobotnica/contracts";
+import { PersistedProjectFile, ProjectFile, PROJECT_FILE_SCHEMA_URL } from "@hobotnica/contracts";
 
 import { fromLenientJson } from "./schemaJson.ts";
 
-export const ProjectFileFromJson = fromLenientJson(ProjectFile);
+export const ProjectFileFromJson = fromLenientJson(PersistedProjectFile);
 
 const decodeProjectFile = Schema.decodeExit(ProjectFileFromJson);
 

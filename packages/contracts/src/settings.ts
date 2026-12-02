@@ -1342,6 +1342,8 @@ export const WaveWakePolicy = Schema.Literals(["all_settled", "first_failure_or_
 /** Primary seats in one wave or team roster; a wave stores one more member for its synthesis seat. */
 export const MAX_WAVE_SEATS = 100;
 export const MAX_WAVE_MEMBERS = MAX_WAVE_SEATS + 1;
+/** `wakePolicy: "each"` queues one parent wake per seat, so larger waves must batch. */
+export const MAX_EACH_WAKE_SEATS = 20;
 /** Every resolved seat brief is stored in `wave.created`, so their UTF-8 total is capped. */
 export const MAX_WAVE_TOTAL_BRIEF_BYTES = 2_000_000;
 
@@ -1367,7 +1369,10 @@ export const TeamRosterSeat = Schema.Struct({
 });
 export type TeamRosterSeat = typeof TeamRosterSeat.Type;
 
-export const TeamRoster = Schema.Struct({
+const teamRosterSeatCount = (roster: { readonly seats: ReadonlyArray<TeamRosterSeat> }) =>
+  roster.seats.reduce((total, seat) => total + (seat.count ?? 1), 0);
+
+const TeamRosterFields = Schema.Struct({
   id: TrimmedNonEmptyString.check(
     Schema.isMaxLength(64),
     Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
@@ -1380,14 +1385,37 @@ export const TeamRoster = Schema.Struct({
   ),
   maxParallel: Schema.optional(PositiveInt),
   wakePolicy: Schema.optional(WaveWakePolicy),
-}).check(
+});
+const withinWaveSeats = Schema.makeFilter(
+  (roster: typeof TeamRosterFields.Type) =>
+    teamRosterSeatCount(roster) <= MAX_WAVE_SEATS ||
+    `A team roster can contain at most ${MAX_WAVE_SEATS} expanded seats.`,
+);
+
+export const TeamRoster = TeamRosterFields.check(
+  withinWaveSeats,
   Schema.makeFilter(
     (roster) =>
-      roster.seats.reduce((total, seat) => total + (seat.count ?? 1), 0) <= MAX_WAVE_SEATS ||
-      `A team roster can contain at most ${MAX_WAVE_SEATS} expanded seats.`,
+      roster.wakePolicy !== "each" ||
+      teamRosterSeatCount(roster) <= MAX_EACH_WAKE_SEATS ||
+      `wakePolicy "each" allows at most ${MAX_EACH_WAKE_SEATS} expanded seats.`,
   ),
 );
 export type TeamRoster = typeof TeamRoster.Type;
+
+/** A stored roster: one saved before the `each` cap reads as a single settled wake, not an error. */
+export const PersistedTeamRoster = TeamRosterFields.check(withinWaveSeats).pipe(
+  Schema.decodeTo(
+    Schema.toType(TeamRoster),
+    SchemaTransformation.transform({
+      decode: (roster) =>
+        roster.wakePolicy === "each" && teamRosterSeatCount(roster) > MAX_EACH_WAKE_SEATS
+          ? { ...roster, wakePolicy: "all_settled" as const }
+          : roster,
+      encode: (roster) => roster,
+    }),
+  ),
+);
 
 export const ThemePreference = Schema.Literals(["obsidian", "caelestia"]);
 

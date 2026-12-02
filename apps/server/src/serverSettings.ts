@@ -2,6 +2,7 @@ import { verifyGateDefinitionHash } from "@hobotnica/shared/verifyGate";
 import {
   DEFAULT_SERVER_SETTINGS,
   ModelSelection,
+  PersistedTeamRoster,
   ProjectId,
   ProjectScript,
   keepUnknownOverrideKeys,
@@ -558,6 +559,9 @@ const PersistedResponseStreamingMode = Schema.Union([
 );
 const PersistedServerSettings = Schema.Struct({
   ...ServerSettings.fields,
+  teamRosters: Schema.Array(PersistedTeamRoster).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   responseStreamingMode: PersistedResponseStreamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
   ),

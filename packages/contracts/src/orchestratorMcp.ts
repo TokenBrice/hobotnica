@@ -449,11 +449,12 @@ export const OrchestratorMcpTaskStatusInput = Schema.Struct({
     Schema.Array(NodeId).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
   ),
   waveId: Schema.optionalKey(WaveId),
+  cursor: Schema.optionalKey(Schema.String),
 }).check(
-  Schema.makeFilter(
-    ({ taskId, taskIds, waveId }) =>
-      [taskId, taskIds, waveId].filter((selector) => selector !== undefined).length === 1 ||
-      "Pass exactly one of taskId, taskIds, or waveId.",
+  Schema.makeFilter(({ taskId, taskIds, waveId, cursor }) =>
+    [taskId, taskIds, waveId].filter((selector) => selector !== undefined).length !== 1
+      ? "Pass exactly one of taskId, taskIds, or waveId."
+      : cursor === undefined || waveId !== undefined || "Pass cursor only with waveId.",
   ),
 );
 export type OrchestratorMcpTaskStatusInput = typeof OrchestratorMcpTaskStatusInput.Type;
@@ -466,6 +467,20 @@ export type OrchestratorMcpTaskBatchStatusResult = typeof OrchestratorMcpTaskBat
 export const OrchestratorMcpWaveStatusResult = Schema.Struct({
   waveId: WaveId,
   status: McpWaveStatus,
+  // Optional: linked environments on older versions return every member unpaged.
+  counts: Schema.optionalKey(
+    Schema.Struct({
+      total: NonNegativeInt,
+      pending: NonNegativeInt,
+      completed: NonNegativeInt,
+      failed: NonNegativeInt,
+      cancelled: NonNegativeInt,
+      interrupted: NonNegativeInt,
+      skipped: NonNegativeInt,
+    }),
+  ),
+  nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  next: Schema.optionalKey(Schema.String),
   members: Schema.Array(
     Schema.Struct({
       seatIndex: NonNegativeInt,
@@ -482,7 +497,17 @@ export const OrchestratorMcpWaveStatusResult = Schema.Struct({
         "cancelled",
         "interrupted",
       ]),
-      task: Schema.NullOr(OrchestratorMcpDelegateTaskResult),
+      task: Schema.NullOr(
+        Schema.Union([
+          OrchestratorMcpDelegateTaskResult,
+          // A member too large for its page keeps only the handle task_status({ taskId }) reads.
+          Schema.Struct({
+            taskId: NodeId,
+            status: OrchestratorMcpDelegatedTaskStatus,
+            summaryTruncated: Schema.Literal(true),
+          }),
+        ]),
+      ),
     }),
   ),
 });

@@ -321,6 +321,47 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "reads a saved over-wide each-wake roster as all_settled and keeps other settings",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const roster = (id: string, count: number) => ({
+          id,
+          name: id,
+          keywords: [id],
+          seats: [{ id: "seat", count }],
+          wakePolicy: "each",
+        });
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            responseStreamingMode: "turn",
+            enableAgentBrowserAccess: true,
+            teamRosters: [roster("wide", 21), roster("narrow", 20)],
+          }),
+        );
+
+        const settings = yield* service.getSettings;
+        assert.equal(settings.responseStreamingMode, "turn");
+        assert.isTrue(settings.enableAgentBrowserAccess);
+        assert.deepEqual(
+          settings.teamRosters.map(({ id, wakePolicy }) => [id, wakePolicy]),
+          [
+            ["wide", "all_settled"],
+            ["narrow", "each"],
+          ],
+        );
+        const rejected = yield* service
+          .updateSettings({ teamRosters: [{ ...settings.teamRosters[0]!, wakePolicy: "each" }] })
+          .pipe(Effect.flip);
+        assert.include(String(rejected), "ServerSettingsError");
+        assert.equal((yield* service.getSettings).teamRosters[0]?.wakePolicy, "all_settled");
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("keeps an override key a newer server saved when a project setting is edited", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

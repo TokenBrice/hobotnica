@@ -21,6 +21,7 @@ import {
   resolveProviderInstanceEnabled,
   ServerSettings,
   ServerSettingsPatch,
+  TeamRoster,
   withIdleCompaction,
 } from "./settings.ts";
 
@@ -498,5 +499,25 @@ describe("server model preferences", () => {
     const input = { favorites: [], providerModelPreferences: {} };
     expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
     expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+});
+
+describe("TeamRoster wake policy", () => {
+  const decodeRoster = Schema.decodeUnknownExit(TeamRoster);
+  const roster = (count: number, wakePolicy?: string) => ({
+    id: "review",
+    name: "Review",
+    keywords: ["review"],
+    seats: [{ id: "seat", count }],
+    ...(wakePolicy === undefined ? {} : { wakePolicy }),
+  });
+
+  it("allows one wake per seat only up to twenty expanded seats", () => {
+    expect(decodeRoster(roster(20, "each"))._tag).toBe("Success");
+    const rejected = decodeRoster(roster(21, "each"));
+    expect(rejected._tag).toBe("Failure");
+    expect(String(rejected)).toContain('wakePolicy "each" allows at most 20 expanded seats.');
+    expect(decodeRoster(roster(100, "all_settled"))._tag).toBe("Success");
+    expect(decodeRoster(roster(100))._tag).toBe("Success");
   });
 });

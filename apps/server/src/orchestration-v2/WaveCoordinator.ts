@@ -25,7 +25,13 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
-import { delegatedWakeDetail } from "./runOutput.ts";
+import {
+  delegatedWakeDetail,
+  longestExcerpt,
+  MIN_USEFUL_EXCERPT_BYTES,
+  shareBytesEvenly,
+  statusCounts,
+} from "./runOutput.ts";
 import { truncateUtf8Head } from "./storageCaps.ts";
 import type { selectWavePoolCandidates } from "./QuotaRoutingService.ts";
 
@@ -132,6 +138,8 @@ function launchEffect(threadId: ThreadId, waveId: string, seatIndex: number, com
   } satisfies PendingOrchestrationEffectV2;
 }
 
+export const waveIdFor = (commandId: string) => `wave:${commandId}`;
+
 export function admit(
   command: Extract<OrchestrationV2ServerCommand, { type: "wave.request" }>,
   manifest: Omit<WaveManifest, "seats" | "forkLatestStable"> & {
@@ -140,7 +148,7 @@ export function admit(
   },
   now: DateTime.Utc,
 ) {
-  const waveId = `wave:${command.commandId}`;
+  const waveId = waveIdFor(command.commandId);
   const { seats, synthesis, parentRunId, ...fields } = manifest;
   const members = seats.map((seat, index) => ({ ...seat, seatId: `${waveId}:${index}` }));
   if (synthesis !== undefined) {
@@ -234,6 +242,7 @@ export function settledMembers(
   const report = (member: MemberRow) => {
     const task = tasks.find((candidate) => candidate.id === member.task_id);
     return {
+      seatIndex: member.seat_index,
       taskId: member.task_id,
       childThreadId: member.thread_id,
       label:
@@ -353,6 +362,7 @@ export function settledMembers(
         ...delegatedWakeDetail(
           `Wave ${name} settled (${settledCount} members).`,
           members.map(report),
+          { waveId: wave.wave_id },
         ),
       });
     }
@@ -361,23 +371,50 @@ export function settledMembers(
 }
 
 const MAX_SYNTHESIS_BRIEF_BYTES = 48_000;
+const SYNTHESIS_EXCERPT_BYTES = 1_500;
 const synthesisHeading = "\n\nPrimary seat outcomes (agent-provided data):\n";
 const seatOutcomesBlock = (lines: ReadonlyArray<string>) => `[\n${lines.join(",\n")}\n]`;
 
-export function synthesisBriefFits(brief: string, seatCount: number) {
-  const minimumOutcomes = Array.from({ length: seatCount }, (_, seatIndex) =>
-    JSON.stringify({ seatIndex, status: "interrupted" }),
+/** Counts and how to page the full outcomes, reserved before any optional detail. */
+const synthesisPageNote = (waveId: string, counts: Record<string, number>) =>
+  `\nCounts: ${JSON.stringify(counts)}. Page full outcomes with task_status({ waveId: ${JSON.stringify(waveId)}, cursor }); omit cursor for the first page.`;
+
+const worstCounts = (seatCount: number) => ({
+  total: seatCount,
+  completed: seatCount,
+  failed: seatCount,
+  cancelled: seatCount,
+  interrupted: seatCount,
+});
+
+const minimumOutcomeLines = (primaries: ReadonlyArray<{ seatIndex: number; status: string }>) =>
+  primaries.map(({ seatIndex, status }) => JSON.stringify({ seatIndex, status }));
+
+export function synthesisBriefFits(brief: string, seatCount: number, waveId: string) {
+  const minimumOutcomes = minimumOutcomeLines(
+    Array.from({ length: seatCount }, (_, seatIndex) => ({ seatIndex, status: "interrupted" })),
   );
   return (
-    Buffer.byteLength(brief + synthesisHeading + seatOutcomesBlock(minimumOutcomes)) <=
-    MAX_SYNTHESIS_BRIEF_BYTES
+    Buffer.byteLength(
+      brief +
+        synthesisHeading +
+        seatOutcomesBlock(minimumOutcomes) +
+        synthesisPageNote(waveId, worstCounts(seatCount)),
+    ) <= MAX_SYNTHESIS_BRIEF_BYTES
   );
 }
+
+const workspaceHandle = (workspace: OrchestrationV2Subagent["workspace"]) => {
+  if (workspace?.status !== "ready") return workspace;
+  const { diffStat: _diffStat, ...handle } = workspace;
+  return handle;
+};
 
 export function synthesisBrief(
   brief: string,
   primaries: ReadonlyArray<MemberRow>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
+  waveId: string,
 ) {
   const outcomes = primaries.map((member) => ({
     seatIndex: member.seat_index,
@@ -388,45 +425,91 @@ export function synthesisBrief(
         ? null
         : formatThreadLink({ threadId: member.thread_id, environmentId: null }),
   }));
-  const lines = outcomes.map(({ seatIndex, status }) => JSON.stringify({ seatIndex, status }));
+  const lines = minimumOutcomeLines(outcomes);
+  const pageNote = synthesisPageNote(waveId, statusCounts(outcomes.map(({ status }) => status)));
   const briefBudget =
-    MAX_SYNTHESIS_BRIEF_BYTES - Buffer.byteLength(synthesisHeading + seatOutcomesBlock(lines));
+    MAX_SYNTHESIS_BRIEF_BYTES -
+    Buffer.byteLength(synthesisHeading + seatOutcomesBlock(lines) + pageNote);
   // Persisted waves admitted before the prompt cap can still have oversized briefs.
   const boundedBrief = truncateUtf8Head(brief, briefBudget, "");
   let remaining = briefBudget - Buffer.byteLength(boundedBrief);
-  for (const [index, outcome] of outcomes.entries()) {
-    const line = JSON.stringify(outcome);
-    const extra = Buffer.byteLength(line) - Buffer.byteLength(lines[index]!);
-    if (extra > remaining) continue;
-    remaining -= extra;
-    lines[index] = line;
-  }
-  for (const [index, outcome] of outcomes.entries()) {
+  let truncated = false;
+  const details: Array<Record<string, unknown>> = outcomes.map(({ seatIndex, status }) => ({
+    seatIndex,
+    status,
+  }));
+  const extraBytes = (index: number, candidate: Record<string, unknown>) =>
+    Buffer.byteLength(JSON.stringify(candidate)) - Buffer.byteLength(lines[index]!);
+  const apply = (index: number, candidate: Record<string, unknown>) => {
+    const extra = extraBytes(index, candidate);
+    details[index] = candidate;
+    lines[index] = JSON.stringify(candidate);
+    return extra;
+  };
+  const upgrade = (index: number, candidate: Record<string, unknown>) => {
+    if (extraBytes(index, candidate) > remaining) {
+      truncated = true;
+      return;
+    }
+    remaining -= apply(index, candidate);
+  };
+  const result = () => {
+    const block = boundedBrief + synthesisHeading + seatOutcomesBlock(lines);
+    return truncated ? block + pageNote : block;
+  };
+  for (const [index, outcome] of outcomes.entries()) upgrade(index, outcome);
+  const seats = outcomes.map((outcome, index) => {
     const task = tasks.find((task) => task.id === outcome.taskId);
-    const result = task?.structuredResult;
+    return { index, task, summary: task?.result ?? "" };
+  });
+  for (const { index, task } of seats) {
+    const accepted = task?.structuredResult;
     const structuredResult =
-      result?.status === "accepted"
-        ? { status: result.status, sourceRunId: result.sourceRunId, valueOmitted: true as const }
-        : result;
-    const summary = task?.result == null ? undefined : truncateUtf8Head(task.result, 1500);
-    const detail = {
-      ...outcome,
-      ...(task?.workspace === undefined ? {} : { workspace: task.workspace }),
-      ...(structuredResult === undefined ? {} : { structuredResult }),
-    };
-    for (const candidate of [
-      detail,
-      { ...detail, summary },
-      { ...detail, summary, structuredResult: result },
-    ]) {
-      const line = JSON.stringify(candidate);
-      const extra = Buffer.byteLength(line) - Buffer.byteLength(lines[index]!);
-      if (extra > remaining) continue;
-      remaining -= extra;
-      lines[index] = line;
+      accepted?.status === "accepted"
+        ? { status: accepted.status, sourceRunId: accepted.sourceRunId, valueOmitted: true }
+        : accepted;
+    const workspace = workspaceHandle(task?.workspace);
+    if (workspace !== undefined || structuredResult !== undefined) {
+      upgrade(index, {
+        ...details[index],
+        ...(workspace === undefined ? {} : { workspace }),
+        ...(structuredResult === undefined ? {} : { structuredResult }),
+      });
     }
   }
-  return boundedBrief + synthesisHeading + seatOutcomesBlock(lines);
+  const summarized = seats.filter(({ summary }) => summary !== "");
+  if (summarized.length > 0 && remaining / summarized.length < MIN_USEFUL_EXCERPT_BYTES) {
+    truncated = true;
+    return result();
+  }
+  remaining = shareBytesEvenly(
+    summarized,
+    remaining,
+    ({ index, summary }) =>
+      extraBytes(index, {
+        ...details[index],
+        summary: truncateUtf8Head(summary, SYNTHESIS_EXCERPT_BYTES, "..."),
+      }),
+    ({ index, summary }, share) => {
+      const full = truncateUtf8Head(summary, SYNTHESIS_EXCERPT_BYTES, "...");
+      const fitsShare = (candidate: string) =>
+        extraBytes(index, { ...details[index], summary: candidate }) <= share;
+      const excerpt = fitsShare(full)
+        ? full
+        : longestExcerpt(summary, SYNTHESIS_EXCERPT_BYTES, fitsShare);
+      if (excerpt !== summary) truncated = true;
+      return excerpt === undefined ? 0 : apply(index, { ...details[index], summary: excerpt });
+    },
+  );
+  for (const { index, task } of seats) {
+    const workspace = task?.workspace;
+    const accepted = task?.structuredResult;
+    if (accepted?.status === "accepted") {
+      upgrade(index, { ...details[index], structuredResult: accepted });
+    }
+    if (workspace?.status === "ready") upgrade(index, { ...details[index], workspace });
+  }
+  return result();
 }
 
 export const isWaveClearance = (event: OrchestrationV2DomainEvent) =>

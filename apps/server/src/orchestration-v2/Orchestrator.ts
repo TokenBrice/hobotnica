@@ -11572,7 +11572,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (
       manifest.synthesis !== undefined &&
-      !WaveCoordinator.synthesisBriefFits(manifest.synthesis.brief, manifest.seats.length)
+      !WaveCoordinator.synthesisBriefFits(
+        manifest.synthesis.brief,
+        manifest.seats.length,
+        WaveCoordinator.waveIdFor(command.commandId),
+      )
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -11806,7 +11810,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ["subagents"],
                 { subagentIds: primaries.flatMap((primary) => primary.task_id ?? []) },
               );
-              return WaveCoordinator.synthesisBrief(brief, primaries, subagents);
+              return WaveCoordinator.synthesisBrief(brief, primaries, subagents, command.waveId);
             }),
           )
         : brief;

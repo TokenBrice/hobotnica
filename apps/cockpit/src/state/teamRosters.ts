@@ -10,6 +10,8 @@ import { EFFORT_OPTION_IDS, resolveModelOptionDescriptors } from "./providerOpti
 
 // Mirrors MAX_WAVE_SEATS in @hobotnica/contracts (cockpit imports contracts as types only).
 export const MAX_ROSTER_SEATS = 100;
+// Mirrors MAX_EACH_WAKE_SEATS in @hobotnica/contracts.
+const MAX_EACH_WAKE_SEATS = 20;
 
 export interface RosterDraft {
   readonly id: string;
@@ -108,6 +110,9 @@ export function validateRosterDraft(
   }
   if (rosterSeatCount(roster) > MAX_ROSTER_SEATS) {
     return `A roster can expand to at most ${MAX_ROSTER_SEATS} seats.`;
+  }
+  if (roster.wakePolicy === "each" && rosterSeatCount(roster) > MAX_EACH_WAKE_SEATS) {
+    return `Waking after each seat allows at most ${MAX_EACH_WAKE_SEATS} seats.`;
   }
   if (
     draft.maxParallelText.trim().length > 0 &&

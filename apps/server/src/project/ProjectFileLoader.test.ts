@@ -58,6 +58,30 @@ it.layer(layerTest)("ProjectFileLoader", (it) => {
       }),
     );
 
+    it.effect("reads a committed over-wide each-wake roster as all_settled", () =>
+      Effect.gen(function* () {
+        const loader = yield* ProjectFileLoader.ProjectFileLoader;
+        const cwd = yield* makeTempDir;
+        const roster = { id: "wide", name: "Wide", keywords: ["wide"], wakePolicy: "each" };
+        yield* writeProjectFile(
+          cwd,
+          "hobotnica.json",
+          JSON.stringify({
+            worktreeSubmodules: "none",
+            teamRosters: [{ ...roster, seats: [{ id: "seat", count: 21 }] }],
+          }),
+        );
+        expect(yield* loader.load(cwd)).toEqual(
+          Option.some({
+            worktreeSubmodules: "none",
+            teamRosters: [
+              { ...roster, wakePolicy: "all_settled", seats: [{ id: "seat", count: 21 }] },
+            ],
+          }),
+        );
+      }),
+    );
+
     it.effect("loads verification policy proposals from hobotnica.json", () =>
       Effect.gen(function* () {
         const loader = yield* ProjectFileLoader.ProjectFileLoader;

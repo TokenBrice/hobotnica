@@ -10,8 +10,10 @@ import {
   delegatedOutputTooLarge,
   delegatedStructuredResult,
   delegatedWakeDetail,
+  longestExcerpt,
   outputRequestProblem,
   rejectionText,
+  WAVE_PAGE_HINT,
 } from "./runOutput.ts";
 import { waveSeatCommandId } from "./WaveCoordinator.ts";
 
@@ -228,5 +230,181 @@ it("ignores the output request of a rolled-back delegate run", () => {
       },
     ]),
     { status: "not_requested", sourceRunId: null },
+  );
+});
+
+const wakeLines = (text: string) =>
+  text
+    .split("\n")
+    .slice(1)
+    .map((line) => JSON.parse(line));
+
+it("shares wake summary bytes evenly so later seats are not starved", () => {
+  const seats = Array.from({ length: 20 }, (_, index) => ({
+    taskId: `task-${index}`,
+    childThreadId: ThreadId.make(`thread-child-${index}`),
+    label: `Seat ${index}`,
+    status: "completed",
+    summary: index < 10 ? `short ${index}` : `long ${index} ${"z".repeat(4_000)}`,
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Delegated tasks settled.", seats);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  assert.isTrue(summaryTruncated);
+  assert.include(text, "Use task_status with taskId for full results.");
+  const lines = wakeLines(text);
+  assert.deepEqual(
+    lines.slice(0, 10).map(({ summary }) => summary),
+    seats.slice(0, 10).map(({ summary }) => summary),
+  );
+  const long = lines.slice(10).map(({ summary }) => summary as string);
+  for (const [offset, summary] of long.entries()) {
+    assert.isTrue(summary.startsWith(`long ${offset + 10} `));
+  }
+  const sizes = long.map((summary) => summary.length);
+  assert.isAtLeast(Math.min(...sizes), 256);
+  assert.isAtMost(Math.max(...sizes) - Math.min(...sizes), 2);
+});
+
+it("lists only pointers and counts when a wide wave leaves no useful excerpt", () => {
+  const waveId = "wave:command:wide";
+  const seats = Array.from({ length: 100 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}`,
+    childThreadId: ThreadId.make(`thread-child-${index}`),
+    label: `Reviewer ${index + 1}`,
+    status: index % 10 === 0 ? "failed" : "completed",
+    summary: `Finding ${index}: ${"y".repeat(2_000)}`,
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, { waveId });
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  assert.isTrue(summaryTruncated);
+  const [heading, counts, ...lines] = text.split("\n");
+  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+  assert.deepEqual(JSON.parse(counts!), {
+    waveId,
+    counts: { total: 100, failed: 10, completed: 90 },
+  });
+  assert.deepEqual(
+    lines.map((line) => JSON.parse(line)),
+    seats.map(({ seatIndex, taskId, status }) => ({ seatIndex, taskId, status })),
+  );
+});
+
+it("keeps excerpts and omits the counts line for a wave that fits", () => {
+  const seats = Array.from({ length: 3 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}`,
+    childThreadId: null,
+    status: "completed",
+    summary: `Finding ${index}`,
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, {
+    waveId: "wave:small",
+  });
+  assert.isFalse(summaryTruncated);
+  assert.notInclude(text, WAVE_PAGE_HINT);
+  assert.deepEqual(
+    wakeLines(text).map(({ seatIndex, summary }) => [seatIndex, summary]),
+    seats.map(({ seatIndex, summary }) => [seatIndex, summary]),
+  );
+});
+
+it("keeps a whole emoji when an excerpt has room for it", () => {
+  assert.equal(
+    longestExcerpt("🙂", 1_500, () => true),
+    "🙂",
+  );
+  assert.equal(
+    longestExcerpt("a🙂b", 2, () => true),
+    "a",
+  );
+  assert.equal(
+    longestExcerpt("🙂🙂🙂", 1_500, (excerpt) => excerpt.length <= 4),
+    "🙂🙂",
+  );
+  assert.isUndefined(longestExcerpt("🙂", 1_500, () => false));
+});
+
+it("shares emoji summaries on code points in a wake", () => {
+  const seats = Array.from({ length: 20 }, (_, index) => ({
+    taskId: `task-${index}`,
+    childThreadId: null,
+    status: "completed",
+    summary: "🙂".repeat(2_000),
+  }));
+  const { text } = delegatedWakeDetail("Delegated tasks settled.", seats);
+  assert.isTrue(text.isWellFormed());
+  for (const { summary } of wakeLines(text)) {
+    assert.isTrue(summary.length > 0 && summary.isWellFormed());
+  }
+});
+
+it("keeps accepted verdicts inline before sharing summaries", () => {
+  const seats = Array.from({ length: 20 }, (_, index) => ({
+    taskId: `task-${index}`,
+    childThreadId: ThreadId.make(`thread-child-${index}`),
+    label: `Reviewer ${index}`,
+    status: "completed",
+    summary: "s".repeat(3_000),
+    structuredResult: {
+      status: "accepted" as const,
+      sourceRunId: RunId.make(`run:review-${index}`),
+      value: { verdict: "approve", summary: "v".repeat(200) },
+    },
+  }));
+  const { text } = delegatedWakeDetail("Delegated tasks settled.", seats);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  for (const [index, line] of wakeLines(text).entries()) {
+    assert.deepEqual(line.structuredResult, seats[index]!.structuredResult);
+    assert.isAbove(line.summary.length, 100);
+  }
+});
+
+it("keeps sibling summaries whole when one seat returns a large structured value", () => {
+  const seats = Array.from({ length: 6 }, (_, index) => ({
+    taskId: `task-${index}`,
+    childThreadId: ThreadId.make(`thread-child-${index}`),
+    label: `Reviewer ${index}`,
+    status: "completed",
+    summary: `${index}${"s".repeat(1_399)}`,
+    ...(index === 0
+      ? {
+          structuredResult: {
+            status: "accepted" as const,
+            sourceRunId: RunId.make("run:review-0"),
+            value: { report: "r".repeat(13_000) },
+          },
+        }
+      : {}),
+  }));
+  const { text } = delegatedWakeDetail("Delegated tasks settled.", seats);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  const lines = wakeLines(text);
+  assert.deepEqual(
+    lines.map(({ summary }) => summary),
+    seats.map(({ summary }) => summary),
+  );
+  assert.deepEqual(lines[0]!.structuredResult, {
+    status: "accepted",
+    sourceRunId: "run:review-0",
+    valueOmitted: true,
+  });
+});
+
+it("spends wave bytes on excerpts before long display labels", () => {
+  const seats = Array.from({ length: 32 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}`,
+    childThreadId: ThreadId.make(`thread-child-${index}`),
+    label: `${index}`.padEnd(96, "L"),
+    status: "completed",
+    summary: `${index}`.padEnd(240, "f"),
+  }));
+  const { text } = delegatedWakeDetail("Wave settled.", seats, { waveId: "wave:labels" });
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  assert.notInclude(text, WAVE_PAGE_HINT);
+  assert.deepEqual(
+    wakeLines(text).map(({ seatIndex, summary }) => [seatIndex, summary]),
+    seats.map(({ seatIndex, summary }) => [seatIndex, summary]),
   );
 });

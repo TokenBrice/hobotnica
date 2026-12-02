@@ -4,7 +4,12 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { ProviderInteractionMode } from "./providerPolicy.ts";
 import { ProjectScriptIcon } from "./project.ts";
-import { TeamRoster, type ProjectScopedServerSettingKey, type ServerSettings } from "./settings.ts";
+import {
+  PersistedTeamRoster,
+  TeamRoster,
+  type ProjectScopedServerSettingKey,
+  type ServerSettings,
+} from "./settings.ts";
 
 import { VerifyGateDefinition } from "./verifyGate.ts";
 
@@ -156,6 +161,12 @@ export const ProjectFile = Schema.Struct({
     "Checked-in project configuration for Hobotnica (hobotnica.json, with t3.json fallback at the repository root).",
 });
 export type ProjectFile = typeof ProjectFile.Type;
+
+/** Read-side project file: legacy rosters that predate the each-wake seat cap decode as all_settled. */
+export const PersistedProjectFile = ProjectFile.mapFields((fields) => ({
+  ...fields,
+  teamRosters: Schema.optionalKey(Schema.Array(PersistedTeamRoster)),
+}));
 
 /** Keys must be nullable in ServerSettings so environment and project overrides can inherit the project file. */
 export const PROJECT_FILE_BACKED_SETTINGS = {

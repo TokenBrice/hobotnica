@@ -6,13 +6,19 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { HOBOTNICA_PROJECT_FILE_NAME, PROJECT_FILE_NAMES, ProjectFile } from "@hobotnica/contracts";
-import { ProjectFileFromJson } from "@hobotnica/shared/projectFile";
+import {
+  HOBOTNICA_PROJECT_FILE_NAME,
+  PersistedProjectFile,
+  PROJECT_FILE_NAMES,
+  type ProjectFile,
+} from "@hobotnica/contracts";
 import { fromLenientJson } from "@hobotnica/shared/schemaJson";
 
-const decodeProjectFileJson = Schema.decodeEffect(ProjectFileFromJson);
+const decodeProjectFileJson = Schema.decodeEffect(fromLenientJson(PersistedProjectFile));
 const decodeLegacyProjectFileJson = Schema.decodeEffect(
-  fromLenientJson(ProjectFile.mapFields(({ verifyGates: _proposalOnly, ...legacy }) => legacy)),
+  fromLenientJson(
+    PersistedProjectFile.mapFields(({ verifyGates: _proposalOnly, ...legacy }) => legacy),
+  ),
 );
 
 export class ProjectFileLoadError extends Schema.TaggedError<ProjectFileLoadError>()(

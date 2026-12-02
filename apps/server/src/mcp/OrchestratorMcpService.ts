@@ -72,6 +72,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
   MAX_SECRET_REQUEST_TIMEOUT_MS,
+  MAX_EACH_WAKE_SEATS,
   MAX_WAVE_SEATS,
   MAX_WAVE_TOTAL_BRIEF_BYTES,
   SECRET_REQUEST_UNSAVED_NOTE,
@@ -113,7 +114,11 @@ import {
 
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import { isSynthesisSeat, synthesisBriefFits } from "../orchestration-v2/WaveCoordinator.ts";
+import {
+  isSynthesisSeat,
+  synthesisBriefFits,
+  waveIdFor,
+} from "../orchestration-v2/WaveCoordinator.ts";
 import { SubagentActivityHub } from "../orchestration-v2/SubagentActivityHub.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -170,6 +175,7 @@ import {
   threadNotFound,
 } from "./threadAccess.ts";
 import { outputRequestProblem } from "../orchestration-v2/runOutput.ts";
+import { truncateUtf8Head } from "../orchestration-v2/storageCaps.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 
 // Return recoverable handles before common MCP client timeouts expire.
@@ -227,7 +233,12 @@ export interface OrchestratorMcpServiceShape {
   readonly taskStatus: {
     (
       scope: McpInvocationScope,
-      input: { readonly taskId: NodeId; readonly taskIds?: never; readonly waveId?: never },
+      input: {
+        readonly taskId: NodeId;
+        readonly taskIds?: never;
+        readonly waveId?: never;
+        readonly cursor?: never;
+      },
     ): Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
     (
       scope: McpInvocationScope,
@@ -1431,6 +1442,165 @@ function timelineItemsWithinBudget(
     : { items, start: 0 };
 }
 
+// Each page reads at most this many members, plus the first member of the next page.
+const WAVE_PAGE_MAX_MEMBERS = 8;
+const WAVE_EXCERPT_BYTES = 1_500;
+const WAVE_LABEL_BYTES = 96;
+// A shorter excerpt than this drops the member's other detail before cutting the summary further.
+const WAVE_MIN_EXCERPT_BYTES = 256;
+const WAVE_EXCERPT_MARKER = "...";
+const WAVE_PAGE_NEXT_PAGE =
+  "More members remain: call task_status({ waveId, cursor: nextCursor }).";
+const WAVE_PAGE_NEXT_TRUNCATED =
+  "Members with summaryTruncated show excerpts and may omit detail such as structuredResult; read one in full with task_status({ taskId }).";
+const wavePageUnlisted = (seatIndex: number) =>
+  `Seat ${seatIndex} has a task ID too long for any page, so its task is not listed.`;
+
+type WaveStatusMember = OrchestratorMcpWaveStatusResult["members"][number];
+
+/** Bytes `value` adds to a tool result, which carries it as structuredContent and again as JSON text. */
+const toolResultBytes = (value: unknown) => {
+  const json = JSON.stringify(value);
+  return Buffer.byteLength(json, "utf8") + Buffer.byteLength(JSON.stringify(json), "utf8") - 2;
+};
+
+/** The whole `CallToolResult` an MCP client receives for `result`. */
+export const callToolResultBytes = (result: unknown) =>
+  jsonBytes({
+    isError: false,
+    structuredContent: result,
+    content: [{ type: "text", text: JSON.stringify(result) }],
+  });
+
+// FNV-1a keeps cursors short however long the wave ID is, while still naming one wave.
+const waveIdDigest = (waveId: string) => {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < waveId.length; index++) {
+    hash = Math.imul(hash ^ waveId.charCodeAt(index), 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+};
+
+const encodeWaveCursor = (waveId: string, seatIndex: number) =>
+  `${seatIndex}.${waveIdDigest(waveId)}`;
+
+/** The seat index a cursor resumes at, or undefined unless it was issued for this wave. */
+function decodeWaveCursor(cursor: string, waveId: string): number | undefined {
+  const match = /^(0|[1-9][0-9]{0,5})\.([0-9a-f]{8})$/u.exec(cursor);
+  return match === null || match[2] !== waveIdDigest(waveId) ? undefined : Number(match[1]);
+}
+
+const waveExcerpt = (text: string | null) =>
+  text === null ? null : truncateUtf8Head(text, WAVE_EXCERPT_BYTES, WAVE_EXCERPT_MARKER);
+
+/** The member's summary cut to the longest excerpt `shape` keeps within `maxBytes`, if any. */
+function longestSummaryWithin(
+  summary: string | null,
+  shape: (text: string | null) => WaveStatusMember,
+  maxBytes: number,
+  minBytes: number,
+): WaveStatusMember | undefined {
+  if (toolResultBytes(shape(null)) > maxBytes) return undefined;
+  if (summary === null) return shape(null);
+  const cut = (length: number) => truncateUtf8Head(summary, length, WAVE_EXCERPT_MARKER);
+  const bytes = longestFitting(
+    minBytes,
+    Buffer.byteLength(summary, "utf8"),
+    (length) => toolResultBytes(shape(cut(length))) <= maxBytes,
+  );
+  return bytes >= minBytes ? shape(cut(bytes)) : undefined;
+}
+
+/**
+ * The member cut to excerpts, then shrunk until it adds at most `maxBytes` to the tool result:
+ * first the repeated terminal summary, then the summary, then optional detail. It always keeps
+ * the task handle task_status({ taskId }) reads.
+ */
+function waveMemberWithin(entry: WaveStatusMember, maxBytes: number): WaveStatusMember {
+  const label = entry.label === null ? null : truncateUtf8Head(entry.label, WAVE_LABEL_BYTES, "…");
+  const member = { ...entry, label };
+  const { task } = member;
+  if (task === null || !("childThreadId" in task)) return member;
+  const summary = waveExcerpt(task.summary);
+  const latestTerminalSummary = waveExcerpt(task.latestTerminalSummary);
+  const partialSummary = task.pause === undefined ? null : waveExcerpt(task.pause.partialSummary);
+  const structuredFits =
+    task.structuredResult === undefined || jsonBytes(task.structuredResult) <= WAVE_EXCERPT_BYTES;
+  const { structuredResult, pause, ...rest } = task;
+  const excerpted = {
+    ...rest,
+    ...(structuredFits && structuredResult !== undefined ? { structuredResult } : {}),
+    ...(pause === undefined ? {} : { pause: { ...pause, partialSummary } }),
+    summary,
+    latestTerminalSummary,
+  };
+  const cut =
+    label !== entry.label ||
+    !structuredFits ||
+    summary !== task.summary ||
+    latestTerminalSummary !== task.latestTerminalSummary ||
+    partialSummary !== (task.pause?.partialSummary ?? null);
+  const full = { ...member, task: cut ? { ...excerpted, summaryTruncated: true } : excerpted };
+  if (toolResultBytes(full) <= maxBytes) return full;
+  const trimmed = { ...excerpted, latestTerminalSummary: null, summaryTruncated: true };
+  const shorter = longestSummaryWithin(
+    summary,
+    (text) => ({ ...member, task: { ...trimmed, summary: text } }),
+    maxBytes,
+    WAVE_MIN_EXCERPT_BYTES,
+  );
+  if (shorter !== undefined) return shorter;
+  const {
+    structuredResult: _structuredResult,
+    telemetry: _telemetry,
+    workspace: _workspace,
+    pause: _pause,
+    warnings: _warnings,
+    options: _options,
+    ...core
+  } = trimmed;
+  const bare = (text: string | null) => ({ ...member, task: { ...core, summary: text } });
+  const reduced = longestSummaryWithin(summary, bare, maxBytes, 1);
+  if (reduced !== undefined) return reduced;
+  if (toolResultBytes(bare(null)) <= maxBytes) return bare(null);
+  const { link: _link, remoteChild: _remoteChild, ...minimal } = bare(null).task;
+  const smallest = { ...member, task: minimal };
+  if (toolResultBytes(smallest) <= maxBytes) return smallest;
+  const handle = {
+    ...member,
+    task: { taskId: task.taskId, status: task.status, summaryTruncated: true as const },
+  };
+  if (toolResultBytes(handle) <= maxBytes) return handle;
+  const unlabeled = { ...handle, label: null };
+  return toolResultBytes(unlabeled) <= maxBytes ? unlabeled : { ...unlabeled, task: null };
+}
+
+const waveCounts = (statuses: ReadonlyArray<WaveStatusMember["status"]>) => {
+  const counts = {
+    total: statuses.length,
+    pending: 0,
+    completed: 0,
+    failed: 0,
+    cancelled: 0,
+    interrupted: 0,
+    skipped: 0,
+  };
+  for (const status of statuses) {
+    if (
+      status === "completed" ||
+      status === "failed" ||
+      status === "cancelled" ||
+      status === "interrupted" ||
+      status === "skipped"
+    ) {
+      counts[status] += 1;
+    } else {
+      counts.pending += 1;
+    }
+  }
+  return counts;
+};
+
 const secretWaiterKey = (threadId: ThreadId, runId: RunId, turnItemId: TurnItemId) =>
   JSON.stringify([threadId, runId, turnItemId]);
 
@@ -2540,44 +2710,92 @@ const make = Effect.gen(function* () {
   const inspectWave = Effect.fn("OrchestratorMcpService.inspectWave")(function* (
     scope: McpThreadInvocationScope,
     waveId: string,
+    cursor: string | undefined,
   ) {
     const owned = yield* getWave(scope.thread.threadId, waveId);
     const recorded = owned ?? (yield* synthesisWave(scope, waveId));
     if (recorded === undefined) return yield* waveNotFound(waveId);
-    const { wave, members } = recorded;
-    const tasks = yield* loadTasks(
-      wave.thread_id,
-      members.flatMap((member) => member.task_id ?? []),
+    const { wave } = recorded;
+    const start = cursor === undefined ? 0 : decodeWaveCursor(cursor, waveId);
+    // Checked before purged seats drop out, so an issued cursor stays valid after a deletion.
+    const last = recorded.members.at(-1)?.seat_index;
+    if (start === undefined || (cursor !== undefined && (last === undefined || start > last))) {
+      return yield* failure(
+        "invalid_request",
+        `The cursor does not belong to wave ${waveId}. Omit cursor to read its first page.`,
+      );
+    }
+    // A deleted child clears its member's thread; it leaves the wave's pages and counts.
+    const members = recorded.members.filter(
+      (member) => member.task_id === null || member.thread_id !== null,
     );
-    return {
+    const remaining = members.filter((member) => member.seat_index >= start);
+    const envelope = {
       waveId,
       status: wave.status,
-      members: yield* Effect.forEach(members, (member) =>
-        Effect.gen(function* () {
-          const task = tasks.find(
-            (task) =>
-              task.id === member.task_id &&
-              isTaskOn(task, wave.thread_id) &&
-              task.waveId === waveId &&
-              task.childThreadId === member.thread_id,
-          );
-          return {
-            seatIndex: member.seat_index,
-            label: member.label,
-            synthesis: isSynthesisSeat(wave, member.seat_index),
-            status: member.status,
-            task:
-              task === undefined
-                ? null
-                : owned === undefined
-                  ? settledSiblingResult(scope, task)
-                  : yield* withTelemetry(
-                      (yield* prepareTaskResult(scope, task)).result,
-                      wave.thread_id,
-                    ),
-          };
-        }),
-      ),
+      counts: waveCounts(members.map((member) => member.status)),
+    };
+    let used = callToolResultBytes({
+      ...envelope,
+      nextCursor: encodeWaveCursor(waveId, wave.total_members),
+      next: `${WAVE_PAGE_NEXT_PAGE} ${WAVE_PAGE_NEXT_TRUNCATED} ${wavePageUnlisted(wave.total_members)}`,
+      members: [],
+    });
+    const entries: Array<WaveStatusMember> = [];
+    let unlisted: number | undefined;
+    for (const member of remaining.slice(0, WAVE_PAGE_MAX_MEMBERS)) {
+      const [task] =
+        member.task_id === null
+          ? []
+          : (yield* loadTasks(wave.thread_id, [member.task_id])).filter(
+              (task) =>
+                task.id === member.task_id &&
+                isTaskOn(task, wave.thread_id) &&
+                task.waveId === waveId &&
+                task.childThreadId === member.thread_id,
+            );
+      const budget = THREAD_READ_RESULT_MAX_BYTES - used - 2;
+      const entry = waveMemberWithin(
+        {
+          seatIndex: member.seat_index,
+          label: member.label,
+          synthesis: isSynthesisSeat(wave, member.seat_index),
+          status: member.status,
+          task:
+            task === undefined
+              ? null
+              : owned === undefined
+                ? settledSiblingResult(scope, task)
+                : yield* withTelemetry(
+                    (yield* prepareTaskResult(scope, task)).result,
+                    wave.thread_id,
+                  ),
+        },
+        // Later members join only whole; one that needs cutting starts the next page.
+        entries.length === 0 ? budget : Number.POSITIVE_INFINITY,
+      );
+      const bytes = toolResultBytes(entry) + 2;
+      if (entries.length > 0 && bytes > budget) break;
+      if (task !== undefined && entry.task === null) unlisted = member.seat_index;
+      entries.push(entry);
+      used += bytes;
+    }
+    const following = remaining[entries.length];
+    const nextCursor =
+      following === undefined ? null : encodeWaveCursor(waveId, following.seat_index);
+    const truncated = entries.some(
+      (entry) => entry.task !== null && entry.task.summaryTruncated === true,
+    );
+    const next = [
+      ...(nextCursor === null ? [] : [WAVE_PAGE_NEXT_PAGE]),
+      ...(truncated ? [WAVE_PAGE_NEXT_TRUNCATED] : []),
+      ...(unlisted === undefined ? [] : [wavePageUnlisted(unlisted)]),
+    ].join(" ");
+    return {
+      ...envelope,
+      nextCursor,
+      ...(next === "" ? {} : { next }),
+      members: entries,
     } satisfies OrchestratorMcpWaveStatusResult;
   });
 
@@ -2618,13 +2836,16 @@ const make = Effect.gen(function* () {
   ) {
     const scope = yield* requireThreadScope(callerScope, "task_status");
     yield* requireCapability(scope);
+    if (input.cursor !== undefined && input.waveId === undefined) {
+      return yield* failure("invalid_request", "Pass cursor only with waveId.");
+    }
     if (!isTaskStatusInput(input)) {
       return yield* failure(
         "invalid_request",
         "Pass exactly one of taskId, taskIds (1 to 20), or waveId.",
       );
     }
-    if (input.waveId !== undefined) return yield* inspectWave(scope, input.waveId);
+    if (input.waveId !== undefined) return yield* inspectWave(scope, input.waveId, input.cursor);
     if (input.taskIds !== undefined) {
       return { tasks: yield* inspectTasks(scope, input.taskIds, false) };
     }
@@ -3440,7 +3661,17 @@ const make = Effect.gen(function* () {
           `A wave requires 1 to ${MAX_WAVE_SEATS} expanded seats.`,
         );
       }
-      if (input.synthesis !== undefined && !synthesisBriefFits(input.synthesis.task, seatCount)) {
+      const wakePolicy = input.wakePolicy ?? roster?.wakePolicy ?? "all_settled";
+      if (wakePolicy === "each" && seatCount > MAX_EACH_WAKE_SEATS) {
+        return yield* failure(
+          "invalid_request",
+          `wakePolicy "each" allows at most ${MAX_EACH_WAKE_SEATS} seats. Use "all_settled" or "first_failure_or_all", then page results with task_status({ waveId, cursor }).`,
+        );
+      }
+      if (
+        input.synthesis !== undefined &&
+        !synthesisBriefFits(input.synthesis.task, seatCount, waveIdFor(commandId))
+      ) {
         return yield* failure(
           "invalid_request",
           "The synthesis brief and primary seat outcomes must fit within 48,000 UTF-8 bytes.",
@@ -3659,7 +3890,7 @@ const make = Effect.gen(function* () {
         ...(roster === undefined ? {} : { rosterId: roster.id, rosterName: roster.name }),
         ...(input.title === undefined ? {} : { title: input.title }),
         maxParallel,
-        wakePolicy: input.wakePolicy ?? roster?.wakePolicy ?? "all_settled",
+        wakePolicy,
       });
       if (result.wave === undefined)
         return yield* failure("orchestration_error", "Wave was not recorded.");

@@ -31,6 +31,23 @@ describe("parseProjectFile", () => {
       }`),
     ).toEqual({ defaultThreadEnvMode: "worktree" });
   });
+
+  it("keeps other settings when a legacy each-wake roster exceeds the seat cap", () => {
+    const roster = { id: "wide", name: "Wide", keywords: ["wide"], wakePolicy: "each" };
+    const parsed = parseProjectFile(
+      JSON.stringify({
+        worktreeSubmodules: "none",
+        ignoreRepositories: ["vendor/lib"],
+        teamRosters: [{ ...roster, seats: [{ id: "seat", count: 21 }] }],
+      }),
+    );
+
+    expect(parsed).toEqual({
+      worktreeSubmodules: "none",
+      ignoreRepositories: ["vendor/lib"],
+      teamRosters: [{ ...roster, wakePolicy: "all_settled", seats: [{ id: "seat", count: 21 }] }],
+    });
+  });
 });
 
 describe("verification gate proposals", () => {
