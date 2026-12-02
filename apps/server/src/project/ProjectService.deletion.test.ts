@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -67,14 +68,17 @@ const layerDatabase = SqlitePersistence.layerMemory.pipe(
   Layer.provideMerge(NodeServices.layer),
 );
 
-const seedProject = Effect.fn("ProjectDeletionTest.seedProject")(function* (projectId: ProjectId) {
+const seedProject = Effect.fn("ProjectDeletionTest.seedProject")(function* (
+  projectId: ProjectId,
+  workspaceRoot = `/work/${projectId}`,
+) {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
     INSERT INTO projection_projects (
       project_id, title, workspace_root, default_model_selection_json,
       scripts_json, created_at, updated_at, deleted_at
     ) VALUES (
-      ${projectId}, 'Deletion test', ${`/work/${projectId}`}, NULL,
+      ${projectId}, 'Deletion test', ${workspaceRoot}, NULL,
       '[]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL
     )
   `;
@@ -251,6 +255,80 @@ it.effect("retries a partial project deletion without repeating child events or 
           ],
         );
       }
+    }).pipe(Effect.provide(layerServices));
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("refuses to remove the No project, even with force", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    const projectId = ProjectId.make("project:scratch");
+    yield* seedProject(projectId, path.resolve(config.baseDir, "scratch"));
+
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectService.make;
+      const failure = yield* service
+        .delete({ commandId: CommandId.make("command:scratch-delete"), projectId, force: true })
+        .pipe(Effect.flip);
+      assert.instanceOf(failure, ProjectService.ProjectInvalidError);
+      assert.match(failure.message, /"No project"/);
+      assert.isTrue(Option.isSome(yield* service.getById(projectId)));
+    }).pipe(Effect.provide(layerServices));
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("deletes a thread launched while the project's threads were being deleted", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:launch-race");
+    const listed = ThreadId.make("thread:listed");
+    const launched = ThreadId.make("thread:launched-during-cascade");
+    const late = ThreadId.make("thread:launched-after-delete");
+    yield* seedProject(projectId);
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const launch = (threadId: ThreadId) =>
+        eventSink.commitCommand({
+          commandId: CommandId.make(`command:launch:${threadId}`),
+          commandType: "thread.create",
+          threadId,
+          acceptedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+          events: [nativeThreadCreated(projectId, threadId)],
+          effects: [],
+        });
+      yield* eventSink.write({ events: [nativeThreadCreated(projectId, listed)] });
+      // The launch passed its project check before the delete and commits mid-cascade.
+      const racingEventSink = EventSink.EventSinkV2.of({
+        ...eventSink,
+        commitCommand: Effect.fn("ProjectDeletionTest.launchMidCascade")(function* (
+          input: Parameters<EventSink.EventSinkV2Shape["commitCommand"]>[0],
+        ) {
+          if (input.threadId === listed) yield* launch(launched);
+          return yield* eventSink.commitCommand(input);
+        }),
+      });
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(EventSink.EventSinkV2, racingEventSink),
+      );
+
+      const deleted = yield* service.delete({
+        commandId: CommandId.make("command:launch-race-delete"),
+        projectId,
+        force: true,
+      });
+
+      assert.isNotNull(deleted.deletedAt);
+      for (const threadId of [listed, launched]) {
+        assert.isNotNull((yield* projections.getThreadProjection(threadId)).thread.deletedAt);
+      }
+      const refused = yield* launch(late);
+      assert.equal(refused.receipt.status, "rejected");
+      assert.equal(refused.receipt.error, "Project not found.");
+      assert.isFalse(refused.committed);
+      const shell = yield* projections.getShellSnapshot({ projectId });
+      assert.deepEqual([...shell.threads, ...shell.archivedThreads], []);
     }).pipe(Effect.provide(layerServices));
   }).pipe(Effect.provide(layerDatabase)),
 );

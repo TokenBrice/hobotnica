@@ -5510,6 +5510,132 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     expect(store.getState().selectedProjectFilterId).toBeNull();
   });
 
+  const projectRemovalSnapshot = (sequence: number, projectIds: ReadonlyArray<string>) => ({
+    kind: "snapshot",
+    snapshot: {
+      schemaVersion: 2,
+      snapshotSequence: sequence,
+      projects: projectIds.map((id) => ({
+        id,
+        title: id,
+        workspaceRoot: `/repo/${id}`,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: T0,
+        updatedAt: T0,
+      })),
+      threads: [
+        makeThreadShell("t-a", { projectId: "proj-a" }),
+        makeThreadShell("t-a2", { projectId: "proj-a" }),
+        makeThreadShell("t-b", { projectId: "proj-b" }),
+      ].filter((thread) => projectIds.includes(thread.projectId)),
+      archivedThreads: [],
+    },
+  });
+
+  async function storeWithActiveProjectThread() {
+    const connected = await connectedStore();
+    const { store, ws } = connected;
+    const shellReq = ws.findRequests("orchestration.subscribeShell")[0]!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellReq.id,
+      values: [projectRemovalSnapshot(10, ["proj-a", "proj-b"]), { kind: "synchronized" }],
+    });
+    store.getState().selectThread("t-a");
+    const projection = makeProjection("t-a");
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: ws.findRequests("orchestration.subscribeThread")[0]!.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 10,
+          projection: { ...projection, thread: { ...projection.thread, projectId: "proj-a" } },
+        },
+      ],
+    });
+    for (const threadId of ["t-a", "t-a2", "t-b"]) {
+      store.getState().setThreadDraft(threadId, { text: `draft ${threadId}`, attachments: [] });
+      void store.getState().loadThreadSubagents(threadId);
+    }
+    return { ...connected, shellReq };
+  }
+
+  const expectProjectAForgotten = (store: ReturnType<typeof createCockpitStore>) => {
+    const state = store.getState();
+    expect(state.activeThreadId).toBeNull();
+    expect(Object.keys(state.draftsByThreadId)).toEqual(["t-b"]);
+    expect(Object.keys(state.threadSubagentsByThreadId)).toEqual(["t-b"]);
+  };
+
+  it("clears the selection, drafts and subagents of a project this client removes", async () => {
+    const { store, ws, storage } = await storeWithActiveProjectThread();
+    expect(store.getState().activeThreadId).toBe("t-a");
+
+    const removed = store.getState().deleteProject("proj-a", { force: true });
+    const request = ws.findRequests("projects.mutate")[0]!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: request.id,
+      exit: { _tag: "Success", value: { id: "proj-a" } },
+    });
+    await removed;
+
+    expectProjectAForgotten(store);
+    expect(readPersistedNavigation(storage).activeThreadId).toBeNull();
+  });
+
+  it.each(["project.removed", "snapshot"] as const)(
+    "clears the selection, drafts and subagents of a project another client removes (%s)",
+    async (via) => {
+      const { store, ws, shellReq, storage } = await storeWithActiveProjectThread();
+      // The server deletes the project's threads before the project itself.
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: shellReq.id,
+        values: [
+          { kind: "thread.removed", threadId: "t-a", location: "active", sequence: 11 },
+          { kind: "thread.removed", threadId: "t-a2", location: "active", sequence: 12 },
+        ],
+      });
+      expect(store.getState().activeThreadId).toBe("t-a");
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: shellReq.id,
+        values: [
+          via === "snapshot"
+            ? projectRemovalSnapshot(13, ["proj-b"])
+            : { kind: "project.removed", projectId: "proj-a", sequence: 13 },
+        ],
+      });
+
+      expect(store.getState().activeThreadId).toBeNull();
+      expect(readPersistedNavigation(storage).activeThreadId).toBeNull();
+      expect(store.getState().draftsByThreadId).not.toHaveProperty("t-a");
+      expect(store.getState().draftsByThreadId).toHaveProperty("t-b");
+      expect(store.getState().threadSubagentsByThreadId).not.toHaveProperty("t-a");
+      expect(store.getState().threadSubagentsByThreadId).toHaveProperty("t-b");
+    },
+  );
+
+  it("lets Escape cancel an idle Settings project removal before closing Settings", () => {
+    const store = createCockpitStore({ storage: makeMemoryStorage() });
+    store.getState().openSettingsModal("general");
+    store.getState().setSettingsProjectRemoval({ projectId: "proj-a", pending: true });
+    store.getState().closeSettingsModal();
+    expect(store.getState().settingsModalOpen).toBe(true);
+    expect(store.getState().settingsProjectRemoval).toEqual({ projectId: "proj-a", pending: true });
+
+    store.getState().setSettingsProjectRemoval({ projectId: "proj-a", pending: false });
+    store.getState().closeSettingsModal();
+    expect(store.getState().settingsModalOpen).toBe(true);
+    expect(store.getState().settingsProjectRemoval).toBeNull();
+
+    store.getState().closeSettingsModal();
+    expect(store.getState().settingsModalOpen).toBe(false);
+  });
+
   it("requests the read-only verification diff with the green tree and base commit", async () => {
     const { store, ws } = await connectedStore();
     const pending = store.getState().fetchVerifyGateDiff({

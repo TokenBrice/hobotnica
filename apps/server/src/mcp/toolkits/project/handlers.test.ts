@@ -1322,6 +1322,7 @@ it.effect("deleting a project through MCP also discards its clone record", () =>
           delete: (input) => Effect.succeed(deletedProject(input.projectId)),
         }),
         Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({
+          get: () => Effect.succeed(null),
           discard: (projectId) => Effect.sync(() => void discarded.push(projectId)),
         }),
       ),
@@ -1375,6 +1376,9 @@ it.effect("an agent cannot delete the built-in scratch project, even with force"
     expect(refused.at(-1)?.result).toMatchObject({
       code: "invalid_request",
       message: expect.stringMatching(/scratch|no project/i),
+    });
+    expect(refused.at(-1)?.result).not.toMatchObject({
+      message: expect.stringMatching(/Settings/),
     });
   }),
 );

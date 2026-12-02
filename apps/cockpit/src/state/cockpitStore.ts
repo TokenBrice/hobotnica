@@ -314,6 +314,11 @@ export interface InspectedChildState {
   readonly nativeRefreshedAtMs: number | null;
 }
 
+export interface SettingsProjectRemoval {
+  readonly projectId: string;
+  readonly pending: boolean;
+}
+
 export interface ThreadSubagentsCache {
   readonly entries: ReadonlyArray<WireOrchestrationV2SubagentSummary>;
   readonly nextCursor: string | null;
@@ -409,6 +414,8 @@ export interface CockpitStoreState {
   /** Unsaved edits in the settings modal; closing it first asks to discard them. */
   readonly settingsDirty: boolean;
   readonly settingsDiscardPrompt: SettingsModalTab | "close" | null;
+  /** The project whose removal Settings is confirming; Escape cancels it before closing Settings. */
+  readonly settingsProjectRemoval: SettingsProjectRemoval | null;
   readonly saveRosterTarget: SaveRosterTarget | null;
   readonly providerAuthByInstanceId: Readonly<Record<string, WireProviderAuthState | null>>;
   readonly projectClonesById: Readonly<Record<string, WireProjectCloneSnapshot>>;
@@ -523,6 +530,7 @@ export interface CockpitStoreState {
   readonly setSettingsModalTab: (tab: SettingsModalTab) => void;
   readonly setSettingsDirty: (dirty: boolean) => void;
   readonly setSettingsDiscardPrompt: (prompt: SettingsModalTab | "close" | null) => void;
+  readonly setSettingsProjectRemoval: (removal: SettingsProjectRemoval | null) => void;
   readonly openSaveRosterDialog: (target: SaveRosterTarget | null) => void;
   readonly setShowRawDelegationTools: (show: boolean) => void;
   readonly setStreamWidth: (width: CockpitStreamWidth) => void;
@@ -2067,7 +2075,15 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           knownProjectIdentitiesSequence =
             response.projectIdentities != null ? response.snapshotSequence : null;
           shellCursor = null;
+          const before = get().shell;
           set((state) => syncShellDerived(applyShellHttpSnapshot(state.shell, response)));
+          const { projectsById } = get().shell;
+          forgetRemovedProjects(
+            before,
+            new Set(
+              Object.keys(before.projectsById).filter((id) => !Object.hasOwn(projectsById, id)),
+            ),
+          );
         }
         startShellSubscription();
       } catch (error) {
@@ -2168,6 +2184,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         cursor === knownProjectIdentitiesSequence;
 
       const applyFrames = (frames: ReadonlyArray<WireOrchestrationV2ShellStreamItem>) => {
+        const removedProjectIds = new Set<string>();
+        let shellBeforeFrames = get().shell;
         set((state) => {
           const recovered = shellStreamError !== null && state.lastError === shellStreamError;
           shellStreamError = null;
@@ -2175,7 +2193,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           const cursor = readShellCursor(current);
           let shell = cursor === current.cursor ? current : { ...current, cursor };
           let threadSubagents = state.threadSubagentsByThreadId;
-          let projectFilter: { selectedProjectFilterId: null } | null = null;
+          shellBeforeFrames = current;
           for (const item of frames) {
             if (
               item.kind === "project.updated" ||
@@ -2184,12 +2202,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ) {
               knownProjectIdentitiesSequence = null;
             }
-            if (
-              item.kind === "project.removed" &&
-              item.projectId === state.selectedProjectFilterId
-            ) {
-              projectFilter = { selectedProjectFilterId: null };
-            }
+            if (item.kind === "project.removed") removedProjectIds.add(item.projectId);
             shell = applyShellStreamItem(shell, item);
             const removedId =
               item.kind === "thread.removed" &&
@@ -2209,24 +2222,24 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               shell.cursor === null || shell.cursor === current.cursor
                 ? null
                 : { base: current.cursor, sequence: shell.cursor };
-            return threadSubagents === state.threadSubagentsByThreadId &&
-              !recovered &&
-              projectFilter === null
+            return threadSubagents === state.threadSubagentsByThreadId && !recovered
               ? state
               : {
                   threadSubagentsByThreadId: threadSubagents,
                   ...(recovered ? { lastError: null } : {}),
-                  ...projectFilter,
                 };
           }
           shellCursor = null;
+          for (const projectId of Object.keys(current.projectsById)) {
+            if (!Object.hasOwn(shell.projectsById, projectId)) removedProjectIds.add(projectId);
+          }
           return {
             ...syncShellDerived(shell),
             threadSubagentsByThreadId: threadSubagents,
             ...(recovered ? { lastError: null } : {}),
-            ...projectFilter,
           };
         });
+        forgetRemovedProjects(shellBeforeFrames, removedProjectIds);
         if (frames.some((item) => item.kind === "snapshot-required")) {
           shellReadyForLaunch = false;
           void resyncShellViaHttpAndResubscribe();
@@ -2514,6 +2527,52 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           .catch(() => undefined);
       }
     };
+
+    /** A removed project takes its threads: drop the filter, selection, drafts and subagent caches naming them. */
+    function forgetRemovedProjects(before: ShellState, projectIds: ReadonlySet<string>): void {
+      if (projectIds.size === 0) return;
+      const state = get();
+      if (state.selectedProjectFilterId !== null && projectIds.has(state.selectedProjectFilterId)) {
+        set({ selectedProjectFilterId: null });
+      }
+      const threadIds = new Set<string>();
+      for (const threads of [before.threadsById, before.archivedThreadsById]) {
+        for (const thread of Object.values(threads)) {
+          if (projectIds.has(thread.projectId)) threadIds.add(thread.id);
+        }
+      }
+      const { activeThreadId, activeThread } = state;
+      // The project's threads are usually removed in earlier frames; the open projection still names it.
+      const activeProjectId =
+        activeThreadId === null
+          ? undefined
+          : (before.threadsById[activeThreadId]?.projectId ??
+            before.archivedThreadsById[activeThreadId]?.projectId ??
+            (activeThread.threadId === activeThreadId
+              ? activeThread.projection?.thread.projectId
+              : undefined));
+      if (
+        activeThreadId !== null &&
+        activeProjectId !== undefined &&
+        projectIds.has(activeProjectId)
+      ) {
+        threadIds.add(activeThreadId);
+      }
+      if (threadIds.size === 0) return;
+      if (activeThreadId !== null && threadIds.has(activeThreadId)) selectThreadInternal(null);
+      for (const threadId of threadIds) {
+        if (Object.hasOwn(get().draftsByThreadId, threadId)) get().clearThreadDraft(threadId);
+      }
+      set((current) => {
+        let threadSubagentsByThreadId = current.threadSubagentsByThreadId;
+        for (const threadId of threadIds) {
+          threadSubagentsByThreadId = evictThreadSubagents(threadSubagentsByThreadId, threadId);
+        }
+        return threadSubagentsByThreadId === current.threadSubagentsByThreadId
+          ? current
+          : { threadSubagentsByThreadId };
+      });
+    }
 
     function selectThreadInternal(
       threadId: string | null,
@@ -2879,6 +2938,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       settingsModalTab: "providers",
       settingsDirty: false,
       settingsDiscardPrompt: null,
+      settingsProjectRemoval: null,
       saveRosterTarget: null,
       providerAuthByInstanceId: {},
       projectClonesById: {},
@@ -3116,6 +3176,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             settingsModalTab: "providers",
             settingsDirty: false,
             settingsDiscardPrompt: null,
+            settingsProjectRemoval: null,
             saveRosterTarget: null,
             providerAuthByInstanceId: {},
             projectClonesById: {},
@@ -3933,16 +3994,20 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           settingsModalTab: tab ?? state.settingsModalTab,
           ...(state.settingsModalOpen && (tab === undefined || tab === state.settingsModalTab)
             ? {}
-            : { settingsDirty: false, settingsDiscardPrompt: null }),
+            : { settingsDirty: false, settingsDiscardPrompt: null, settingsProjectRemoval: null }),
         }));
       },
 
       closeSettingsModal: () => {
-        set((state) =>
-          state.settingsDirty
+        set((state) => {
+          // An open removal confirmation takes Escape first; one in flight keeps Settings open.
+          if (state.settingsProjectRemoval !== null) {
+            return state.settingsProjectRemoval.pending ? state : { settingsProjectRemoval: null };
+          }
+          return state.settingsDirty
             ? { settingsDiscardPrompt: state.settingsDiscardPrompt === null ? "close" : null }
-            : { settingsModalOpen: false, settingsDiscardPrompt: null },
-        );
+            : { settingsModalOpen: false, settingsDiscardPrompt: null };
+        });
       },
 
       setSettingsModalTab: (settingsModalTab) => {
@@ -3955,6 +4020,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       setSettingsDiscardPrompt: (settingsDiscardPrompt) => {
         set({ settingsDiscardPrompt });
+      },
+
+      setSettingsProjectRemoval: (settingsProjectRemoval) => {
+        set({ settingsProjectRemoval });
       },
 
       openSaveRosterDialog: (saveRosterTarget) => {
@@ -4704,15 +4773,15 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       deleteProject: async (projectId, options) => {
         const client = requireConnectedClient();
+        const epoch = storeEpoch;
+        const before = get().shell;
         await client.callUnary("projects.mutate", {
           type: "project.delete",
           commandId: newClientId("cmd"),
           projectId,
           ...(options?.force === true ? { force: true } : {}),
         });
-        set((state) =>
-          state.selectedProjectFilterId === projectId ? { selectedProjectFilterId: null } : state,
-        );
+        if (epoch === storeEpoch) forgetRemovedProjects(before, new Set([projectId]));
       },
 
       ensureScratchProject: async () => {
@@ -5229,6 +5298,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           settingsModalTab: "providers",
           settingsDirty: false,
           settingsDiscardPrompt: null,
+          settingsProjectRemoval: null,
           saveRosterTarget: null,
           providerAuthByInstanceId: {},
           projectClonesById: {},

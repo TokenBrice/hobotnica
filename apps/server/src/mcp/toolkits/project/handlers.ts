@@ -637,8 +637,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       if (yield* folders.isScratchProject(input.projectId))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
-          message:
-            '"No project" is the built-in scratch project and cannot be deleted through MCP. The user can remove it in Settings.',
+          message: '"No project" is the built-in scratch project and cannot be deleted.',
         });
       const projects = yield* Project.ProjectService;
       const clones = yield* ProjectCloneTracker.ProjectCloneTracker;

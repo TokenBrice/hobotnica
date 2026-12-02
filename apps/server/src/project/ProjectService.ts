@@ -27,6 +27,7 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -202,6 +203,7 @@ export const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const serverConfig = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
@@ -851,6 +853,17 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  // Mirrors ManagedProjectFolders' scratch root, which depends on this service. Every client and
+  // agent deletes through here, so the No project stays even before a client knows its root.
+  const isScratchWorkspace = Effect.fn("ProjectService.isScratchWorkspace")(function* (
+    workspaceRoot: string,
+  ) {
+    const root = path.resolve(serverConfig.baseDir, "scratch");
+    const target = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
+    const candidate = path.resolve(workspaceRoot);
+    return candidate === root || candidate === target;
+  });
+
   const deleteProject: ProjectService["Service"]["delete"] = Effect.fn("ProjectService.delete")(
     function* (input) {
       const { projectId } = input;
@@ -861,10 +874,19 @@ export const make = Effect.gen(function* () {
       }
 
       const isFirstDelete = existing.value.deletedAt === null;
+      if (isFirstDelete && (yield* isScratchWorkspace(existing.value.workspaceRoot))) {
+        return yield* new ProjectInvalidError({
+          projectId,
+          detail: '"No project" holds threads without a project and cannot be removed.',
+        });
+      }
       if (isFirstDelete) {
         yield* deleteChildThreads(input);
       }
       yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
+      // A launch can commit a thread after the cascade listed them. Thread commits refuse a
+      // deleted project, so one sweep after the delete commits finds every such thread.
+      yield* deleteChildThreads({ ...input, force: true });
       if (isFirstDelete) {
         yield* clearProjectSettingsOverrides(projectId);
       }

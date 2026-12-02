@@ -2,7 +2,7 @@ import { type ProjectMutation } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 
 import { type ProjectCloneTracker } from "./ProjectCloneTracker.ts";
-import { type ProjectService } from "./ProjectService.ts";
+import { ProjectInvalidError, type ProjectService } from "./ProjectService.ts";
 
 type ProjectMutations = Pick<ProjectService["Service"], "create" | "delete" | "update">;
 
@@ -68,11 +68,18 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
 // A disconnect after deletion commits must not leave the in-memory clone record behind.
 export const mutateProjectWithClone = Effect.fn("mutateProjectWithClone")(function* (
   projects: ProjectMutations,
-  clones: Pick<ProjectCloneTracker["Service"], "discard">,
+  clones: Pick<ProjectCloneTracker["Service"], "discard" | "get">,
   mutation: ProjectMutation,
 ) {
   if (mutation.type !== "project.delete")
     return yield* projectMutationOperation(projects, mutation);
+  // Discarding a running clone deletes its folder; removing a project must keep files on disk.
+  if ((yield* clones.get(mutation.projectId))?.phase === "running") {
+    return yield* new ProjectInvalidError({
+      projectId: mutation.projectId,
+      detail: "Project cannot be removed while its repository clone is still in progress.",
+    });
+  }
   return yield* projectMutationOperation(projects, mutation).pipe(
     Effect.tap(() => clones.discard(mutation.projectId)),
     Effect.uninterruptible,

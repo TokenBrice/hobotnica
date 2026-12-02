@@ -1,10 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
-import { CommandId, type Project, ProjectId } from "@hobotnica/contracts";
+import {
+  CommandId,
+  type Project,
+  type ProjectCloneSnapshot,
+  ProjectId,
+} from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
-import { ProjectNotEmptyError } from "./ProjectService.ts";
+import { ProjectInvalidError, ProjectNotEmptyError } from "./ProjectService.ts";
 import { mutateProjectWithClone } from "./ProjectMutation.ts";
 
 const projectId = ProjectId.make("project-1");
@@ -24,6 +29,21 @@ const deletedProject: Project = {
   deletedAt: "2026-01-01T00:00:00.000Z",
 };
 
+const runningClone: ProjectCloneSnapshot = {
+  projectId,
+  remoteUrl: "https://example.invalid/kh-frontend.git",
+  destinationPath: "/workspace/kh-frontend",
+  repository: null,
+  phase: "running",
+  stage: "receiving",
+  percent: 40,
+  detail: null,
+  error: null,
+  startedAt: "2026-01-01T00:00:00.000Z",
+  endedAt: null,
+  sequence: 1,
+};
+
 describe("mutateProjectWithClone", () => {
   it.effect("keeps the clone when deletion is rejected", () =>
     Effect.gen(function* () {
@@ -34,11 +54,36 @@ describe("mutateProjectWithClone", () => {
           update: () => Effect.die("unused"),
           delete: () => Effect.fail(rejected),
         },
-        { discard: () => Effect.die("must not discard a project that still exists") },
+        {
+          get: () => Effect.succeed(null),
+          discard: () => Effect.die("must not discard a project that still exists"),
+        },
         { type: "project.delete", commandId: CommandId.make("rejected-delete"), projectId },
       ).pipe(Effect.flip);
 
       expect(result).toBe(rejected);
+    }),
+  );
+
+  it.effect("refuses to remove a project while its clone is still running", () =>
+    Effect.gen(function* () {
+      const result = yield* mutateProjectWithClone(
+        {
+          create: () => Effect.die("unused"),
+          update: () => Effect.die("unused"),
+          delete: () => Effect.die("must not delete a project whose clone is running"),
+        },
+        {
+          get: () => Effect.succeed(runningClone),
+          discard: () => Effect.die("must not discard a running clone's folder"),
+        },
+        { type: "project.delete", commandId: CommandId.make("cloning-delete"), projectId },
+      ).pipe(Effect.flip);
+
+      expect(result).toBeInstanceOf(ProjectInvalidError);
+      expect(result.message).toBe(
+        "Project cannot be removed while its repository clone is still in progress.",
+      );
     }),
   );
 
@@ -58,6 +103,7 @@ describe("mutateProjectWithClone", () => {
           ),
       };
       const clones = {
+        get: () => Effect.succeed(null),
         discard: (id: ProjectId) => Effect.sync(() => void discarded.push(id)),
       };
 

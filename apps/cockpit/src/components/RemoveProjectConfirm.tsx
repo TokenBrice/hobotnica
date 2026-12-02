@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
-import { countKnownProjectThreads, isProjectNotEmptyError } from "../state/projectRemoval.ts";
+import { hasKnownProjectThreads, isProjectNotEmptyError } from "../state/projectRemoval.ts";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
 
 export interface RemovableProject {
@@ -21,40 +21,60 @@ function readErrorMessage(error: unknown): string {
 
 export interface RemoveProjectConfirmProps {
   readonly project: RemovableProject;
-  readonly onCancel: () => void;
-  readonly onRemoved?: () => void;
+  /** Each callback names the project it settles, so a parent that moved on can ignore it. */
+  readonly onCancel: (projectId: string) => void;
+  readonly onRemoved?: (projectId: string) => void;
+  readonly onPendingChange?: (projectId: string, pending: boolean) => void;
+  /** Focused again when the confirmation goes away without removing the project. */
+  readonly returnFocusTo?: HTMLElement | null;
   readonly className?: string;
 }
+
+const FORCE_REMOVE_WARNING =
+  "All threads in this project (including archived and older threads) will be deleted and any running work will stop. Your project folder on disk is kept (clean thread worktrees may be cleaned up if worktree cleanup on delete is enabled).";
 
 export function RemoveProjectConfirm({
   project,
   onCancel,
   onRemoved,
+  onPendingChange,
+  returnFocusTo,
   className,
 }: RemoveProjectConfirmProps) {
   const deleteProject = useCockpitStore((state) => state.deleteProject);
-  const knownThreadCount = useCockpitStore((state) =>
-    countKnownProjectThreads(state.shell, project.id),
-  );
+  // Loaded lists omit older settled threads and idle subagent children, so no count is shown.
+  const knownThreads = useCockpitStore((state) => hasKnownProjectThreads(state.shell, project.id));
   const [serverReportedThreads, setServerReportedThreads] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
-  const needsForce = knownThreadCount > 0 || serverReportedThreads;
+  const needsForce = knownThreads || serverReportedThreads;
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- moves keyboard focus into the confirmation when it appears
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- moves keyboard focus into the confirmation when it appears and hands it back to the trigger when it goes
   useEffect(() => {
     cancelRef.current?.focus({ preventScroll: true });
-  }, []);
+    return () => {
+      const active = globalThis.document?.activeElement;
+      if (returnFocusTo?.isConnected && (active == null || active === globalThis.document?.body)) {
+        returnFocusTo.focus({ preventScroll: true });
+      }
+    };
+  }, [returnFocusTo]);
+
+  const settle = (nextPending: boolean) => {
+    setPending(nextPending);
+    onPendingChange?.(project.id, nextPending);
+  };
 
   const handleRemove = async () => {
-    setPending(true);
+    settle(true);
     setError(null);
     try {
       await deleteProject(project.id, needsForce ? { force: true } : undefined);
-      onRemoved?.();
+      settle(false);
+      onRemoved?.(project.id);
     } catch (cause) {
-      setPending(false);
+      settle(false);
       if (!needsForce && isProjectNotEmptyError(cause)) {
         setServerReportedThreads(true);
         return;
@@ -63,24 +83,18 @@ export function RemoveProjectConfirm({
     }
   };
 
-  const threadWarning =
-    knownThreadCount > 0
-      ? knownThreadCount === 1
-        ? "Its 1 thread and its history will be deleted."
-        : `Its ${knownThreadCount} threads and their history will be deleted.`
-      : "This project still has threads. Removing it also deletes them and their history.";
-
   return (
     <div
       role="alertdialog"
       aria-label={`Remove project ${project.title}`}
+      aria-busy={pending}
       className={`space-y-2 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--surface-panel)] px-3 py-2.5 text-2xs text-[var(--ink-secondary)] ${className ?? ""}`}
     >
       <p className="text-xs font-medium text-[var(--ink-primary)]">
         Remove <span className="break-all">{project.title}</span> from Hobotnica?
       </p>
       <p>
-        Files on disk are kept. Only the registration is removed from Hobotnica
+        Only the registration is removed from Hobotnica
         {project.workspaceRoot.trim().length > 0 ? (
           <>
             {" ("}
@@ -88,12 +102,12 @@ export function RemoveProjectConfirm({
             {")"}
           </>
         ) : null}
-        .
+        .{needsForce ? null : " Your project folder on disk is kept."}
       </p>
       {needsForce ? (
         <p className="flex items-start gap-1.5 text-[var(--status-failed)]">
           <AlertTriangle className="mt-px h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{threadWarning}</span>
+          <span>{FORCE_REMOVE_WARNING}</span>
         </p>
       ) : null}
       {error !== null ? (
@@ -105,8 +119,9 @@ export function RemoveProjectConfirm({
         <button
           ref={cancelRef}
           type="button"
-          onClick={onCancel}
-          className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          disabled={pending}
+          onClick={() => onCancel(project.id)}
+          className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
         >
           Cancel
         </button>
@@ -130,6 +145,7 @@ export interface RemoveProjectDialogProps {
 
 export function RemoveProjectDialog({ project, onClose }: RemoveProjectDialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const pendingRef = useRef(false);
   useRestoreFocus(true);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- window capture Escape closes this dialog before the app panel cascade closes the nav drawer underneath
@@ -138,7 +154,7 @@ export function RemoveProjectDialog({ project, onClose }: RemoveProjectDialogPro
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      if (!pendingRef.current) onClose();
     };
     globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
@@ -150,7 +166,7 @@ export function RemoveProjectDialog({ project, onClose }: RemoveProjectDialogPro
     <div
       className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--surface-scrim)] p-4"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !pendingRef.current) onClose();
       }}
     >
       <div
@@ -169,6 +185,9 @@ export function RemoveProjectDialog({ project, onClose }: RemoveProjectDialogPro
           project={project}
           onCancel={onClose}
           onRemoved={onClose}
+          onPendingChange={(_projectId, pending) => {
+            pendingRef.current = pending;
+          }}
           className="border-transparent"
         />
       </div>

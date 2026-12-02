@@ -24,10 +24,11 @@ export interface ProjectSwitcherProps {
   readonly selectedProjectId: string | null;
   readonly onSelectProject: (projectId: string | null) => void;
   readonly onAddProject: () => void;
-  /** Right-click on a project row; the popover stays open behind the menu. */
+  /** Right-click on a project row; the popover stays open behind the menu until `closeSwitcher`. */
   readonly onProjectContextMenu?: (
     project: ProjectSwitcherItem,
     event: ReactMouseEvent<HTMLButtonElement>,
+    closeSwitcher: () => void,
   ) => void;
   /** "filter" shows "All projects" (for NavRail); "draft" shows "No project" / "Scratch workspace" (for NewThreadDraft). */
   readonly mode: "filter" | "draft";
@@ -458,7 +459,9 @@ export function ProjectSwitcher({
                           ? undefined
                           : (event) => {
                               setActiveIndex(rowIndex);
-                              onProjectContextMenu(project, event);
+                              onProjectContextMenu(project, event, () =>
+                                closePopover({ restoreFocus: true }),
+                              );
                             }
                       }
                       className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] px-2 py-1.5 text-left transition-colors ${

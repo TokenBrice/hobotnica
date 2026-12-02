@@ -200,6 +200,9 @@ function makeServerConfig(
   };
 }
 
+const FORCE_REMOVE_WARNING =
+  "All threads in this project (including archived and older threads) will be deleted and any running work will stop. Your project folder on disk is kept (clean thread worktrees may be cleaned up if worktree cleanup on delete is enabled).";
+
 function makeServerConfigState(
   settings: WireServerSettings,
   providers: ReadonlyArray<WireProviderStatus>,
@@ -2564,7 +2567,7 @@ describe("SettingsModal", () => {
     const confirm = () =>
       container.querySelector<HTMLElement>('[role="alertdialog"][aria-label^="Remove project"]');
     expect(confirm()?.getAttribute("aria-label")).toBe("Remove project old-repo");
-    expect(confirm()?.textContent).toContain("Files on disk are kept");
+    expect(confirm()?.textContent).toContain("Your project folder on disk is kept.");
     expect(confirm()?.textContent).toContain("~/git/old-repo");
     expect(confirm()?.textContent).not.toContain("deleted");
     expect(document.activeElement?.textContent).toBe("Cancel");
@@ -2574,7 +2577,7 @@ describe("SettingsModal", () => {
       await Promise.resolve();
     });
     expect(deleteProject).toHaveBeenNthCalledWith(1, "proj-old", undefined);
-    expect(confirm()?.textContent).toContain("This project still has threads");
+    expect(confirm()?.textContent).toContain(FORCE_REMOVE_WARNING);
     expect(confirm()?.querySelector('[role="alert"]')).toBeNull();
 
     await act(async () => {
@@ -2589,7 +2592,8 @@ describe("SettingsModal", () => {
         .querySelector<HTMLButtonElement>('button[aria-label="Remove project busy-repo"]')!
         .click();
     });
-    expect(confirm()?.textContent).toContain("Its 1 thread and its history will be deleted.");
+    expect(confirm()?.textContent).toContain(FORCE_REMOVE_WARNING);
+    expect(confirm()?.textContent).not.toMatch(/\b1 thread\b/);
     await act(async () => {
       findButtonByText(confirm()!, "Remove project and threads")!.click();
       await Promise.resolve();
@@ -2604,6 +2608,164 @@ describe("SettingsModal", () => {
     });
     expect(confirm()).toBeNull();
     expect(deleteProject).toHaveBeenCalledTimes(3);
+  });
+
+  it("scopes project removal: Escape cancels only the confirmation, focus returns to the row, and an in-flight removal keeps its own outcome", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const settings = makeSettings();
+    const project = (id: string, title: string) => ({
+      id,
+      title,
+      workspaceRoot: `/home/dev/git/${title}`,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: T0,
+      updatedAt: T0,
+    });
+    let rejectAlpha: (error: Error) => void = () => undefined;
+    const deleteProject = vi
+      .fn<(projectId: string, options?: { readonly force?: boolean }) => Promise<void>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectAlpha = reject;
+          }),
+      );
+    const onClose = vi.fn();
+    useCockpitStore.setState({
+      providers: [],
+      settings,
+      serverConfig: makeServerConfigState(settings, [], {
+        scratchWorkspaceRoot: "/home/dev/.hobotnica/scratch",
+      }),
+      shell: {
+        ...useCockpitStore.getState().shell,
+        projectsById: {
+          "proj-alpha": project("proj-alpha", "alpha"),
+          "proj-beta": project("proj-beta", "beta"),
+        },
+        threadsById: {},
+        archivedThreadsById: {},
+        olderSettled: {
+          before: T0,
+          asOfSequence: 1,
+          counts: [{ projectId: "proj-alpha", count: 2 }],
+        },
+      },
+      settingsProjectRemoval: null,
+      deleteProject,
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    await act(async () => {
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={onClose} />);
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    });
+    const removeButton = (title: string) =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="Remove project ${title}"]`)!;
+    const confirm = () =>
+      container.querySelector<HTMLElement>('[role="alertdialog"][aria-label^="Remove project"]');
+    const pressEscape = () => {
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+    };
+
+    act(() => {
+      removeButton("beta").focus();
+      removeButton("beta").click();
+    });
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    pressEscape();
+    expect(confirm()).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(removeButton("beta"));
+
+    // Older settled threads the shell has not loaded still need force, known before any request.
+    act(() => {
+      removeButton("alpha").click();
+    });
+    expect(confirm()?.textContent).toContain(FORCE_REMOVE_WARNING);
+    await act(async () => {
+      findButtonByText(confirm()!, "Remove project and threads")!.click();
+      await Promise.resolve();
+    });
+    expect(deleteProject).toHaveBeenCalledWith("proj-alpha", { force: true });
+    expect(removeButton("beta").disabled).toBe(true);
+    expect(findButtonByText(confirm()!, "Cancel")!.disabled).toBe(true);
+    pressEscape();
+    expect(confirm()?.getAttribute("aria-label")).toBe("Remove project alpha");
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rejectAlpha(
+        new Error("Project cannot be removed while its repository clone is still in progress."),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(confirm()?.getAttribute("aria-label")).toBe("Remove project alpha");
+    expect(confirm()?.querySelector('[role="alert"]')?.textContent).toBe(
+      "Project cannot be removed while its repository clone is still in progress.",
+    );
+    expect(removeButton("beta").disabled).toBe(false);
+    pressEscape();
+    expect(confirm()).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    pressEscape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps project removal off until server settings say which project is built in", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    useCockpitStore.setState({
+      providers: [],
+      settings: makeSettings(),
+      serverConfig: createInitialServerConfigState(),
+      shell: {
+        ...useCockpitStore.getState().shell,
+        projectsById: {
+          "proj-scratch": {
+            id: "proj-scratch",
+            title: "Scratch",
+            workspaceRoot: "/home/dev/.hobotnica/scratch",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: T0,
+            updatedAt: T0,
+          },
+        },
+      },
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+    });
+
+    await act(async () => {
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    const loading = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Projects can be removed once server settings load"]',
+    );
+    expect(loading?.disabled).toBe(true);
   });
 
   it("closes on backdrop mousedown only, disables clean Save buttons with inline Saved/validation feedback, and lists Ctrl+B and Alt+T in Keybindings", async () => {

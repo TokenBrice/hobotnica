@@ -60,7 +60,7 @@ import {
   type ThreadMenuMove,
 } from "../state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
-import { isScratchProject } from "../state/projectRemoval.ts";
+import { projectRemovalBlock } from "../state/projectRemoval.ts";
 import { getOptionValue, resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import {
   createSettledNavSummaryFromAppThread,
@@ -1197,9 +1197,6 @@ export const NavRail = memo(function NavRail({
     return thread && isThreadSettled(thread) ? thread : null;
   });
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
-  const scratchWorkspaceRoot = useCockpitStore(
-    (state) => state.serverConfig.config?.scratchWorkspaceRoot ?? null,
-  );
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const pendingGitHobotnicaDrafts = useCockpitStore((state) => state.pendingGitHobotnicaDrafts);
   const lastVisitedAtByThreadId = useCockpitStore((state) => state.lastVisitedAtByThreadId);
@@ -1433,15 +1430,18 @@ export const NavRail = memo(function NavRail({
     if (isOverlay) onCloseOverlay?.();
   };
 
+  const closeRemoveProjectDialog = useCallback(() => setRemoveProjectTarget(null), []);
+
   const handleProjectContextMenu = (
     project: NavProjectRef,
     event: ReactMouseEvent<HTMLButtonElement>,
+    closeSwitcher: () => void,
   ) => {
     if (prefersNativeContextMenu(event)) return;
     event.preventDefault();
     event.stopPropagation();
     const { x, y } = resolveContextMenuCoords(event, event.currentTarget);
-    const builtIn = isScratchProject(project, scratchWorkspaceRoot);
+    const block = projectRemovalBlock(project, useCockpitStore.getState().serverConfig.config);
     openContextMenu(
       x,
       y,
@@ -1454,16 +1454,27 @@ export const NavRail = memo(function NavRail({
             id: "select-project",
             label: "Select project",
             checked: selectedProjectFilterId === project.id,
-            onSelect: () => setSelectedProjectFilterId(project.id),
+            onSelect: () => {
+              closeSwitcher();
+              setSelectedProjectFilterId(project.id);
+            },
           },
           { kind: "separator", id: "project-separator" },
           {
             kind: "action",
             id: "remove-project",
-            label: builtIn ? "Built-in workspace cannot be removed" : "Remove project",
-            danger: !builtIn,
-            disabled: builtIn,
-            onSelect: () => setRemoveProjectTarget(project),
+            label:
+              block === "built-in"
+                ? "Built-in workspace cannot be removed"
+                : block === "loading"
+                  ? "Remove project (loading settings)"
+                  : "Remove project",
+            danger: block === null,
+            disabled: block !== null,
+            onSelect: () => {
+              closeSwitcher();
+              setRemoveProjectTarget(project);
+            },
           },
         ],
       },
@@ -2643,10 +2654,7 @@ export const NavRail = memo(function NavRail({
       {removeProjectTarget !== null ? (
         <PanelErrorBoundary panelName="Remove project" inline={true}>
           <Suspense fallback={null}>
-            <RemoveProjectDialog
-              project={removeProjectTarget}
-              onClose={() => setRemoveProjectTarget(null)}
-            />
+            <RemoveProjectDialog project={removeProjectTarget} onClose={closeRemoveProjectDialog} />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}

@@ -1005,36 +1005,47 @@ const layerBase: Layer.Layer<
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
 
-          // Planning does not lock the source. Once deletion commits, maintenance
-          // can remove its checkpoints, so a new fork must not revive that history.
-          if (input.commandType === "thread.fork") {
-            for (const event of input.events) {
-              if (event.type !== "thread.created" || event.payload.forkedFrom?.type !== "run")
-                continue;
-              const sourceId = event.payload.forkedFrom.threadId;
-              const source = yield* sql`
-                SELECT 1 FROM orchestration_v2_projection_threads
-                WHERE thread_id = ${sourceId} AND deleted_at IS NULL
-              `;
-              if (source.length === 0) {
-                const receipt: CommandReceiptStore.CommandReceiptV2 = {
-                  commandId: input.commandId,
-                  threadId: input.threadId,
-                  commandType: input.commandType,
-                  acceptedAt: input.acceptedAt,
-                  resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
-                  status: "rejected",
-                  error: "Cannot fork a missing or deleted thread.",
-                };
-                yield* commandReceipts.upsert(receipt);
-                return {
-                  receipt,
-                  storedEvents: [],
-                  committed: false as const,
-                  cancelledEffectIds: [],
-                };
-              }
-            }
+          const reject = Effect.fn("orchestrationV2.EventSink.rejectCommand")(function* (
+            error: string,
+          ) {
+            const receipt: CommandReceiptStore.CommandReceiptV2 = {
+              commandId: input.commandId,
+              threadId: input.threadId,
+              commandType: input.commandType,
+              acceptedAt: input.acceptedAt,
+              resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+              status: "rejected",
+              error,
+            };
+            yield* commandReceipts.upsert(receipt);
+            return {
+              receipt,
+              storedEvents: [],
+              committed: false as const,
+              cancelledEffectIds: [],
+            };
+          });
+
+          for (const event of input.events) {
+            if (event.type !== "thread.created") continue;
+            // Launches check the project long before they commit. A project deletion sweeps its
+            // threads after it commits, so a thread must not land in a project already deleted.
+            const deletedProject = yield* sql`
+              SELECT 1 FROM projection_projects
+              WHERE project_id = ${event.payload.projectId} AND deleted_at IS NOT NULL
+            `;
+            if (deletedProject.length > 0) return yield* reject("Project not found.");
+            // Planning does not lock the source. Once deletion commits, maintenance
+            // can remove its checkpoints, so a new fork must not revive that history.
+            if (input.commandType !== "thread.fork" || event.payload.forkedFrom?.type !== "run")
+              continue;
+            const sourceId = event.payload.forkedFrom.threadId;
+            const source = yield* sql`
+              SELECT 1 FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${sourceId} AND deleted_at IS NULL
+            `;
+            if (source.length === 0)
+              return yield* reject("Cannot fork a missing or deleted thread.");
           }
 
           const runId = input.updateDelegatedCompletionOnlyRunId;

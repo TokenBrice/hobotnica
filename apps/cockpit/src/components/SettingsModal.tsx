@@ -47,7 +47,7 @@ import { findProviderForCanonicalKey, resolvePreferredEditor } from "../state/co
 import { useCockpitStore, type SettingsModalTab } from "../state/cockpitStore.ts";
 import type { CockpitStreamWidth } from "../state/localPersistence.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
-import { isScratchProject } from "../state/projectRemoval.ts";
+import { projectRemovalBlock } from "../state/projectRemoval.ts";
 import { formatResetCountdown } from "../state/providerOptions.ts";
 import {
   CANONICAL_PROVIDER_META,
@@ -2153,7 +2153,10 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
   const [savedField, setSavedField] = useState<string | null>(null);
   const [baseDirError, setBaseDirError] = useState<string | null>(null);
   const [autoSettleError, setAutoSettleError] = useState<string | null>(null);
-  const [removingProjectId, setRemovingProjectId] = useState<string | null>(null);
+  const projectRemoval = useCockpitStore((state) => state.settingsProjectRemoval);
+  const setProjectRemoval = useCockpitStore((state) => state.setSettingsProjectRemoval);
+  const [removeTrigger, setRemoveTrigger] = useState<HTMLElement | null>(null);
+  const removingProjectId = projectRemoval?.projectId ?? null;
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears inline Saved feedback timer on unmount
@@ -2182,6 +2185,11 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
         .toSorted((left, right) => left.title.localeCompare(right.title)),
     [projectsById],
   );
+  const settleProjectRemoval = (projectId: string) => {
+    if (useCockpitStore.getState().settingsProjectRemoval?.projectId === projectId) {
+      setProjectRemoval(null);
+    }
+  };
   const removingProject =
     removingProjectId === null
       ? null
@@ -2574,13 +2582,13 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
               </div>
               <ul className="max-h-36 space-y-1 overflow-x-hidden overflow-y-auto">
                 {registeredProjects.map((project) => {
-                  const builtIn = isScratchProject(
-                    project,
-                    serverConfig?.scratchWorkspaceRoot ?? null,
-                  );
-                  const removeLabel = builtIn
-                    ? "Built-in scratch workspace cannot be removed"
-                    : `Remove project ${project.title}`;
+                  const block = projectRemovalBlock(project, serverConfig);
+                  const removeLabel =
+                    block === "built-in"
+                      ? "Built-in scratch workspace cannot be removed"
+                      : block === "loading"
+                        ? "Projects can be removed once server settings load"
+                        : `Remove project ${project.title}`;
                   return (
                     <li
                       key={project.id}
@@ -2602,10 +2610,15 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
                         </span>
                         <button
                           type="button"
-                          disabled={builtIn}
-                          onClick={() => setRemovingProjectId(project.id)}
+                          disabled={block !== null || projectRemoval?.pending === true}
+                          onClick={(event) => {
+                            setRemoveTrigger(event.currentTarget);
+                            setProjectRemoval({ projectId: project.id, pending: false });
+                          }}
                           aria-label={removeLabel}
-                          title={builtIn ? removeLabel : "Remove project (files on disk are kept)"}
+                          title={
+                            block === null ? "Remove project (files on disk are kept)" : removeLabel
+                          }
                           className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--ink-muted)]"
                         >
                           <Trash2 className="h-3 w-3" aria-hidden="true" />
@@ -2619,8 +2632,16 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
                 <RemoveProjectConfirm
                   key={removingProject.id}
                   project={removingProject}
-                  onCancel={() => setRemovingProjectId(null)}
-                  onRemoved={() => setRemovingProjectId(null)}
+                  returnFocusTo={removeTrigger}
+                  onCancel={settleProjectRemoval}
+                  onRemoved={settleProjectRemoval}
+                  onPendingChange={(projectId, pending) => {
+                    if (
+                      useCockpitStore.getState().settingsProjectRemoval?.projectId === projectId
+                    ) {
+                      setProjectRemoval({ projectId, pending });
+                    }
+                  }}
                 />
               ) : null}
             </div>
@@ -3197,7 +3218,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
   const requestClose = useCallback(() => {
     const state = useCockpitStore.getState();
-    if (state.settingsDirty) state.closeSettingsModal();
+    if (state.settingsDirty || state.settingsProjectRemoval !== null) state.closeSettingsModal();
     else onClose();
   }, [onClose]);
 

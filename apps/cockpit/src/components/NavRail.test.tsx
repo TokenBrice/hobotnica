@@ -689,10 +689,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       container.querySelector('[role="dialog"][aria-label="Filter by project"]'),
     ).not.toBeNull();
 
+    // Keyboard activation clicks the item with no outside mousedown to close the switcher.
     await act(async () => {
-      const item = menuItem("Remove project")!;
-      item.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-      item.click();
+      menuItem("Remove project")!.click();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -701,8 +700,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const dialog = removeDialog()!;
     expect(dialog).not.toBeNull();
     expect(dialog.textContent).toContain("Remove Alpha Repo from Hobotnica?");
-    expect(dialog.textContent).toContain("Files on disk are kept");
-    expect(dialog.textContent).toContain("Its 1 thread and its history will be deleted.");
+    expect(dialog.textContent).toContain(
+      "All threads in this project (including archived and older threads) will be deleted and any running work will stop. Your project folder on disk is kept",
+    );
+    expect(dialog.textContent).not.toMatch(/\b1 thread\b/);
 
     await act(async () => {
       Array.from(dialog.querySelectorAll("button"))
@@ -716,18 +717,26 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     openSwitcher();
     rightClickProject("Beta Repo");
     await act(async () => {
-      const item = menuItem("Remove project")!;
-      item.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-      item.click();
+      menuItem("Remove project")!.click();
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(container.querySelector('[role="dialog"][aria-label="Filter by project"]')).toBeNull();
     expect(removeDialog()?.textContent).not.toContain("deleted");
+    expect(removeDialog()?.textContent).toContain("Your project folder on disk is kept.");
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     });
     expect(removeDialog()).toBeNull();
     expect(deleteProject).toHaveBeenCalledTimes(1);
+
+    openSwitcher();
+    rightClickProject("Beta Repo");
+    act(() => {
+      menuItem("Select project")!.click();
+    });
+    expect(container.querySelector('[role="dialog"][aria-label="Filter by project"]')).toBeNull();
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBe("proj-beta");
     document.body.removeEventListener("contextmenu", appContextMenu);
   });
 

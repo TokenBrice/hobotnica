@@ -1,29 +1,44 @@
 import type { ShellState } from "./shellReducer.ts";
 
-const normalizeRoot = (value: string) => value.trim().replace(/[\\/]+$/u, "");
+const WINDOWS_ROOT = /^(?:[a-z]:[\\/]|\\\\)/iu;
 
-export function isScratchProject(
-  project: { readonly workspaceRoot: string },
-  scratchWorkspaceRoot: string | null | undefined,
-): boolean {
-  if (!scratchWorkspaceRoot) return false;
-  const scratch = normalizeRoot(scratchWorkspaceRoot);
-  return scratch.length > 0 && normalizeRoot(project.workspaceRoot) === scratch;
+// POSIX names may end in a literal backslash, so only Windows paths treat `\` as a separator.
+function normalizeRoot(value: string): string {
+  const trimmed = value.trim();
+  if (WINDOWS_ROOT.test(trimmed)) {
+    return trimmed.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
+  }
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/u, "") : trimmed;
 }
 
-/** Counts only threads this client has loaded; the server is the authority on emptiness. */
-export function countKnownProjectThreads(
-  shell: Pick<ShellState, "threadsById" | "archivedThreadsById">,
+/**
+ * Why a project cannot be removed from this client: the built-in No project, or an unknown
+ * scratch root while server config loads. The server refuses the No project either way.
+ */
+export function projectRemovalBlock(
+  project: { readonly workspaceRoot: string },
+  serverConfig: { readonly scratchWorkspaceRoot?: string | undefined } | null | undefined,
+): "built-in" | "loading" | null {
+  if (serverConfig == null) return "loading";
+  const scratchRoot = serverConfig.scratchWorkspaceRoot;
+  if (scratchRoot === undefined || scratchRoot.trim().length === 0) return null;
+  return normalizeRoot(project.workspaceRoot) === normalizeRoot(scratchRoot) ? "built-in" : null;
+}
+
+/** Whether this client knows of any thread in the project, including older settled ones it has not loaded. */
+export function hasKnownProjectThreads(
+  shell: Pick<ShellState, "threadsById" | "archivedThreadsById" | "olderSettled">,
   projectId: string,
-): number {
-  let count = 0;
-  for (const thread of Object.values(shell.threadsById)) {
-    if (thread.projectId === projectId && thread.deletedAt == null) count += 1;
+): boolean {
+  for (const threads of [shell.threadsById, shell.archivedThreadsById]) {
+    for (const thread of Object.values(threads)) {
+      if (thread.projectId === projectId && thread.deletedAt == null) return true;
+    }
   }
-  for (const thread of Object.values(shell.archivedThreadsById)) {
-    if (thread.projectId === projectId && thread.deletedAt == null) count += 1;
-  }
-  return count;
+  return (
+    shell.olderSettled?.counts.some((entry) => entry.projectId === projectId && entry.count > 0) ??
+    false
+  );
 }
 
 /** The server refuses a non-forced delete of a project that still owns threads. */
