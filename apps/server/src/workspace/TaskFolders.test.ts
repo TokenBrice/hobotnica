@@ -51,7 +51,7 @@ const layerFor = (
 ) => layerTaskFoldersWithGit(state, policy, options).pipe(Layer.provideMerge(testDependencies));
 
 const testDependencies = GitVcsDriver.layer.pipe(
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-task-folders-" })),
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-task-folders-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
@@ -60,7 +60,7 @@ const fixture = Effect.gen(function* () {
   const path = yield* Path.Path;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const tmp = yield* fileSystem.realPath(
-    yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-task-folders-" }),
+    yield* fileSystem.makeTempDirectoryScoped({ prefix: "hobotnica-task-folders-" }),
   );
   const run = (cwd: string, ...args: ReadonlyArray<string>) =>
     git

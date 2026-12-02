@@ -126,7 +126,7 @@ function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
   return results;
 }
 
-describe("Stage 1c-4 zero-phone-home audit", () => {
+describe("zero-phone-home audit", () => {
   it("contains zero forbidden upstream/updater URLs across all production source files", () => {
     const repoRoot = NodePath.resolve(import.meta.dirname, "../../../..");
     const files = collectProductionSourceFiles(repoRoot);

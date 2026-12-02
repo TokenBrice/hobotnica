@@ -1,7 +1,6 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 import * as NodeURL from "node:url";
-import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import {
   COCKPIT_ALLOWED_SHARED_SOURCES,
   cockpitAllowedSharedSpecifiers,
@@ -29,7 +28,6 @@ export default defineConfig({
   run: {
     cache: taskCacheConfig,
     tasks: {
-      ...cachedTestTasks(process.env.HOBOTNICA_CACHED_TESTS ?? process.env.T3_CACHED_TESTS),
       "knip:check:all": {
         command: 'node -e ""',
         dependsOn: ["knip:check:files", "knip:check:exports"],

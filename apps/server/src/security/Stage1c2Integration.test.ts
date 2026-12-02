@@ -77,7 +77,7 @@ const CallerIdentityToolkit = Toolkit.make(
   }),
 );
 
-describe("Stage 1c-2 integrated security round-trips", () => {
+describe("integrated security round-trips", () => {
   it.live(
     "isolates concurrent MCP threads with selective revocation, persists 0600 secrets, and serves signed assets and attachment uploads",
     () =>

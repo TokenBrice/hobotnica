@@ -98,7 +98,7 @@ function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
   return results;
 }
 
-describe("Stage 1c-3 MCP identity gate", () => {
+describe("MCP identity gate", () => {
   it("keeps KNOWN_HOBOTNICA_TOOLS strictly equal to the live McpHttpServer toolkit inventory", () => {
     const registered = new Set(
       SERVER_MCP_TOOLKITS.flatMap((toolkit) => Object.keys(toolkit.tools)),

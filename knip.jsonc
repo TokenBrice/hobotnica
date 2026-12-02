@@ -10,12 +10,7 @@
       "project": ["*.{js,mjs,cjs,ts,mts,cts}", ".github/**/*.cjs"],
     },
     "scripts": {
-      "entry": [
-        "knip-schemas.ts",
-        "setup-worktree.ts",
-        "smoke-headless-ws.ts",
-        "smoke-installed-artifact.ts",
-      ],
+      "entry": ["knip-schemas.ts", "setup-worktree.ts", "smoke-installed-artifact.ts"],
     },
     "apps/cockpit": {
       "entry": ["src/main.tsx!"],
