@@ -98,6 +98,12 @@ const alias = useEffect;
       cancelAnimationFrame(frame);
     };`,
     ],
+    [
+      "a listener whose options use a literal computed key",
+      `const onKey = () => onClose();
+    window.addEventListener("keydown", onKey, { ["capture"]: true });
+    return () => window.removeEventListener("keydown", onKey, true);`,
+    ],
     ["a focus call on a DOM ref", `inputRef.current?.focus({ preventScroll: true });`],
     [
       "a scrollIntoView call on a local read from a ref",
@@ -226,6 +232,44 @@ const alias = useEffect;
       window.removeEventListener("keydown", onKey);
       onDetach();
     };`,
+    ],
+    [
+      "a listener option getter that runs code",
+      `const onKey = () => onClose();
+    window.addEventListener("keydown", onKey, { get capture() { setOpen(true); return true; } });
+    return () => window.removeEventListener("keydown", onKey, true);`,
+    ],
+    [
+      "a listener option with a computed key",
+      `const onKey = () => onClose();
+    window.addEventListener("keydown", onKey, { [key]: true });
+    return () => window.removeEventListener("keydown", onKey);`,
+    ],
+    [
+      "a cleanup that can return before removing its listener",
+      `const onKey = () => onClose();
+    window.addEventListener("keydown", onKey);
+    return () => {
+      if (closed) return;
+      window.removeEventListener("keydown", onKey);
+    };`,
+    ],
+    [
+      "a guard that returns after a listener is added",
+      `const onKey = () => onClose();
+    window.addEventListener("keydown", onKey);
+    if (closed) return;
+    return () => window.removeEventListener("keydown", onKey);`,
+    ],
+    [
+      "a window timer cleared with the global canceller",
+      `const timer = window.setTimeout(() => setOpen(false), 1000);
+    return () => clearTimeout(timer);`,
+    ],
+    [
+      "a global timer cleared with the window canceller",
+      `const timer = setTimeout(() => setOpen(false), 1000);
+    return () => window.clearTimeout(timer);`,
     ],
     ["a returned unsubscribe", `return useStore.subscribe(onChange);`],
     ["an empty effect", ``],

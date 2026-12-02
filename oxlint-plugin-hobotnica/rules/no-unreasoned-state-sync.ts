@@ -136,10 +136,15 @@ interface Sync {
   readonly added: Array<string>;
   readonly removed: Array<string>;
   readonly observers: Map<string, { observed: boolean; disconnected: boolean }>;
-  readonly timers: Map<string, { cancel: string; cancelled: boolean }>;
+  readonly timers: Map<string, { cancel: string; receiver: string; cancelled: boolean }>;
   readonly domRefs: Set<string>;
   focusCalls: number;
 }
+
+const needsCleanup = (sync: Sync) =>
+  sync.added.length > 0 ||
+  sync.timers.size > 0 ||
+  [...sync.observers.values()].some((observer) => observer.observed);
 
 const sameMultiset = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
   left.length === right.length && [...left].sort().join("\n") === [...right].sort().join("\n");
@@ -190,6 +195,14 @@ export default defineRule({
       const option = unwrap(options);
       if (option?.type === "Literal") capture = String(option.value);
       else if (option?.type === "ObjectExpression") {
+        // Getters run when the browser reads the options, and a computed key may be "capture".
+        const opaque = option.properties.some(
+          (property) =>
+            property.type === "Property" &&
+            (property.kind !== "init" ||
+              (property.computed && unwrap(property.key)?.type !== "Literal")),
+        );
+        if (opaque) return undefined;
         const captureProperty = option.properties.find(
           (property) =>
             property.type === "Property" &&
@@ -212,7 +225,8 @@ export default defineRule({
         case "FunctionDeclaration":
           return true;
         case "IfStatement":
-          return isGuard(statement);
+          // A later guard would return before the cleanup is registered.
+          return isGuard(statement) && !needsCleanup(sync);
         case "VariableDeclaration":
           if (statement.kind !== "const" && statement.kind !== "let") return false;
           return statement.declarations.every((declarator) => {
@@ -239,6 +253,7 @@ export default defineRule({
             if (call === undefined || !TIMER_CANCELS.has(call.name)) return false;
             sync.timers.set(declarator.id.name, {
               cancel: TIMER_CANCELS.get(call.name)!,
+              receiver: call.receiver === undefined ? "" : key(call.receiver),
               cancelled: false,
             });
             return true;
@@ -272,8 +287,9 @@ export default defineRule({
       return false;
     };
 
+    // No guards: every path through the cleanup must reach every cleanup call.
     const cleanupStatement = (statement: Node, sync: Sync): boolean => {
-      if (statement.type === "EmptyStatement" || isGuard(statement)) return true;
+      if (statement.type === "EmptyStatement") return true;
       return (
         statement.type === "ExpressionStatement" && cleanupExpression(statement.expression, sync)
       );
@@ -295,7 +311,14 @@ export default defineRule({
         return true;
       }
       const timer = sync.timers.get(identifierName(call.args[0]) ?? "");
-      if (timer === undefined || call.args.length !== 1 || timer.cancel !== call.name) return false;
+      if (
+        timer === undefined ||
+        call.args.length !== 1 ||
+        timer.cancel !== call.name ||
+        timer.receiver !== (call.receiver === undefined ? "" : key(call.receiver))
+      ) {
+        return false;
+      }
       timer.cancelled = true;
       return true;
     };

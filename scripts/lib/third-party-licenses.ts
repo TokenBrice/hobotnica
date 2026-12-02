@@ -29,12 +29,6 @@ export interface ThirdPartyLicensePackageManifest {
   readonly path: string | URL;
 }
 
-export interface ThirdPartyLicensesPluginOptions {
-  readonly configFile?: string | URL;
-  readonly packageManifests: ReadonlyArray<ThirdPartyLicensePackageManifest>;
-  readonly bundleName: string;
-}
-
 interface GeneratedNoticeConfigEntry {
   readonly copyrights?: ReadonlyArray<string>;
   readonly licenseId: string;
@@ -441,7 +435,7 @@ function packageIdentity(packageJson: PackageJson, packageRoot: string): string 
 
 async function findPackageRoot(
   resolvedPath: string,
-  expectedName?: string,
+  expectedName: string,
 ): Promise<{ readonly packageJson: PackageJson; readonly packageRoot: string } | null> {
   let current = NodePath.dirname(resolvedPath);
   const root = NodePath.parse(current).root;
@@ -450,11 +444,7 @@ async function findPackageRoot(
     const packageJsonPath = NodePath.join(current, "package.json");
     try {
       const packageJson = await readPackageJson(packageJsonPath);
-      const matchesExpectedPackage =
-        expectedName !== undefined
-          ? packageJson.name === expectedName
-          : typeof packageJson.name === "string" && typeof packageJson.version === "string";
-      if (matchesExpectedPackage) {
+      if (packageJson.name === expectedName) {
         return { packageJson, packageRoot: await NodeFSP.realpath(current) };
       }
     } catch (error) {
@@ -622,53 +612,6 @@ async function collectProductionDependencyPackages(
     await visitManifest(asPath(manifest.path), manifest.bundle);
   }
   return collection;
-}
-
-function moduleFilePath(moduleId: string): string | null {
-  if (moduleId.startsWith("\0") || moduleId.includes("\0")) return null;
-  const withoutQuery = moduleId.split(/[?#]/, 1)[0] ?? moduleId;
-  const viteFilePath = withoutQuery.startsWith("/@fs/")
-    ? withoutQuery.slice("/@fs/".length)
-    : withoutQuery;
-  const filePath = withoutQuery.startsWith("file:")
-    ? NodeURL.fileURLToPath(withoutQuery)
-    : /^[A-Za-z]:[\\/]/.test(viteFilePath)
-      ? viteFilePath
-      : NodePath.resolve("/", viteFilePath);
-  const normalized = filePath.replaceAll("\\", "/");
-  return normalized.includes("/node_modules/") ? filePath : null;
-}
-
-async function addBundledModulePackages(
-  collection: PackageCollection,
-  moduleIds: ReadonlyArray<string>,
-  bundle: string,
-): Promise<void> {
-  for (const moduleId of moduleIds) {
-    const filePath = moduleFilePath(moduleId);
-    if (!filePath) continue;
-    let found: Awaited<ReturnType<typeof findPackageRoot>>;
-    try {
-      found = await findPackageRoot(await NodeFSP.realpath(filePath));
-    } catch (error) {
-      const code = isRecord(error) && typeof error.code === "string" ? error.code : null;
-      if (code === "ENOENT" || code === "ENOTDIR") continue;
-      throw error;
-    }
-    if (!found || typeof found.packageJson.name !== "string") continue;
-    if (found.packageJson.name.startsWith(FIRST_PARTY_PACKAGE_PREFIX)) continue;
-    const identity = packageIdentity(found.packageJson, found.packageRoot);
-    const existing = collection.byIdentity.get(identity);
-    if (existing) {
-      existing.bundles.add(bundle);
-    } else {
-      collection.byIdentity.set(identity, {
-        bundles: new Set([bundle]),
-        packageJson: found.packageJson,
-        packageRoot: found.packageRoot,
-      });
-    }
-  }
 }
 
 function normalizeLicense(packageJson: PackageJson): string | null {
@@ -954,16 +897,11 @@ function assertUniqueEntries(entries: ReadonlyArray<ThirdPartyLicenseEntry>): vo
 export async function generateThirdPartyLicenseManifest(input: {
   readonly configFile?: string | URL;
   readonly packageManifests: ReadonlyArray<ThirdPartyLicensePackageManifest>;
-  readonly bundledModuleIds?: ReadonlyArray<string>;
-  readonly bundleName?: string;
 }): Promise<ThirdPartyLicenseManifest> {
   const [{ config, directory }, collection] = await Promise.all([
     readConfig(input.configFile),
     collectProductionDependencyPackages(input.packageManifests),
   ]);
-  if (input.bundledModuleIds && input.bundleName) {
-    await addBundledModulePackages(collection, input.bundledModuleIds, input.bundleName);
-  }
 
   const packageNotices = new Map<string, Promise<string | null>>();
   const repositoryNotices = await collectRepositoryNotices(collection, packageNotices);
@@ -987,7 +925,6 @@ export async function generateThirdPartyLicenseManifest(input: {
     result.status === "fulfilled" ? [result.value] : [],
   );
   const includedBundles = new Set(input.packageManifests.map((manifest) => manifest.bundle));
-  if (input.bundleName) includedBundles.add(input.bundleName);
   const manualEntries = await customEntries(config, directory, includedBundles);
   const entries = [...packageEntries, ...manualEntries].sort(entrySort);
   assertUniqueEntries(entries);

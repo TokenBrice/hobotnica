@@ -841,6 +841,8 @@ function CockpitWorkspace() {
     [],
   );
 
+  // Registered once at mount so this window capture listener runs before layer-local Escape
+  // handlers and closes only the topmost overlay.
   useEffect(() => {
     const handleEscapeCapture = (event: KeyboardEvent) => {
       if (

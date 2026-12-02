@@ -7,7 +7,7 @@ const rule = createOxlintRuleHarness("hobotnica/require-suppression-reason", {
 });
 
 // Split so effect-tsgo does not read the fixtures as directives on this file.
-const effectDiagnostics = "@effect-" + "diagnostics";
+const effectDiagnostics = ["@effect", "diagnostics"].join("-");
 
 describe("hobotnica/require-suppression-reason", () => {
   rule.valid(
@@ -144,6 +144,29 @@ import * as NodeFs from "node:fs";`,
     (output) => {
       assert.match(output, /end the directive with `-- reason` \(or `- reason`\)/);
     },
+  );
+
+  rule.invalid(
+    "reports an Effect diagnostics directive on a later line of a block comment",
+    `
+      /*
+       * ${effectDiagnostics} globalDate:off -- the log line records wall-clock time
+       * ${effectDiagnostics} globalTimers:off
+       */
+      const now = new Date();
+    `,
+  );
+
+  rule.valid(
+    "allows a block comment directive with a reason or an explanation above it",
+    `
+      /*
+       * ${effectDiagnostics} globalDate:off -- the log line records wall-clock time
+       * The SDK hands us a plain callback outside the Effect runtime.
+       * ${effectDiagnostics}-next-line globalTimers:off
+       */
+      setTimeout(() => new Date(), 0);
+    `,
   );
 
   rule.invalid(
