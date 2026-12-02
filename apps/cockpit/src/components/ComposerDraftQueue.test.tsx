@@ -107,6 +107,21 @@ function makeBaseProjection(threadId = "thread-1"): WireOrchestrationV2ThreadPro
   };
 }
 
+function makeRootShellThread(threadId: string): WireOrchestrationV2ThreadShell {
+  return {
+    ...makeChildPendingThread(threadId, "Root thread", "unused", T0),
+    createdBy: "user",
+    creationSource: "web",
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: threadId,
+    },
+    pendingRuntimeRequest: null,
+    status: "running",
+  };
+}
+
 function makeChildPendingThread(
   childThreadId: string,
   title: string,
@@ -1064,6 +1079,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       const shell = {
         ...createInitialShellState(),
         threadsById: {
+          "thread-1": makeRootShellThread("thread-1"),
           "child-1": makeChildPendingThread("child-1", "Worker 1", "req-1", "2026-11-27T10:00:01Z"),
           "child-2": makeChildPendingThread("child-2", "Worker 2", "req-2", "2026-11-27T10:00:02Z"),
           "child-3": makeChildPendingThread("child-3", "Worker 3", "req-3", "2026-11-27T10:00:03Z"),
@@ -2039,6 +2055,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       const shell = {
         ...createInitialShellState(),
         threadsById: {
+          "thread-1": makeRootShellThread("thread-1"),
           "child-a": makeChildPendingThread("child-a", "Worker Alpha", "req-child-a", T0),
           "child-b": makeChildPendingThread("child-b", "Worker Beta", "req-child-b", T0),
         },

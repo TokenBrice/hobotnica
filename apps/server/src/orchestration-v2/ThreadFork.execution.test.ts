@@ -555,40 +555,20 @@ it.effect.each([
               contextHandoffId: null,
             },
           },
-          // Each message alone exceeds the default 16k handoff budget, so a
-          // portable handoff omits both whole items.
+          // Native reasoning is not replayed across providers, so a portable handoff
+          // carries no historical messages while a native fork keeps its session.
           {
-            id: EventId.make("fork-compact-user-item"),
+            id: EventId.make("fork-compact-reasoning-item"),
             type: "turn-item.updated",
             threadId: sourceThreadId,
             runId: sourceRunId,
             occurredAt: now,
             payload: {
               ...item,
-              id: TurnItemId.make("fork-compact-user-item"),
+              id: TurnItemId.make("fork-compact-reasoning-item"),
               ordinal: 1,
-              type: "user_message",
-              createdBy: "user",
-              creationSource: "web",
-              inputIntent: "turn_start",
-              messageId: userMessageId,
-              text: "u".repeat(17_000),
-              attachments: [],
-            },
-          },
-          {
-            id: EventId.make("fork-compact-assistant-item"),
-            type: "turn-item.updated",
-            threadId: sourceThreadId,
-            runId: sourceRunId,
-            occurredAt: now,
-            payload: {
-              ...item,
-              id: TurnItemId.make("fork-compact-assistant-item"),
-              ordinal: 2,
-              type: "assistant_message",
-              messageId: MessageId.make("fork-compact-assistant-message"),
-              text: "a".repeat(17_000),
+              type: "reasoning",
+              text: "Native-only reasoning state.",
               streaming: false,
             },
           },

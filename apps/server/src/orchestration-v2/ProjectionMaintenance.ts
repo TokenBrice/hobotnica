@@ -15,7 +15,9 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { extractActivitySearchText } from "./extendedSearchIndex.ts";
 import {
+  capDynamicToolInput,
   capDynamicToolOutput,
   truncateUtf8Head,
   truncateUtf8Tail,
@@ -334,7 +336,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return deleted;
     });
 
-    const compactTurnItemPayload = (type: string, payloadJson: string): string | null => {
+    const compactTurnItemPayload = (
+      type: string,
+      payloadJson: string,
+    ): { readonly payloadJson: string; readonly extendedSearchText: string | null } | null => {
       let parsed: unknown;
       try {
         parsed = JSON.parse(payloadJson);
@@ -348,6 +353,16 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
       switch (type) {
         case "command_execution":
+          if (typeof record.input === "string") {
+            const cappedInput = truncateUtf8Head(
+              record.input,
+              SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES,
+            );
+            if (cappedInput !== record.input) {
+              next.input = cappedInput;
+              changed = true;
+            }
+          }
           if (typeof record.output === "string") {
             const capped = truncateUtf8Tail(record.output, SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES);
             if (capped !== record.output) {
@@ -357,6 +372,16 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           }
           break;
         case "dynamic_tool":
+          if (record.input !== undefined) {
+            const cappedInput = capDynamicToolInput(
+              record.input,
+              SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES,
+            );
+            if (cappedInput !== record.input) {
+              next.input = cappedInput;
+              changed = true;
+            }
+          }
           if (record.output !== undefined) {
             const capped = capDynamicToolOutput(
               record.output,
@@ -395,7 +420,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
       if (!changed) return null;
       const serialized = JSON.stringify(next);
-      return utf8ByteLength(serialized) < utf8ByteLength(payloadJson) ? serialized : null;
+      return utf8ByteLength(serialized) < utf8ByteLength(payloadJson)
+        ? { payloadJson: serialized, extendedSearchText: extractActivitySearchText(next) }
+        : null;
     };
 
     const compactSubagentPayload = (payloadJson: string): string | null => {
@@ -489,14 +516,16 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             readonly turnItemId: string;
             readonly originalPayloadJson: string;
             readonly nextPayloadJson: string;
+            readonly nextSearchText: string | null;
           }> = [];
           for (const row of rows) {
-            const nextPayloadJson = compactTurnItemPayload(row.type, row.payload_json);
-            if (nextPayloadJson !== null) {
+            const compactedItem = compactTurnItemPayload(row.type, row.payload_json);
+            if (compactedItem !== null) {
               updates.push({
                 turnItemId: row.turn_item_id,
                 originalPayloadJson: row.payload_json,
-                nextPayloadJson,
+                nextPayloadJson: compactedItem.payloadJson,
+                nextSearchText: compactedItem.extendedSearchText,
               });
             }
           }
@@ -511,13 +540,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 let updatedCount = 0;
                 for (const update of updates) {
                   const updatedRows = yield* sql<{ readonly updated: number }>`
-                    UPDATE orchestration_v2_projection_turn_items
-                    SET payload_json = ${update.nextPayloadJson}
-                    WHERE turn_item_id = ${update.turnItemId}
-                      AND thread_id = ${threadId}
-                      AND payload_json = ${update.originalPayloadJson}
-                    RETURNING 1 AS updated
-                  `;
+                      UPDATE orchestration_v2_projection_turn_items
+                      SET payload_json = ${update.nextPayloadJson},
+                          extended_search_text = ${update.nextSearchText}
+                      WHERE turn_item_id = ${update.turnItemId}
+                        AND thread_id = ${threadId}
+                        AND payload_json = ${update.originalPayloadJson}
+                      RETURNING 1 AS updated
+                    `;
                   updatedCount += updatedRows.length;
                 }
                 return updatedCount;

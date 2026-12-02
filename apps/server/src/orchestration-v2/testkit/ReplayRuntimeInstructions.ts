@@ -19,12 +19,19 @@ export function materializeReplayTranscriptRuntimeInstructions(
               ? "fx"
               : undefined;
   if (harness === undefined) return transcript;
-  const instructions = buildRuntimeInstructions({ harness, model: runtime.model });
+  const pullRequestLinking = runtime.driver !== "acpRegistry";
+  const instructions = buildRuntimeInstructions({
+    harness,
+    model: runtime.model,
+    pullRequestLinking,
+  });
   // The notes name the model, so each prompt expects the ones for its session's current model.
   const sessionModels = new Map<unknown, string>();
   const notesFor = (sessionId: unknown) => {
     const model = sessionModels.get(sessionId) ?? runtime.model;
-    return model === runtime.model ? instructions : buildRuntimeInstructions({ harness, model });
+    return model === runtime.model
+      ? instructions
+      : buildRuntimeInstructions({ harness, model, pullRequestLinking });
   };
   // Grok's flavor sets `supportsCompaction`; Kiro compacts through its own request instead.
   const compactsThroughPrompt = runtime.driver === "grok";

@@ -1056,7 +1056,6 @@ describe("orchestration v2 provider switching", () => {
             turnUsageScenario ||
             scenario.startsWith("imported") ||
             scenario.includes("telemetry") ||
-            scenario.includes("unsent") ||
             replaceNative;
           const sourceText =
             `${replaceNative ? "Another" : "New"} source constraint ` + "q".repeat(9_000);
@@ -1081,6 +1080,19 @@ describe("orchestration v2 provider switching", () => {
           } else {
             assert.notInclude(context, "q".repeat(9_000));
             assert.isAbove(handoff.delivery!.omittedItemIds!.length, 0);
+            if (scenario.includes("unsent")) {
+              // The carried-forward unsent screenshot is budgeted once (not double-counted),
+              // leaving room for a bounded excerpt of sourceText on the resumed turn.
+              assert.deepEqual((yield* Ref.get(capturedTurns)).at(-1)!.attachments, [screenshot]);
+              assert.include(context, "New source constraint ");
+              assert.include(context, "[Middle of historical item omitted.]");
+              assert.include(
+                projection.contextHandoffs
+                  .filter((record) => record.targetRunId === projection.runs.at(-1)!.id)
+                  .flatMap((record) => record.delivery?.omittedItemIds ?? []),
+                sourceItem.id,
+              );
+            }
           }
           const latestRun = projection.runs.at(-1)!;
           const latestAttempt = projection.attempts.find(
@@ -1295,13 +1307,15 @@ describe("orchestration v2 provider switching", () => {
               (yield* Ref.get(injectedHistory)).slice(historyBeforeRetry),
             );
             if (failure === "large-missed-request") {
-              assert.include(delta, "omitted 1 items");
+              assert.include(delta, "1 excerpts; omitted 0 items");
+              assert.include(delta, "[Middle of historical item omitted.]");
+              assert.notInclude(delta, "x".repeat(7_000));
               const missedRequest = retried.turnItems.find(
                 (item) => item.type === "user_message" && item.text === "x".repeat(7_000),
               )!;
               const delivery = retried.contextHandoffs.at(-1)!.delivery!;
               assert.include(delivery.omittedItemIds ?? [], missedRequest.id);
-              assert.notInclude(delivery.itemIds, missedRequest.id);
+              assert.include(delivery.itemIds, missedRequest.id);
             } else assert.include(delta, "First target request");
             assert.notInclude(delta, "Original request with constraints");
             assert.notInclude(delta, "Original partial work");

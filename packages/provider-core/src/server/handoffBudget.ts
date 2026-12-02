@@ -128,11 +128,8 @@ export function handoffBudget(input: {
   const workReserve = Math.min(Math.max(16_000, Math.ceil(window / 4)), Math.ceil(window / 2));
   return {
     tokens: Math.max(0, Math.min(input.tokenCap, window - native - current - workReserve)),
-    bytes: Math.max(
-      0,
-      (input.byteCap ?? DEFAULT_HANDOFF_BYTE_CAP) -
-        jsonByteLength({ text: input.userText, attachments: input.attachments }),
-    ),
+    // Cap imported history bytes only; tokens already reserve room for userText and attachments.
+    bytes: Math.max(0, input.byteCap ?? DEFAULT_HANDOFF_BYTE_CAP),
   };
 }
 

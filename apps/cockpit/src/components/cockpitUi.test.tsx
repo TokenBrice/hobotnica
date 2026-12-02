@@ -730,9 +730,24 @@ describe("cockpit core MVP components", () => {
       ],
     };
 
+    const rootThread: WireOrchestrationV2ThreadShell = {
+      ...childThread,
+      createdBy: "user",
+      creationSource: "web",
+      id: "thread-1",
+      title: "Root thread",
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: "thread-1",
+      },
+      pendingRuntimeRequest: null,
+      status: "running",
+    };
+
     const shell = {
       ...createInitialShellState(),
-      threadsById: { "thread-child-1": childThread },
+      threadsById: { "thread-1": rootThread, "thread-child-1": childThread },
     };
 
     useCockpitStore.setState({

@@ -626,6 +626,11 @@ function withoutInlineImage(value: unknown): unknown {
   return { ...block, imageUnavailable: true };
 }
 
+/** Cap a dynamic_tool input payload to maxBytes. */
+export function capDynamicToolInput(input: unknown, maxBytes: number): unknown {
+  return capDynamicValue(input, maxBytes, EMPTY_PRESERVED_KEYS);
+}
+
 /** Cap a dynamic_tool output while preserving htmlRender, viewedImagePath, and sentMessage intact. */
 export function capDynamicToolOutput(output: unknown, maxBytes: number): unknown {
   if (

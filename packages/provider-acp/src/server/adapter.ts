@@ -10134,38 +10134,56 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? {}
               : { previousState: previousInstructionState }),
           });
-          const runtimeInfo = buildRuntimeInstructions({
+          const baseRuntimeInfoInput = {
             agentFeedback: instructionState.hasHobotnicaMcp
               ? (turnInput.agentFeedback ?? "off")
               : "off",
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
-            runtimePolicy: {
-              cwd: turnInput.runtimePolicy.cwd,
-              workspace: turnInput.runtimePolicy.workspace,
-              ...(turnInput.providerTurnOrdinal === 1 &&
-              turnInput.runtimePolicy.workspaceContext !== undefined
-                ? { workspaceContext: turnInput.runtimePolicy.workspaceContext }
-                : {}),
-            },
             pullRequestLinking: mcpSession !== undefined,
             forge: mcpSession?.forge,
             subagent:
               turnInput.appThread.lineage.relationshipToParent === "subagent" ||
               turnInput.appThread.delegatedFrom != null,
+          };
+          const steadyRuntimeInfo = buildRuntimeInstructions({
+            ...baseRuntimeInfoInput,
+            runtimePolicy: {
+              cwd: turnInput.runtimePolicy.cwd,
+              workspace: turnInput.runtimePolicy.workspace,
+            },
           });
+          const runtimeInfo =
+            turnInput.providerTurnOrdinal === 1 &&
+            turnInput.runtimePolicy.workspaceContext !== undefined
+              ? buildRuntimeInstructions({
+                  ...baseRuntimeInfoInput,
+                  runtimePolicy: {
+                    cwd: turnInput.runtimePolicy.cwd,
+                    workspace: turnInput.runtimePolicy.workspace,
+                    workspaceContext: turnInput.runtimePolicy.workspaceContext,
+                  },
+                })
+              : steadyRuntimeInfo;
           const nativeRules = flavor.sessionInstructions;
-          const runtimeInstructions =
-            nativeRules === undefined ||
-            (sessionSetup !== null &&
-              nativeRules.appendsSystemPrompt(sessionSetup.initializeResult))
-              ? runtimeInfo
-              : `${runtimeInfo}\n\n${nativeRules.text}`;
-          // The agent keeps its own history, so resend only after compaction or when the text changes.
+          const appendNativeRules =
+            nativeRules !== undefined &&
+            !(
+              sessionSetup !== null &&
+              nativeRules.appendsSystemPrompt(sessionSetup.initializeResult)
+            );
+          const steadyRuntimeInstructions = appendNativeRules
+            ? `${steadyRuntimeInfo}\n\n${nativeRules.text}`
+            : steadyRuntimeInfo;
+          const runtimeInstructions = appendNativeRules
+            ? `${runtimeInfo}\n\n${nativeRules.text}`
+            : runtimeInfo;
+          // The agent keeps its own history, so resend only after compaction or when the steady text changes.
           const sendRuntimeInstructions =
             !isNativeSlashCommand &&
             (compactionMarker !== undefined ||
-              (yield* Ref.get(promptRuntimeInstructions)).get(sessionId) !== runtimeInstructions);
+              (yield* Ref.get(promptRuntimeInstructions)).get(sessionId) !==
+                steadyRuntimeInstructions);
           const promptText = flavor.buildAttachmentPrompt ? text.trim() : text;
           const prompt: Array<EffectAcpSchema.ContentBlock> =
             promptText.length > 0 ? [{ type: "text", text: promptText }] : [];
@@ -10190,7 +10208,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return {
             prompt,
             instructionState: text === messageText ? undefined : instructionState,
-            runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
+            runtimeInstructions: sendRuntimeInstructions ? steadyRuntimeInstructions : undefined,
             appContextEntries,
             compactionMarker,
           };

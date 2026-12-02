@@ -16,6 +16,7 @@ import {
   type OrchestrationV2AppThread,
   type ProjectId,
 } from "@hobotnica/contracts";
+import { projectFolderId } from "@hobotnica/shared/git";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NetService from "@hobotnica/shared/Net";
 import * as DateTime from "effect/DateTime";
@@ -159,13 +160,34 @@ it.effect(
         "--base-dir",
         baseDir,
       ]).pipe(Effect.provideService(HostProcess.HomeDirectory, NodeOS.tmpdir()));
-      assert.deepEqual((yield* readProjects(baseDir)).projects[0]?.trackedFolders, [
+      const trackedProject = (yield* readProjects(baseDir)).projects[0]!;
+      assert.deepEqual(trackedProject.trackedFolders, [
         { path: NodePath.join(workspaceRoot, "api"), name: "api", discovered: true },
-        { path: shared, name: NodePath.basename(shared) },
-        { path: homeShared, name: NodePath.basename(homeShared) },
-        { path: straddling, name: "a".repeat(127) },
-        { path: fitting, name: `${"b".repeat(126)}🚀` },
-        { path: padded, name: "🚀" },
+        {
+          path: shared,
+          name: NodePath.basename(shared),
+          folderId: projectFolderId(trackedProject.id, shared),
+        },
+        {
+          path: homeShared,
+          name: NodePath.basename(homeShared),
+          folderId: projectFolderId(trackedProject.id, homeShared),
+        },
+        {
+          path: straddling,
+          name: "a".repeat(127),
+          folderId: projectFolderId(trackedProject.id, straddling),
+        },
+        {
+          path: fitting,
+          name: `${"b".repeat(126)}🚀`,
+          folderId: projectFolderId(trackedProject.id, fitting),
+        },
+        {
+          path: padded,
+          name: "🚀",
+          folderId: projectFolderId(trackedProject.id, padded),
+        },
       ]);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
@@ -314,6 +336,8 @@ it.effect.each([
         baseDir,
       ]);
 
+      const expectedKept = { ...kept, folderId: projectFolderId(project.id, kept.path) };
+      const expectedAdded = { ...added, folderId: projectFolderId(project.id, added.path) };
       const projects = (yield* readProjects(baseDir)).projects;
       assert.deepEqual(
         projects.map((entry) => ({
@@ -327,7 +351,7 @@ it.effect.each([
             id: project.id,
             title: expectedTitle ?? project.title,
             archivedAt: null,
-            trackedFolders: named ? [kept, added] : [kept],
+            trackedFolders: named ? [expectedKept, expectedAdded] : [expectedKept],
           },
         ],
       );

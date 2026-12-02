@@ -921,6 +921,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
 
     act(() => {
       useCockpitStore.setState({
+        inspectorTab: "all",
         subagentTelemetryByKey: {
           "native-sub-9": makeTelemetry({
             key: "native-sub-9",
@@ -3699,6 +3700,7 @@ describe("Stage 3 Track 3B fleet, inspector, compare, wave anchor, and timer com
     };
 
     const shellThreadsById: Record<string, WireOrchestrationV2ThreadShell> = {
+      "thread-council-done": makeThreadShell("thread-council-done"),
       "secret-child": makeThreadShell("secret-child", {
         lineage: {
           parentThreadId: "thread-council-done",

@@ -21,6 +21,7 @@ import { Command, Flag } from "effect/cli";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
+import { rebuildExtendedSearch } from "../src/orchestration-v2/extendedSearchIndex.ts";
 import { rebuildMessageSearch } from "../src/orchestration-v2/messageSearchIndex.ts";
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import { holdServerOwnershipLock } from "../src/serverOwnership.ts";
@@ -351,6 +352,17 @@ const copySourceSlice = Effect.fn("copyDevDbSourceSlice")(function* (sourcePath:
             COALESCE(json_extract(family.payload_json, '$.lineage.rootThreadId'), family.thread_id)
           WHERE ${rootIsVisible(sql)}`;
       }
+      const tableColumns = yield* sql<{ table_name: string; column_name: string }>`
+        SELECT m.name AS table_name, c.name AS column_name
+        FROM src.sqlite_master m, pragma_table_info(m.name, 'src') c
+        WHERE m.type = 'table'
+        ORDER BY m.name, c.cid`;
+      const columnsByTable = new Map<string, Array<string>>();
+      for (const row of tableColumns) {
+        const list = columnsByTable.get(row.table_name) ?? [];
+        list.push(row.column_name);
+        columnsByTable.set(row.table_name, list);
+      }
       for (const { name } of tables) {
         if (cleared.has(name) || virtualTables.includes(name)) continue;
         const nullable = threadIdNullable.get(name);
@@ -363,8 +375,14 @@ const copySourceSlice = Effect.fn("copyDevDbSourceSlice")(function* (sourcePath:
             : nullable === undefined || name === PROVIDER_SESSIONS_TABLE
               ? ""
               : `WHERE thread_id IN (SELECT thread_id FROM copied_threads)${nullable ? " OR thread_id IS NULL" : ""}`;
-        yield* sql.unsafe(`INSERT INTO main."${name}" SELECT * FROM src."${name}" ${filter}`)
-          .unprepared;
+        const cols = (columnsByTable.get(name) ?? [])
+          .map((column) => `"${column.replaceAll('"', '""')}"`)
+          .join(", ");
+        yield* sql.unsafe(
+          cols.length > 0
+            ? `INSERT INTO main."${name}" (${cols}) SELECT ${cols} FROM src."${name}" ${filter}`
+            : `INSERT INTO main."${name}" SELECT * FROM src."${name}" ${filter}`,
+        ).unprepared;
       }
       const hasSequences = yield* sql`
         SELECT 1 FROM src.sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'
@@ -377,6 +395,7 @@ const copySourceSlice = Effect.fn("copyDevDbSourceSlice")(function* (sourcePath:
         if (entry.type !== "table") yield* sql.unsafe(entry.sql).unprepared;
       }
       yield* rebuildMessageSearch(sql);
+      yield* rebuildExtendedSearch(sql);
     }),
   );
   yield* sql`DETACH DATABASE src`;

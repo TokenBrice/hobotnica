@@ -40,6 +40,7 @@ export function assertAcpTitledMultiSelectOutput(
         { label: "Docs", description: "Docs", value: "docs" },
       ],
       allowCustomAnswer: false,
+      attachmentsAllowed: false,
       multiSelect: true,
       required: true,
     },
