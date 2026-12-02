@@ -54,3 +54,52 @@ it.effect("finds every thread linked to exactly one issue, newest activity first
     ]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("finds legacy rows stored as #9 when asked for 9, and the reverse", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const issue = { tracker: "github", host: "github.com", scope: "acme/app" };
+    const fixtures = [
+      { id: "legacy", day: 1, issues: [{ ...issue, key: "#9" }] },
+      { id: "spaced", day: 2, issues: [{ ...issue, key: " # 9" }] },
+      { id: "canonical", day: 3, issues: [{ ...issue, key: "9" }] },
+      {
+        id: "duplicate",
+        day: 4,
+        issues: [
+          { ...issue, key: "9" },
+          { ...issue, key: "#9" },
+        ],
+      },
+      { id: "other", day: 5, issues: [{ ...issue, key: "#90" }] },
+    ];
+    for (const fixture of fixtures) {
+      const payload = yield* encodePayload({ issues: fixture.issues });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, archived_at, deleted_at, payload_json
+        ) VALUES (
+          ${fixture.id}, 'project-1', ${fixture.id}, 'codex', 'full-access', 'default',
+          '2026-11-01T00:00:00.000Z', ${`2026-11-0${fixture.day}T00:00:00.000Z`}, NULL, NULL,
+          ${payload}
+        )
+      `;
+    }
+
+    for (const key of ["9", "#9"]) {
+      const result = yield* listLinkedIssueThreads({
+        tracker: IssueTrackerKind.make("github"),
+        host: "github.com",
+        scope: "acme/app",
+        key,
+      });
+      expect(result.threads.map((thread) => thread.id)).toEqual([
+        "duplicate",
+        "canonical",
+        "spaced",
+        "legacy",
+      ]);
+    }
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

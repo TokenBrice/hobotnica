@@ -129,14 +129,26 @@ const setPointer = (dir: string, name: ReleasePointerName, sha: string | null) =
 
 const unstampedBaselineId = (sha: string) => `baseline-${sha}-unstamped`;
 
-const activateHint = (sha: string) => `Run \`hobotnica update activate ${sha}\` to switch to it.`;
+const shellWord = (value: string) =>
+  /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+
+/** Repeats an explicit `--base-dir` so a printed command targets the same home. */
+const baseDirArgument = (baseDir: string | undefined) =>
+  baseDir === undefined ? "" : ` --base-dir ${shellWord(NodePath.resolve(baseDir))}`;
+
+const activateHint = (sha: string, baseDir: string | undefined) =>
+  `Run \`hobotnica update activate${baseDirArgument(baseDir)} ${sha}\` to switch to it.`;
 
 /** Names the active release and, when another release waits staged, the command that selects it. */
-const selectionReport = (active: string | null, staged: string | null) => [
+const selectionReport = (
+  active: string | null,
+  staged: string | null,
+  baseDir: string | undefined,
+) => [
   `Active release: ${active ?? "none"}.`,
   ...(staged === null || staged === active
     ? []
-    : [`Staged release: ${staged}.`, activateHint(staged)]),
+    : [`Staged release: ${staged}.`, activateHint(staged, baseDir)]),
 ];
 
 const releaseMetadata = (dir: string, sha: string) => {
@@ -414,10 +426,12 @@ export const stageArtifact = Effect.fn("ReleaseUpdate.stageArtifact")(function* 
         mode: 0o400,
       },
     );
-    NodeFS.writeFileSync(
-      NodePath.join(temporary, "dist", "build-info.json"),
-      JSON.stringify(metadata) + "\n",
-    );
+    // An unstamped baseline's commitSha is the checkout HEAD at staging, not its build commit.
+    if (releaseId === metadata.commitSha)
+      NodeFS.writeFileSync(
+        NodePath.join(temporary, "dist", "build-info.json"),
+        JSON.stringify(metadata) + "\n",
+      );
   });
   const store = yield* io(() => storeOptions(workspace));
   yield* run(
@@ -467,7 +481,10 @@ const prune = (dir: string, staged: string, retired: string) => {
   }
 };
 
-export const stage = Effect.fn("ReleaseUpdate.stage")(function* (from: string | undefined) {
+export const stage = Effect.fn("ReleaseUpdate.stage")(function* (
+  from: string | undefined,
+  baseDir?: string,
+) {
   const cwd = yield* HostProcess.WorkingDirectory;
   const config = yield* ServerConfig.ServerConfig;
   const homeDir = yield* HostProcess.HomeDirectory;
@@ -590,7 +607,7 @@ export const stage = Effect.fn("ReleaseUpdate.stage")(function* (from: string | 
         : `Staged ${sha} from the release already built in ${dir}.`,
       ...(active === sha
         ? [`${sha} is already the active release. Nothing to activate.`]
-        : selectionReport(active, sha)),
+        : selectionReport(active, sha, baseDir)),
     ].join("\n"),
   );
 }, Effect.scoped);
@@ -1047,22 +1064,29 @@ const withDatabaseOwnership = <A, E, R>(
     Effect.scoped,
   );
 
-export const activate = Effect.fn("ReleaseUpdate.activate")(function* (sha: string) {
+export const activate = Effect.fn("ReleaseUpdate.activate")(function* (
+  sha: string,
+  baseDir?: string,
+) {
   const config = yield* ServerConfig.ServerConfig;
   return yield* withReleaseLock((dir) =>
     Effect.gen(function* () {
       yield* io(() => releaseMetadata(dir, sha));
+      // An interrupted activation already moved `current`, so check it before reporting success.
+      const existing = yield* io(() => readActivation(dir));
+      if (existing !== undefined && existing.pending !== "ready") {
+        return yield* failure(
+          `An activation of ${existing.to} is still pending. Run \`hobotnica update rollback${baseDirArgument(baseDir)}\` to recover it.`,
+        );
+      }
       const current = yield* io(() => pointer(dir, "current"));
       if (current === sha) {
         const staged = yield* io(() => pointer(dir, "staged"));
         return yield* Console.log(
-          [`${sha} is already the active release.`, ...selectionReport(current, staged)].join("\n"),
-        );
-      }
-      const existing = yield* io(() => readActivation(dir));
-      if (existing !== undefined && existing.pending !== "ready") {
-        return yield* failure(
-          "An activation is already pending. Run update rollback to recover it.",
+          [
+            `${sha} is already the active release.`,
+            ...selectionReport(current, staged, baseDir),
+          ].join("\n"),
         );
       }
       const { managed, wasRunning } = yield* stopManagedRelease(config, dir);
@@ -1097,7 +1121,7 @@ export const activate = Effect.fn("ReleaseUpdate.activate")(function* (sha: stri
       yield* Console.log(
         [
           `Activated ${sha} (previously ${current ?? "none"}).`,
-          ...selectionReport(sha, staged),
+          ...selectionReport(sha, staged, baseDir),
         ].join("\n"),
       );
     }),
@@ -1260,7 +1284,8 @@ export const updateCommand = Command.make("update").pipe(
         baseDir: baseDirFlag,
         from: Flag.String("from").pipe(Flag.optional),
       },
-      ({ baseDir, from }) => inUpdateHome(stage(Option.getOrUndefined(from)), baseDir),
+      ({ baseDir, from }) =>
+        inUpdateHome(stage(Option.getOrUndefined(from), Option.getOrUndefined(baseDir)), baseDir),
     ),
     Command.make(
       "activate",
@@ -1268,7 +1293,7 @@ export const updateCommand = Command.make("update").pipe(
         baseDir: baseDirFlag,
         sha: Argument.String("sha").pipe(Argument.withSchema(CommitSha)),
       },
-      ({ baseDir, sha }) => inUpdateHome(activate(sha), baseDir),
+      ({ baseDir, sha }) => inUpdateHome(activate(sha, Option.getOrUndefined(baseDir)), baseDir),
     ),
     Command.make("rollback", { baseDir: baseDirFlag }, ({ baseDir }) =>
       inUpdateHome(rollback(), baseDir),

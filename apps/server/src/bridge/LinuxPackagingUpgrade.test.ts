@@ -341,6 +341,33 @@ it("names the commit an install selects and the commit its server bundle was bui
     expect(staged.stdout).toContain(
       `Release ${waiting} is staged but not active. Run \`hobotnica update activate ${waiting}\` to switch to it.\n`,
     );
+
+    // Staging an unstamped running build stamps it with the checkout HEAD, which may not be what it was built from.
+    const baseline = `baseline-${head}-unstamped`;
+    const baselineDist = NodePath.join(releases, baseline, "dist");
+    NodeFS.cpSync(release, baselineDist, { recursive: true });
+    stamp(baselineDist, head);
+    NodeFS.unlinkSync(NodePath.join(releases, "current"));
+    NodeFS.symlinkSync(baseline, NodePath.join(releases, "current"));
+    const unstamped = install({ HOBOTNICA_HOME: stagedHome }, "--staged");
+    expect(unstamped.status, unstamped.stderr).toBe(0);
+    expect(unstamped.stdout).toContain(`  Selected: ${baseline} (${releases}/current)\n`);
+    expect(unstamped.stdout).toContain(
+      `  Built:    unknown (unstamped baseline) (${releases}/current/dist/bin.mjs)\n`,
+    );
+    expect(unstamped.stdout).not.toContain(`  Built:    ${head}`);
+
+    const stock = NodePath.join(home, ".t3/build-info.json");
+    NodeFS.mkdirSync(NodePath.dirname(stock));
+    const stockSha = "d".repeat(40);
+    NodeFS.writeFileSync(stock, JSON.stringify({ commitSha: stockSha }));
+    NodeFS.rmSync(NodePath.join(dist, "build-info.json"));
+    NodeFS.symlinkSync(stock, NodePath.join(dist, "build-info.json"));
+    const linked = install({});
+    expect(linked.status).toBe(1);
+    expect(linked.stderr).toContain("refusing BUILD_INFO");
+    expect(linked.stdout).not.toContain(stockSha);
+    expect(linked.stderr).not.toContain(stockSha);
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });
   }

@@ -580,10 +580,12 @@ describe("planChecks test selection", () => {
     assert.isTrue(withoutBrowser.browserTestsSkipped);
   });
 
-  it("runs the server CI job audit when its excludes or shard weights change", async () => {
+  it("runs the server CI job audit when its excludes, shard weights, or server test files change", async () => {
     for (const file of [
       "apps/server/src/testUtils/serverCiExcludes.ts",
       "apps/server/src/testUtils/shardWeights.json",
+      // A deleted test file no longer exists on disk, yet its stale weight must still be caught.
+      "apps/server/src/background/DeletedForCheckChanged.test.ts",
     ]) {
       assert.include(
         vitestArgs(await planFor([file]))!,

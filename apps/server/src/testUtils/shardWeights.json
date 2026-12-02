@@ -9,7 +9,6 @@
   "src/assets/icns.test.ts": 0.004,
   "src/attachmentStore.test.ts": 0.02,
   "src/background/BackgroundPolicy.test.ts": 0.025,
-  "src/background/HostPowerMonitor.test.ts": 0.014,
   "src/background/KeepAwake.test.ts": 0.02,
   "src/binCli.test.ts": 1.817,
   "src/bootstrap.test.ts": 0.018,

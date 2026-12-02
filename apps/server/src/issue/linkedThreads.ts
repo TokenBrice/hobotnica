@@ -1,6 +1,7 @@
 import {
   IssueLinkedThreadsResult,
   IssueOperationError,
+  normalizeIssueKey,
   threadIssueKeysEqual,
   type ThreadIssueKey,
 } from "@hobotnica/contracts";
@@ -17,6 +18,7 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
     const sql = yield* SqlClient.SqlClient;
     // The CASE stops SQLite hoisting the side-chat check out of the link loop,
     // where it would re-parse every thread's payload, not just matching ones.
+    // Keys compare as normalizeIssueKey does, so legacy `#9` rows still match `9`.
     const rows = yield* sql<{
       id: string;
       projectId: string;
@@ -40,14 +42,23 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
       FROM orchestration_v2_projection_threads AS t
       JOIN json_each(t.payload_json, '$.issues') AS link
       WHERE t.deleted_at IS NULL
-        AND CASE WHEN json_extract(link.value, '$.key') = ${key.key.trim()}
+        AND CASE WHEN (
+            SELECT CASE WHEN substr(raw, 1, 1) = '#' THEN ltrim(substr(raw, 2)) ELSE raw END
+            FROM (SELECT trim(json_extract(link.value, '$.key')) AS raw)
+          ) = ${normalizeIssueKey(key.key)}
           THEN json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
           ELSE 0
         END
       ORDER BY "updatedAt" DESC, id ASC
     `.pipe(NodeSqliteClient.readOnly);
+    const seen = new Set<string>();
     const threads = rows
-      .filter((row) => threadIssueKeysEqual(row, key))
+      // A thread can hold the same issue under legacy aliases (`9` and `#9`); list it once.
+      .filter((row) => {
+        if (!threadIssueKeysEqual(row, key) || seen.has(row.id)) return false;
+        seen.add(row.id);
+        return true;
+      })
       .map(({ id, projectId, title, archivedAt, settled }) => ({
         id,
         projectId,

@@ -494,6 +494,35 @@ it.effect("names the resolved, staged and active SHAs and the command that activ
         `${oldSha} is already the active release.`,
         `Active release: ${oldSha}.`,
       ]);
+
+      // An explicit --base-dir is repeated, quoted for the shell, so the hint targets the same home.
+      assert.deepEqual(yield* capture(stage("v0.2.9", "/srv/hobotnica's home")), [
+        `Resolved v0.2.9 to commit ${newSha}.`,
+        `Staged ${newSha} from the release already built in ${releases}.`,
+        `Active release: ${oldSha}.`,
+        `Staged release: ${newSha}.`,
+        `Run \`hobotnica update activate --base-dir '/srv/hobotnica'\\''s home' ${newSha}\` to switch to it.`,
+      ]);
+      assert.deepEqual(yield* capture(activate(oldSha, "/srv/hobotnica")), [
+        `${oldSha} is already the active release.`,
+        `Active release: ${oldSha}.`,
+        `Staged release: ${newSha}.`,
+        `Run \`hobotnica update activate --base-dir /srv/hobotnica ${newSha}\` to switch to it.`,
+      ]);
+
+      // An interrupted activation already selected its target, so it must not read as done.
+      NodeFS.writeFileSync(
+        NodePath.join(releases, "activation.json"),
+        JSON.stringify({ from: newSha, to: oldSha, pending: "cli" }),
+      );
+      const interrupted = yield* Effect.result(capture(activate(oldSha, "/srv/hobotnica")));
+      assert.equal(interrupted._tag, "Failure");
+      if (interrupted._tag === "Failure")
+        assert.equal(
+          interrupted.failure.message,
+          `An activation of ${oldSha} is still pending. Run \`hobotnica update rollback --base-dir /srv/hobotnica\` to recover it.`,
+        );
+      assert.deepEqual(output, []);
     }).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provide(ServerConfig.layerTest(home, home)),
@@ -818,6 +847,10 @@ it.live(
         assert.include(
           yield* fs.readFileString(NodePath.join(releases, baseline, "release.json")),
           '"schemaVersion":6',
+        );
+        // Its release.json names the checkout HEAD, which need not be the commit it was built from.
+        assert.isFalse(
+          yield* fs.exists(NodePath.join(releases, baseline, "dist", "build-info.json")),
         );
         yield* legacy.kill();
 

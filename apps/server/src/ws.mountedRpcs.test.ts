@@ -571,6 +571,7 @@ describe("server.refreshProviders", () => {
     readonly startup?: Layer.Layer<ServerRuntimeStartup.ServerRuntimeStartup>;
     readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
     readonly serverSettings?: Layer.Layer<ServerSettings.ServerSettingsService>;
+    readonly backgroundPolicy?: Layer.Layer<BackgroundPolicy.BackgroundPolicy>;
   }) =>
     Layer.mergeAll(
       Layer.fresh(SqlitePersistence.layerMemory),
@@ -581,7 +582,7 @@ describe("server.refreshProviders", () => {
       Layer.mock(NativeChildWorkQuery.NativeChildWorkQuery)({}),
       Layer.mock(CommandOutputHub.CommandOutputHub)({}),
       ThreadViewers.layer,
-      Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
+      options.backgroundPolicy ?? Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
       Layer.mock(GitWorkflowService.GitWorkflowService)({}),
       Layer.mock(Orchestrator.OrchestratorV2)({}),
       Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),
@@ -684,6 +685,82 @@ describe("server.refreshProviders", () => {
         expect(called).toBe(subject !== "limited");
         expect(Exit.isSuccess(result)).toBe(subject !== "limited");
       }),
+  );
+
+  it.effect.each(["local-owner", "limited"] as const)(
+    "holds Cockpit window presence for the UI command stream's lifetime (%s)",
+    (subject) =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.make().pipe(
+          Effect.provide(ServerSettings.layerTest()),
+        );
+        const retained = yield* Queue.unbounded<boolean>();
+        const released = yield* Deferred.make<void>();
+        const services = makeUnusedWsServices({
+          providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+          backgroundPolicy: Layer.succeed(BackgroundPolicy.BackgroundPolicy, {
+            ...policy,
+            retainWindow: (window, visible) =>
+              policy
+                .retainWindow(window, visible)
+                .pipe(
+                  Effect.andThen(Effect.addFinalizer(() => Deferred.succeed(released, undefined))),
+                  Effect.andThen(Queue.offer(retained, visible)),
+                ),
+          }),
+        });
+        const group = RpcGroup.make(
+          WsRpcGroup.requests.get(WS_METHODS.cockpitSubscribeUiCommands)!,
+          WsRpcGroup.requests.get(WS_METHODS.cockpitMarkWindowPresence)!,
+        );
+        const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+        const server = yield* RpcServer.makeNoSerialization(group, {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+        }).pipe(
+          Effect.provide(
+            layerWsRpc(
+              {
+                sessionId: AuthSessionId.make("window-presence"),
+                subject,
+                method: "browser-session-cookie",
+                scopes: [],
+              },
+              { secretReferences: true },
+            ).pipe(Layer.provide(services)),
+          ),
+        );
+        const vcs = { type: "vcs-status", cwd: "/repo" } as const;
+        const subscription = RpcMessage.RequestId(1);
+        yield* server.write(0, {
+          _tag: "Request",
+          id: subscription,
+          tag: WS_METHODS.cockpitSubscribeUiCommands,
+          payload: { windowId: "window-1", visible: true },
+          headers: Headers.empty,
+        });
+        // Only the local owner can later report visibility, so only it starts visible.
+        expect(yield* Queue.take(retained)).toBe(subject === "local-owner");
+        expect(yield* policy.shouldRunScopeWork(vcs)).toBe(subject === "local-owner");
+
+        for (const visible of [false, true]) {
+          yield* server.write(0, {
+            _tag: "Request",
+            id: RpcMessage.RequestId(visible ? 3 : 2),
+            tag: WS_METHODS.cockpitMarkWindowPresence,
+            payload: { windowId: "window-1", visible, focused: visible },
+            headers: Headers.empty,
+          });
+          expect(Exit.isSuccess(yield* Queue.take(exits))).toBe(subject === "local-owner");
+          expect(yield* policy.shouldRunScopeWork(vcs)).toBe(subject === "local-owner" && visible);
+        }
+
+        yield* server.write(0, { _tag: "Interrupt", requestId: subscription, interruptors: [] });
+        yield* Deferred.await(released);
+        expect(yield* policy.shouldRunScopeWork(vcs)).toBe(false);
+      }).pipe(Effect.scoped),
   );
 
   it.effect(

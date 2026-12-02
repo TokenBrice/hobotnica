@@ -177,13 +177,20 @@ fi
 
 # The build stamps dist/build-info.json with the commit it was built from.
 read_build_commit() {
-  local info="$1/build-info.json"
+  local info="$1"
   if [[ -f "$info" ]]; then
     sed -n 's/.*"commitSha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$info" | head -n 1
   fi
 }
 
-BUILT_SHA="$(read_build_commit "$(dirname -- "$HOBOTNICA_BIN")")"
+BUILD_INFO="$(dirname -- "$HOBOTNICA_BIN")/build-info.json"
+# -f and sed follow symlinks, so refuse a stamp that resolves into ~/.t3 before reading it.
+reject_t3_path "BUILD_INFO" "$BUILD_INFO"
+BUILT_SHA="$(read_build_commit "$BUILD_INFO")"
+# An unstamped baseline's stamp names the checkout HEAD at staging time, not the build commit.
+if ((STAGED == 1)) && [[ "$CURRENT_RELEASE" == baseline-*-unstamped ]]; then
+  BUILT_SHA="unknown (unstamped baseline)"
+fi
 SELECTED_SHA=""
 SELECTED_FROM=""
 STAGED_RELEASE=""

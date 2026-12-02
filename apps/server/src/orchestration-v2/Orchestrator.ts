@@ -22,7 +22,7 @@ import {
   runRanAfter,
   usageLimitBlockedRun,
 } from "@hobotnica/shared/orchestrationV2ThreadError";
-import { threadIssueKeysEqual } from "@hobotnica/contracts";
+import { normalizeIssueKey, threadIssueKeysEqual } from "@hobotnica/contracts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
   normalizeThreadPullRequestKey,
@@ -5724,7 +5724,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const existing = links.find((link) => threadIssueKeysEqual(link, command));
           if (command.type === "thread.issue.unlink") {
             if (!existing) return thread;
-            return { ...thread, issues: links.filter((link) => link !== existing), updatedAt: now };
+            // Legacy rows may hold the same issue as both `9` and `#9`; unlinking drops every alias.
+            return {
+              ...thread,
+              issues: links.filter((link) => !threadIssueKeysEqual(link, command)),
+              updatedAt: now,
+            };
           }
           if (existing) return thread;
           return {
@@ -5735,7 +5740,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 tracker: command.tracker,
                 host: command.host.trim().toLowerCase(),
                 scope: command.scope.trim(),
-                key: command.key.trim(),
+                key: normalizeIssueKey(command.key),
                 projectId: command.projectId,
                 url: command.url,
                 displayKey: command.displayKey,
@@ -8945,8 +8950,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const attemptId = idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
       const rootNodeId = idAllocator.derive.rootNode({ runId });
+      // Queue release prepares this workspace before the provider starts, drained or not.
       const workspacePreparation =
-        drainHeld && command.dispatchMode.type === "defer_start"
+        command.dispatchMode.type === "defer_start"
           ? command.dispatchMode.workspaceStrategy
           : undefined;
       const checkpointScope =

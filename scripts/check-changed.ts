@@ -338,6 +338,11 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     /^apps\/server\/src\/testUtils\/(?:serverCiExcludes\.ts|shardWeights\.json)$/,
     ["apps/server/src/testUtils/serverCiJobs.test.ts"],
   ],
+  // Adding or deleting a server test file can leave shardWeights.json stale.
+  [
+    /^apps\/server\/.+\.(?:test|spec)\.[cm]?[jt]sx?$/,
+    ["apps/server/src/testUtils/serverCiJobs.test.ts"],
+  ],
   [/^\.github\/scripts\/release-gate\.mjs$/, ["scripts/release-gate.test.mjs"]],
   [/^packaging\/linux\//, ["apps/server/src/bridge/LinuxPackaging.test.ts"]],
 ];

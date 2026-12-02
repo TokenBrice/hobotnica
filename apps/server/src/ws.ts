@@ -1937,13 +1937,14 @@ export const layerWsRpc = (
                 detail: "ClaudeVille bridge is not configured.",
               })
             : claudeVilleBridge.focus(input),
-        // A Cockpit window's UI command stream doubles as its background presence.
+        // A Cockpit window's UI command stream doubles as its background presence. Only the
+        // local owner can mark a window visible later, so no other subject claims visibility.
         [WS_METHODS.cockpitSubscribeUiCommands]: (input) =>
           Stream.unwrap(
             backgroundPolicy
               .retainWindow(
                 { connection: presenceConnection, windowId: input.windowId },
-                input.visible ?? true,
+                ownerConnection !== undefined && (input.visible ?? true),
               )
               .pipe(
                 Effect.as(

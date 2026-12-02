@@ -27,7 +27,10 @@ tests as entries, so code only tests reach passes. `knip:check:production`
 where the `!`-suffixed `project` negations in `knip.jsonc` drop tests, testkits, and tooling, and
 ratchets its unused files, dependencies, and binaries against
 [`scripts/knip-production-baseline.json`](../../scripts/knip-production-baseline.json). A new finding
-fails, and so does a baseline entry that is gone, so delete the entry with the orphan it names.
+fails, and so does a baseline entry that is gone, so delete the entry with the orphan it names. It
+covers `apps/server`, `apps/cockpit`, and package internals no `exports` entry reaches; every
+package export, `./testing/*` included, is an entry, so it never flags test-harness packages or
+their testing exports.
 Changes under `apps/desktop/` also run the desktop Cargo test, clippy, and rustfmt checks in `check:changed`.
 
 ## Exceptions

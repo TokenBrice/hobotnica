@@ -3706,6 +3706,75 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("stores a #-prefixed issue key bare and unlinks every legacy alias of it", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("runtime-issue-aliases");
+      const projectId = ProjectId.make("issue-alias-project");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("issue-alias-create"),
+        threadId,
+        projectId,
+        title: "Issue aliases",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const key = {
+        tracker: IssueTrackerKind.make("github"),
+        host: "github.com",
+        scope: "acme/app",
+      };
+      yield* orchestrator.dispatch({
+        type: "thread.issue.link",
+        commandId: CommandId.make("issue-alias-link"),
+        threadId,
+        ...key,
+        key: "#9",
+        projectId,
+        url: "https://github.com/acme/app/issues/9",
+        displayKey: "#9",
+        title: "Aliased issue",
+        source: "manual",
+      });
+      yield* worker.drain();
+      const linked = (yield* orchestrator.getThreadShell(threadId))?.issues ?? [];
+      assert.deepEqual(
+        linked.map((link) => link.key),
+        ["9"],
+      );
+
+      // Rows written before keys were normalized can hold the same issue twice.
+      const legacy = [linked[0]!, { ...linked[0]!, key: "#9" }];
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.issues', json(${JSON.stringify(legacy)}))
+        WHERE thread_id = ${threadId}
+      `;
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.issues?.map((link) => link.key),
+        ["9", "#9"],
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.issue.unlink",
+        commandId: CommandId.make("issue-alias-unlink"),
+        threadId,
+        ...key,
+        key: "9",
+      });
+      yield* worker.drain();
+      assert.deepEqual((yield* orchestrator.getThreadShell(threadId))?.issues, []);
+      assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).thread.issues, []);
+    }),
+  );
+
   it.effect("starts, records, and stops a pull request watch", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -8618,6 +8687,20 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   );
 
   // A thread fed by agent messages, with helpers to end its runs as a provider would.
+  /** The commands that enqueued a provider start for the run. */
+  const providerStartsFor = (threadId: ThreadId, runId: RunId) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ commandId: string }>`
+        SELECT command_id AS "commandId" FROM orchestration_v2_effect_outbox
+        WHERE thread_id = ${threadId}
+          AND effect_type = 'provider-turn.start'
+          AND json_extract(payload_json, '$.runId') = ${runId}
+        ORDER BY created_at, effect_id
+      `;
+      return rows.map((row) => row.commandId);
+    });
+
   const queueTestThread = (threadId: ThreadId) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -10176,7 +10259,92 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             item.input === "Preparing workspace",
         ),
       );
+      assert.deepEqual(yield* providerStartsFor(threadId, deferred.id), []);
+
+      yield* orchestrator.dispatch({
+        type: "prepared-run.release",
+        commandId: CommandId.make(`${threadId}:release`),
+        threadId,
+        runId: deferred.id,
+      });
+      const released = yield* orchestrator.getThreadProjection(threadId);
+      const started = released.runs.find((run) => run.id === deferred.id)!;
+      assert.equal(started.status, "starting");
+      assert.equal(started.providerInstanceId, switchedSelection.instanceId);
+      assert.equal(
+        released.providerThreads.find((thread) => thread.id === started.providerThreadId)
+          ?.providerInstanceId,
+        switchedSelection.instanceId,
+      );
+      const scopeId = released.nodes.find(
+        (node) => node.id === started.rootNodeId,
+      )?.checkpointScopeId;
+      assert.equal(
+        released.checkpointScopes.find((scope) => scope.id === scopeId)?.cwd,
+        released.thread.worktreePath,
+      );
+      assert.deepEqual(yield* providerStartsFor(threadId, deferred.id), [`${threadId}:release`]);
     }),
+  );
+
+  it.effect(
+    "prepares a queued deferred run's workspace on release before its provider starts",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("runtime-layer-queued-deferred-workspace");
+        const workspaceStrategy = { type: "worktree" as const, baseRef: "main" };
+        const { send, end } = yield* queueTestThread(threadId);
+        yield* send("active", "user", true);
+        const deferredMessageId = MessageId.make(`${threadId}:deferred`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:deferred`),
+          threadId,
+          messageId: deferredMessageId,
+          text: "Deferred prompt",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "defer_start", workspaceStrategy },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const deferredRun = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+          runs.find((run) => run.userMessageId === deferredMessageId)!,
+        );
+        const queued = yield* deferredRun;
+        assert.equal(queued.status, "queued");
+        assert.deepStrictEqual(queued.workspacePreparation, workspaceStrategy);
+
+        yield* end("active", "completed");
+        yield* eventSink.stream({ threadId, afterSequence: 0, eventType: "run.updated" }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" &&
+              stored.event.payload.id === queued.id &&
+              stored.event.payload.status === "preparing",
+          ),
+          Stream.runHead,
+        );
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        assert.deepEqual(
+          (yield* outbox.listByCommandId(
+            CommandId.make(`command:queued-workspace-preparation:${queued.id}`),
+          )).map((effect) => effect.request),
+          [{ type: "run.workspace.prepare", runId: queued.id }],
+        );
+        assert.deepEqual(yield* providerStartsFor(threadId, queued.id), []);
+
+        yield* orchestrator.dispatch({
+          type: "prepared-run.release",
+          commandId: CommandId.make(`${threadId}:release`),
+          threadId,
+          runId: queued.id,
+        });
+        assert.equal((yield* deferredRun).status, "starting");
+        assert.deepEqual(yield* providerStartsFor(threadId, queued.id), [`${threadId}:release`]);
+      }),
   );
 
   it.effect("keeps the queue after a user interrupts the active run", () =>
