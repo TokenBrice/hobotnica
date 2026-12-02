@@ -19,6 +19,15 @@ invariants. The trust model for rendered HTML, local media, and auth lives in
 - **Wire shapes are type-only.** The cockpit reads
   [`cockpitWireTypes.ts`](../../packages/contracts/src/cockpitWireTypes.ts) and never decodes with
   contracts schemas. Wire changes start in `packages/contracts` so server and cockpit stay aligned.
+- **Wire types are generated, not mirrored.** Each `Wire*` alias in
+  [`cockpitWireTypes.source.ts`](../../packages/contracts/scripts/cockpitWireTypes.source.ts) derives
+  a JSON shape from a contract schema; [`generate-cockpit-wire-types.ts`](../../scripts/generate-cockpit-wire-types.ts)
+  expands them with the TypeScript compiler API into
+  [`cockpitWireTypes.gen.ts`](../../packages/contracts/src/cockpitWireTypes.gen.ts), which has zero
+  imports and zero runtime code, so the cockpit typecheck never evaluates Effect types.
+  `cockpitWireTypes.ts` only re-exports it as types and adds the generic RPC framing by hand.
+  Never edit the generated file: `vp run generate:cockpit-wire-types` rewrites it, and
+  `check:cockpit-wire-types` fails CI and `check:changed` when it is stale.
 
 ## Store and hydration
 

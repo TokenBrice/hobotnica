@@ -376,6 +376,9 @@ const VERSION_MANIFESTS = new Set([
   "apps/desktop/Cargo.lock",
   "CHANGELOG.md",
 ]);
+// Inputs and output of `scripts/generate-cockpit-wire-types.ts`.
+const COCKPIT_WIRE_TYPES_INPUT =
+  /^(?:packages\/contracts\/(?:src|scripts)\/|scripts\/generate-cockpit-wire-types\.ts$)/;
 // Lint rules and the root config apply to every file, not just the changed ones.
 const WHOLE_REPO_LINT = /^(oxlint-plugin-hobotnica\/|vite\.config\.ts$)/;
 const VITEST_WORKERS = 4;
@@ -466,6 +469,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
   const graphql = ["packages/source-control-github"].filter((dir) =>
     files.some((file) => file.startsWith(`${dir}/`)),
   );
+  const cockpitWireTypes = files.some((file) => COCKPIT_WIRE_TYPES_INPUT.test(file));
   const wholeRepo = files.some((file) => WHOLE_REPO_LINT.test(file));
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
@@ -500,6 +504,9 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
       name: `graphql (${dir})`,
       args: ["run", "--filter", `./${dir}`, "generate", "--check"],
     })),
+    ...(cockpitWireTypes
+      ? [{ name: "cockpit wire types", args: ["run", "check:cockpit-wire-types"] }]
+      : []),
     ...(files.some((file) => VERSION_MANIFESTS.has(file))
       ? [{ name: "versions", args: ["run", "check:versions"] }]
       : []),

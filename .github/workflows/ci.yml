@@ -96,6 +96,10 @@ jobs:
         if: needs.changes.outputs.typecheck != 'false'
         run: vp run --filter ./packages/source-control-github generate --check
 
+      - name: Check generated cockpit wire types
+        if: needs.changes.outputs.typecheck != 'false'
+        run: vp run check:cockpit-wire-types
+
       - name: Typecheck
         if: needs.changes.outputs.typecheck != 'false'
         run: vp run typecheck

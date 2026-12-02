@@ -8,7 +8,14 @@ description: Procedure for changing a server to cockpit wire contract in Hobotni
 Wire changes start in `packages/contracts` so the server and cockpit stay aligned. Work through the steps in order; each one has a test that fails if you skip it.
 
 1. **Schema.** Change the Effect schema or RPC in [packages/contracts/src](../../../packages/contracts/src/) (for example [orchestrationV2.ts](../../../packages/contracts/src/orchestrationV2.ts) or the `WsRpcGroup` in [rpc.ts](../../../packages/contracts/src/rpc.ts)), then the server handler in [ws.ts](../../../apps/server/src/ws.ts).
-2. **Cockpit wire types.** Mirror the JSON-encoded shape in [cockpitWireTypes.ts](../../../packages/contracts/src/cockpitWireTypes.ts). It stays type-only with zero imports; [cockpitWireTypes.test.ts](../../../packages/contracts/src/cockpitWireTypes.test.ts) checks it against the schemas.
+2. **Cockpit wire types.** For a new shape, add a `Wire*` alias to [cockpitWireTypes.source.ts](../../../packages/contracts/scripts/cockpitWireTypes.source.ts) (`JsonEmitted<typeof Schema>` for what the server sends, `JsonEncoded<typeof Schema>` for what the cockpit sends). Then regenerate [cockpitWireTypes.gen.ts](../../../packages/contracts/src/cockpitWireTypes.gen.ts) instead of editing it, and commit the result:
+
+   ```sh
+   vp run generate:cockpit-wire-types
+   ```
+
+   The generated file has zero imports and zero runtime code; [cockpitWireTypes.ts](../../../packages/contracts/src/cockpitWireTypes.ts) only re-exports it and adds the generic RPC framing. `vp run check:cockpit-wire-types` (run by CI and `check:changed`) fails while it is stale, and [cockpitWireTypes.test.ts](../../../packages/contracts/src/cockpitWireTypes.test.ts) checks both files and the golden fixture.
+
 3. **Golden fixture.** Update the builders in [cockpitWireFixtures.test.ts](../../../packages/contracts/src/cockpitWireFixtures.test.ts), then regenerate [orchestrationV2.golden.json](../../../packages/contracts/src/__fixtures__/orchestrationV2.golden.json) instead of editing it by hand:
 
    ```sh
@@ -26,6 +33,7 @@ Wire changes start in `packages/contracts` so the server and cockpit stay aligne
 ## Verify
 
 ```sh
+vp run check:cockpit-wire-types
 vp test run packages/contracts/src/cockpitWireFixtures.test.ts packages/contracts/src/cockpitWireTypes.test.ts apps/server/src/ws.mountedRpcs.test.ts
 vp test run apps/server/integration/transferBudgetV2.integration.test.ts
 vp run check:changed

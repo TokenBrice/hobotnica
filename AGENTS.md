@@ -49,7 +49,7 @@ Details: [05_cockpit.md](docs/internals/05_cockpit.md).
 ## Architecture and coding conventions
 
 - **Effect services.** Server features are Effect services using `Effect.fn("Service.operation")` with thin HTTP/WebSocket handlers.
-- **Contracts.** Wire changes go in `packages/contracts`, mirrored in `cockpitWireTypes.ts` (see the wire-contract-change skill).
+- **Contracts.** Wire changes go in `packages/contracts`; regenerate `cockpitWireTypes.gen.ts` with `vp run generate:cockpit-wire-types` (see the wire-contract-change skill).
 - **Agents & MCP.** Expose agent capabilities through service methods and `McpToolAccess` declarations (never raw MCP registration outside `McpHttpServer.ts`). Pick the narrowest declaration: writes refuse runs with `workspaceAccess: "read_only"`, and `writesEnvironment` handlers recheck after any wait. `McpToolExposure` defers tools outside `DIRECT_TOOLS` to `tool_search`. Per-thread credentials carry `subagent?: boolean` (`hiddenFromSubagents`), alongside `hiddenFromOutsideClients` and owner bearer auth. Prompt and tool edits are gated by `AgentContextBudget.test.ts` and `AgentInstructionsSmoke.test.ts`. See [08_mcp-tools.md](docs/internals/08_mcp-tools.md).
 - **Providers.** Consider every driver in `BUILT_IN_DRIVERS` when changing provider-facing behavior.
 - **Types & comments.** Prefer inferred types; no `any`. Comment only a constraint, external quirk, or invariant the code cannot express (1–4 lines).

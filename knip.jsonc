@@ -58,6 +58,16 @@
         "!src/**/{testing,testFixtures}/**!",
       ],
     },
+    "packages/contracts": {
+      "includeEntryExports": true,
+      // Read by path from scripts/generate-cockpit-wire-types.ts, never imported.
+      "entry": ["scripts/cockpitWireTypes.source.ts"],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!{scripts,test}/**!",
+        "!src/**/{testing,testFixtures}/**!",
+      ],
+    },
     "packages/effect-acp": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],

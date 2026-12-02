@@ -637,6 +637,28 @@ describe("planChecks test selection", () => {
     ]);
   });
 
+  it.each([
+    "packages/contracts/src/settings.ts",
+    "packages/contracts/src/cockpitWireTypes.gen.ts",
+    "packages/contracts/scripts/cockpitWireTypes.source.ts",
+    "scripts/generate-cockpit-wire-types.ts",
+  ])("checks the generated cockpit wire types when %s changes", async (file) => {
+    const plan = await planFor([file]);
+    assert.deepStrictEqual(plan.commands.find(({ name }) => name === "cockpit wire types")?.args, [
+      "run",
+      "check:cockpit-wire-types",
+    ]);
+  });
+
+  it.each([
+    "packages/contracts/package.json",
+    "apps/cockpit/src/App.tsx",
+    "scripts/check-changed.ts",
+  ])("leaves the cockpit wire types check out when only %s changes", async (file) => {
+    const plan = await planFor([file]);
+    assert.isUndefined(plan.commands.find(({ name }) => name === "cockpit wire types"));
+  });
+
   it("lists the jobs only CI runs, desktop build included", async () => {
     assert.deepStrictEqual((await planFor(["apps/desktop/src/main.rs"])).ciOnly, ["desktop:build"]);
     assert.deepStrictEqual((await planFor(["apps/server/src/security/localAuthHttp.ts"])).ciOnly, [
