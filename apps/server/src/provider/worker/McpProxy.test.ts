@@ -7,6 +7,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  MessageId,
+  type OrchestrationV2Run,
   ProviderInstanceId,
   RunId,
   SourceControlProviderKind,
@@ -42,6 +44,26 @@ const providerInstanceId = ProviderInstanceId.make("codex");
 const threadId = ThreadId.make("thread:mcp-worker");
 const workerRunId = RunId.make("run:mcp-test");
 const shell = McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: workerRunId });
+const workerRun: OrchestrationV2Run = {
+  id: workerRunId,
+  threadId,
+  ordinal: 1,
+  providerInstanceId: shell.providerInstanceId,
+  modelSelection: shell.modelSelection,
+  providerThreadId: null,
+  userMessageId: MessageId.make("message:mcp-worker"),
+  rootNodeId: null,
+  activeAttemptId: null,
+  status: "running",
+  requestedAt: shell.createdAt,
+  startedAt: shell.createdAt,
+  completedAt: null,
+  contextHandoffId: null,
+};
+const projectionStoreLayer = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+  getThreadShell: () => Effect.succeed(shell),
+  getRun: (_threadId, id) => Effect.succeed(id === workerRunId ? workerRun : undefined),
+});
 const environment = ServerEnvironment.ServerEnvironment.of({
   getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:mcp-worker")),
   getDescriptor: Effect.die("unused"),
@@ -123,9 +145,7 @@ it.live(
             Layer.mock(Orchestrator.OrchestratorV2)({
               getThreadShell: () => Effect.succeed(shell),
             }),
-            Layer.mock(ProjectionStore.ProjectionStoreV2)({
-              getThreadShell: () => Effect.succeed(shell),
-            }),
+            projectionStoreLayer,
             Layer.mock(PullRequestService.PullRequestService)({
               servesProject: () => Effect.succeed(true),
               addressedProject: () =>
@@ -171,11 +191,7 @@ it.live(
         const router = McpHttpServer.layerMcpTransport(registrations).pipe(
           Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(
-            Layer.mock(ProjectionStore.ProjectionStoreV2)({
-              getThreadShell: () => Effect.succeed(shell),
-            }),
-          ),
+          Layer.provide(projectionStoreLayer),
         );
         yield* Layer.build(
           HttpRouter.serve(router, { disableListenLog: true, disableLogger: true }),
@@ -359,11 +375,7 @@ it.live("interrupts direct and proxied MCP POST calls when the caller disconnect
     const router = McpHttpServer.layerMcpTransport(registrations).pipe(
       Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
       Layer.provide(ServerSettings.layerTest()),
-      Layer.provide(
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: () => Effect.succeed(shell),
-        }),
-      ),
+      Layer.provide(projectionStoreLayer),
     );
     yield* Layer.build(HttpRouter.serve(router, { disableListenLog: true, disableLogger: true }));
     const { address } = yield* HttpServer.HttpServer;

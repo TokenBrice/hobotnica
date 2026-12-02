@@ -1274,7 +1274,7 @@ it.live.each(["fresh", "same", "new"] as const)(
         expect(yield* fs.exists(worktreePath)).toBe(true);
 
         const removed = yield* cleanup("req-2");
-        expect(removed.checkouts[0]?.status).toBe("removed");
+        expect(removed.checkouts[0]).toEqual({ path: worktreePath, status: "removed" });
         expect(yield* fs.exists(worktreePath)).toBe(false);
         if (retry === "fresh") {
           expect(yield* cleanup("req-2")).toEqual(removed);
