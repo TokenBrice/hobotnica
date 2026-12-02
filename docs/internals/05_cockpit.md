@@ -1,0 +1,118 @@
+# Cockpit
+
+The cockpit ([`apps/cockpit`](../../apps/cockpit)) is a zero-Effect React, Tailwind, and Zustand
+client that the server build bundles into `apps/server/dist/client/`. This doc owns its engineering
+invariants. The trust model for rendered HTML, local media, and auth lives in
+[SECURITY.md](../../SECURITY.md). Wire and bundle budgets are summarized in
+[16_performance-regressions.md](./16_performance-regressions.md).
+
+## Runtime boundary
+
+- **Zero Effect at runtime.** Cockpit source may `import type` from `@hobotnica/*`, but runtime
+  imports from workspace packages are limited to the pure `@hobotnica/shared/*` modules listed in
+  `COCKPIT_ALLOWED_SHARED_SOURCES` ([`cockpitAllowedShared.ts`](../../scripts/lib/cockpitAllowedShared.ts)).
+  The root [`vite.config.ts`](../../vite.config.ts) turns that list into the cockpit's only
+  `no-restricted-imports` exceptions and lints the listed shared files for Effect imports.
+  [`smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts) fails a build whose
+  sourcemaps reference Effect or a shared module outside the list. Add a shared module to the list
+  in the same change that first imports it, and only if it imports nothing from Effect.
+- **Wire shapes are type-only.** The cockpit reads
+  [`cockpitWireTypes.ts`](../../packages/contracts/src/cockpitWireTypes.ts) and never decodes with
+  contracts schemas. Wire changes start in `packages/contracts` so server and cockpit stay aligned.
+
+## Store and hydration
+
+- **One store, narrow selectors.** [`cockpitStore.ts`](../../apps/cockpit/src/state/cockpitStore.ts)
+  holds connection, shell, thread, and draft state. Components select narrow slices so streaming
+  deltas and subagent telemetry do not re-render unrelated panels.
+- **Shell state is a pure reducer.** [`shellReducer.ts`](../../apps/cockpit/src/state/shellReducer.ts)
+  folds HTTP snapshots, stream items, and older-settled pages. Cursors only move forward, an
+  enrichment-only snapshot (resolved repository identities with empty thread lists) never wipes
+  threads, and a resync that shifts the older-settled cutoff resets per-project pagination.
+  Enforced by [`shellReducer.test.ts`](../../apps/cockpit/src/state/shellReducer.test.ts).
+- **`storeEpoch` fences async continuations.** The store keeps a closure-local `storeEpoch` that
+  `signOut` increments. Every async action captures the epoch before awaiting and drops its result
+  when the epoch moved, so a reply from a previous session (provider auth writes, draft uploads,
+  launches, session bootstrap) cannot land in the next one. New async store actions must follow the
+  same pattern. Covered by [`cockpitStore.test.ts`](../../apps/cockpit/src/state/cockpitStore.test.ts).
+
+## Drafts and launches
+
+- **Drafts persist per thread.** [`localPersistence.ts`](../../apps/cockpit/src/state/localPersistence.ts)
+  stores each composer draft under its own `hobotnica.cockpit.v2.draft:<threadId>` key, prunes by
+  `updatedAtMs` rather than insertion order, and migrates the legacy single-record key without
+  replacing per-key drafts. Empty drafts with no explicit choices are not persisted. Sign-out keeps
+  persisted drafts and drops queued writes. Enforced by
+  [`localPersistence.test.ts`](../../apps/cockpit/src/state/localPersistence.test.ts).
+- **Launches are idempotent and replayable.** A new-thread launch is remembered per project before
+  `orchestration.launchThread` is sent with retry. A retry marks the launch `mayHaveCommitted`; only
+  a pre-acceptance error forgets it. Remembered launches replay after reconnect once the shell is
+  ready, and [`ThreadLaunchService.ts`](../../apps/server/src/orchestration-v2/ThreadLaunchService.ts)
+  answers a repeated launch with `resumed: true` instead of creating a second thread. The new-thread
+  draft is cleared only when it still matches what was launched, so edits made meanwhile survive.
+  Covered by [`cockpitStore.test.ts`](../../apps/cockpit/src/state/cockpitStore.test.ts).
+
+## Bundle and lazy chunks
+
+- **Gzip budgets.** Entry JS stays within 175 KB, entry CSS within 15 KB, and the lazy
+  `@pierre/words` chunk within 95 KB, enforced by
+  [`smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts), which also fails when
+  it cannot find `@pierre/words` as its own lazy chunk.
+- **Heavy surfaces load on demand.** [`App.tsx`](../../apps/cockpit/src/App.tsx) loads the stream
+  column, settings, palettes, compare views, and diff modals through `retryableLazy`
+  ([`PanelErrorBoundary.tsx`](../../apps/cockpit/src/components/PanelErrorBoundary.tsx)). Markdown
+  loads `@pierre/words` through [`wordsBridge.ts`](../../apps/cockpit/src/markdown/wordsBridge.ts) and
+  syntax highlighting through [`highlightBridge.ts`](../../apps/cockpit/src/markdown/highlightBridge.ts).
+  Never import these modules statically from code the entry chunk reaches.
+- **Stale chunks never reload silently.** After an upgrade, a failed chunk load flushes unsaved
+  drafts and raises a reload banner ([`chunkReloadGuard.ts`](../../apps/cockpit/src/state/chunkReloadGuard.ts),
+  [`chunkReloadGuard.test.ts`](../../apps/cockpit/src/state/chunkReloadGuard.test.ts)).
+
+## CSS and markup rules
+
+[`cssAudit.test.ts`](../../apps/cockpit/src/styles/cssAudit.test.ts) scans every non-test cockpit
+`.css`, `.ts`, and `.tsx` file, including lazily loaded stylesheets, and rejects:
+
+- `backdrop-filter` and `backdrop-blur*`, `@keyframes`, `infinite` animations, and looping
+  `animate-*` classes.
+- `VITE_HTTP_URL` / `VITE_WS_URL` (dev is single-origin) and `allow-same-origin` in iframe sandboxes.
+- `data:image/` URLs in component source, a `<textarea>` without `overflow-x-hidden`, hardcoded brand
+  violet or warning amber outside tokens, and any Tailwind entry other than `tokens.css`.
+
+## Escape arbitration
+
+Escape handling is one arbiter, `arbitrateEscape`, defined inline in
+[`App.tsx`](../../apps/cockpit/src/App.tsx). A capture-phase window listener registered once at mount
+closes only the topmost overlay, a bubble-phase listener runs the panel cascade, and Escape forwarded
+from a focused render frame goes through the same order. New overlays join the arbiter's order
+instead of adding their own window Escape listener. Enforced by
+[`AppEscapeArbiter.test.tsx`](../../apps/cockpit/src/AppEscapeArbiter.test.tsx).
+
+## HTML renders and local media
+
+- **Board bridge.** [`HtmlRenderFrame.tsx`](../../apps/cockpit/src/components/HtmlRenderFrame.tsx)
+  accepts window messages only when `event.source` is its own iframe. Board selection travels over a
+  `MessageChannel` port bound to the first document of each host-initiated load: the first port wins,
+  the frame pings it before marking it alive, and navigation revokes it. Message parsing,
+  sanitizing, and size caps live in [`htmlRenderBridge.ts`](../../apps/cockpit/src/state/htmlRenderBridge.ts)
+  ([`htmlRenderBridge.test.ts`](../../apps/cockpit/src/state/htmlRenderBridge.test.ts),
+  [`HtmlRenderFrame.test.tsx`](../../apps/cockpit/src/components/HtmlRenderFrame.test.tsx)). Trust
+  model: [Interactive HTML boards](../../SECURITY.md#interactive-html-boards).
+- **Local media.** [`LocalMediaEmbed.tsx`](../../apps/cockpit/src/components/LocalMediaEmbed.tsx)
+  never builds media URLs itself. It batches mint requests per message (32 paths per call), caches
+  signed URLs until they expire (at most 45 minutes and 512 entries), and retries a rejected mint on
+  reconnect ([`LocalMediaEmbed.test.tsx`](../../apps/cockpit/src/components/LocalMediaEmbed.test.tsx)).
+  Server checks: [Local media in Cockpit Markdown](../../SECURITY.md#local-media-in-cockpit-markdown).
+
+## Project removal
+
+- [`RemoveProjectConfirm.tsx`](../../apps/cockpit/src/components/RemoveProjectConfirm.tsx) sends
+  `project.delete` through the store's `deleteProject`, adding `force` only when the project still
+  has threads. The store then clears the removed project's selection, drafts, and subagent caches.
+- [`ProjectService.ts`](../../apps/server/src/project/ProjectService.ts) refuses to remove the
+  "No project" scratch workspace even with `force`, deletes child threads, and sweeps once more after
+  `project.delete` commits so a launch that raced the cascade cannot orphan a thread
+  ([`ProjectService.deletion.test.ts`](../../apps/server/src/project/ProjectService.deletion.test.ts)).
+- [`ProjectMutation.ts`](../../apps/server/src/project/ProjectMutation.ts) refuses removal while the
+  project's clone is still running and discards the clone record even when the caller disconnects
+  mid-delete ([`ProjectMutation.test.ts`](../../apps/server/src/project/ProjectMutation.test.ts)).
