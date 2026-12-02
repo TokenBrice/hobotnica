@@ -598,21 +598,26 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // Playwright's default browser directory; "0" keeps browsers inside its package.
   const home = NodeOS.homedir();
   const browsersPath = yield* envValue("PLAYWRIGHT_BROWSERS_PATH");
-  const playwrightDir =
+  const playwrightDirs =
     browsersPath === "0"
-      ? undefined
-      : browsersPath ||
-        (platform === "win32"
-          ? path.join(
-              (yield* envValue("LOCALAPPDATA")) || path.join(home, "AppData", "Local"),
-              "ms-playwright",
-            )
-          : platform === "darwin"
-            ? path.join(home, "Library", "Caches", "ms-playwright")
-            : path.join(
-                (yield* envValue("XDG_CACHE_HOME")) || path.join(home, ".cache"),
-                "ms-playwright",
-              ));
+      ? [
+          path.join(root, "apps/server/node_modules/playwright-core/.local-browsers"),
+          path.join(root, "node_modules/playwright-core/.local-browsers"),
+        ]
+      : [
+          browsersPath ||
+            (platform === "win32"
+              ? path.join(
+                  (yield* envValue("LOCALAPPDATA")) || path.join(home, "AppData", "Local"),
+                  "ms-playwright",
+                )
+              : platform === "darwin"
+                ? path.join(home, "Library", "Caches", "ms-playwright")
+                : path.join(
+                    (yield* envValue("XDG_CACHE_HOME")) || path.join(home, ".cache"),
+                    "ms-playwright",
+                  )),
+        ];
   const listDirectory = (dir: string) =>
     fs.readDirectory(dir).pipe(
       Effect.map((entries) => [...entries].sort()),
@@ -639,13 +644,20 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         `${type} ${size} ${Option.getOrUndefined(mtime)?.getTime()} ${(mode & 0o7777).toString(8)}`,
     });
   });
-  // A file deleted between stat and read is missing, so the run exits 2 instead of crashing.
+  // Only NotFound maps to "missing"; permission or I/O errors fail the run rather than
+  // producing a cacheable digest.
   const fileDigest = Effect.fnUntraced(function* (file: string) {
-    const info = yield* Effect.option(fs.stat(file));
+    const info = yield* fs.stat(file).pipe(
+      Effect.asSome,
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
+    );
     if (Option.isNone(info)) return "missing";
     // Untracked nested repositories are listed as directories.
     if (info.value.type !== "File") return info.value.type;
-    const bytes = yield* Effect.option(fs.readFile(file));
+    const bytes = yield* fs.readFile(file).pipe(
+      Effect.asSome,
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
+    );
     if (Option.isNone(bytes)) return "missing";
     return NodeCrypto.createHash("sha256").update(bytes.value).digest("hex");
   });
@@ -656,11 +668,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     for (const [index, name] of BROWSER_ENV.entries()) {
       hash.update(`${name}=${browserEnv[index]}\0`);
     }
-    hash.update(`playwright=${playwrightDir ?? ""}\0`);
+    hash.update(`playwright=${playwrightDirs.join(",")}\0`);
+    const discoveredPlaywrightBrowsers: Array<string> = [];
+    for (const dir of playwrightDirs) {
+      discoveredPlaywrightBrowsers.push(...(yield* playwrightBrowsers(dir)));
+    }
     for (const browser of [
       ...browserEnv.filter(Boolean),
       ...SYSTEM_BROWSERS,
-      ...(playwrightDir === undefined ? [] : yield* playwrightBrowsers(playwrightDir)),
+      ...discoveredPlaywrightBrowsers,
     ]) {
       hash.update(`${browser}\0${yield* browserState(browser)}\0`);
     }
@@ -813,7 +829,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     yield* fs.makeDirectory(path.dirname(cachePath), { recursive: true });
     yield* fs.writeFileString(temp, yield* encodeCacheEntry({ key, summary }));
     yield* fs.rename(temp, cachePath);
-  }).pipe(Effect.catch((error) => Console.warn(`  pass not cached: ${error.message}`)));
+  }).pipe(
+    Effect.catch((error) => Console.warn(`  pass not cached: ${error.message}`)),
+    bounded("writing the pass cache"),
+  );
   return 0;
 });
 

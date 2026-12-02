@@ -48,7 +48,9 @@ esac
 vp run check:changed --exact-base "$main_base" </dev/null || exit $?
 
 # check:changed tested the checkout as it was while it ran; it must still be the pushed commit.
-if [ "$(git rev-parse HEAD)" != "$main_sha" ] || [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+after_head=$(git rev-parse HEAD) || exit 1
+after_dirty=$(git status --porcelain --untracked-files=normal) || exit 1
+if [ "$after_head" != "$main_sha" ] || [ -n "$after_dirty" ]; then
   echo "pre-push: HEAD or the working tree changed while check:changed ran, so its result does not certify $main_sha; push again from a clean checkout." >&2
   exit 1
 fi
