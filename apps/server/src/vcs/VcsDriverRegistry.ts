@@ -7,10 +7,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
-import type { VcsDriverKind, VcsError, VcsRepositoryIdentity } from "@hobotnica/contracts";
+import type { VcsError, VcsRepositoryIdentity } from "@hobotnica/contracts";
 import { VcsUnsupportedOperationError } from "@hobotnica/contracts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
-import * as VcsProjectConfig from "./VcsProjectConfig.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 
 const DETECTION_CACHE_CAPACITY = 2_048;
@@ -19,19 +18,21 @@ const DETECTION_CACHE_TTL = Duration.minutes(5);
 
 export interface VcsDriverResolveInput {
   readonly cwd: string;
-  readonly requestedKind?: VcsDriverKind | "auto";
 }
 
 export interface VcsDriverHandle {
-  readonly kind: VcsDriverKind;
   readonly repository: VcsRepositoryIdentity;
   readonly driver: VcsDriver.VcsDriver["Service"];
 }
 
+/** Caches Git repository detection per cwd. */
 export class VcsDriverRegistry extends Context.Service<
   VcsDriverRegistry,
   {
-    readonly get: (kind: VcsDriverKind) => Effect.Effect<VcsDriver.VcsDriver["Service"], VcsError>;
+    /** Uncached, and fails where `detect` reads an unreadable repository as none. */
+    readonly detectRepository: (
+      cwd: string,
+    ) => Effect.Effect<VcsRepositoryIdentity | null, VcsError>;
     readonly detect: (
       input: VcsDriverResolveInput,
     ) => Effect.Effect<VcsDriverHandle | null, VcsError>;
@@ -39,54 +40,14 @@ export class VcsDriverRegistry extends Context.Service<
   }
 >()("hobotnica/vcs/VcsDriverRegistry") {}
 
-function detectionCacheKey(input: {
-  readonly cwd: string;
-  readonly requestedKind: VcsDriverKind | "auto";
-}): string {
-  return `${input.requestedKind}\0${input.cwd}`;
-}
-
-function parseDetectionCacheKey(key: string): {
-  readonly cwd: string;
-  readonly requestedKind: VcsDriverKind | "auto";
-} {
-  const separatorIndex = key.indexOf("\0");
-  return {
-    requestedKind: key.slice(0, separatorIndex) as VcsDriverKind | "auto",
-    cwd: key.slice(separatorIndex + 1),
-  };
-}
-
 export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const projectConfig = yield* VcsProjectConfig.VcsProjectConfig;
-  const git = yield* GitVcsDriver.makeVcsDriver;
-  const drivers: Partial<Record<VcsDriverKind, VcsDriver.VcsDriver["Service"]>> = {
-    git,
-  };
+  const driver = yield* GitVcsDriver.makeVcsDriver;
 
-  const get: VcsDriverRegistry["Service"]["get"] = (kind) => {
-    const driver = drivers[kind];
-    if (!driver) {
-      return Effect.fail(
-        new VcsUnsupportedOperationError({
-          operation: "VcsDriverRegistry.get",
-          kind,
-          detail: `No ${kind} VCS driver is registered.`,
-        }),
-      );
-    }
-    return Effect.succeed(driver);
-  };
-
-  const detectWithDriver = Effect.fn("VcsDriverRegistry.detectWithDriver")(function* (
-    kind: VcsDriverKind,
-    driver: VcsDriver.VcsDriver["Service"],
-    cwd: string,
-  ) {
+  const detectHandle = Effect.fn("VcsDriverRegistry.detectHandle")(function* (cwd: string) {
     // Status, review and source control show a repository Git cannot read as none at all.
-    // Checkpoints need the failure, so CheckpointStore asks the driver directly.
+    // Callers that need the failure ask the driver directly.
     const repository = yield* driver.detectRepository(cwd).pipe(
       Effect.catchTags({
         VcsProcessExitError: (error) =>
@@ -95,28 +56,7 @@ export const make = Effect.gen(function* () {
             : Effect.fail(error),
       }),
     );
-    if (!repository) {
-      return null;
-    }
-    return {
-      kind,
-      repository,
-      driver,
-    } satisfies VcsDriverHandle;
-  });
-
-  const detectResolvedKind = Effect.fn("VcsDriverRegistry.detectResolvedKind")(function* (input: {
-    readonly cwd: string;
-    readonly requestedKind: VcsDriverKind | "auto";
-  }) {
-    const requestedKind = input.requestedKind;
-
-    if (requestedKind !== "auto" && requestedKind !== "unknown") {
-      const driver = yield* get(requestedKind);
-      return yield* detectWithDriver(requestedKind, driver, input.cwd);
-    }
-
-    return yield* detectWithDriver("git", git, input.cwd);
+    return repository === null ? null : ({ repository, driver } satisfies VcsDriverHandle);
   });
 
   // Symlinks can put cwd outside root; then inspect cwd alone.
@@ -148,12 +88,11 @@ export const make = Effect.gen(function* () {
     { readonly handle: VcsDriverHandle; readonly gitEntries: ReadonlyArray<boolean> } | null,
     VcsError
   >(
-    (key) =>
+    (cwd) =>
       Effect.gen(function* () {
-        const input = parseDetectionCacheKey(key);
-        const handle = yield* detectResolvedKind(input);
+        const handle = yield* detectHandle(cwd);
         if (handle === null) return null;
-        const disk = yield* readDiskState(input.cwd, handle.repository);
+        const disk = yield* readDiskState(cwd, handle.repository);
         return { handle, gitEntries: disk?.gitEntries ?? [] };
       }),
     {
@@ -167,9 +106,7 @@ export const make = Effect.gen(function* () {
 
   const detect: VcsDriverRegistry["Service"]["detect"] = Effect.fn("VcsDriverRegistry.detect")(
     function* (input) {
-      const requestedKind = yield* projectConfig.resolveKind(input);
-      const key = detectionCacheKey({ cwd: input.cwd, requestedKind });
-      const cached = yield* Cache.get(detectionCache, key);
+      const cached = yield* Cache.get(detectionCache, input.cwd);
       if (cached === null) return null;
       const disk = yield* readDiskState(input.cwd, cached.handle.repository);
       if (
@@ -179,8 +116,8 @@ export const make = Effect.gen(function* () {
       ) {
         return cached.handle;
       }
-      yield* Cache.invalidate(detectionCache, key);
-      return (yield* Cache.get(detectionCache, key))?.handle ?? null;
+      yield* Cache.invalidate(detectionCache, input.cwd);
+      return (yield* Cache.get(detectionCache, input.cwd))?.handle ?? null;
     },
   );
 
@@ -191,25 +128,15 @@ export const make = Effect.gen(function* () {
         return detected;
       }
 
-      const requestedKind = input.requestedKind ?? "auto";
       return yield* new VcsUnsupportedOperationError({
         operation: "VcsDriverRegistry.resolve",
-        kind: requestedKind === "auto" ? "unknown" : requestedKind,
-        detail:
-          requestedKind === "auto"
-            ? `No supported VCS repository was detected at ${input.cwd}.`
-            : `No ${requestedKind} repository was detected at ${input.cwd}.`,
+        kind: "git",
+        detail: `No git repository was detected at ${input.cwd}.`,
       });
     },
   );
 
-  return VcsDriverRegistry.of({
-    get,
-    detect,
-    resolve,
-  });
+  return VcsDriverRegistry.of({ detectRepository: driver.detectRepository, detect, resolve });
 });
 
-export const layer = Layer.effect(VcsDriverRegistry, make).pipe(
-  Layer.provide(VcsProjectConfig.layer),
-);
+export const layer = Layer.effect(VcsDriverRegistry, make);

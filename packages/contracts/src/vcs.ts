@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const VcsDriverKind = Schema.Literals(["git", "jj", "unknown"]);
+export const VcsDriverKind = Schema.Literals(["git"]);
 export type VcsDriverKind = typeof VcsDriverKind.Type;
 
 export const VcsFreshnessSource = Schema.Literals([
@@ -19,16 +19,6 @@ export const VcsFreshness = Schema.Struct({
 });
 export type VcsFreshness = typeof VcsFreshness.Type;
 
-export const VcsDriverCapabilities = Schema.Struct({
-  kind: VcsDriverKind,
-  supportsWorktrees: Schema.Boolean,
-  supportsBookmarks: Schema.Boolean,
-  supportsAtomicSnapshot: Schema.Boolean,
-  supportsPushDefaultRemote: Schema.Boolean,
-  ignoreClassifier: Schema.Literals(["native", "git-compatible-fallback"]),
-});
-export type VcsDriverCapabilities = typeof VcsDriverCapabilities.Type;
-
 export const VcsRepositoryIdentity = Schema.Struct({
   kind: VcsDriverKind,
   rootPath: TrimmedNonEmptyString,
@@ -36,13 +26,6 @@ export const VcsRepositoryIdentity = Schema.Struct({
   freshness: VcsFreshness,
 });
 export type VcsRepositoryIdentity = typeof VcsRepositoryIdentity.Type;
-
-export const VcsListWorkspaceFilesResult = Schema.Struct({
-  paths: Schema.Array(TrimmedNonEmptyString),
-  truncated: Schema.Boolean,
-  freshness: VcsFreshness,
-});
-export type VcsListWorkspaceFilesResult = typeof VcsListWorkspaceFilesResult.Type;
 
 export const VcsRemote = Schema.Struct({
   name: TrimmedNonEmptyString,
@@ -260,22 +243,7 @@ export class VcsUnsupportedOperationError extends Schema.TaggedError<VcsUnsuppor
   }
 }
 
-export class VcsCheckpointStorageError extends Schema.TaggedError<VcsCheckpointStorageError>()(
-  "VcsCheckpointStorageError",
-  {
-    operation: Schema.String,
-    cwd: Schema.String,
-    stage: Schema.Literals(["isolate", "publish"]),
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Could not ${this.stage} checkpoint objects.`;
-  }
-}
-
 export const VcsError = Schema.Union([
-  VcsCheckpointStorageError,
   VcsProcessSpawnError,
   VcsProcessExitError,
   VcsProcessTimeoutError,

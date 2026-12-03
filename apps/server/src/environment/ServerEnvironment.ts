@@ -204,7 +204,6 @@ export const make = Effect.gen(function* () {
     ...(databaseMigration === undefined ? {} : { databaseMigration }),
     capabilities: {
       fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
-      ...(hostPlatform === "darwin" ? { fastWorktreeCheckout: true } : {}),
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
       npmReleaseLookup: false,
       voiceTranscription: false,

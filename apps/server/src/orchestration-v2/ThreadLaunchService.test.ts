@@ -137,7 +137,6 @@ interface HarnessOptions {
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
   readonly createWorktree?: GitWorkflow.GitWorkflowService["Service"]["createWorktree"];
   readonly fetchWorktreeBaseCommit?: GitWorkflow.GitWorkflowService["Service"]["fetchWorktreeBaseCommit"];
-  readonly remoteExists?: GitWorkflow.GitWorkflowService["Service"]["remoteExists"];
   readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
   readonly renameBranch?: GitWorkflow.GitWorkflowService["Service"]["renameBranch"];
   readonly runSetup?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["runForThread"];
@@ -209,13 +208,10 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
     Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
       detect: () => Effect.succeed(null),
-      get: () =>
-        Effect.succeed({
-          detectRepository: (cwd: string) =>
-            (options.isGitRepository ?? (() => Effect.succeed(true)))(cwd).pipe(
-              Effect.map((isRepo) => (isRepo ? ({} as never) : null)),
-            ),
-        } as unknown as VcsDriver.VcsDriver["Service"]),
+      detectRepository: (cwd: string) =>
+        (options.isGitRepository ?? (() => Effect.succeed(true)))(cwd).pipe(
+          Effect.map((isRepo) => (isRepo ? ({} as never) : null)),
+        ),
     }),
     Layer.succeed(ProjectService.ProjectService, {
       create: () => Effect.die("unused"),
@@ -249,8 +245,6 @@ function makeHarness(options: HarnessOptions = {}) {
       resolveWorktreeBaseRemote: () => Effect.succeed({ remoteName: "origin", branchName: "main" }),
       resolvePrimaryRemoteName: () => Effect.succeed("origin"),
       resolveDefaultBranchName: () => Effect.succeed("main"),
-      remoteExists: options.remoteExists ?? (() => Effect.succeed(true)),
-      remoteBranchExists: () => Effect.succeed(true),
       listLocalBranchNames: () => Effect.succeed([]),
       removeWorktree,
       deleteLocalBranch,
@@ -1010,10 +1004,6 @@ function scratchHarness({ scratch = true }: { readonly scratch?: boolean } = {})
               detail: "fatal: bad config line 1",
             }),
           ),
-    remoteExists: (input) =>
-      input.cwd === scratchRoot
-        ? Effect.fail(notARepository("GitWorkflowService.remoteExists", input.cwd))
-        : Effect.succeed(true),
     createWorktree: (input) =>
       input.cwd === scratchRoot
         ? Effect.fail(notARepository("GitWorkflowService.createWorktree", input.cwd))
@@ -1315,10 +1305,9 @@ it.effect.each(["stable", "upstream/release"])(
           (yield* command(worktreePath, ["rev-parse", "HEAD"])).stdout.trim(),
           remoteHead,
         );
-        const preview = yield* git.getReviewDiffPreview({ cwd: worktreePath });
-        const comparisonBase = preview.sources.find(
-          (source) => source.kind === "branch-range",
-        )!.baseRef;
+        const comparisonBase = (yield* git.statusDetailsLocal(worktreePath, {
+          includeBranchChanges: true,
+        })).branchChanges?.baseRef;
         assert.equal(
           (yield* command(worktreePath, ["rev-parse", `${comparisonBase}^{commit}`])).stdout.trim(),
           remoteHead,

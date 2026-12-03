@@ -3,7 +3,6 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
-  type GitRunStackedActionResult,
   type OrchestrationV2ServerCommand as OrchestrationCommand,
   type OrchestrationProjectShell,
   SourceControlProviderKind,
@@ -66,7 +65,11 @@ const thread: PullRequestTestThread = {
   latestUserMessageAt: "2026-08-20T00:00:00.000Z",
 };
 
-function prResult(pr: GitRunStackedActionResult["pr"]): Pick<GitRunStackedActionResult, "pr"> {
+function prResult(pr: {
+  readonly status: string;
+  readonly number?: number;
+  readonly url?: string;
+}) {
   return { pr };
 }
 

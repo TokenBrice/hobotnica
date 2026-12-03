@@ -3,8 +3,6 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -180,133 +178,10 @@ describe("VcsProcess.run", () => {
         ),
       );
 
-      const capture = yield* service
-        .run({
-          ...baseInput,
-          operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
-          args: ["add", "--all"],
-        })
-        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("1 second");
-      expect(Exit.isSuccess(yield* Fiber.join(capture))).toBe(true);
-      expect(attempts).toBe(2);
-
-      attempts = 0;
       const error = yield* Effect.flip(service.run(baseInput));
       assert.instanceOf(error, VcsProcessExitError);
       expect(error.detail).toBe(VcsProcess.GIT_INDEX_LOCKED_DETAIL);
     }),
-  );
-
-  it.effect.each([
-    {
-      stderr: "fatal: fsync error on '.git/objects/a5/tmp_obj_Pseg66': Operation not supported",
-      fsyncMethods: ["fsync", "writeout-only"],
-    },
-    {
-      stderr:
-        "fatal: update_ref failed for ref 'refs/t3/checkpoints/x': cannot update ref 'refs/t3/checkpoints/x': couldn't write '/Volumes/share/.git/refs/t3/checkpoints/x.lock'",
-      fsyncMethods: ["fsync", "writeout-only"],
-    },
-    { stderr: "fatal: Operation not supported", fsyncMethods: ["fsync"] },
-    {
-      stderr:
-        "fatal: update_ref failed for ref 'refs/t3/checkpoints/x': cannot update ref 'refs/t3/checkpoints/x': couldn't write '/Volumes/share/.git/refs/t3/checkpoints/x.lock': Input/output error",
-      fsyncMethods: ["fsync"],
-    },
-    {
-      stderr: "fatal: fsync error on '.git/objects/a5/tmp_obj_Pseg66': Operation not supported",
-      fsyncMethods: ["fsync", "writeout-only"],
-      fallbackFails: true,
-    },
-    {
-      platform: "linux",
-      stderr: "fatal: fsync error on '.git/objects/a5/tmp_obj_Pseg66': Operation not supported",
-      fsyncMethods: ["fsync"],
-    },
-    {
-      operation: baseInput.operation,
-      stderr: "fatal: fsync error on '.git/objects/a5/tmp_obj_Pseg66': Operation not supported",
-      fsyncMethods: ["fsync"],
-    },
-    {
-      stderr: "fatal: fsync error on '.git/objects/bulk_fsync_Pseg66': Operation not supported",
-      fsyncMethods: ["batch", "writeout-only"],
-    },
-    {
-      stderr:
-        "fatal: update_ref failed for ref 'refs/t3/checkpoints/x': cannot update ref 'refs/t3/checkpoints/x': couldn't write '/Volumes/share/.git/refs/t3/checkpoints/x.lock'",
-      fsyncMethods: ["batch", "writeout-only"],
-    },
-  ] as const)(
-    "falls back to writeout-only only for unsupported flushes on macOS ($fsyncMethods): $stderr",
-    ({ stderr, fsyncMethods, ...scenario }) =>
-      Effect.gen(function* () {
-        const seen: Array<ReadonlyArray<string>> = [];
-        const service = yield* VcsProcess.make.pipe(
-          Effect.provideService(
-            HostProcess.Platform,
-            "platform" in scenario ? scenario.platform : "darwin",
-          ),
-          Effect.provideService(ProcessRunner.ProcessRunner, {
-            run: (input) =>
-              Effect.sync(() => {
-                seen.push(input.args);
-                const failed =
-                  input.args.includes(`core.fsyncMethod=${fsyncMethods[0]}`) ||
-                  ("fallbackFails" in scenario && scenario.fallbackFails);
-                return {
-                  stdout: "",
-                  stderr: failed ? stderr : "",
-                  code: ChildProcessSpawner.ExitCode(failed ? 128 : 0),
-                  timedOut: false,
-                  stdoutTruncated: false,
-                  stderrTruncated: false,
-                  stdoutInvalidUtf8: false,
-                  stderrInvalidUtf8: false,
-                };
-              }),
-          }),
-        );
-        const exit = yield* service
-          .run({
-            ...baseInput,
-            operation:
-              "operation" in scenario
-                ? scenario.operation
-                : VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
-            args: [
-              "-c",
-              "core.fsync=objects,reference",
-              "-c",
-              ...(fsyncMethods[0] === "batch" ? ["core.fsyncMethod=fsync", "-c"] : []),
-              `core.fsyncMethod=${fsyncMethods[0]}`,
-              "add",
-            ],
-          })
-          .pipe(Effect.exit);
-        expect(seen).toEqual(
-          fsyncMethods.map((method) => [
-            "-c",
-            "core.fsync=objects,reference",
-            "-c",
-            ...(fsyncMethods[0] === "batch"
-              ? [`core.fsyncMethod=${method === "batch" ? "fsync" : method}`, "-c"]
-              : []),
-            `core.fsyncMethod=${method}`,
-            "add",
-          ]),
-        );
-        expect(Exit.isSuccess(exit)).toBe(
-          fsyncMethods.length === 2 && !("fallbackFails" in scenario && scenario.fallbackFails),
-        );
-        if (Exit.isFailure(exit)) {
-          expect(Cause.findErrorOption(exit.cause)).toMatchObject({
-            _tag: "Some",
-            value: { _tag: "VcsProcessExitError", exitCode: 128 },
-          });
-        }
-      }),
   );
 
   it.effect("bounds a burst of processes that share a concurrency key", () =>
@@ -402,16 +277,15 @@ describe("VcsProcess.run", () => {
           })
           .pipe(Effect.forkChild({ startImmediately: true })),
       );
-      const checkpoint = yield* service
+      const git = yield* service
         .run({
           ...baseInput,
-          operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
           args: ["rev-parse", "HEAD"],
         })
         .pipe(Effect.timeoutOption("1 second"), Effect.forkChild({ startImmediately: true }));
       yield* TestClock.adjust("1 second");
 
-      const gitResult = yield* Fiber.join(checkpoint);
+      const gitResult = yield* Fiber.join(git);
       yield* Deferred.succeed(gate, undefined);
       yield* Fiber.joinAll(forgeRuns);
       expect(

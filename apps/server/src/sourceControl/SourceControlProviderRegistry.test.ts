@@ -135,7 +135,6 @@ function makeRegistry(input: {
         Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
           resolve: () =>
             Effect.succeed({
-              kind: "git",
               repository: {
                 kind: "git",
                 rootPath: "/repo",

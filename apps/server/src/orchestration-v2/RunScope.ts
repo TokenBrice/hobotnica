@@ -69,7 +69,6 @@ export const makeRootRunScope = Effect.fn("RunScope.makeRootRunScope")(function*
 // The registry reads an unreadable repository as none; ask Git again so that fails here.
 export const isGitRepository = Effect.fn("RunScope.isGitRepository")(function* (cwd: string) {
   const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
-  if ((yield* vcsRegistry.detect({ cwd, requestedKind: "git" })) !== null) return true;
-  const git = yield* vcsRegistry.get("git");
-  return (yield* git.detectRepository(cwd)) !== null;
+  if ((yield* vcsRegistry.detect({ cwd })) !== null) return true;
+  return (yield* vcsRegistry.detectRepository(cwd)) !== null;
 });

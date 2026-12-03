@@ -63,7 +63,6 @@ function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSe
       logsAfterDays: null,
     },
     worktreesDirectory: "/home/dev/.hobotnica/worktrees",
-    fastWorktreeCheckout: true,
     previousWorktreesDirectories: [],
     responseStreamingMode: "turn",
     agentFeedback: { mode: "off" },

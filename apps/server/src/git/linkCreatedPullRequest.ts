@@ -1,9 +1,4 @@
-import {
-  type CommandId,
-  type GitRunStackedActionResult,
-  type RepositoryIdentity,
-  type ThreadId,
-} from "@hobotnica/contracts";
+import { type CommandId, type RepositoryIdentity, type ThreadId } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -13,6 +8,14 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
+interface CreatedPullRequestResult {
+  readonly pr: {
+    readonly status: string;
+    readonly number?: number | undefined;
+    readonly url?: string | undefined;
+  };
+}
+
 export interface CreatedPullRequestKey {
   readonly host: string;
   readonly repository: string;
@@ -21,7 +24,7 @@ export interface CreatedPullRequestKey {
 }
 
 export function createdPullRequestKey(
-  result: Pick<GitRunStackedActionResult, "pr">,
+  result: CreatedPullRequestResult,
   /** Of the repository the action ran in, which a tracked repository does not share with its project. */
   identity: RepositoryIdentity | null | undefined,
 ): CreatedPullRequestKey | null {
@@ -52,7 +55,7 @@ export const linkCreatedPullRequest: <E>(input: {
   readonly threadId: ThreadId;
   /** Where the action ran. */
   readonly cwd: string;
-  readonly result: Pick<GitRunStackedActionResult, "pr">;
+  readonly result: CreatedPullRequestResult;
   readonly commandId: Effect.Effect<CommandId, E>;
 }) => Effect.Effect<
   void,
@@ -64,7 +67,7 @@ export const linkCreatedPullRequest: <E>(input: {
   function* <E>(input: {
     readonly threadId: ThreadId;
     readonly cwd: string;
-    readonly result: Pick<GitRunStackedActionResult, "pr">;
+    readonly result: CreatedPullRequestResult;
     readonly commandId: Effect.Effect<CommandId, E>;
   }) {
     const identities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;

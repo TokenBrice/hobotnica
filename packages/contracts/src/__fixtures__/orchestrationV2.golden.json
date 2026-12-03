@@ -6585,7 +6585,6 @@
             "logsAfterDays": null
           },
           "worktreesDirectory": "",
-          "fastWorktreeCheckout": false,
           "previousWorktreesDirectories": [],
           "responseStreamingMode": "paragraph",
           "agentFeedback": {
@@ -6745,7 +6744,6 @@
             "logsAfterDays": null
           },
           "worktreesDirectory": "",
-          "fastWorktreeCheckout": false,
           "previousWorktreesDirectories": [],
           "responseStreamingMode": "paragraph",
           "agentFeedback": {

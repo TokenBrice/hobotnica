@@ -5287,7 +5287,6 @@ export type WireServerInstallation =
     };
 
 export interface WireExecutionEnvironmentCapabilities {
-  readonly fastWorktreeCheckout?: boolean;
   readonly agentFeedback?: boolean;
   readonly fileAttachments?: {
     readonly maxUploadBytes: number;
@@ -5610,7 +5609,6 @@ export interface WireServerSettings {
     | null;
   readonly storageCleanup: WireStorageCleanupSettings;
   readonly worktreesDirectory: string;
-  readonly fastWorktreeCheckout: boolean;
   readonly responseStreamingMode: "paragraph" | "turn";
   readonly agentFeedback: {
     readonly mode: "auto" | "off" | "on-request";
@@ -5778,7 +5776,6 @@ export interface WireClientServerSettingsPatch {
     readonly logsAfterDays?: number | null;
   };
   readonly worktreesDirectory?: string;
-  readonly fastWorktreeCheckout?: boolean;
   readonly responseStreamingMode?: "paragraph" | "turn";
   readonly agentFeedback?: {
     readonly mode: "auto" | "off" | "on-request";

@@ -1,15 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import {
-  GitCommandError,
-  GitPreparePullRequestThreadResult,
-  GitRunStackedActionInput,
-  VcsCreateWorktreeInput,
-  VcsRef,
-} from "./git.ts";
+import { GitCommandError, VcsCreateWorktreeInput, VcsRef } from "./git.ts";
 import { WorktreeMcpHandoffInput } from "./worktreeMcp.ts";
-import { ReviewDiffFileContentsInput } from "./review.ts";
 
 const encodeVcsRef = Schema.encodeUnknownSync(VcsRef);
 const decodeVcsRef = Schema.decodeUnknownSync(VcsRef);
@@ -17,13 +10,6 @@ const encodeCreateWorktreeInput = Schema.encodeUnknownSync(VcsCreateWorktreeInpu
 const decodeCreateWorktreeInput = Schema.decodeUnknownSync(VcsCreateWorktreeInput);
 const decodeWorktreeHandoffInput = Schema.decodeUnknownSync(WorktreeMcpHandoffInput);
 const decodeGitCommandError = Schema.decodeUnknownSync(Schema.toCodecJson(GitCommandError));
-const decodePreparePullRequestThreadResult = Schema.decodeUnknownSync(
-  GitPreparePullRequestThreadResult,
-);
-const decodeRunStackedActionInput = Schema.decodeUnknownSync(GitRunStackedActionInput);
-const encodeRunStackedActionInput = Schema.encodeUnknownSync(GitRunStackedActionInput);
-const decodeReviewDiffFileContentsInput = Schema.decodeUnknownSync(ReviewDiffFileContentsInput);
-const encodeReviewDiffFileContentsInput = Schema.encodeUnknownSync(ReviewDiffFileContentsInput);
 
 describe("GitCommandError", () => {
   it("decodes an unknown failure reason as absent", () => {
@@ -40,58 +26,6 @@ describe("GitCommandError", () => {
     expect(error.message).toBe(
       "Git command failed in GitVcsDriver.createWorktree (/repo): git worktree add failed",
     );
-  });
-});
-
-describe("GitPreparePullRequestThreadResult", () => {
-  it("defaults legacy responses to the pull request head", () => {
-    const parsed = decodePreparePullRequestThreadResult({
-      pullRequest: {
-        number: 42,
-        title: "PR threads",
-        url: "https://github.com/pingdotgg/codething-mvp/pull/42",
-        baseBranch: "main",
-        headBranch: "feature/pr-threads",
-        state: "open",
-      },
-      branch: "feature/pr-threads",
-      worktreePath: "/tmp/pr-threads",
-    });
-
-    expect(parsed.isOnPullRequestHead).toBe(true);
-  });
-});
-
-describe("Git file paths", () => {
-  it.each([
-    {
-      operation: "commit",
-      decode: decodeRunStackedActionInput,
-      encode: encodeRunStackedActionInput,
-      input: {
-        actionId: "action-1",
-        cwd: "/repo",
-        action: "commit",
-        filePaths: [" leading.txt", "trailing.txt "],
-      },
-    },
-    {
-      operation: "local diff expansion",
-      decode: decodeReviewDiffFileContentsInput,
-      encode: encodeReviewDiffFileContentsInput,
-      input: {
-        cwd: "/repo",
-        sourceKind: "working-tree",
-        changeType: "rename-changed",
-        baseRef: "HEAD",
-        headRef: null,
-        oldPath: " leading.txt",
-        newPath: "trailing.txt ",
-      },
-    },
-  ])("preserves leading and trailing whitespace for $operation", ({ decode, encode, input }) => {
-    expect(decode(input)).toEqual(input);
-    expect(encode(input)).toEqual(input);
   });
 });
 

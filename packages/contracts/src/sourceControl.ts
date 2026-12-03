@@ -1,6 +1,5 @@
 import * as Schema from "effect/Schema";
 import { GitRefName, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { VcsDriverKind } from "./vcs.ts";
 
 /** Accept unknown hosts so clients can fall back to generic presentation. */
 export const SourceControlProviderKind = TrimmedNonEmptyString.check(
@@ -143,13 +142,6 @@ const SourceControlDiscoverySharedFields = {
   installHint: TrimmedNonEmptyString,
   detail: Schema.Option(TrimmedNonEmptyString),
 } as const;
-
-export const VcsDiscoveryItem = Schema.Struct({
-  kind: VcsDriverKind,
-  implemented: Schema.Boolean,
-  ...SourceControlDiscoverySharedFields,
-});
-export type VcsDiscoveryItem = typeof VcsDiscoveryItem.Type;
 
 export const SourceControlProviderDiscoveryItem = Schema.Struct({
   kind: SourceControlProviderKind,
