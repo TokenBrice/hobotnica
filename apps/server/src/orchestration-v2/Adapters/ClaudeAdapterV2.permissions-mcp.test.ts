@@ -85,6 +85,8 @@ import { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts
 import { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
+  makeStubClaudeQueryRunner,
+  makeStubClaudeQuery,
   DEFAULT_CLAUDE_SETTINGS,
   CLAUDE_TEST_MODEL_SELECTION,
   CLAUDE_TEST_RUNTIME_POLICY,
@@ -96,6 +98,7 @@ import {
   makeWakeHarnessWithOptions,
   makeWakeHarness,
 } from "./ClaudeAdapterV2.testkit.ts";
+import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
   const sdk = await importOriginal<typeof ClaudeSdk>();
@@ -419,36 +422,15 @@ describe("ClaudeAdapterV2 Auto-accept edits", () => {
         path: yield* Path.Path,
         random: yield* SecureRandom.SecureRandom,
         idAllocator,
-        queryRunner: {
+        queryRunner: makeStubClaudeQueryRunner({
           allocateSessionId: Effect.succeed("native-thread-claude-accept-edits"),
           open: (input) =>
             Effect.sync(() => {
               openedOptions = input.options;
-              return {
-                messages: Stream.never,
-                offer: () => Effect.void,
-                setModel: () => Effect.void,
-                applyFlagSettings: () => Effect.void,
-                setPermissionMode: () => Effect.void,
-                renameSession: () => Effect.void,
-                backgroundTasks: () => Effect.succeed(false),
-                mcpServerStatus: Effect.succeed([]),
-                readMcpResource: () => Effect.die("unexpected MCP resource read"),
-                callMcpTool: () => Effect.die("unexpected MCP tool call"),
-                mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
-                mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
-                reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-                listPermissionRules: Effect.die("unexpected permission rules read"),
-                stopTask: () => Effect.void,
-                interrupt: Effect.void,
-                close: Effect.void,
-              };
+              return makeStubClaudeQuery();
             }),
           forkSession: () => Effect.die("unused"),
-          subagentLaunchToolUseId: () => Effect.succeed(null),
-          subagentModel: () => Effect.succeed(null),
-          assertComplete: Effect.void,
-        },
+        }),
       });
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
         runtimeMode: "auto-accept-edits",
@@ -519,16 +501,7 @@ describe("ClaudeAdapterV2 Auto-accept edits", () => {
         decision: "accept",
       });
       assert.equal((yield* Fiber.join(decision))?.behavior, "allow");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("keeps an MCP approval prompt on a code point boundary", () =>
@@ -548,36 +521,15 @@ describe("ClaudeAdapterV2 Auto-accept edits", () => {
         path: yield* Path.Path,
         random: yield* SecureRandom.SecureRandom,
         idAllocator,
-        queryRunner: {
+        queryRunner: makeStubClaudeQueryRunner({
           allocateSessionId: Effect.succeed("native-thread-claude-approval-unicode"),
           open: (input) =>
             Effect.sync(() => {
               openedOptions = input.options;
-              return {
-                messages: Stream.never,
-                offer: () => Effect.void,
-                setModel: () => Effect.void,
-                applyFlagSettings: () => Effect.void,
-                setPermissionMode: () => Effect.void,
-                renameSession: () => Effect.void,
-                backgroundTasks: () => Effect.succeed(false),
-                mcpServerStatus: Effect.succeed([]),
-                readMcpResource: () => Effect.die("unexpected MCP resource read"),
-                callMcpTool: () => Effect.die("unexpected MCP tool call"),
-                mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
-                mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
-                reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-                listPermissionRules: Effect.die("unexpected permission rules read"),
-                stopTask: () => Effect.void,
-                interrupt: Effect.void,
-                close: Effect.void,
-              };
+              return makeStubClaudeQuery();
             }),
           forkSession: () => Effect.die("unused"),
-          subagentLaunchToolUseId: () => Effect.succeed(null),
-          subagentModel: () => Effect.succeed(null),
-          assertComplete: Effect.void,
-        },
+        }),
       });
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
         runtimeMode: "auto-accept-edits",
@@ -651,17 +603,7 @@ describe("ClaudeAdapterV2 Auto-accept edits", () => {
         decision: "accept",
       });
       assert.equal((yield* Fiber.join(decision))?.behavior, "allow");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-      Effect.scoped,
-    ),
+    }).pipe(provideAdapterTestServices, Effect.scoped),
   );
 });
 
@@ -1010,17 +952,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             assert.deepEqual(result.updatedInput, toolInput);
             assert.equal(result.toolUseID, "tool-plan-write");
           }
-        }).pipe(
-          Effect.scoped,
-          Effect.provide(
-            Layer.mergeAll(
-              IdAllocator.layer,
-              McpProviderSessions.layer,
-              NodeServices.layer,
-              NodeCrypto.layer,
-            ),
-          ),
-        ),
+        }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("denies Plan writes without asking when approvals are never allowed", () =>
@@ -1032,17 +964,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(permission.first.type, "decision", "Never raised an approval request");
         if (permission.first.type !== "decision") return;
         assert.equal(permission.first.result?.behavior, "deny");
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect(
@@ -1092,17 +1014,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.equal(parentResult?.behavior, "allow");
           if (parentResult?.behavior === "allow")
             assert.equal(parentResult.toolUseID, "parent-command");
-        }).pipe(
-          Effect.scoped,
-          Effect.provide(
-            Layer.mergeAll(
-              IdAllocator.layer,
-              McpProviderSessions.layer,
-              NodeServices.layer,
-              NodeCrypto.layer,
-            ),
-          ),
-        ),
+        }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("still captures ExitPlanMode when Plan approvals are never allowed", () =>
@@ -1126,17 +1038,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const event = yield* Queue.take(turn.planReceipts);
         assert.equal(event.plan.kind, "proposed_plan");
         assert.equal(event.plan.kind === "proposed_plan" ? event.plan.markdown : "", markdown);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
   });
 
@@ -1217,17 +1119,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
         reported === "auto" ? [] : [claudeAutoModeUnavailableNotice(undefined)],
       );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   // regression: #15475 MCP title arriving after the tool starts must survive to completion
@@ -1350,17 +1242,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepEqual(toolOutputImages(items.at(-1)?.output), [
         { mimeType: "image/png", data: "iVBORw0KGgo=" },
       ]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   const MCP_APP_CAPABILITIES = [
@@ -1497,17 +1379,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     Effect.gen(function* () {
       const { item } = yield* runClaudeMcpAppToolTurn(MCP_APP_CAPABILITIES);
       assert.isUndefined(mcpAppFromToolItem(item));
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -1557,17 +1429,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         toolUseResult,
       );
       assert.isUndefined(mcpAppFromToolItem(item));
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("keeps a plain MCP tool row when the Claude CLI lacks MCP Apps support", () =>
@@ -1575,17 +1437,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const { item, mcpRequests } = yield* runClaudeMcpAppToolTurn([]);
       assert.isUndefined(mcpAppFromToolItem(item));
       assert.deepEqual(mcpRequests, []);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("asks to sign in to a configured MCP server, but not to a claude.ai connector", () =>
@@ -1640,17 +1492,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepEqual(signIns, [
         "The linear MCP server needs a sign-in before Claude can use it.",
       ]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect(
@@ -1742,17 +1584,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* runTurn(reopened, resumed, 4);
 
         assert.deepEqual(noticesAfterTurn, [1, 1, 1, 2]);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   // regression: #38284 an MCP app's update-model-context note must reach Claude's next turn
@@ -1850,16 +1682,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* runTurn(5, "Created Jira issue PROJ-43"),
         `<external_mcp_app_item-1 updated_at="${noteSetAt}">Created Jira issue PROJ-43`,
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   // regression: #42982 a server restart resent every stored note to a session that already had it
@@ -1909,26 +1732,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         freshQueueOnReopen: true,
       });
       assert.notInclude(yield* startTurn(after, persisted!, 1), note);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   describe("MCP elicitations", () => {
-    const testLayer = Layer.mergeAll(
-      IdAllocator.layer,
-      McpProviderSessions.layer,
-      NodeServices.layer,
-      NodeCrypto.layer,
-    );
     const approvalOnly: ElicitationRequest = {
       serverName: "deploys",
       message: "Deploy web to production?",
@@ -2007,7 +1814,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           harness.runtime.respondToRuntimeRequest({ requestId: request.id, decision: "decline" }),
         );
         assert.include(String(late.cause), "No pending Claude runtime request");
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("shows what Hobotnica's own tool asks without naming a server", () =>
@@ -2046,7 +1853,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* awaitCard(3);
         assert.deepInclude(cards().at(-1), { prompt: "Push tools?", appName: "hobotnica" });
         assert.notProperty(cards().at(-1), "pushHooks");
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("asks the person every time Hobotnica's own tool asks", () =>
@@ -2113,7 +1920,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.deepInclude(yield* sessions.takeApprovalRequest(harness.threadId, secondAsked), {
           approved: false,
         });
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect.each(["decline", "cancel"] as const)("answers %s with that action", (decision) =>
@@ -2123,7 +1930,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const request = yield* awaitCard(1);
         yield* harness.runtime.respondToRuntimeRequest({ requestId: request.id, decision });
         assert.deepEqual(yield* Fiber.join(answer), { action: decision });
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("declines an unsupported acceptAlways decision", () =>
@@ -2136,7 +1943,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           decision: "acceptAlways",
         });
         assert.deepEqual(yield* Fiber.join(answer), { action: "decline" });
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("answers a repeated prompt from a session grant without a card", () =>
@@ -2160,7 +1967,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* awaitCard(3);
         assert.isUndefined(otherMessage.pollUnsafe());
         assert.isUndefined(otherServer.pollUnsafe());
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("cancels URL and value forms without a card", () =>
@@ -2180,7 +1987,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.deepEqual(yield* Fiber.join(yield* elicit(request)), { action: "cancel" });
         }
         assert.isEmpty(runtimeRequests());
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("cancels an already-aborted request without a card", () =>
@@ -2199,7 +2006,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(card.nativeRequestRef?.nativeId, "mcp-elicitation:sdk-1");
         yield* harness.runtime.respondToRuntimeRequest({ requestId: card.id, decision: "accept" });
         assert.deepEqual(yield* Fiber.join(next), { action: "accept", content: {} });
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("withdraws an open card when the SDK cancels while the session continues", () =>
@@ -2224,7 +2031,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* Effect.flip(
           harness.runtime.respondToRuntimeRequest({ requestId: request.id, decision: "accept" }),
         );
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("cancels an open card when the session stops", () =>
@@ -2241,7 +2048,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
         yield* Scope.close(session, Exit.void);
         assert.deepEqual(yield* Fiber.join(answer), { action: "cancel" });
-      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
   });
 
@@ -2313,16 +2120,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             event.type === "node.updated" && event.node.nativeItemRef?.nativeId === "tool-error",
         );
         assert.equal(node?.type === "node.updated" ? node.node.status : undefined, failed.status);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect("answers an approval a held wake turn raises without waiting for the echo", () =>
@@ -2432,16 +2230,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       });
       const result = yield* Fiber.join(permission);
       assert.equal(result?.behavior, "allow");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -2525,16 +2314,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.equal(statusOf("runtime_request.updated"), "cancelled");
       assert.equal(statusOf("node.updated"), "cancelled");
       assert.equal(statusOf("turn_item.updated"), "cancelled");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("releases the silence watch once Claude answers each request", () =>
@@ -2601,15 +2381,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }
         assert.strictEqual(pendingWatches, 0, "answered requests left silence watches running");
       }).pipe(Effect.provideService(Clock.Clock, countingClock));
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 });

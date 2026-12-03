@@ -3,8 +3,6 @@ import * as NodePath from "node:path";
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { beforeEach, vi } from "vite-plus/test";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   MessageId,
   NodeId,
@@ -32,7 +30,6 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { formatClaudeResumeCompactionQuestion } from "@hobotnica/shared/claudeCompaction";
-import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
@@ -54,6 +51,8 @@ import {
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { providerThreadFixture, threadFixture } from "../testkit/OrchestrationBuilders.ts";
 import {
+  makeStubClaudeQueryRunner,
+  makeStubClaudeQuery,
   DEFAULT_CLAUDE_SETTINGS,
   CLAUDE_TEST_MODEL_SELECTION,
   CLAUDE_TEST_RUNTIME_POLICY,
@@ -79,6 +78,7 @@ import {
   scheduleWakeupFrames,
   openAdapterWhoseFirstQueryEndsBeforeItsFirstFrame,
 } from "./ClaudeAdapterV2.testkit.ts";
+import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
   const sdk = await importOriginal<typeof ClaudeSdk>();
@@ -205,14 +205,11 @@ describe("ClaudeAdapterV2 resumeThread", () => {
           path,
           random: yield* SecureRandom.SecureRandom,
           idAllocator: yield* IdAllocator.IdAllocatorV2,
-          queryRunner: {
+          queryRunner: makeStubClaudeQueryRunner({
             allocateSessionId: Effect.succeed("native-thread-empty"),
             open: () => Effect.die("unused"),
             forkSession: () => Effect.die("unused"),
-            subagentLaunchToolUseId: () => Effect.succeed(null),
-            subagentModel: () => Effect.succeed(null),
-            assertComplete: Effect.void,
-          },
+          }),
         });
         const threadId = ThreadId.make("thread-claude-empty-session");
         const runtime = yield* adapter.openSession({
@@ -262,16 +259,7 @@ describe("ClaudeAdapterV2 resumeThread", () => {
         );
         assert.equal(missingRequiredThread._tag, "ProviderAdapterResumeThreadError");
       }),
-    ).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    ).pipe(provideAdapterTestServices),
   );
 });
 
@@ -293,36 +281,15 @@ describe("ClaudeAdapterV2 resume compaction", () => {
         path: yield* Path.Path,
         random: yield* SecureRandom.SecureRandom,
         idAllocator,
-        queryRunner: {
+        queryRunner: makeStubClaudeQueryRunner({
           allocateSessionId: Effect.succeed("native-thread-claude-resume"),
           open: (input) =>
             Effect.sync(() => {
               openedOptions = input.options;
-              return {
-                messages: Stream.never,
-                offer: () => Effect.void,
-                setModel: () => Effect.void,
-                applyFlagSettings: () => Effect.void,
-                setPermissionMode: () => Effect.void,
-                renameSession: () => Effect.void,
-                backgroundTasks: () => Effect.succeed(false),
-                mcpServerStatus: Effect.succeed([]),
-                readMcpResource: () => Effect.die("unexpected MCP resource read"),
-                callMcpTool: () => Effect.die("unexpected MCP tool call"),
-                mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
-                mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
-                reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-                listPermissionRules: Effect.die("unexpected permission rules read"),
-                stopTask: () => Effect.void,
-                interrupt: Effect.void,
-                close: Effect.void,
-              };
+              return makeStubClaudeQuery();
             }),
           forkSession: () => Effect.die("unused"),
-          subagentLaunchToolUseId: () => Effect.succeed(null),
-          subagentModel: () => Effect.succeed(null),
-          assertComplete: Effect.void,
-        },
+        }),
       });
       const threadId = ThreadId.make("thread-claude-resume");
       const runtime = yield* adapter.openSession({
@@ -551,16 +518,7 @@ describe("ClaudeAdapterV2 resume compaction", () => {
         ),
         { behavior: "cancelled" },
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 });
 
@@ -624,40 +582,19 @@ describe("ClaudeAdapterV2 native fork", () => {
         path: yield* Path.Path,
         random: yield* SecureRandom.SecureRandom,
         idAllocator,
-        queryRunner: {
+        queryRunner: makeStubClaudeQueryRunner({
           allocateSessionId: Effect.succeed(sourceSessionId),
           open: (input) =>
             Effect.sync(() => {
               openedQueries.push(input);
-              return {
-                messages: Stream.never,
-                offer: () => Effect.void,
-                setModel: () => Effect.void,
-                applyFlagSettings: () => Effect.void,
-                setPermissionMode: () => Effect.void,
-                renameSession: () => Effect.void,
-                backgroundTasks: () => Effect.succeed(false),
-                mcpServerStatus: Effect.succeed([]),
-                readMcpResource: () => Effect.die("unexpected MCP resource read"),
-                callMcpTool: () => Effect.die("unexpected MCP tool call"),
-                mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
-                mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
-                reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-                listPermissionRules: Effect.die("unexpected permission rules read"),
-                stopTask: () => Effect.void,
-                interrupt: Effect.void,
-                close: Effect.void,
-              };
+              return makeStubClaudeQuery();
             }),
           forkSession: (input) =>
             Effect.gen(function* () {
               forkCalls.push(input);
               return yield* realRunner.forkSession(input);
             }),
-          subagentLaunchToolUseId: () => Effect.succeed(null),
-          subagentModel: () => Effect.succeed(null),
-          assertComplete: Effect.void,
-        },
+        }),
       });
       const providerSessionId = ProviderSessionId.make("provider-session-claude-fork");
       const sourceThreadId = ThreadId.make("thread-claude-fork-source");
@@ -779,16 +716,7 @@ describe("ClaudeAdapterV2 native fork", () => {
       assert.equal(openedQueries[0]?.options.resume, forkedSessionId);
       assert.equal(openedQueries[0]?.options.sessionId, undefined);
       assert.equal(openedQueries[0]?.options.cwd, NodePath.resolve("/workspace"));
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 });
 
@@ -829,36 +757,14 @@ describe("ClaudeAdapterV2 native session identity", () => {
           path,
           random: yield* SecureRandom.SecureRandom,
           idAllocator,
-          queryRunner: {
+          queryRunner: makeStubClaudeQueryRunner({
             allocateSessionId: Effect.succeed("native-session-identity"),
             open: (input) =>
               Effect.sync(() => {
                 openedQueries.push(input);
-                return {
-                  messages: Stream.never,
-                  offer: () => Effect.void,
-                  setModel: () => Effect.void,
-                  applyFlagSettings: () => Effect.void,
-                  setPermissionMode: () => Effect.void,
-                  renameSession: () => Effect.void,
-                  backgroundTasks: () => Effect.succeed(false),
-                  mcpServerStatus: Effect.succeed([]),
-                  readMcpResource: () => Effect.die("unexpected MCP resource read"),
-                  callMcpTool: () => Effect.die("unexpected MCP tool call"),
-                  mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
-                  mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
-                  reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-                  listPermissionRules: Effect.die("unexpected permission rules read"),
-                  stopTask: () => Effect.void,
-                  interrupt: Effect.void,
-                  close: Effect.void,
-                };
+                return makeStubClaudeQuery();
               }),
-            forkSession: () => Effect.die("unused forkSession"),
-            subagentLaunchToolUseId: () => Effect.succeed(null),
-            subagentModel: () => Effect.succeed(null),
-            assertComplete: Effect.void,
-          },
+          }),
         });
         const threadId = ThreadId.make("thread-claude-session-identity");
         const providerSessionId = ProviderSessionId.make("provider-session-claude-identity");
@@ -916,16 +822,7 @@ describe("ClaudeAdapterV2 native session identity", () => {
           }),
         );
         return openedQueries;
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
     );
 
   it.effect(
@@ -1011,16 +908,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* startTurn(harness, "Renamed title", 4);
         assert.deepEqual(harness.renameCalls, ["Renamed title"]);
         yield* finishTurn(harness, 4);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
     );
 
     it.effect("a native /rename retitles the thread without renaming it back", () =>
@@ -1055,16 +943,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* startTurn(harness, "Native title", 2);
         assert.deepEqual(harness.renameCalls, []);
         yield* finishTurn(harness, 2);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
     );
 
     it.effect("renames a resumed session whose stored title is stale", () =>
@@ -1077,16 +956,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* startTurn(harness, "First title", 2, true);
         assert.deepEqual(harness.renameCalls, ["First title"]);
         yield* finishTurn(harness, 2);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
     );
 
     it.effect(
@@ -1116,16 +986,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.deepEqual(harness.renameCalls, ["First title", "First title"]);
           assert.equal(attempts, 2);
           yield* finishTurn(harness, 2);
-        }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              IdAllocator.layer,
-              McpProviderSessions.layer,
-              NodeServices.layer,
-              NodeCrypto.layer,
-            ),
-          ),
-        ),
+        }).pipe(provideAdapterTestServices),
     );
 
     it.effect("renames when reverting to an earlier title after a failed or timed out update", () =>
@@ -1156,16 +1017,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* startTurn(harness, "Title A", 4, true);
         yield* finishTurn(harness, 4);
         assert.deepEqual(harness.renameCalls, ["Title A", "Title B", "Title A"]);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
     );
 
     it.effect(
@@ -1217,16 +1069,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* startTurn(harness, "Second title", 3, true, runtime2, resumedThread);
           assert.deepEqual(harness.renameCalls, ["Second title"]);
           yield* finishTurn(harness, 3);
-        }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              IdAllocator.layer,
-              McpProviderSessions.layer,
-              NodeServices.layer,
-              NodeCrypto.layer,
-            ),
-          ),
-        ),
+        }).pipe(provideAdapterTestServices),
     );
   });
 
@@ -1283,17 +1126,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             ),
           );
         }
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("resumes the session a /clear selected after the Claude process is replaced", () =>
@@ -1341,17 +1174,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* harness.runtime.startTurn(turn(2, latest()));
       assert.equal(harness.processQueues.length, 2);
       assert.equal(harness.getOpenedOptions()?.resume, "cleared-native-session");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("completes a turn after the resume dialog without a failed tool row", () =>
@@ -1408,16 +1231,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
         [],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("records the main-thread assistant cursor when a subagent frame comes last", () =>
@@ -1456,16 +1270,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const providerTurn = lastProviderTurn(harness.events);
       assert.equal(providerTurn.nativeTurnRef?.nativeId, mainUuid);
       assert.equal(providerTurn.model, "claude-opus-4-5");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("an interrupted turn after a rollback stops resuming at the rolled-back head", () =>
@@ -1530,16 +1335,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       assert.equal(harness.processQueues.length, 2);
       assert.isUndefined(harness.getOpenedOptions()?.resumeSessionAt);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("an interrupted turn with no assistant output keeps the rolled-back head", () =>
@@ -1598,16 +1394,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       assert.equal(harness.processQueues.length, 2);
       assert.equal(harness.getOpenedOptions()?.resumeSessionAt, pinnedHead);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("never records a subagent uuid for a turn with no main-thread assistant message", () =>
@@ -1718,16 +1505,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const next = yield* Queue.take(harness.terminalReceipts);
       assert.equal(next.status, "completed");
       assert.isUndefined(harness.getOpenedOptions()?.resumeSessionAt);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("reports an empty context when /clear resets the conversation", () =>
@@ -1805,16 +1583,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         "the newest context report after /clear must be the cleared turn's empty context",
       );
       assert.equal(latest?.maxTokens, contextReports[0]?.maxTokens);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("reports the settings directory of a reused Claude query", () =>
@@ -1888,16 +1657,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
         [117_000, 117_000],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   describe("warm process after the session changed outside T3", () => {
@@ -2011,13 +1771,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* Fiber.join(nextTurn);
       return harness;
     });
-    const layer = Layer.mergeAll(
-      IdAllocator.layer,
-      McpProviderSessions.layer,
-      NodeServices.layer,
-      NodeCrypto.layer,
-    );
-
     it.effect.each([
       {
         name: "the session transcript gained messages outside T3",
@@ -2039,7 +1792,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.lengthOf(harness.processQueues, 2, "the next turn must open a fresh process");
         assert.equal(harness.getOpenedOptions()?.resume, WAKE_NATIVE_SESSION);
         assert.isUndefined(harness.getOpenedOptions()?.resumeSessionAt);
-      }).pipe(Effect.provide(layer)),
+      }).pipe(provideAdapterTestServices),
     );
 
     it.effect.each([
@@ -2103,7 +1856,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const harness = yield* nextTurnAfter(row);
         assert.lengthOf(harness.processQueues, 1);
         assert.lengthOf(harness.offeredMessages, 2);
-      }).pipe(Effect.provide(layer)),
+      }).pipe(provideAdapterTestServices),
     );
   });
 
@@ -2139,16 +1892,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         })
         .pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(resumed));
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect(
@@ -2181,7 +1925,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           continuationRequests: {
             offer: () => Effect.void,
           },
-          queryRunner: {
+          queryRunner: makeStubClaudeQueryRunner({
             allocateSessionId: Effect.sync(() => {
               const next =
                 nativeIds[allocateIndex] ?? `native-thread-roster-extra-${allocateIndex}`;
@@ -2196,31 +1940,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 }
                 const queue = yield* Queue.unbounded<SDKMessage>();
                 processQueues.push({ nativeThreadId, queue });
-                return {
+                return makeStubClaudeQuery({
                   messages: Stream.fromQueue(queue),
-                  offer: () => Effect.void,
-                  setModel: () => Effect.void,
-                  applyFlagSettings: () => Effect.void,
-                  setPermissionMode: () => Effect.void,
-                  renameSession: () => Effect.void,
-                  backgroundTasks: () => Effect.succeed(false),
-                  mcpServerStatus: Effect.succeed([]),
-                  readMcpResource: () => Effect.die("unexpected MCP resource read"),
-                  callMcpTool: () => Effect.die("unexpected MCP tool call"),
-                  mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
-                  mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
-                  reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-                  listPermissionRules: Effect.die("unexpected permission rules read"),
-                  stopTask: () => Effect.void,
-                  interrupt: Effect.void,
                   close: Queue.shutdown(queue),
-                };
+                });
               }),
-            forkSession: () => Effect.die("unused forkSession"),
-            subagentLaunchToolUseId: () => Effect.succeed(null),
-            subagentModel: () => Effect.succeed(null),
-            assertComplete: Effect.void,
-          },
+          }),
         });
         const appThreadA = ThreadId.make("thread-claude-roster-a");
         const appThreadB = ThreadId.make("thread-claude-roster-b");
@@ -2418,15 +2143,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.isFalse(yield* hasPendingBackgroundWorkForThread(providerThreadA));
         assert.isTrue(yield* hasPendingBackgroundWorkForThread(providerThreadB));
         assert.isTrue(yield* hasPendingBackgroundWork);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 });

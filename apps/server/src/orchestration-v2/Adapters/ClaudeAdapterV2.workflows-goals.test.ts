@@ -11,8 +11,6 @@ import type {
   TaskUpdateInput,
   TaskUpdateOutput,
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
   ProviderInstanceId,
@@ -28,7 +26,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
@@ -63,6 +60,7 @@ import {
   materializeFixtureInput,
   projectionFor,
 } from "../testkit/fixtures/shared.ts";
+import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
   const sdk = await importOriginal<typeof ClaudeSdk>();
@@ -323,16 +321,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         [...plans.values()].filter((plan) => plan.kind === "todo_list").map((plan) => plan.status),
         ["superseded", "superseded", "active"],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   type TaskToolCall =
@@ -600,17 +589,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           { id: "task-1", text: "Inspected", status: "completed" },
           { id: "task-2", text: "Implement", status: "pending" },
         ]);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("removes deleted tasks without resurrecting them on later updates or turns", () =>
@@ -636,17 +615,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       for (const plan of harness.plans().slice(2)) {
         assert.isFalse(plan.steps.some((step) => step.id === "task-1"));
       }
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -696,17 +665,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             ],
           ],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect(
@@ -727,17 +686,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           harness.plans().map((plan) => plan.steps),
           [[]],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("replaces task state with TaskList, including an empty list", () =>
@@ -774,17 +723,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         { id: "task-4", text: "Done", status: "completed" },
       ]);
       assert.deepEqual(plans[3]?.steps, []);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("applies subagent task tools to the parent turn's shared task list", () =>
@@ -826,17 +765,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         { id: "task-1", text: "Main task", status: "completed" },
         { id: "task-2", text: "Child task", status: "pending" },
       ]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("recovers persisted tasks when a subagent's TaskList comes first", () =>
@@ -861,17 +790,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepEqual(harness.plans().at(-1)?.steps, [
         { id: "task-1", text: "Inspect", status: "completed" },
       ]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   // regression: #14964 structured task output attaches to exactly one tool result
@@ -882,17 +801,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* harness.call(createTask("1", "Ambiguous"), { extraToolResult: true });
       yield* harness.finishTurn();
       assert.deepEqual(harness.plans(), []);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   const WORKFLOW_TASK_ID = "task-workflow-run";
@@ -1172,16 +1081,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
         assert.equal(workflowMemberEvents(harness.events, 1).at(-1)?.subagent.status, "completed");
         assert.isFalse(yield* harness.hasPendingBackgroundWork);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect("marks a workflow coordinator's script prompt and leaves a subagent brief plain", () =>
@@ -1259,16 +1159,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         messageMark: false,
         itemMark: false,
       });
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("projects each workflow member as its own subagent thread", () =>
@@ -1508,16 +1399,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         "cancelled",
       );
       assert.isNull(stoppedRoot?.type === "node.updated" ? stoppedRoot.node.startedAt : undefined);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("projects workflow member threads after resuming a restarted session", () =>
@@ -1600,16 +1482,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             event.subagent.childThreadId === coordinator?.childThreadId,
         ),
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -1831,16 +1704,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         ),
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("preserves buffered workflow outcomes when interrupted during replay", () =>
@@ -1952,16 +1816,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         ),
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -2061,16 +1916,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             settled,
           );
         }
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect("clears workflow member metadata only after a successful transcript read", () =>
@@ -2154,16 +2000,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           .map((event) => event.message.text),
         ["A1 from the transcript", "New answer without metadata"],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("answers settled workflow members from a transcript, or the snapshot excerpt", () =>
@@ -2386,16 +2223,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         answersBeforeEmptyAttempt,
         "an attempt with no transcript and no excerpt adds nothing",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   const transcriptLine = (entry: Record<string, unknown>) =>
@@ -2594,16 +2422,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         ),
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("interrupts the open tool calls of a workflow member that failed", () =>
@@ -2644,16 +2463,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         makeResultFrame({ uuid: "00000000-0000-4000-8000-000000001372", result: "Done." }),
       );
       yield* Queue.take(harness.terminalReceipts);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("reads a settled workflow member's transcript to its end past the read cap", () =>
@@ -2698,16 +2508,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         makeResultFrame({ uuid: "00000000-0000-4000-8000-000000001392", result: "Done." }),
       );
       yield* Queue.take(harness.terminalReceipts);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("re-reads a workflow member's transcript after a restart without new items", () =>
@@ -2750,16 +2551,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         [...after].filter((id) => !before.has(id)),
         [],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   describe("native goals", () => {
@@ -2839,17 +2631,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           },
           { objective: condition, status: "complete", checks: 1 },
         ]);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("ends a goal check without re-prompting while T3 work will wake the thread", () =>
@@ -2912,17 +2694,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const terminal = yield* Queue.take(harness.terminalReceipts);
         assert.equal(terminal.status, "completed");
         assert.equal(goalStatuses(harness.events).at(-1)?.status, "active");
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect(
@@ -3006,17 +2778,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             status: "complete",
             checks: 0,
           });
-        }).pipe(
-          Effect.scoped,
-          Effect.provide(
-            Layer.mergeAll(
-              IdAllocator.layer,
-              McpProviderSessions.layer,
-              NodeServices.layer,
-              NodeCrypto.layer,
-            ),
-          ),
-        ),
+        }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect.each([
@@ -3054,17 +2816,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }
         assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
         assert.equal(goalStatuses(harness.events).at(-1)?.status, status);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("keeps a goal active after a command turn with no model output", () =>
@@ -3098,17 +2850,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           status: "active",
           checks: 2,
         });
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("keeps the CLI's goal confirmation out of the conversation", () =>
@@ -3152,17 +2894,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             (event) => event.type === "message.updated" && event.message.role === "assistant",
           ),
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("drops a goal the CLI clears after an unrecoverable error", () =>
@@ -3209,17 +2941,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           harness.events.findLast((event) => event.type === "provider_thread.updated")
             ?.providerThread.goal,
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
   });
 });

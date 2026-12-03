@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
   ProviderInstanceId,
@@ -11,11 +9,9 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Exit from "effect/Exit";
 import { TestClock } from "effect/testing";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { buildCodexTurnStartParams } from "./codexTurnStart.ts";
 import {
   CODEX_TEST_MODEL_SELECTION,
@@ -27,6 +23,7 @@ import {
   withReplayRequestId,
   makeCodexReplayHarness,
 } from "./CodexAdapterV2.testkit.ts";
+import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 describe("CodexAdapterV2 post-settle continuation", () => {
   it.effect("preserves T3 context on the wire and restores it after compaction", () =>
@@ -172,16 +169,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ["item/completed", "turn/completed", "thread/inject_items"],
         "restored T3 context while the compacting native turn was still running",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("compacts Codex with the native RPC and completes the compaction turn", () =>
@@ -255,16 +243,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       assert.equal(items[0]?.id, items[1]?.id);
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("releases an acknowledged compaction with no native turn", () =>
@@ -323,16 +302,6 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId,
         ),
       );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 });

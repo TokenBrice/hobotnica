@@ -1,6 +1,4 @@
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EnvironmentId,
@@ -18,7 +16,6 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Exit from "effect/Exit";
 import { TestClock } from "effect/testing";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
@@ -36,6 +33,7 @@ import {
   withReplayRequestId,
   makeCodexReplayHarness,
 } from "./CodexAdapterV2.testkit.ts";
+import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 describe("CodexAdapterV2 post-settle continuation", () => {
   // regression: #36520 MCP servers can tell a delegate_task child from a user thread
@@ -87,17 +85,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
       });
       assert.deepEqual(threadSources, [undefined, "subagent"]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   const RESUME_SCENARIO = "codex-resume-subagent";
@@ -312,16 +300,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.lengthOf(harness.continuationRequests, 1);
       assert.include(harness.continuationRequests[0]?.detail, "NATIVE_CHILD_16900_DONE");
       assert.equal(harness.continuationRequests[0]?.delivery, "message_text");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   const lateChildPrefix = () => {
@@ -468,16 +447,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         if (parentStatus === "completed" || parentStatus === "replied-last")
           assert.include(harness.continuationRequests[0]?.detail, "CAPACITY_CHILD_DONE");
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect("stops native children when capacity retry startup fails", () =>
@@ -588,16 +558,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* Fiber.join(stopping);
       assert.lengthOf(interrupts, 1);
       assert.equal(harness.subagentUpdates().at(-1)?.subagent.status, "interrupted");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("names a late child spawned without a prompt in its wake", () =>
@@ -663,16 +624,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         harness.continuationRequests[0]?.detail,
         `Subagent completed: ${subagent?.id}\n\nResult:\nUNPROMPTED_CHILD_DONE`,
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("wakes the root only when its direct child finishes, not a grandchild", () =>
@@ -780,16 +732,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* harness.until(() => harness.continuationRequests.length > 0);
       assert.lengthOf(harness.continuationRequests, 1);
       assert.include(harness.continuationRequests[0]?.detail, "CHILD_AFTER_GRANDCHILD");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("leaves a late child's result to the root's next turn when one is running", () =>
@@ -861,16 +804,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* harness.awaitTerminal(2);
       assert.equal(harness.subagentUpdates().at(-1)?.subagent.result, "CHILD_DURING_SECOND_TURN");
       assert.lengthOf(harness.continuationRequests, 0);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each(["model/rerouted"] as const)(
@@ -951,16 +885,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           { id: "reasoningEffort", value: "low" },
           { id: "serviceTier", value: "ultrafast" },
         ]);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each(["activity", "spawn", "activity then spawn"] as const)(
@@ -1049,16 +974,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             1,
           );
         }
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect("preserves a subagent result across a trailing empty final and resume", () =>
@@ -1115,16 +1031,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       // The first child turn finished inside the root turn; only the resume wakes it.
       assert.lengthOf(harness.continuationRequests, 1);
       assert.include(harness.continuationRequests[0]?.detail, "CODEX_RESUME_DONE");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -1277,16 +1184,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             DateTime.toEpochMillis(first.subagent.completedAt!),
           );
         }
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   describe("native goals", () => {
@@ -1439,17 +1337,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         // The goal is set paused until its first turn starts; only the result shows.
         assert.notInclude(providerGoals(harness.events), "paused");
         assert.equal(providerGoals(harness.events).at(-1), "complete");
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("rejects an oversized /goal objective before any goal request", () =>
@@ -1478,17 +1366,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           assert.match(message, /4,?001/u);
           assert.match(message, /4,?000/u);
         }
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("sends a /goal objective at the 4000 character limit unchanged", () =>
@@ -1540,17 +1418,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           harness.terminalEvents().map((event) => event.status),
           ["completed"],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("settles a run held for the next goal turn when Stop arrives in between", () =>
@@ -1637,17 +1505,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           harness.terminalEvents().map((event) => event.status),
           ["interrupted"],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("moves a Stop that names an earlier goal turn to the turn Codex continued with", () =>
@@ -1723,17 +1581,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           harness.terminalEvents().map((event) => event.status),
           ["interrupted"],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("pauses a goal Codex does not continue before its run settles", () =>
@@ -1791,17 +1639,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           harness.terminalEvents().map((event) => event.status),
           ["completed"],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("pauses a goal at once while a delegated task will wake the thread", () =>
@@ -1931,17 +1769,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.runtime.startTurn(yield* goalTurnInput(harness, "/goal"));
         yield* harness.runtime.startTurn(yield* goalTurnInput(harness, "Child finished"));
         yield* harness.until(() => providerGoals(harness.events).at(-1) === "active");
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("stops a turn Codex starts while the expiry pause is in flight", () =>
@@ -2035,17 +1863,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ],
         );
         assert.equal(providerGoals(harness.events).at(-1), "paused");
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("settles the run when Codex never answers the expiry pause", () =>
@@ -2105,17 +1923,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           harness.terminalEvents().map((event) => event.status),
           ["completed"],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("Stop prevents a capacity retry while pausing its goal", () =>
@@ -2200,17 +2008,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* Fiber.join(stopping);
         yield* harness.awaitTerminal(1);
         assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     it.effect("pauses an active goal before Stop interrupts its turn", () =>
@@ -2271,17 +2069,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           harness.terminalEvents().map((event) => event.status),
           ["interrupted"],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
     // regression: #21865 goal turns Codex continues after a server restart ran with no UI
@@ -2369,17 +2157,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ["thread/goal/set", { threadId: nativeThreadId, status: "paused" }],
             ["turn/interrupt", { threadId: nativeThreadId, turnId: "orphan-goal-turn" }],
           ]);
-        }).pipe(
-          Effect.scoped,
-          Effect.provide(
-            Layer.mergeAll(
-              IdAllocator.layer,
-              McpProviderSessions.layer,
-              NodeServices.layer,
-              NodeCrypto.layer,
-            ),
-          ),
-        ),
+        }).pipe(Effect.scoped, provideAdapterTestServices),
     );
   });
 });

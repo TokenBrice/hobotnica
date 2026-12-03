@@ -4,8 +4,6 @@ import * as NodePath from "node:path";
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { beforeEach, vi } from "vite-plus/test";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type ModelSelection,
   ProviderSessionId,
@@ -20,19 +18,19 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { getModelSelectionStringOptionValue } from "@hobotnica/shared/model";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
-import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 import { CLAUDE_DEFAULT_INSTANCE_ID } from "./claudeIdentity.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
+  makeStubClaudeQueryRunner,
+  makeStubClaudeQuery,
   DEFAULT_CLAUDE_SETTINGS,
   CUSTOM_MODEL_CLAUDE_SETTINGS,
   CLAUDE_TEST_MODEL_SELECTION,
@@ -58,6 +56,7 @@ import {
   makeSubagentTaskStartedFrame,
   makeSubagentNotificationFrame,
 } from "./ClaudeAdapterV2.testkit.ts";
+import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
   const sdk = await importOriginal<typeof ClaudeSdk>();
@@ -229,16 +228,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           "a subagent that finished in the cancelled wake must not be replayed as running",
         );
         assert.isFalse(yield* harness.hasPendingBackgroundWork);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -303,16 +293,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           "the subagent's wake must get its own continuation",
         );
         assert.equal(harness.continuationRequests[1]?.detail, "Agent finished");
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   const makeSubagentAssistantFrames = (input: {
@@ -514,16 +495,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               event.message.text === WAKE_RESULT_TEXT,
           ),
         );
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   // A Stop closes the first process, and a turn replaces it before its stream ends.
@@ -548,41 +520,23 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         random: yield* SecureRandom.SecureRandom,
         idAllocator: yield* IdAllocator.IdAllocatorV2,
         continuationRequests: { offer: () => Effect.void },
-        queryRunner: {
+        queryRunner: makeStubClaudeQueryRunner({
           allocateSessionId: Effect.succeed(WAKE_NATIVE_SESSION),
           open: () =>
             Effect.gen(function* () {
               const sdkMessages = yield* Queue.unbounded<SDKMessage>();
               const closeSignal = closeRequested[processQueues.length];
               processQueues.push(sdkMessages);
-              return {
+              return makeStubClaudeQuery({
                 messages: Stream.fromQueue(sdkMessages),
-                offer: () => Effect.void,
-                setModel: () => Effect.void,
-                applyFlagSettings: () => Effect.void,
-                setPermissionMode: () => Effect.void,
-                renameSession: () => Effect.void,
-                backgroundTasks: () => Effect.succeed(false),
-                stopTask: () => Effect.void,
                 mcpServerStatus: Effect.die("unexpected MCP server status"),
-                readMcpResource: () => Effect.die("unexpected MCP resource read"),
-                callMcpTool: () => Effect.die("unexpected MCP tool call"),
-                mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
-                mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
-                reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-                listPermissionRules: Effect.die("unexpected permission rules read"),
-                interrupt: Effect.void,
                 close:
                   closeSignal === undefined
                     ? Queue.shutdown(sdkMessages)
                     : Deferred.succeed(closeSignal, undefined).pipe(Effect.asVoid),
-              };
+              });
             }),
-          forkSession: () => Effect.die("unused forkSession"),
-          subagentLaunchToolUseId: () => Effect.succeed(null),
-          subagentModel: () => Effect.succeed(null),
-          assertComplete: Effect.void,
-        },
+        }),
       });
       const threadId = ThreadId.make(`thread-claude-${label}`);
       const runtime = yield* adapter.openSession({
@@ -715,16 +669,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         "running",
         "the replacement process still runs its own subagent",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   // regression: #28331 Stop must clear a subagent whose process is gone
@@ -745,16 +690,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
 
       assert.strictEqual(stopped, "cancelled", "Stop of a subagent whose process is gone");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   // regression: #28331 a process that exits late ends only the subagents it ran
@@ -824,16 +760,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         "cancelled",
         "the second process exited after a Stop, but its subagent is not cancelled",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("streams a background subagent's work while the root turn is idle", () =>
@@ -1027,16 +954,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         finalSubagent?.type === "subagent.updated" && finalSubagent.subagent.status,
         "completed",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("keeps a background subagent's card on the turn that launched it", () =>
@@ -1149,16 +1067,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         [...new Set(cards.map((card) => card.providerTurnId))],
         [cards[0]?.providerTurnId],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   // Claude reports a background subagent `completed` when its turn ends while
@@ -1370,16 +1279,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         [...childMessageTexts.values()].filter((text) => text === "WAITING" || text === "DONE"),
         ["WAITING", "DONE"],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("keeps a nested subagent's launch in order while the root turn is idle", () =>
@@ -1557,16 +1457,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         subagentRouting(harness.events, []).assistantTexts(outer?.childThreadId ?? undefined),
         ["OUTER_WORKING", "OUTER_DONE"],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("ends an earlier turn's nested subagent while the root turn is idle", () =>
@@ -1686,16 +1577,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       assert.equal(nested?.type === "subagent.updated" && nested.subagent.status, "completed");
       assert.lengthOf(harness.continuationRequests, 0);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("keeps an idle-launched nested subagent completed through a sibling's wake", () =>
@@ -1876,16 +1758,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
       assert.equal(nestedStatuses().at(-1), "completed");
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each(["exit", "Stop"] as const)(
@@ -1959,16 +1832,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           "command_execution:running",
           reason === "Stop" ? "command_execution:interrupted" : "command_execution:failed",
         ]);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each(["before", "after"] as const)(
@@ -2131,16 +1995,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           `command_execution:running:${input}`,
           `command_execution:completed:${input}`,
         ]);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect(
@@ -2283,16 +2138,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           `dynamic_tool:running:${input}`,
           `dynamic_tool:completed:${input}`,
         ]);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -2452,16 +2298,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         );
         assert.lengthOf(harness.continuationRequests, 1);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect("holds subagent frames that precede task_started and shows its result once", () =>
@@ -2549,16 +2386,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         FINAL_REPORT,
       ]);
       assert.deepEqual(routing.assistantTexts(harness.threadId), ["The auditor finished."]);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([false, true])(
@@ -2638,16 +2466,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(latest.subagent.status, resume ? "running" : "completed");
         assert.equal(latest.subagent.result, resume ? null : "Finished audit.");
         assert.equal(latest.subagent.completedAt === null, resume);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   const makeStopFixture = (options?: Parameters<typeof makeWakeHarnessWithOptions>[0]) =>
@@ -2753,16 +2572,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         completedAt: completed.subagent.completedAt!,
         result: "Native outcome.",
       });
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -2870,16 +2680,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* stop!({ providerThread: harness.providerThread, nativeTaskId: "agent-stop" });
         assert.deepEqual(stopped, ["agent-stop"]);
         assert.equal(closes, 0);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -2996,16 +2797,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
         const child = harness.events.find((event) => event.type === "app_thread.created");
         assert.equal(child?.appThread.modelSelection?.model, initialModel ?? parentModel);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -3122,16 +2914,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(subagent?.status, "completed");
         assert.equal(subagent?.model, "claude-haiku-4-5");
         assert.equal(subagent?.modelSelection?.model, "claude-haiku-4-5");
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   // Frame order captured from Claude Code 2.1.332: the fork's work arrives only after task_notification.
@@ -3246,16 +3029,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         .filter((event) => event.type === "subagent.updated")
         .at(-1)?.subagent;
       assert.notEqual(subagent?.result, "/fork-probe", "the skill's name became its result");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("shows a forked skill's work from its transcript while it runs, once", () =>
@@ -3426,16 +3200,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         .filter((event) => event.type === "subagent.updated")
         .at(-1)?.subagent;
       assert.equal(subagent?.result, "FORK-REPORT greetings");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("resolves a subagent's model and effort against the instance's custom models", () =>
@@ -3531,16 +3296,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         },
         [`task-${SHADOW_TOOL_USE_ID}`]: { instanceId, model: "opus" },
       });
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("records explicit effort, else the effort a subagent's transcript reports", () => {
@@ -3716,14 +3472,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ? Deferred.succeed(firstRead, undefined).pipe(Effect.asVoid)
           : Effect.void,
       ),
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
+      provideAdapterTestServices,
     );
   });
 
@@ -3858,16 +3607,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }),
       );
       yield* harness.awaitTerminal(1);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("keeps a foreground fork running past the placeholder result for its own launch", () =>
@@ -3922,16 +3662,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         settled = yield* Queue.take(harness.subagentReceipts);
       }
       assert.equal(settled.subagent.result, "FORK-DONE");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("releases the idle pin when a post-settle subagent stops without completing", () =>
@@ -4022,16 +3753,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
       assert.equal(subagentEvents().at(-1)?.subagent.status, "cancelled");
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("re-opens a resumed subagent whose task_started races past settle", () =>
@@ -4282,15 +4004,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.lengthOf(resumedWorkIndexes, 1);
       assert.isAbove(resumedWorkIndexes[0] ?? -1, reopenIndex);
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 });

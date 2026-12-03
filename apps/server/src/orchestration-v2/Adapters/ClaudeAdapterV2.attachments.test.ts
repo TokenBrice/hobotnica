@@ -1,8 +1,6 @@
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { beforeEach, vi } from "vite-plus/test";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ChatAttachmentId,
   type ChatAttachment,
@@ -23,19 +21,19 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
-import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 import { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts";
 import { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
+  makeStubClaudeQueryRunner,
+  makeStubClaudeQuery,
   DEFAULT_CLAUDE_SETTINGS,
   CLAUDE_TEST_MODEL_SELECTION,
   CLAUDE_TEST_RUNTIME_POLICY,
@@ -47,6 +45,7 @@ import {
   makeWakeHarnessWithOptions,
   makeWakeHarness,
 } from "./ClaudeAdapterV2.testkit.ts";
+import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
   const sdk = await importOriginal<typeof ClaudeSdk>();
@@ -155,7 +154,7 @@ describe("ClaudeAdapterV2 attachments", () => {
           path: yield* Path.Path,
           random: yield* SecureRandom.SecureRandom,
           idAllocator,
-          queryRunner: {
+          queryRunner: makeStubClaudeQueryRunner({
             allocateSessionId: Effect.succeed("native-thread-claude-attachments"),
             open: () =>
               Effect.gen(function* () {
@@ -167,7 +166,7 @@ describe("ClaudeAdapterV2 attachments", () => {
                   });
                 }
                 const messages = yield* Queue.unbounded<SDKMessage>();
-                return {
+                return makeStubClaudeQuery({
                   messages: Stream.fromQueue(messages),
                   offer: (message, onQueued) =>
                     Effect.suspend(() => {
@@ -191,28 +190,10 @@ describe("ClaudeAdapterV2 attachments", () => {
                         ),
                       );
                     }),
-                  setModel: () => Effect.void,
-                  applyFlagSettings: () => Effect.void,
-                  setPermissionMode: () => Effect.void,
-                  renameSession: () => Effect.void,
-                  backgroundTasks: () => Effect.succeed(false),
-                  mcpServerStatus: Effect.succeed([]),
-                  readMcpResource: () => Effect.die("unexpected MCP resource read"),
-                  callMcpTool: () => Effect.die("unexpected MCP tool call"),
-                  mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
-                  mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
-                  reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
-                  listPermissionRules: Effect.die("unexpected permission rules read"),
-                  stopTask: () => Effect.void,
-                  interrupt: Effect.void,
                   close: Queue.shutdown(messages),
-                };
+                });
               }),
-            forkSession: () => Effect.die("unused forkSession"),
-            subagentLaunchToolUseId: () => Effect.succeed(null),
-            subagentModel: () => Effect.succeed(null),
-            assertComplete: Effect.void,
-          },
+          }),
         });
         const threadId = ThreadId.make("thread-claude-attachments");
         const providerSessionId = ProviderSessionId.make("provider-session-claude-attachments");
@@ -654,16 +635,7 @@ describe("ClaudeAdapterV2 attachments", () => {
             assert.equal(sent, ultrathink ? "Ultrathink:\nContinue." : "Continue.");
           else assert.include(JSON.stringify(sent), JSON.stringify(documentPath).slice(1, -1));
         }
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 });
 
@@ -837,16 +809,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           Buffer.byteLength(encodeJsonString(delivered.map((message) => message.message.content))),
           32_000_000,
         );
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   const attachmentBudgetOutcomes = [
@@ -1074,15 +1037,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           );
           assert.include(encodeJsonString(content), "budget.");
         }
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 });

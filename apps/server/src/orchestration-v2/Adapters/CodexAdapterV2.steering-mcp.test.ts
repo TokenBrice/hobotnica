@@ -1,15 +1,11 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, ProviderInstanceId, RunAttemptId, ThreadId } from "@hobotnica/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexReplay from "effect-codex-app-server/replay";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
   CODEX_TEST_MODEL_SELECTION,
   makeCodexTestTurnInput,
@@ -19,6 +15,7 @@ import {
   withReplayRequestId,
   makeCodexReplayHarness,
 } from "./CodexAdapterV2.testkit.ts";
+import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 describe("CodexAdapterV2 post-settle continuation", () => {
   it.effect.each([
@@ -103,17 +100,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         });
         yield* harness.firstTerminal;
         assert.equal(harness.terminalEvents()[0]?.status, "completed");
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   // regression: #38541 an MCP app note that changes mid-turn reaches the next steer, once.
@@ -194,17 +181,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       });
       yield* harness.firstTerminal;
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("adds the session MCP server and gives stdio servers the thread id", () =>
@@ -287,17 +264,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           },
         },
       ]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   // regression: #15839 launch-arg MCP servers survive the thread's t3-code server
@@ -471,15 +438,6 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             "The login_mcp MCP server is not logged in. Run `codex mcp login login_mcp`.",
           ],
         ]);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 });

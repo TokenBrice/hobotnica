@@ -26,8 +26,6 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
@@ -54,6 +52,7 @@ import {
   backgroundCommandItem,
   backgroundExecTranscript,
 } from "./CodexAdapterV2.testkit.ts";
+import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -143,17 +142,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.lengthOf(images, 1);
       assert.equal(images[0]?.viewedImagePath, imagePath);
       assert.equal(images[0]?.status, "completed");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("keeps an asynchronous Codex alert distinguishable from the final answer", () =>
@@ -237,16 +226,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         return rest;
       };
       assert.notDeepEqual(classification("call_alert_1"), classification("msg_final"));
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -407,16 +387,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         if (outcome === "failed") {
           assert.equal(harness.terminalEvents()[0]?.failure?.message, error.message);
         }
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -521,17 +492,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             { status: "interrupted", reason: undefined },
           ],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect.each(["retry", "failure"] as const)(
@@ -648,16 +609,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         // Stored positions are per row, so the later notice needs its own row to sort after.
         assert.isDefined(latest?.id);
         assert.notStrictEqual(latest?.id, firstRetry?.id);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each(["completed", "interrupted"] as const)(
@@ -817,16 +769,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           );
         }
         assert.deepEqual(assistantMessages(harness.events), []);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   const finalAnswerTranscript = (
@@ -1023,16 +966,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           assert.isTrue(matching.some((item) => !item.streaming));
           if (streamed) assert.isTrue(matching.some((item) => item.streaming));
         }
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -1146,17 +1080,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.strictEqual(new Set(messages.map(({ message }) => message.id)).size, 1);
       // Image bytes stay with Codex; clients load the saved file.
       assert.notInclude(encodeUnknownJson(harness.events), result);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect.each(["complete", "stop"] as const)(
@@ -1301,17 +1225,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           assert.strictEqual(messages.at(-1)?.message.id, messages[0]?.message.id);
           assert.strictEqual(messages.at(-1)?.message.streaming, false);
         }
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("suppresses a trailing empty final answer after a non-empty final answer", () =>
@@ -1338,16 +1252,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assistantMessages(harness.events).map((event) => event.message.text),
         ["CODEX_RECOVERY_OK"],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("marks a root command it wakes the agent for once the command finishes", () =>
@@ -1383,17 +1288,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ["running", "always"],
         ["completed", "always"],
       ]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("settles a command Codex never completed once its terminal is gone", () =>
@@ -1465,16 +1360,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
       assert.lengthOf(harness.continuationRequests, 1);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect.each([
@@ -1572,16 +1458,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ),
         [...expected],
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("wakes with well-formed text when the cuts split an emoji", () =>
@@ -1622,16 +1499,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       yield* harness.until(() => harness.continuationRequests.length > 0);
       assert.isTrue(harness.continuationRequests[0]?.detail?.isWellFormed());
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   it.effect("records a command's late result after its run stopped listening", () =>
@@ -1874,16 +1742,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
       assert.lengthOf(harness.continuationRequests, 0);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(provideAdapterTestServices),
   );
 
   const ORPHAN_WAIT_SCENARIO = "codex-orphaned-dynamic-tool";
@@ -2129,16 +1988,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         assert.lengthOf(harness.terminalEvents(), 1);
         assert.isFalse(yield* harness.hasPendingBackgroundWork);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      }).pipe(provideAdapterTestServices),
   );
 });
 

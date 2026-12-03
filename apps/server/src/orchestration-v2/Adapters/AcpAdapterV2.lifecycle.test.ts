@@ -46,6 +46,7 @@ import {
   type AcpAdapterV2RuntimeInput,
 } from "@hobotnica/provider-acp/server/adapter";
 import {
+  openAcpTestSession,
   makeTurnInput,
   useBundledAcpAgents,
   layerTest,
@@ -149,22 +150,9 @@ describe("AcpAdapterV2", () => {
           }),
         },
       });
-      const modelSelection = { instanceId, model: "default" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const runtime = yield* adapter.openSession({
+      const { providerThread } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-startup-drain"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
       });
       assert.equal(providerThread.contextUsage?.usedTokens, 123);
       const snapshot = yield* oracle.read;
@@ -370,23 +358,13 @@ describe("AcpAdapterV2", () => {
           }),
         },
       });
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-acp-prompt-outcome"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-      });
+      const { runtime, providerThread, runtimePolicy, modelSelection } = yield* openAcpTestSession(
+        adapter,
+        {
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-prompt-outcome"),
+        },
+      );
       const runTurn = (ordinal: number) =>
         Effect.gen(function* () {
           yield* runtime.startTurn(
@@ -529,22 +507,9 @@ describe("AcpAdapterV2", () => {
           }),
         },
       });
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-prompt-resume"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
       });
       const runTurn = (ordinal: number) =>
         Effect.gen(function* () {
@@ -633,22 +598,9 @@ describe("AcpAdapterV2", () => {
           }),
         },
       });
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-prompt-usage-late"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
       });
       let stopCollector = false;
       const events: Array<Record<string, unknown>> = [];
@@ -753,22 +705,9 @@ describe("AcpAdapterV2", () => {
             }),
           },
         });
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          cwd: process.cwd(),
-        });
-        const modelSelection = { instanceId, model: "default" } as const;
-        const runtime = yield* adapter.openSession({
+        const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
           threadId,
           providerSessionId: ProviderSessionId.make(`session-idle-error-${details}`),
-          modelSelection,
-          runtimePolicy,
-        });
-        const providerThread = yield* runtime.ensureThread({
-          threadId,
-          modelSelection,
-          runtimePolicy,
         });
         const runTurn = (ordinal: number) =>
           Effect.gen(function* () {
@@ -882,19 +821,14 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-reopen-failure");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const {
+        runtime,
+        providerThread: thread,
+        runtimePolicy,
+      } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-reopen-failure"),
-        modelSelection,
-        runtimePolicy,
       });
-      const thread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
       const lostThread: OrchestrationV2ProviderThread = {
         ...thread,
         nativeThreadRef: { driver: ACP_TEST_DRIVER, nativeId: "lost-session", strength: "strong" },
@@ -946,27 +880,16 @@ describe("AcpAdapterV2", () => {
         },
         selfInvocation: yield* resolveSelfInvocation(),
       });
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
       const opened = { instanceId, model: "composer-2" } as const;
       const withMode = {
         instanceId,
         model: "composer-2",
         options: [{ id: ACP_SESSION_MODE_OPTION_ID, value: "code" }],
       } as const;
-      const runtime = yield* adapter.openSession({
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-setup-failure"),
         modelSelection: opened,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection: opened,
-        runtimePolicy,
       });
       const now = yield* DateTime.now;
       const error = yield* runtime
@@ -1039,22 +962,9 @@ describe("AcpAdapterV2", () => {
           selfInvocation,
           ...(nativeLogging === undefined ? {} : { nativeLogging }),
         });
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          cwd: process.cwd(),
-        });
-        const modelSelection = { instanceId, model: "default" } as const;
-        const runtime = yield* adapter.openSession({
+        const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
           threadId,
           providerSessionId: ProviderSessionId.make(`provider-session-acp-${name}`),
-          modelSelection,
-          runtimePolicy,
-        });
-        const providerThread = yield* runtime.ensureThread({
-          threadId,
-          modelSelection,
-          runtimePolicy,
         });
         yield* runtime.startTurn(
           makeTurnInput({
@@ -1115,24 +1025,12 @@ describe("AcpAdapterV2", () => {
           selfInvocation,
         });
         const threadId = ThreadId.make("thread-acp-eager-resume");
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          cwd: process.cwd(),
-        });
-        const modelSelection = { instanceId, model: "default" } as const;
-        const runtime = yield* adapter.openSession({
-          threadId,
-          providerSessionId: ProviderSessionId.make("provider-session-acp-eager-resume"),
-          modelSelection,
-          runtimePolicy,
-          initialNativeThreadId: "persisted-session",
-        });
-        const providerThread = yield* runtime.ensureThread({
-          threadId,
-          modelSelection,
-          runtimePolicy,
-        });
+        const { runtime, providerThread, runtimePolicy, modelSelection } =
+          yield* openAcpTestSession(adapter, {
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-acp-eager-resume"),
+            initialNativeThreadId: "persisted-session",
+          });
 
         assert.equal(providerThread.nativeThreadRef?.nativeId, "persisted-session");
         assert.isNull(providerThread.nativeMetadata);
@@ -1205,19 +1103,15 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-exhausted-target");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const {
+        runtime,
+        providerThread: original,
+        runtimePolicy,
+        modelSelection,
+      } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-exhausted-target"),
-        modelSelection,
-        runtimePolicy,
       });
-      const original = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
       yield* runtime.startTurn(
         makeTurnInput({
           threadId,
@@ -1288,23 +1182,15 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-stale-eager-resume");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const {
+        runtime,
+        providerThread: replacementThread,
+        runtimePolicy,
+        modelSelection,
+      } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-stale-eager-resume"),
-        modelSelection,
-        runtimePolicy,
         initialNativeThreadId: "stale-session",
-      });
-      const replacementThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
       });
       const staleThread: OrchestrationV2ProviderThread = {
         ...replacementThread,
@@ -1391,22 +1277,9 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-unexpected-termination");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-unexpected-termination"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
       });
       assert.equal(runtimeOrdinalSeen, 1);
       yield* runtimeInputs[0]!.onTermination!(
@@ -1893,22 +1766,12 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-cgroup-ledger-idle");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
       const sessionScope = yield* Scope.fork(yield* Scope.Scope);
-      const runtime = yield* adapter
-        .openSession({
-          threadId,
-          providerSessionId: ProviderSessionId.make("provider-session-acp-cgroup-ledger-idle"),
-          modelSelection,
-          runtimePolicy,
-        })
-        .pipe(Effect.provideService(Scope.Scope, sessionScope));
-      yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+      yield* openAcpTestSession(adapter, {
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-cgroup-ledger-idle"),
+        sessionScope,
+      });
       // The agent's children are listed once, to capture the root it may
       // signal at teardown, and never again while the session is open.
       assert.equal(childListReads, 1);
@@ -2169,28 +2032,15 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-rollback-session");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-acp-rollback-session"),
-        modelSelection,
-        runtimePolicy,
-      });
       const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-      yield* runtime.events.pipe(
-        Stream.runForEach((event) => Queue.offer(events, event)),
-        Effect.forkScoped,
+      const { runtime, providerThread, runtimePolicy, modelSelection } = yield* openAcpTestSession(
+        adapter,
+        {
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-rollback-session"),
+          events,
+        },
       );
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-      });
       const firstSessionId = providerThread.nativeThreadRef?.nativeId;
       yield* runtime.startTurn(
         makeTurnInput({
@@ -2370,32 +2220,21 @@ describe("AcpAdapterV2", () => {
         continuationRequests: { offer: () => Effect.void },
       });
       const threadId = ThreadId.make("thread-acp-rollback-retry-generation");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-acp-rollback-retry-generation"),
-        modelSelection,
-        runtimePolicy,
-      });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const { runtime, providerThread, runtimePolicy, modelSelection } = yield* openAcpTestSession(
+        adapter,
+        {
+          threadId,
+          providerSessionId: ProviderSessionId.make(
+            "provider-session-acp-rollback-retry-generation",
+          ),
+          events,
+        },
+      );
       if (runtime.hasPendingBackgroundWork === undefined) {
         return yield* Effect.die("ACP runtime must expose background work state");
       }
       const hasPendingBackgroundWork = runtime.hasPendingBackgroundWork;
-      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-      yield* runtime.events.pipe(
-        Stream.runForEach((event) => Queue.offer(events, event)),
-        Effect.forkScoped,
-      );
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-      });
 
       yield* runtime
         .ensureThread({
@@ -2532,22 +2371,9 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-native-cancel");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("session-acp-native-cancel"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
       });
       const now = yield* DateTime.now;
       yield* runtime.startTurn(
@@ -2680,27 +2506,11 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-double-stop");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-double-stop"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-      yield* runtime.events.pipe(
-        Stream.runForEach((event) => Queue.offer(events, event)),
-        Effect.forkScoped,
-      );
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
+        events,
       });
       const now = yield* DateTime.now;
       yield* runtime
@@ -2766,23 +2576,13 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-missing-hard-teardown");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-acp-missing-hard-teardown"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-      });
+      const { runtime, providerThread, runtimePolicy, modelSelection } = yield* openAcpTestSession(
+        adapter,
+        {
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-missing-hard-teardown"),
+        },
+      );
       const now = yield* DateTime.now;
       yield* runtime
         .startTurn(
@@ -2859,22 +2659,9 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-concurrent-hard-teardown");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-concurrent-hard-teardown"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
       });
       const now = yield* DateTime.now;
       yield* runtime
@@ -2963,22 +2750,9 @@ describe("AcpAdapterV2", () => {
         selfInvocation,
       });
       const threadId = ThreadId.make("thread-acp-abandoned-hard-teardown");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-abandoned-hard-teardown"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
       });
       const now = yield* DateTime.now;
       yield* runtime

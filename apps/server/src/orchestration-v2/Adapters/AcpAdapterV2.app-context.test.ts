@@ -29,6 +29,7 @@ import {
   makeAcpAdapterV2,
 } from "@hobotnica/provider-acp/server/adapter";
 import {
+  openAcpTestSession,
   makeTurnInput,
   useBundledAcpAgents,
   layerTest,
@@ -318,22 +319,9 @@ describe("AcpAdapterV2", () => {
             }),
           },
         });
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          cwd: process.cwd(),
-        });
-        const modelSelection = { instanceId, model: "default" } as const;
-        const runtime = yield* adapter.openSession({
+        const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
           threadId,
           providerSessionId: ProviderSessionId.make("provider-session-acp-app-context-lifecycle"),
-          modelSelection,
-          runtimePolicy,
-        });
-        const providerThread = yield* runtime.ensureThread({
-          threadId,
-          modelSelection,
-          runtimePolicy,
         });
         const sessionId = providerThread.nativeThreadRef?.nativeId;
         if (sessionId == null) return assert.fail("expected native session id");
@@ -615,22 +603,9 @@ describe("AcpAdapterV2", () => {
           }),
         },
       });
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-image-without-prompts"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
       });
       const screenshot = {
         type: "image",
@@ -737,24 +712,11 @@ describe("AcpAdapterV2", () => {
             }),
           },
         });
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          cwd: process.cwd(),
-        });
-        const modelSelection = { instanceId, model: "default" } as const;
-        const runtime = yield* adapter.openSession({
+        const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
           threadId,
           providerSessionId: ProviderSessionId.make(
             "provider-session-acp-app-context-steer-prompt",
           ),
-          modelSelection,
-          runtimePolicy,
-        });
-        const providerThread = yield* runtime.ensureThread({
-          threadId,
-          modelSelection,
-          runtimePolicy,
         });
         const sessionId = providerThread.nativeThreadRef?.nativeId;
         if (sessionId == null) return assert.fail("expected native session id");
@@ -993,24 +955,11 @@ describe("AcpAdapterV2", () => {
             }),
           },
         });
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          cwd: process.cwd(),
-        });
-        const modelSelection = { instanceId, model: "default" } as const;
-        const runtime = yield* adapter.openSession({
+        const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
           threadId,
           providerSessionId: ProviderSessionId.make(
             "provider-session-acp-app-context-native-steer",
           ),
-          modelSelection,
-          runtimePolicy,
-        });
-        const providerThread = yield* runtime.ensureThread({
-          threadId,
-          modelSelection,
-          runtimePolicy,
         });
         const sessionId = providerThread.nativeThreadRef?.nativeId;
         if (sessionId == null) return assert.fail("expected native session id");

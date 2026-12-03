@@ -37,6 +37,7 @@ import * as AcpRegistryRuntimeCoordinator from "@hobotnica/provider-acp-registry
 import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
+  openAcpTestSession,
   decodeAcpReplayTranscript,
   makeAcpReplayCompletenessAssertion,
   makeAcpReplayRuntime,
@@ -147,24 +148,17 @@ const openLocalReplaySession = Effect.fn("openLocalReplaySession")(function* (
     makeRuntime: replayRuntime,
   }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
   const threadId = ThreadId.make("thread-glm-lifecycle");
-  const modelSelection = { instanceId, model: "default" } as const;
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-    runtimeMode: "approval-required",
-    interactionMode: "default",
-    cwd: replayDir,
-  });
-  const runtime = yield* adapter.openSession({
-    threadId,
-    providerSessionId: ProviderSessionId.make("session-glm-lifecycle"),
-    modelSelection,
-    runtimePolicy,
-  });
   const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-  yield* runtime.events.pipe(
-    Stream.runForEach((event) => Queue.offer(events, event)),
-    Effect.forkScoped,
+  const { runtime, providerThread, runtimePolicy, modelSelection } = yield* openAcpTestSession(
+    adapter,
+    {
+      threadId,
+      providerSessionId: ProviderSessionId.make("session-glm-lifecycle"),
+      runtimeMode: "approval-required",
+      cwd: replayDir,
+      events,
+    },
   );
-  const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
   const now = yield* DateTime.now;
   const turnInput = (ordinal: number): ProviderAdapter.ProviderAdapterV2TurnInput => ({
     appThread: threadFixture({
@@ -895,21 +889,12 @@ describe("AcpRegistryAdapterV2", () => {
           ),
         ),
       );
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const runtime = yield* withCapturedSpawns(
-        adapter.openSession({
+      yield* withCapturedSpawns(
+        openAcpTestSession(adapter, {
           threadId,
           providerSessionId: ProviderSessionId.make("provider-session-acp-registry-thread-env"),
-          modelSelection,
-          runtimePolicy,
         }),
       );
-      yield* withCapturedSpawns(runtime.ensureThread({ threadId, modelSelection, runtimePolicy }));
       const agentEnvironment = spawnEnvironments.find(
         (environment) => environment?.T3_ACP_SESSION_LIFECYCLE === "1",
       );

@@ -278,6 +278,59 @@ export function makeAcpReplayRuntime(input: {
     });
 }
 
+type OpenAcpTestSessionInput = Omit<
+  ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+  "modelSelection" | "providerSessionId" | "runtimePolicy"
+> &
+  Partial<
+    Pick<ProviderAdapter.ProviderAdapterV2OpenSessionInput, "modelSelection" | "providerSessionId">
+  > &
+  Partial<
+    Pick<ProviderAdapter.ProviderAdapterV2RuntimePolicy, "cwd" | "runtimeMode" | "interactionMode">
+  > & {
+    readonly sessionScope?: Scope.Scope | undefined;
+    readonly events?: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>;
+  };
+
+export const openAcpTestSession = Effect.fnUntraced(function* (
+  adapter: Pick<ProviderAdapter.ProviderAdapterV2["Service"], "instanceId" | "openSession">,
+  {
+    threadId,
+    providerSessionId = ProviderSessionId.make(`provider-session:${threadId}`),
+    modelSelection = { instanceId: adapter.instanceId, model: "default" },
+    cwd = process.cwd(),
+    runtimeMode = "full-access",
+    interactionMode = "default",
+    sessionScope,
+    events,
+    ...openInput
+  }: OpenAcpTestSessionInput,
+) {
+  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    cwd,
+    runtimeMode,
+    interactionMode,
+  });
+  const opened = adapter.openSession({
+    ...openInput,
+    threadId,
+    providerSessionId,
+    modelSelection,
+    runtimePolicy,
+  });
+  const runtime = yield* sessionScope === undefined
+    ? opened
+    : opened.pipe(Effect.provideService(Scope.Scope, sessionScope));
+  if (events !== undefined) {
+    yield* runtime.events.pipe(
+      Stream.runForEach((event) => Queue.offer(events, event)),
+      Effect.forkScoped,
+    );
+  }
+  const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+  return { runtime, providerThread, modelSelection, runtimePolicy };
+});
+
 export function makeTurnInput(input: {
   readonly threadId: ThreadId;
   readonly providerThread: OrchestrationV2ProviderThread;
@@ -551,22 +604,12 @@ export const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
     selfInvocation: yield* resolveSelfInvocation(),
   });
   const threadId = ThreadId.make("thread-acp-prompt-inactivity");
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-    runtimeMode: input.runtimeMode ?? "full-access",
-    interactionMode: "default",
-    cwd: process.cwd(),
-  });
-  const modelSelection = { instanceId, model: "default" } as const;
-  const opened = adapter.openSession({
+  const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
     threadId,
     providerSessionId: ProviderSessionId.make("provider-session-acp-prompt-inactivity"),
-    modelSelection,
-    runtimePolicy,
+    runtimeMode: input.runtimeMode ?? "full-access",
+    sessionScope: input.sessionScope,
   });
-  const runtime = yield* input.sessionScope === undefined
-    ? opened
-    : opened.pipe(Effect.provideService(Scope.Scope, input.sessionScope));
-  const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
   const startTurn = (ordinal: number) =>
     DateTime.now.pipe(
       Effect.flatMap((now) =>
@@ -739,19 +782,10 @@ export const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
     },
     selfInvocation,
   });
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    cwd: process.cwd(),
-  });
-  const modelSelection = { instanceId, model: "default" } as const;
-  const runtime = yield* adapter.openSession({
+  const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
     threadId,
     providerSessionId: ProviderSessionId.make("provider-session-acp-instruction-compaction"),
-    modelSelection,
-    runtimePolicy,
   });
-  const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
   const now = yield* DateTime.now;
   let ordinal = 0;
   const sessionId = "mock-session-1";
@@ -840,19 +874,10 @@ export const makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
     },
     selfInvocation,
   });
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    cwd: process.cwd(),
-  });
-  const modelSelection = { instanceId, model: "default" } as const;
-  const runtime = yield* adapter.openSession({
+  const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
     threadId,
     providerSessionId: ProviderSessionId.make("provider-session-acp-advertised-compaction"),
-    modelSelection,
-    runtimePolicy,
   });
-  const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
   yield* Deferred.await(commandsPublished);
   const now = yield* DateTime.now;
   let ordinal = 0;
@@ -933,19 +958,11 @@ export const runFormElicitation = (input: {
       selfInvocation: yield* resolveSelfInvocation(),
     });
     const threadId = ThreadId.make(`thread-acp-form-${input.name}`);
-    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-      runtimeMode: "approval-required",
-      interactionMode: "default",
-      cwd: process.cwd(),
-    });
-    const modelSelection = { instanceId, model: "default" } as const;
-    const runtime = yield* adapter.openSession({
+    const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
       threadId,
       providerSessionId: ProviderSessionId.make(`provider-session-acp-form-${input.name}`),
-      modelSelection,
-      runtimePolicy,
+      runtimeMode: "approval-required",
     });
-    const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
     yield* runtime.startTurn(
       makeTurnInput({
         threadId,
