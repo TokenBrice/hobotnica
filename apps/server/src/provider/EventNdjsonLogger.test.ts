@@ -225,8 +225,6 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
 
   it.effect("summarizes large histories without reading their items", () =>
     Effect.gen(function* () {
-      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-      const basePath = NodePath.join(tempDir, "events.log");
       const turns = Array.from({ length: 10_000 });
       Object.defineProperty(turns, 0, {
         get: () => {
@@ -234,6 +232,8 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
         },
       });
 
+      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
+      const basePath = NodePath.join(tempDir, "events.log");
       try {
         const store = yield* makeEventNdjsonLogStore(basePath);
         yield* store.logger("native").write(
@@ -568,23 +568,27 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
     "keeps unrelated work responsive and drains before close while a disk write is held",
     () =>
       Effect.gen(function* () {
-        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-        const basePath = NodePath.join(tempDir, "events.log");
         const started = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
         const native = yield* Effect.promise(() =>
           vi.importActual<typeof NodeFSP>("node:fs/promises"),
         );
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
+        const basePath = NodePath.join(tempDir, "events.log");
         let blocked = false;
-        vi.mocked(NodeFSP.open).mockImplementation(async (filePath, flags, mode) => {
-          if (!blocked && typeof flags === "number" && (flags & NodeFS.constants.O_APPEND) !== 0) {
-            blocked = true;
-            started.resolve();
-            await release.promise;
-          }
-          return native.open(filePath, flags, mode);
-        });
         try {
+          vi.mocked(NodeFSP.open).mockImplementation(async (filePath, flags, mode) => {
+            if (
+              !blocked &&
+              typeof flags === "number" &&
+              (flags & NodeFS.constants.O_APPEND) !== 0
+            ) {
+              blocked = true;
+              started.resolve();
+              await release.promise;
+            }
+            return native.open(filePath, flags, mode);
+          });
           const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 });
           const first = yield* store
             .logger("native")

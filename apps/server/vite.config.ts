@@ -7,6 +7,12 @@ import baseConfig from "../../vite.config.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
 import packageJson from "./package.json" with { type: "json" };
+import { PARALLEL_SERVER_TESTS } from "./src/testUtils/parallelServerTests.ts";
+import {
+  SERVER_BROWSER_TEST_GLOB,
+  SERVER_CI_EXCLUDES,
+  SERVER_TRANSFER_BUDGET_TEST,
+} from "./src/testUtils/serverCiExcludes.ts";
 import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.ts";
 
 import {
@@ -70,7 +76,7 @@ const packExecutableTargets = packExecutableTarget
   : undefined;
 
 // The root config's `projects` route repo-root runs to package configs,
-// including this one. Inheriting them would make this config a container.
+// including this one. Inheriting that list would recursively include this config.
 const { projects: _rootTestProjects, ...baseTestConfig } = baseConfig.test ?? {};
 // Workspace cache configuration is invalid on a package config.
 const { run: _rootRunConfig, ...basePackageConfig } = baseConfig;
@@ -151,12 +157,54 @@ export default mergeConfig(
       },
     },
     test: {
-      // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes.
-      fileParallelism: false,
       sequence: { sequencer: WeightedShardSequencer },
       setupFiles: ["./src/testUtils/gitConfig.setup.ts"],
       hookTimeout: 120_000,
       testTimeout: 120_000,
+      projects: [
+        {
+          test: {
+            name: "parallel",
+            include: [...PARALLEL_SERVER_TESTS],
+            exclude: [...SERVER_CI_EXCLUDES],
+            pool: "forks",
+            isolate: true,
+            fileParallelism: true,
+            maxWorkers: 4,
+            sequence: { groupOrder: 1 },
+          },
+        },
+        {
+          test: {
+            name: "serial",
+            exclude: [...PARALLEL_SERVER_TESTS, ...SERVER_CI_EXCLUDES],
+            pool: "forks",
+            isolate: true,
+            fileParallelism: false,
+            sequence: { groupOrder: 2 },
+          },
+        },
+        {
+          test: {
+            name: "browser",
+            include: [SERVER_BROWSER_TEST_GLOB],
+            pool: "forks",
+            isolate: true,
+            fileParallelism: false,
+            sequence: { groupOrder: 2 },
+          },
+        },
+        {
+          test: {
+            name: "transfer",
+            include: [SERVER_TRANSFER_BUDGET_TEST],
+            pool: "forks",
+            isolate: true,
+            fileParallelism: false,
+            sequence: { groupOrder: 2 },
+          },
+        },
+      ],
     },
   }),
 );

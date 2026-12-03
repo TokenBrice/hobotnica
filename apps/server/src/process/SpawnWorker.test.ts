@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off - fixtures need real paths, the process resource list and the live environment.
+// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off -- Fixtures need real paths, the process resource list and the live environment.
 import * as NodeEvents from "node:events";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -97,12 +97,17 @@ describe("SpawnWorker", () => {
         expect(code).toBe(0);
       }
       // The launcher threads already exist, so this needs the server's environment at launch time.
+      const previous = process.env.SPAWN_WORKER_LATE;
       process.env.SPAWN_WORKER_LATE = "set after start";
-      const late = yield* spawner.spawn(
-        node("process.stdout.write(process.env.SPAWN_WORKER_LATE)"),
-      );
-      expect(yield* text(late.stdout)).toBe("set after start");
-      delete process.env.SPAWN_WORKER_LATE;
+      try {
+        const late = yield* spawner.spawn(
+          node("process.stdout.write(process.env.SPAWN_WORKER_LATE)"),
+        );
+        expect(yield* text(late.stdout)).toBe("set after start");
+      } finally {
+        if (previous === undefined) delete process.env.SPAWN_WORKER_LATE;
+        else process.env.SPAWN_WORKER_LATE = previous;
+      }
       const extra = yield* spawner.spawn(
         node("require('node:fs').writeSync(3, 'fd3 value')", [], {
           additionalFds: { fd3: { type: "output" } },

@@ -60,9 +60,18 @@ Reuse these before writing a new fake:
 ## Browser tests
 
 Server tests that launch Chromium are named `*.browser.test.ts`. CI runs them in their own
-`test_server_browser` job (`vp test run .browser.test.ts` in `apps/server`) and excludes them from
-the sharded server job. `check:changed` leaves them out when no local Chromium is found. Call
+`test_server_browser` job (`vp test run --project browser` in `apps/server`).
+`check:changed` leaves them out when no local Chromium is found. Call
 `testBrowserExecutable` from a test or hook, never at import.
+
+## Server test projects
+
+Vitest 5.1.1 drops CLI `--exclude` across declared `test.projects`. The server declares four
+disjoint projects selected with `--project`. The four CI shards combine `parallel` and `serial`.
+Only allowlisted files run in `parallel`, with at most four workers locally and two on CI. New
+files default to `serial` unless they match the dedicated `browser` or `transfer` project.
+Pass `--maxWorkers=1` to roll CI back to sequential execution. Shard costs use each project's
+resolved worker count, so the rollback restores full per-file costs.
 
 ## Running tests
 

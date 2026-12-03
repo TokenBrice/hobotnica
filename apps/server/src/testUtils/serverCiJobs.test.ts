@@ -1,9 +1,12 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads ci.yml and walks the server's test files on disk.
+// @effect-diagnostics nodeBuiltinImport:off -- Runs Vitest discovery and checks it against files on disk.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
 
+import { PARALLEL_SERVER_TESTS } from "./parallelServerTests.ts";
 import {
   SERVER_BROWSER_TEST_FILTER,
   SERVER_CI_EXCLUDES,
@@ -49,43 +52,56 @@ const runCommand = (step: string) => {
 };
 
 const shardCommand = runCommand("Test server");
-const shardExcludes = Array.from(
-  shardCommand.matchAll(/--exclude '([^']+)'/g),
-  (match) => match[1],
-);
-const browserFilters = runCommand("Test server browser").split(/\s+/);
-const transferFilters = runCommand("Check orchestration transfer budgets").split(/\s+/);
+const files = serverTestFiles();
+const outsideShards = (file: string) =>
+  SERVER_CI_EXCLUDES.some((pattern) => NodePath.matchesGlob(file, pattern));
+const ordinaryFiles = files.filter((file) => !outsideShards(file));
+const vitest = NodeURL.fileURLToPath(import.meta.resolve("vite-plus/bin"));
 
-const jobs = {
-  test_server: (file: string) =>
-    !shardExcludes.some((pattern) => NodePath.matchesGlob(file, pattern!)),
-  test_server_browser: (file: string) => browserFilters.some((filter) => file.includes(filter)),
-  transferBudget: (file: string) => transferFilters.some((filter) => file.includes(filter)),
-};
+function listedFiles(...args: string[]) {
+  const json = NodeChildProcess.execFileSync(
+    process.execPath,
+    [vitest, "test", "list", "--filesOnly", ...args, "--json"],
+    { cwd: serverDir, encoding: "utf8" },
+  );
+  const listing = JSON.parse(json) as ReadonlyArray<{ file: string }>;
+  return listing.map(({ file }) => NodePath.relative(serverDir, file).replaceAll("\\", "/"));
+}
 
 describe("server CI test jobs", () => {
-  it("excludes from the shards exactly the files the shared list names", () => {
-    // Each matrix entry takes its own shard of as many as the matrix has, never a fixed one.
-    expect(shardCommand).toMatch(
-      /^--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} /,
+  it("selects disjoint projects for the shards and dedicated jobs", () => {
+    expect(shardCommand).toBe(
+      "--shard ${{ matrix.shard }}/${{ strategy.job-total }} --project parallel --project serial --maxWorkers=2",
     );
     expect(workflow).toMatch(/\n {8}shard: \[1, 2, 3, 4\]\n/);
-    expect(shardExcludes).toEqual(SERVER_CI_EXCLUDES);
-    expect(browserFilters).toEqual([SERVER_BROWSER_TEST_FILTER]);
-    expect(transferFilters).toEqual([SERVER_TRANSFER_BUDGET_TEST]);
+    expect(runCommand("Test server browser")).toBe("--project browser");
+    expect(runCommand("Check orchestration transfer budgets")).toBe("--project transfer");
   });
 
-  it("runs every server test file in exactly one job", () => {
-    const files = serverTestFiles();
-    const owners = files.map((file) => ({
-      file,
-      jobs: Object.entries(jobs)
-        .filter(([, selects]) => selects(file))
-        .map(([job]) => job),
-    }));
+  it("keeps the parallel allowlist sorted, unique, current and outside dedicated projects", () => {
+    expect(PARALLEL_SERVER_TESTS).toEqual([...new Set(PARALLEL_SERVER_TESTS)].toSorted());
+    expect(PARALLEL_SERVER_TESTS.filter(outsideShards)).toEqual([]);
+    expect(PARALLEL_SERVER_TESTS.filter((file) => !files.includes(file))).toEqual([]);
+    expect(listedFiles("--project", "parallel").sort()).toEqual(PARALLEL_SERVER_TESTS);
+  });
 
-    expect(owners.filter((owner) => owner.jobs.length !== 1)).toEqual([]);
-    // Filters and globs match case-sensitively on Linux but not on every filesystem.
+  it("covers every ordinary file exactly once across the four actual CI shards", () => {
+    const listed = [1, 2, 3, 4].flatMap((index) =>
+      listedFiles(
+        "--project",
+        "parallel",
+        "--project",
+        "serial",
+        "--maxWorkers=2",
+        "--shard",
+        `${index}/4`,
+      ),
+    );
+    expect(listed.sort()).toEqual(ordinaryFiles);
+  });
+
+  it("lists the browser and transfer files only in their dedicated projects", () => {
+    // Globs match case-sensitively on Linux but not on every filesystem.
     expect(
       files.filter(
         (file) =>
@@ -94,16 +110,17 @@ describe("server CI test jobs", () => {
       ),
       `name real-Chromium files *${SERVER_BROWSER_TEST_FILTER} in lowercase`,
     ).toEqual([]);
-    for (const job of Object.keys(jobs)) {
-      expect(
-        owners.some((owner) => owner.jobs[0] === job),
-        `${job} runs at least one file`,
-      ).toBe(true);
-    }
+    const browserFiles = files.filter((file) => file.endsWith(SERVER_BROWSER_TEST_FILTER));
+    expect(browserFiles.length).toBeGreaterThan(0);
+    expect([...browserFiles, SERVER_TRANSFER_BUDGET_TEST].sort()).toEqual(
+      files.filter(outsideShards),
+    );
+    expect(listedFiles("--project", "browser").sort()).toEqual(browserFiles);
+    expect(listedFiles("--project", "transfer")).toEqual([SERVER_TRANSFER_BUDGET_TEST]);
   });
 
   it("weights only files the shards run, and measures nearly all of them", () => {
-    const sharded = new Set(serverTestFiles().filter(jobs.test_server));
+    const sharded = new Set(ordinaryFiles);
     const weighted = Object.keys(shardWeights);
 
     expect(
