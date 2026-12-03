@@ -34,7 +34,7 @@ Use `<id>` for the driver kind (for example `grok`).
 - [ ] Icon, `resolveProviderIconKey` mapping, and `ProviderIcon` switch case in [ProviderIcons.tsx](../../../apps/cockpit/src/components/ProviderIcons.tsx) (no `data:image/` URLs).
 - [ ] Provider color token `--provider-<id>` in [tokens.css](../../../apps/cockpit/src/styles/tokens.css).
 - [ ] Canonical key, color, login command and driver aliases in [providerOptions.ts](../../../apps/cockpit/src/state/providerOptions.ts).
-- [ ] Settings card in `CANONICAL_SETTINGS_PROVIDERS` in [SettingsModal.tsx](../../../apps/cockpit/src/components/SettingsModal.tsx).
+- [ ] Settings card in `CANONICAL_SETTINGS_PROVIDERS` in [settings/shared.tsx](../../../apps/cockpit/src/components/settings/shared.tsx).
 - [ ] Rail position in `CANONICAL_RAIL_ORDER` in [ModelPickerPopover.tsx](../../../apps/cockpit/src/components/ModelPickerPopover.tsx).
 
 ## Bridge
