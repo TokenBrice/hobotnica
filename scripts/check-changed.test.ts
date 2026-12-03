@@ -454,7 +454,29 @@ describe("check:changed", () => {
 });
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
-const suite = (dir: string) => `${NodePath.join(repoRoot, dir)}/`;
+const absoluteTest = (root: string, file: string) =>
+  NodePath.join(root, file).replaceAll("\\", "/");
+const broadTests = {
+  "apps/cockpit": [
+    "apps/cockpit/src/App.test.tsx",
+    "apps/cockpit/src/state/orchestrationV2Projection.test.ts",
+    ...COCKPIT_AUDITS,
+  ],
+  "packages/contracts": [
+    "packages/contracts/src/cockpitWireTypes.test.ts",
+    "packages/contracts/src/cockpitWireFixtures.test.ts",
+  ],
+  "packages/shared": [
+    "packages/shared/src/FeatureFlags.test.ts",
+    "packages/shared/src/mediaPreview.test.ts",
+  ],
+  "oxlint-plugin-hobotnica": ["oxlint-plugin-hobotnica/rules/no-em-dash-copy.test.ts"],
+  scripts: [
+    "scripts/check-changed.test.ts",
+    "scripts/generate-cockpit-wire-types.test.ts",
+    "scripts/release-gate.test.mjs",
+  ],
+};
 const SERVER_AUDITS = [
   "apps/server/src/bridge/LinuxPackaging.test.ts",
   "apps/server/src/mcp/mcpIdentityGate.test.ts",
@@ -462,13 +484,25 @@ const SERVER_AUDITS = [
   "apps/server/src/provider/AgentInstructionsSmoke.test.ts",
   "apps/server/src/security/noPhoneHome.test.ts",
 ];
-const planFor = (files: ReadonlyArray<string>) =>
-  planChecks(repoRoot, files, readWorkspace(), 4).pipe(
+const discover = (filters: ReadonlyArray<string>) =>
+  Effect.succeed(
+    Object.entries(broadTests).flatMap(([dir, tests]) =>
+      filters.includes(`${absoluteTest(repoRoot, dir)}/`)
+        ? tests.map((test) => absoluteTest(repoRoot, test))
+        : [],
+    ),
+  );
+const planFor = (files: ReadonlyArray<string>, concurrency = 4, browser = true) =>
+  planChecks(repoRoot, files, readWorkspace(), concurrency, discover, browser).pipe(
     Effect.provide(NodeServices.layer),
     Effect.runPromise,
   );
+const vitestCommands = (plan: Awaited<ReturnType<typeof planFor>>) =>
+  plan.commands.filter(({ args }) => args[0] === "test");
 const vitestArgs = (plan: Awaited<ReturnType<typeof planFor>>) =>
-  plan.commands.find(({ args }) => args[0] === "test")?.args.slice(4);
+  vitestCommands(plan).flatMap(({ args }) =>
+    args.slice(4).map((file) => NodePath.relative(repoRoot, file).replaceAll("\\", "/")),
+  );
 
 describe("planChecks test selection", () => {
   it("names only test files that exist", () => {
@@ -487,7 +521,7 @@ describe("planChecks test selection", () => {
       label: "the local auth HTTP routes",
       files: ["apps/server/src/security/localAuthHttp.ts"],
       tests: [
-        suite("scripts"),
+        ...broadTests.scripts,
         ...SERVER_AUDITS.slice(0, 4),
         "apps/server/src/security/LocalAuth.test.ts",
         "apps/server/src/security/Stage1c2Integration.test.ts",
@@ -497,22 +531,22 @@ describe("planChecks test selection", () => {
     {
       label: "Linux packaging",
       files: ["packaging/linux/hobotnica.service"],
-      tests: [suite("scripts"), ...SERVER_AUDITS],
+      tests: [...broadTests.scripts, ...SERVER_AUDITS],
     },
     {
       label: "a cockpit source file",
       files: ["apps/cockpit/src/App.tsx"],
-      tests: [suite("apps/cockpit"), suite("scripts"), ...SERVER_AUDITS],
+      tests: [...broadTests["apps/cockpit"], ...broadTests.scripts, ...SERVER_AUDITS],
     },
     {
       label: "a leaf package test",
-      files: ["packages/shared/src/HostProcess.test.ts"],
-      tests: [suite("packages/shared")],
+      files: ["packages/shared/src/FeatureFlags.test.ts"],
+      tests: broadTests["packages/shared"],
     },
     {
       label: "the lint plugin",
       files: ["oxlint-plugin-hobotnica/index.ts"],
-      tests: [suite("oxlint-plugin-hobotnica")],
+      tests: broadTests["oxlint-plugin-hobotnica"],
     },
     {
       label: "a Rust-only desktop change",
@@ -543,24 +577,27 @@ describe("planChecks test selection", () => {
     },
     { label: "the changelog", files: ["CHANGELOG.md"], tests: [...DOCS_AUDITS].sort() },
   ])("emits the Vitest filters for $label", async ({ files, tests }) => {
-    assert.deepStrictEqual(vitestArgs(await planFor(files)), tests);
+    assert.deepStrictEqual(vitestArgs(await planFor(files)).sort(), [...tests].sort());
   });
 
   it("runs each golden fixture test once, inside the suites that cover it", async () => {
     const args = vitestArgs(
       await planFor(["packages/contracts/src/__fixtures__/orchestrationV2.golden.json"]),
-    )!;
-    assert.includeMembers(args, [suite("apps/cockpit"), suite("packages/contracts")]);
-    assert.isFalse(args.some((arg) => arg.includes("cockpitWire")));
-    assert.isFalse(args.some((arg) => arg.includes("orchestrationV2Projection")));
+    );
+    for (const file of [...broadTests["apps/cockpit"], ...broadTests["packages/contracts"]]) {
+      assert.strictEqual(args.filter((arg) => arg === file).length, 1, file);
+    }
   });
 
   it.each([".github/scripts/ci-changes.cjs", ".github/scripts/release-gate.mjs"])(
     "runs the scripts suite, not a second copy of its test, for %s",
     async (file) => {
-      const args = vitestArgs(await planFor([file]))!;
-      assert.include(args, suite("scripts"));
-      assert.isFalse(args.some((arg) => arg.startsWith("scripts/")));
+      const args = vitestArgs(await planFor([file]));
+      assert.deepStrictEqual(
+        args.filter((arg) => arg.startsWith("scripts/")),
+        broadTests.scripts,
+      );
+      assert.isFalse(args.some((arg) => arg.startsWith("apps/server/scripts/")));
     },
   );
 
@@ -568,43 +605,87 @@ describe("planChecks test selection", () => {
     const files = ["apps/server/src/htmlRender/HtmlRender.ts"];
     const browserTest = "apps/server/src/htmlRender/HtmlRender.browser.test.ts";
     const withBrowser = await planFor(files);
-    assert.include(vitestArgs(withBrowser)!, browserTest);
+    assert.include(vitestArgs(withBrowser), browserTest);
     assert.isFalse(withBrowser.browserTestsSkipped);
 
-    const withoutBrowser = await planChecks(repoRoot, files, readWorkspace(), 4, false).pipe(
-      Effect.provide(NodeServices.layer),
-      Effect.runPromise,
-    );
-    assert.notInclude(vitestArgs(withoutBrowser)!, browserTest);
-    assert.include(vitestArgs(withoutBrowser)!, "apps/server/src/htmlRender/HtmlRender.test.ts");
+    const withoutBrowser = await planFor(files, 4, false);
+    assert.notInclude(vitestArgs(withoutBrowser), browserTest);
+    assert.include(vitestArgs(withoutBrowser), "apps/server/src/htmlRender/HtmlRender.test.ts");
     assert.isTrue(withoutBrowser.browserTestsSkipped);
   });
 
-  it("runs the server CI job audit when its excludes, shard weights, or server test files change", async () => {
-    for (const file of [
-      "apps/server/src/testUtils/serverCiExcludes.ts",
-      "apps/server/src/testUtils/shardWeights.json",
-      // A deleted test file no longer exists on disk, yet its stale weight must still be caught.
-      "apps/server/src/background/DeletedForCheckChanged.test.ts",
-    ]) {
-      assert.include(
-        vitestArgs(await planFor([file]))!,
-        "apps/server/src/testUtils/serverCiJobs.test.ts",
-      );
-    }
+  it.each([
+    "apps/server/src/testUtils/serverCiExcludes.ts",
+    "apps/server/src/testUtils/shardWeights.json",
+    "apps/server/src/testUtils/parallelServerTests.json",
+    "apps/server/src/testUtils/parallelServerTests.ts",
+    "apps/server/vite.config.ts",
+    "apps/server/src/testUtils/weightedShardSequencer.ts",
+    "apps/server/scripts/update-test-shard-weights.ts",
+    ".github/workflows/ci.yml",
+    "apps/server/src/background/DeletedForCheckChanged.test.ts",
+  ])("runs the server CI job audit for %s, even if the file is absent", async (file) => {
+    const args = vitestArgs(await planFor([file]));
+    assert.include(args, "apps/server/src/testUtils/serverCiJobs.test.ts");
+    assert.notInclude(args, file);
   });
 
-  it("bounds Vitest workers by the budget and charges a slot per worker", async () => {
+  it.each([1, 2, 8])("separates all four lanes with a %i-slot budget", async (concurrency) => {
+    const parallel = "apps/server/scripts/syncClientDistAdditive.test.ts";
+    const serial = "apps/server/src/security/noPhoneHome.test.ts";
+    const browser = "apps/server/src/htmlRender/HtmlRender.browser.test.ts";
+    const transfer = "apps/server/integration/transferBudgetV2.integration.test.ts";
+    const plan = await planFor(
+      ["scripts/check-changed.test.ts", parallel, serial, browser, transfer],
+      concurrency,
+    );
+    const workers = Math.min(concurrency, 4);
+    const lanes = [
+      { name: "parallel", weight: workers, files: [parallel, ...broadTests.scripts] },
+      { name: "serial", weight: 1, files: [serial] },
+      { name: "browser", weight: 1, files: [browser] },
+      { name: "transfer", weight: 1, files: [transfer] },
+    ];
+    const commands = vitestCommands(plan);
+    assert.lengthOf(commands, lanes.length);
+    for (const [index, { name, weight, files }] of lanes.entries()) {
+      const command = commands[index]!;
+      assert.isTrue(command.name.startsWith(`test (${name},`));
+      assert.strictEqual(command.weight, weight);
+      assert.strictEqual(command.lock, "vitest");
+      assert.strictEqual(command.args[3], `--maxWorkers=${weight}`);
+      assert.includeMembers(
+        command.args.slice(4),
+        files.map((file) => absoluteTest(repoRoot, file)),
+      );
+    }
+    const args = vitestArgs(plan);
+    assert.lengthOf(args, new Set(args).size);
+  });
+
+  it("keeps a narrow server selection and expands an affected package suite", async () => {
+    const source = "apps/server/src/htmlRender/HtmlRender.ts";
+    const plan = await planFor([source, "packages/shared/src/FeatureFlags.test.ts"]);
+    assert.includeMembers(vitestArgs(plan), [
+      "apps/server/src/htmlRender/HtmlRender.test.ts",
+      ...broadTests["packages/shared"],
+    ]);
+    assert.notInclude(vitestArgs(plan), "apps/server/src/git/GitManager.test.ts");
+  });
+
+  it("does not run an unfiltered command for an empty suite", async () => {
+    const discover = vi.fn(() => Effect.succeed([]));
     const plan = await planChecks(
       repoRoot,
-      ["packages/shared/src/HostProcess.test.ts"],
+      ["packages/shared/src/DeletedForCheckChanged.test.ts"],
       readWorkspace(),
-      2,
+      4,
+      discover,
     ).pipe(Effect.provide(NodeServices.layer), Effect.runPromise);
-    const test = plan.commands.find(({ args }) => args[0] === "test")!;
-    assert.include(test.args, "--maxWorkers=2");
-    assert.strictEqual(test.weight, 2);
-    assert.strictEqual(test.lock, "vitest");
+    expect(discover).toHaveBeenCalledWith(
+      expect.arrayContaining([`${absoluteTest(repoRoot, "packages/shared")}/`]),
+    );
+    assert.isEmpty(vitestCommands(plan));
   });
 
   it("lints and formats the whole repo when lint rules or the root config change", async () => {
@@ -659,12 +740,11 @@ describe("planChecks test selection", () => {
     "packages/contracts/scripts/cockpitWireTypes.source.ts",
     "scripts/generate-cockpit-wire-types.ts",
   ])("runs the cockpit wire type and generator tests when %s changes", async (file) => {
-    const args = vitestArgs(await planFor([file]))!;
-    // A suite filter covers the test when its package suite already runs.
-    const covered = (test: string) =>
-      args.includes(test) || args.some((arg) => NodePath.join(repoRoot, test).startsWith(arg));
-    assert.isTrue(covered("packages/contracts/src/cockpitWireTypes.test.ts"));
-    assert.isTrue(covered("scripts/generate-cockpit-wire-types.test.ts"));
+    const args = vitestArgs(await planFor([file]));
+    assert.includeMembers(args, [
+      "packages/contracts/src/cockpitWireTypes.test.ts",
+      "scripts/generate-cockpit-wire-types.test.ts",
+    ]);
   });
 
   it.each([
@@ -719,6 +799,7 @@ function fixture(remotes: Record<string, "A" | "B">) {
     NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-check-changed-")),
   );
   const commits: Record<string, string> = {};
+  const trees: Record<string, string> = {};
   try {
     const write = (file: string, content: string) => {
       const path = NodePath.join(root, file);
@@ -733,6 +814,7 @@ function fixture(remotes: Record<string, "A" | "B">) {
       git("add", ".");
       git("commit", "-m", name);
       commits[name] = git("rev-parse", "HEAD");
+      trees[name] = git("rev-parse", "HEAD^{tree}");
     }
     for (const [remote, commit] of Object.entries(remotes)) {
       git("remote", "add", remote, NodePath.join(root, "missing"));
@@ -744,6 +826,7 @@ function fixture(remotes: Record<string, "A" | "B">) {
   }
   return {
     commits,
+    trees,
     root,
     [Symbol.dispose]() {
       NodeFS.rmSync(root, { recursive: true, force: true });
@@ -768,7 +851,7 @@ it.each(["upstream", "team/upstream"])(
   async (remote) => {
     using project = fixture({ origin: "A", [remote]: "B" });
     const result = await compare(project.root, Option.none());
-    assert.strictEqual(result.base, project.commits.B);
+    assert.strictEqual(result.base, project.trees.B);
     assert.strictEqual(result.ref, remote + "/main");
   },
 );
@@ -776,7 +859,7 @@ it.each(["upstream", "team/upstream"])(
 it("compares against an explicit ref instead of the closest remote main", async () => {
   using project = fixture({ origin: "A", upstream: "B" });
   const result = await compare(project.root, Option.some("origin/main"));
-  assert.strictEqual(result.base, project.commits.A);
+  assert.strictEqual(result.base, project.trees.A);
   assert.strictEqual(result.ref, "origin/main");
 });
 
@@ -786,7 +869,7 @@ it("compares against an exact base that HEAD rewound past, or the empty tree", a
     NodeChildProcess.execFileSync("git", args, { cwd: project.root, encoding: "utf8", env }).trim();
   const later = project.commits.C!;
   git("reset", "--quiet", "--hard", project.commits.B!);
-  assert.strictEqual((await compare(project.root, Option.some(later))).base, project.commits.B);
+  assert.strictEqual((await compare(project.root, Option.some(later))).base, project.trees.B);
   const exact = (ref: string) => inFixture(comparisonBase(project.root, Option.some(ref), true));
   assert.deepStrictEqual(await exact(later), {
     ref: later,
@@ -940,14 +1023,20 @@ it("auto-includes cssAudit and noPhoneHome audit tests when present", () => {
   project.write("apps/cockpit/src/App.tsx", "export const App = () => null;\n");
   const result = project.run();
   expect(result.status, result.stdout + result.stderr).toBe(0);
-  const testCall = project.calls().find(({ args }) => args[0] === "test");
-  expect(testCall?.args).toContain("apps/cockpit/src/styles/cssAudit.test.ts");
-  expect(testCall?.args).toContain("apps/server/src/security/noPhoneHome.test.ts");
+  const tests = project
+    .calls()
+    .filter(({ args }) => args[0] === "test")
+    .flatMap(({ args }) => args.slice(4));
+  expect(tests).toContain(absoluteTest(project.root, "apps/cockpit/src/styles/cssAudit.test.ts"));
+  expect(tests).toContain(
+    absoluteTest(project.root, "apps/server/src/security/noPhoneHome.test.ts"),
+  );
 });
 
 it("runs desktop fmt, test, clippy, and zero-phone-home audit for a Rust-only change", () => {
   using project = launcherFixture([
     ["apps/server/src/security/noPhoneHome.test.ts", "export {};\n"],
+    ["apps/server/src/testUtils/parallelServerTests.json", "[]"],
   ]);
   const source = "apps/desktop/src/main.rs";
   project.write(source, "fn main() {}\n");
@@ -967,11 +1056,60 @@ it("runs desktop fmt, test, clippy, and zero-phone-home audit for a Rust-only ch
       "test",
       "run",
       "--passWithNoTests",
-      "--maxWorkers=4",
-      "apps/server/src/security/noPhoneHome.test.ts",
+      "--maxWorkers=1",
+      absoluteTest(project.root, "apps/server/src/security/noPhoneHome.test.ts"),
     ],
   ]);
   expect(result.stdout).not.toMatch(/CI also runs:.*desktop clippy/);
+});
+
+it("batches by predicted time, isolates an overweight file and leaves a failed middle batch uncached", () => {
+  const serialFiles = ["a", "b", "heavy", "z"].map((file) => `apps/server/src/${file}.test.ts`);
+  using project = launcherFixture([
+    [
+      "apps/server/src/testUtils/shardWeights.json",
+      JSON.stringify({
+        "src/a.test.ts": 180,
+        "src/b.test.ts": 180,
+        "src\\heavy.test.ts": 450,
+        "src/z.test.ts": 320,
+      }),
+    ],
+    [
+      "packages/example/package.json",
+      JSON.stringify({ name: "example", scripts: { test: "vp test run" } }),
+    ],
+    ["packages/example/unchanged.test.ts", "export {};\n"],
+  ]);
+  for (const file of [...serialFiles, "packages/example/changed.test.ts"]) {
+    project.write(file, "export {};\n");
+  }
+  const result = project.run("", { env: { FAIL_TEST: serialFiles[2]! } });
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  const calls = project.calls().map(({ args }) => args);
+  const list = calls.find((args) => args[0] === "test" && args[1] === "list");
+  expect(list?.slice(0, -1)).toEqual([
+    "test",
+    "list",
+    "--filesOnly",
+    `${absoluteTest(project.root, "packages/example")}/`,
+    "--json",
+  ]);
+  expect(NodeFS.existsSync(list!.at(-1)!)).toBe(false);
+  const runs = calls.filter((args) => args[0] === "test" && args[1] === "run");
+  expect(runs.map((args) => args.slice(3))).toEqual([
+    [
+      "--maxWorkers=4",
+      ...["changed", "unchanged"].map((file) =>
+        absoluteTest(project.root, `packages/example/${file}.test.ts`),
+      ),
+    ],
+    ...serialFiles.map((file) => ["--maxWorkers=1", absoluteTest(project.root, file)]),
+  ]);
+  expect(result.stdout).toMatch(
+    /pass  test \(serial, 1 files\).*\n  FAIL  test \(serial, 1 files\).*\n  pass  test \(serial, 1 files\)/,
+  );
+  expect(project.cached()).toBe(false);
 });
 
 it.each(["install", "lint"])("reports a failing %s step with its output", (step) => {

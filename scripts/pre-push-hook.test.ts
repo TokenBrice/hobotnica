@@ -100,6 +100,7 @@ function project() {
     work,
     git,
     commit,
+    checkChanged: () => run("vp", ["run", "check:changed"]),
     push: (...args: Array<string>) => run("git", ["push", "--porcelain", "origin", ...args]),
     pushWith: (extraEnv: Record<string, string>, ...args: Array<string>) =>
       run("git", ["push", "--porcelain", "origin", ...args], undefined, extraEnv),
@@ -142,6 +143,26 @@ describe.skipIf(NodeProcess.platform === "win32")(".vite-hooks/pre-push", () => 
     expect(update.stdout + update.stderr).toContain("check:changed: 1 files since");
     expect(repo.calls()).toEqual([
       `run check:changed --exact-base ${EMPTY_TREE}`,
+      `run check:changed --exact-base ${first}`,
+    ]);
+    expect(repo.remoteMain()).toBe(second);
+  });
+
+  it("reuses the default check's passing result when the hook checks the exact remote base", () => {
+    const repo = project();
+    const first = repo.commit("one");
+    expect(repo.push("main").status).toBe(0);
+    const second = repo.commit("two");
+    const warm = repo.checkChanged();
+    expect(warm.status, warm.stdout + warm.stderr).toBe(0);
+    expect(warm.stdout).toContain("pass  format");
+    const formatted = repo.formatted();
+    const push = repo.pushWith({ FAIL_STEP: "fmt" }, "main");
+    expect(push.status, push.stdout + push.stderr).toBe(0);
+    expect(push.stdout + push.stderr).toContain("Nothing changed since the last passing run.");
+    expect(repo.formatted()).toEqual(formatted);
+    expect(repo.calls().slice(-2)).toEqual([
+      "run check:changed",
       `run check:changed --exact-base ${first}`,
     ]);
     expect(repo.remoteMain()).toBe(second);

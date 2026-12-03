@@ -44,6 +44,15 @@ export function writeCheckChangedProject(root: string) {
     import path from 'node:path';
     const args = process.argv.slice(2);
     fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
+    if (args[0] === 'test' && args[1] === 'list') {
+      if (args.at(-2) !== '--json') throw new Error('Missing final --json output path');
+      const entries = args.slice(3, -2).flatMap(dir =>
+        fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+          .filter(entry => entry.isFile() && /\\.test\\.[cm]?[jt]sx?$/.test(entry.name))
+          .map(entry => ({ file: path.join(entry.parentPath, entry.name) }))
+      );
+      fs.writeFileSync(args.at(-1), JSON.stringify(entries));
+    }
     const mutate = process.env.MUTATE ? JSON.parse(process.env.MUTATE) : undefined;
     if (mutate && args[0] === mutate.step) {
       if (mutate.action === 'create') fs.writeFileSync(mutate.path, 'created\\n');
@@ -59,7 +68,9 @@ export function writeCheckChangedProject(root: string) {
     } else {
       console.log('fixture stdout: ' + args[0]);
       console.error('fixture stderr: ' + args[0]);
-      process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
+      const failTest = args[0] === 'test' && args[1] === 'run' &&
+        args.some(arg => arg.replaceAll('\\\\', '/').endsWith('/' + process.env.FAIL_TEST));
+      process.exit(args[0] === process.env.FAIL_STEP || failTest ? 23 : 0);
     }
   `,
   );

@@ -40,7 +40,7 @@ A new worktree runs `node scripts/setup-worktree.ts` (the `runOnWorktreeCreate` 
 
 ## Checks
 
-- `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, affected typechecks, nearby tests, audits, and docs parity). The `.vite-hooks/pre-push` hook runs it automatically when you push `main`.
+- Run `vp run check:changed` from a clean checkout before pushing `main` to run format, lint, knip, affected typechecks, nearby tests, audits, and docs parity. The `.vite-hooks/pre-push` hook reuses a passing result when the checked inputs are unchanged and the comparison tree matches the remote's `main`.
 - Testing commands and conventions: [Testing](../internals/15_testing.md#running-tests).
 - Focused iteration: `vp test run <files>`, `vp lint <files>`, `vp run --filter <pkg> typecheck`, `vp run knip:check`.
 - Typechecking uses `effect-tsgo tsrs --noEmit` (`@effect/tsgo`).

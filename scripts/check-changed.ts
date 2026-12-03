@@ -202,6 +202,10 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
   explicitRef: Option.Option<string>,
   exact = false,
 ) {
+  const treeOf = (ref: string) =>
+    git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{tree}`]).pipe(
+      Effect.map((stdout) => stdout.toString().trim()),
+    );
   // A merge base hides what a rewind or force push changes: it is HEAD itself.
   // Peeling to a tree fails on an object missing locally, and accepts Git's empty tree.
   if (exact) {
@@ -209,8 +213,7 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
       return yield* Effect.fail("check:changed: --exact-base needs a ref.");
     }
     const ref = explicitRef.value;
-    const base = yield* git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{tree}`]);
-    return { ref, base: base.toString().trim() };
+    return { ref, base: yield* treeOf(ref) };
   }
   const candidates = Option.isSome(explicitRef)
     ? [{ ref: explicitRef.value, rev: explicitRef.value }]
@@ -234,7 +237,7 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
       "check:changed: no merge base with " + tried + ". Run git fetch or pass a ref.",
     );
   }
-  return closest;
+  return { ref: closest.ref, base: yield* treeOf(closest.base) };
 });
 
 const CODE = /\.[cm]?[jt]sx?$/;
@@ -342,7 +345,11 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
   ],
   [/^\.github\/scripts\/ci-changes\.cjs$/, ["scripts/check-changed.test.ts"]],
   [
-    /^apps\/server\/src\/testUtils\/(?:serverCiExcludes\.ts|shardWeights\.json)$/,
+    /^apps\/server\/src\/testUtils\/(?:serverCiExcludes\.ts|shardWeights\.json|parallelServerTests\.(?:json|ts)|weightedShardSequencer\.ts)$/,
+    ["apps/server/src/testUtils/serverCiJobs.test.ts"],
+  ],
+  [
+    /^(?:apps\/server\/(?:vite\.config\.ts|scripts\/update-test-shard-weights\.ts)|\.github\/workflows\/ci\.yml)$/,
     ["apps/server/src/testUtils/serverCiJobs.test.ts"],
   ],
   // Adding or deleting a server test file can leave shardWeights.json stale.
@@ -389,12 +396,24 @@ const COCKPIT_WIRE_TYPES_INPUT =
 // Lint rules and the root config apply to every file, not just the changed ones.
 const WHOLE_REPO_LINT = /^(oxlint-plugin-hobotnica\/|vite\.config\.ts$)/;
 const VITEST_WORKERS = 4;
+const VITEST_BATCH_SECONDS = 350;
+const SERVER_TEST_UTILS = "apps/server/src/testUtils";
+const TRANSFER_TEST = "integration/transferBudgetV2.integration.test.ts";
+const posixPath = (file: string) => file.replaceAll("\\", "/");
+const decodeShardWeights = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Finite)),
+);
+const decodeParallelTests = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+const decodeListedTests = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Array(Schema.Struct({ file: Schema.String }))),
+);
 
-export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
+export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   root: string,
   files: ReadonlyArray<string>,
   packages: ReturnType<typeof readWorkspace>,
   concurrency: number,
+  discoverSuiteFiles: (filters: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>, E>,
   // Without a local Chromium the real-browser tests would only skip, so they are left out.
   browser = true,
 ) {
@@ -415,7 +434,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
     const prefix = `${path.basename(file).replace(CODE, "")}.`;
     for (const entry of yield* fs.readDirectory(inRoot(dir))) {
       if (entry.startsWith(prefix) && TEST.test(entry)) {
-        tests.add(path.join(dir, entry).replaceAll("\\", "/"));
+        tests.add(posixPath(path.join(dir, entry)));
       }
     }
   }
@@ -439,20 +458,87 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
   for (const test of selected) {
     if (yield* fs.exists(inRoot(test))) tests.add(test);
   }
-  const browserTests = browser ? [] : [...tests].filter((file) => BROWSER_TEST.test(file));
-  for (const file of browserTests) tests.delete(file);
-
-  // Every affected package but the server runs its whole suite, as CI does; the
-  // server's would take too long. One Vitest run covers them all: absolute directory
-  // filters match only their own files, where scripts/ would also match the server's.
-  const suites = packages
+  // Keep server selection narrow. Rooted filters distinguish scripts/ from apps/server/scripts/.
+  const suiteFilters = packages
     .filter((pkg) => pkg.hasTest && pkg.name !== "hobotnica" && affected.includes(pkg.name))
-    .map((pkg) => pkg.dir)
+    .map((pkg) => `${posixPath(inRoot(pkg.dir))}/`)
     .sort();
-  const testArgs = [
-    ...suites.map((dir) => `${inRoot(dir)}/`),
-    ...[...tests].filter((file) => !suites.some((dir) => file.startsWith(`${dir}/`))).sort(),
-  ];
+  const discovered = suiteFilters.length === 0 ? [] : yield* discoverSuiteFiles(suiteFilters);
+  const testPaths = new Set([...tests].map((file) => posixPath(inRoot(file))));
+  for (const file of discovered.map(posixPath)) {
+    if (suiteFilters.some((dir) => file.startsWith(dir))) testPaths.add(file);
+  }
+
+  const readManifest = (file: string, fallback: string) =>
+    fs
+      .readFileString(inRoot(`${SERVER_TEST_UTILS}/${file}`))
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(fallback)));
+  const shardWeights = new Map(
+    Object.entries(
+      yield* readManifest("shardWeights.json", "{}").pipe(Effect.flatMap(decodeShardWeights)),
+    ).map(([file, seconds]) => [posixPath(file), seconds] as const),
+  );
+  const parallelServerTests = new Set(
+    (yield* readManifest("parallelServerTests.json", "[]").pipe(
+      Effect.flatMap(decodeParallelTests),
+    )).map(posixPath),
+  );
+  const lanes: Record<
+    "parallel" | "serial" | "browser" | "transfer",
+    Array<{ file: string; seconds: number }>
+  > = { parallel: [], serial: [], browser: [], transfer: [] };
+  let browserTestsSkipped = false;
+  for (const file of [...testPaths].sort()) {
+    const relative = posixPath(path.relative(root, file));
+    const server = relative.startsWith("apps/server/");
+    const serverFile = relative.slice("apps/server/".length);
+    const browserTest = BROWSER_TEST.test(relative);
+    if (browserTest && !browser) {
+      browserTestsSkipped = true;
+      continue;
+    }
+    const lane = browserTest
+      ? "browser"
+      : server && serverFile === TRANSFER_TEST
+        ? "transfer"
+        : server && !parallelServerTests.has(serverFile)
+          ? "serial"
+          : "parallel";
+    lanes[lane].push({ file, seconds: server ? 2 + (shardWeights.get(serverFile) ?? 0.6) : 1 });
+  }
+
+  const vitestCommands: Array<PlannedCommand> = [];
+  for (const [lane, entries] of Object.entries(lanes)) {
+    const workers = lane === "parallel" ? Math.min(concurrency, VITEST_WORKERS) : 1;
+    let batch: Array<string> = [];
+    let sum = 0;
+    let longest = 0;
+    let argLength = 0;
+    const flush = () => {
+      if (batch.length === 0) return;
+      vitestCommands.push({
+        name: `test (${lane}, ${batch.length} files)`,
+        args: ["test", "run", "--passWithNoTests", `--maxWorkers=${workers}`, ...batch],
+        weight: workers,
+        lock: "vitest",
+      });
+      batch = [];
+      sum = longest = argLength = 0;
+    };
+    for (const { file, seconds } of entries) {
+      // Allow for an uneven last wave of workers. Windows also limits the command line to 32 KiB.
+      const estimate = (sum + seconds + (workers - 1) * Math.max(longest, seconds)) / workers;
+      const length = file.length + 3;
+      if (estimate > VITEST_BATCH_SECONDS || (path.sep === "\\" && argLength + length > 30_000)) {
+        flush();
+      }
+      batch.push(file);
+      sum += seconds;
+      longest = Math.max(longest, seconds);
+      argLength += length;
+    }
+    flush();
+  }
 
   const runKnip = files.some(
     (file) =>
@@ -480,8 +566,6 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
   const wholeRepo = files.some((file) => WHOLE_REPO_LINT.test(file));
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
-  // Vitest's workers each take a budget slot, so it never oversubscribes the machine.
-  const testWorkers = Math.min(concurrency, VITEST_WORKERS);
   const desktop = files.some((file) => file.startsWith("apps/desktop/"));
 
   const commands: Array<PlannedCommand> = [
@@ -536,22 +620,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
           },
         ]
       : []),
-    // From the repo root, the root vite.config.ts hands each file to its package's config.
-    ...(testArgs.length > 0
-      ? [
-          {
-            name: `test (${[
-              ...(suites.length > 0 ? [`${suites.length} suites`] : []),
-              ...(testArgs.length > suites.length
-                ? [`${testArgs.length - suites.length} files`]
-                : []),
-            ].join(", ")})`,
-            args: ["test", "run", "--passWithNoTests", `--maxWorkers=${testWorkers}`, ...testArgs],
-            weight: testWorkers,
-            lock: "vitest" as const,
-          },
-        ]
-      : []),
+    ...vitestCommands,
     ...(desktop
       ? [
           { name: "desktop fmt", args: ["run", "desktop:fmt:check"] },
@@ -572,7 +641,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* (
     runPatchCheck,
     runKnip,
     ciOnly,
-    browserTestsSkipped: browserTests.length > 0,
+    browserTestsSkipped,
   };
 });
 
@@ -780,11 +849,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     );
   }
 
-  const packages = readWorkspace();
-  const plan = yield* planChecks(root, files, packages, concurrency, browser).pipe(
-    bounded("planning the checks"),
-  );
-
   // Output is piped, so keep the colors a terminal would get.
   const env = process.stdout.isTTY ? { FORCE_COLOR: "1" } : {};
   const execCommand = (executable: string, commandArgs: ReadonlyArray<string>, cwd = root) =>
@@ -809,6 +873,32 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const [executable, commandArgs] = vitePlusCommand(args, platform);
     return execCommand(executable, commandArgs, cwd);
   };
+  const discoverSuiteFiles = (filters: ReadonlyArray<string>) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* fs.makeTempFileScoped({
+          prefix: "hobotnica-test-list-",
+          suffix: ".json",
+        });
+        // Vitest 5.1.1 needs the JSON output path after the filters.
+        const result = yield* vp(["test", "list", "--filesOnly", ...filters, "--json", file]);
+        if (!result.ok)
+          return yield* Effect.fail(
+            `check:changed: Vitest discovery failed: ${result.output.trim()}`,
+          );
+        const entries = yield* fs.readFileString(file).pipe(Effect.flatMap(decodeListedTests));
+        return entries.map((entry) => entry.file);
+      }),
+    );
+  const packages = readWorkspace();
+  const plan = yield* planChecks(
+    root,
+    files,
+    packages,
+    concurrency,
+    discoverSuiteFiles,
+    browser,
+  ).pipe(bounded("planning the checks"));
 
   // Resolve without the lockfile in a temp copy to preserve the working tree and lockfile.
   // Cached registry metadata limits this to patches stranded by local changes, not registry drift.
