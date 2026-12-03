@@ -3585,7 +3585,7 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
   return { projectId, activeThreadId, forkThreadId, otherThreadId };
 });
 
-it.effect("SQL shells read a subagent family and a worktree's threads", () =>
+it.effect("SQL shells read a worktree's threads", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const now = yield* DateTime.now;
@@ -3636,8 +3636,13 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
       });
     yield* createThread({ name: "root", worktreePath });
     yield* createThread({ name: "child", parent: "root", root: "root", worktreePath });
-    yield* createThread({ name: "grandchild", parent: "child", root: "root" });
-    yield* createThread({ name: "archived-child", parent: "root", root: "root", archived: true });
+    yield* createThread({
+      name: "archived-child",
+      parent: "root",
+      root: "root",
+      archived: true,
+      worktreePath,
+    });
     yield* createThread({ name: "other", worktreePath: "/repo" });
     yield* createThread({ name: "other-child", parent: "other", root: "other", worktreePath });
     yield* createThread({
@@ -3648,16 +3653,6 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
     });
     yield* createThread({ name: "cased", worktreePath: worktreePath.toUpperCase() });
     yield* createThread({ name: "windows", worktreePath: "C:\\Répo\\WT" });
-
-    const family = (threadId: ThreadId) =>
-      store
-        .getShellSnapshot({ location: "active", familyOf: threadId })
-        .pipe(Effect.map((snapshot) => snapshot.threads.map((thread) => thread.id)));
-    // Any member, or the root itself, names the same active tree, root included.
-    const tree = [id("root"), id("child"), id("grandchild")];
-    assert.sameMembers([...(yield* family(id("root")))], tree);
-    assert.sameMembers([...(yield* family(id("grandchild")))], tree);
-    assert.deepEqual([...(yield* family(id("missing")))], []);
 
     // Includes another root's idle child on the same path, which a shell may leave out, under any
     // spelling of that path. POSIX paths keep their case.
@@ -3692,15 +3687,6 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
         threadPlan.join("\n"),
       );
     }
-    // A fork keeps its deleted source's root, so the deleted root still names the live tree.
-    yield* store.apply({
-      id: EventId.make("event:family:root-deleted"),
-      type: "thread.deleted",
-      threadId: id("root"),
-      occurredAt: now,
-      payload: { ...payloadOf({ name: "root", worktreePath }), deletedAt: now },
-    });
-    assert.sameMembers([...(yield* family(id("root")))], [id("child"), id("grandchild")]);
   }).pipe(Effect.provide(layerTest)),
 );
 

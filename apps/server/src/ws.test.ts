@@ -6,9 +6,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
-  AuthEnvironmentScope,
   AuthSessionId,
-  AuthSourceControlWriteScope,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   EnvironmentId,
@@ -21,7 +19,6 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   WS_METHODS,
-  WsRpcGroup,
   WsServerRefreshProvidersRpc,
   WsSubscribeServerConfigRpc,
   type OrchestrationV2StoredEvent,
@@ -1747,59 +1744,6 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
       ["finalize"],
       "the thread's removed worktree should list the project's skills",
     );
-  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
-);
-
-it.effect("worktree removal hands the requested path to task folder removal", () =>
-  Effect.gen(function* () {
-    const requested = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
-      const seen: Array<{ readonly path: string; readonly force: boolean }> = [];
-      const exits = yield* Queue.unbounded<string>();
-      const services = Layer.mergeAll(
-        layerUnusedConfigRpcServices,
-        Layer.mock(TaskFolders.TaskFolders)({
-          removeIfTaskFolder: (input) => Effect.sync(() => seen.push(input)).pipe(Effect.as(true)),
-        }),
-        Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
-          refreshStatus: () => Effect.die("unused"),
-        }),
-        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
-        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-        Layer.mock(LocalAuth.LocalAuth)({}),
-      );
-      const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
-        ...WS_RPC_SERVER_OPTIONS,
-        onFromServer: (response) =>
-          response._tag === "Exit" ? Queue.offer(exits, response.exit._tag) : Effect.void,
-      }).pipe(
-        Effect.provide(
-          layerWsRpc(
-            {
-              sessionId: AuthSessionId.make("worktree-test"),
-              subject: "worktree-test",
-              method: "browser-session-cookie",
-              scopes: [...scopes],
-            },
-            { secretReferences: true },
-          ).pipe(Layer.provide(services)),
-        ),
-      );
-      yield* server.write(0, {
-        _tag: "Request",
-        id: RpcMessage.RequestId("remove"),
-        tag: WS_METHODS.vcsRemoveWorktree,
-        payload: { cwd: "/repo", path: "/repo-worktrees/feature" },
-        headers: Headers.empty,
-      });
-      assert.equal(yield* Queue.take(exits), "Success");
-      return seen;
-    }, Effect.scoped);
-
-    assert.deepEqual(yield* requested([AuthSourceControlWriteScope]), [
-      { path: "/repo-worktrees/feature", force: false },
-    ]);
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 

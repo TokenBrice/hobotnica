@@ -329,7 +329,7 @@ export function createDraftsSlice(ctx: StoreContext) {
     actions,
     flushPersistedDrafts,
     cancelPersistTimer,
-    /** Sign-out and reset: in-flight uploads must not land in the next session's drafts. */
+    /** Reset: in-flight uploads must not land in the next session's drafts. */
     forgetUploads: () => uploadRunToken.clear(),
   };
 }

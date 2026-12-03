@@ -2637,14 +2637,6 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
 });
 export type OrchestrationV2ThreadProjection = typeof OrchestrationV2ThreadProjection.Type;
 
-export const OrchestrationV2ThreadTranscript = Schema.Struct({
-  threadId: ThreadId,
-  title: Schema.String,
-  updatedAt: Schema.DateTimeUtc,
-  items: Schema.Array(OrchestrationV2ProjectedTurnItem),
-});
-export type OrchestrationV2ThreadTranscript = typeof OrchestrationV2ThreadTranscript.Type;
-
 export const OrchestrationV2ShellThreadStatus = Schema.Union([
   Schema.Literal("idle"),
   OrchestrationV2RunStatus,
@@ -4369,7 +4361,6 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   switchQuotaAndContinue: "orchestration.switchQuotaAndContinue",
   getQuotaPools: "orchestration.getQuotaPools",
   searchThreads: "orchestration.searchThreads",
-  getThreadFamily: "orchestration.getThreadFamily",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
   getNativeChildWork: "orchestration.getNativeChildWork",
   forceStopThread: "orchestration.forceStopThread",
@@ -4470,8 +4461,7 @@ export const OrchestrationV2SubscribeShellInput = Schema.Struct({
   knownProjectIdentities: Schema.optionalKey(Schema.String),
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
-   * Snapshots leave out idle subagent children; read them with `getThreadFamily`. Send only to
-   * servers that advertise `shellThreadFamilies`.
+   * Snapshots leave out idle subagent children.
    */
   omitIdleSubagents: Schema.optionalKey(Schema.Boolean),
   /**
@@ -4481,22 +4471,6 @@ export const OrchestrationV2SubscribeShellInput = Schema.Struct({
   omitOlderSettled: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeShellInput = typeof OrchestrationV2SubscribeShellInput.Type;
-
-export const OrchestrationV2GetThreadFamilyInput = Schema.Struct({
-  threadId: ThreadId,
-});
-export type OrchestrationV2GetThreadFamilyInput = typeof OrchestrationV2GetThreadFamilyInput.Type;
-
-/**
- * The active threads that share the requested thread's `lineage.rootThreadId`: the root, its
- * forks, and their whole subagent trees, in any run state. An unknown thread has an empty family;
- * a deleted one still names its root.
- */
-export const OrchestrationV2ThreadFamily = Schema.Struct({
-  snapshotSequence: NonNegativeInt,
-  threads: Schema.Array(OrchestrationV2ThreadShell),
-});
-export type OrchestrationV2ThreadFamily = typeof OrchestrationV2ThreadFamily.Type;
 
 export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
   title: Schema.String,
@@ -4986,10 +4960,6 @@ export const OrchestrationV2RpcSchemas = {
   dispatchCommand: {
     input: PublicOrchestrationV2Command,
     output: OrchestrationV2DispatchCommandResult,
-  },
-  getThreadFamily: {
-    input: OrchestrationV2GetThreadFamilyInput,
-    output: OrchestrationV2ThreadFamily,
   },
   getOlderSettledThreads: {
     input: OrchestrationV2GetOlderSettledThreadsInput,

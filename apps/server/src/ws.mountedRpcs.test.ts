@@ -71,6 +71,7 @@ import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as ProjectService from "./project/ProjectService.ts";
+import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import { GLM_ACP_BINARY_NAME, GLM_ACP_INSTANCE_ID } from "./provider/GlmAcpDiscovery.ts";
@@ -84,7 +85,6 @@ import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
-import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import { layerWsRpc, ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS } from "./ws.ts";
@@ -104,7 +104,6 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "orchestration.getOlderSettledThreads",
   "orchestration.getQuotaPools",
   "orchestration.getQuotaSwitchOffer",
-  "orchestration.getThreadFamily",
   "orchestration.getThreadSubagents",
   "orchestration.getTurnItem",
   "orchestration.launchThread",
@@ -141,7 +140,6 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "system.cancelDrain",
   "system.requestDrainAndRestart",
   "vcs.listRefs",
-  "vcs.removeWorktree",
 ] as const;
 
 const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
@@ -191,12 +189,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 52 WS RPC tags", () => {
+  it("mounts the exact set of 50 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(52);
+    expect(serverTags).toHaveLength(50);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
@@ -524,7 +522,6 @@ describe("server.refreshProviders", () => {
     readonly providerInstanceMutator?: Layer.Layer<ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator>;
     readonly threadLaunch?: Layer.Layer<ThreadLaunchService.ThreadLaunchService>;
     readonly startup?: Layer.Layer<ServerRuntimeStartup.ServerRuntimeStartup>;
-    readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
     readonly serverSettings?: Layer.Layer<ServerSettings.ServerSettingsService>;
     readonly backgroundPolicy?: Layer.Layer<BackgroundPolicy.BackgroundPolicy>;
   }) =>
@@ -554,7 +551,7 @@ describe("server.refreshProviders", () => {
       Layer.mock(ThreadSearch.ThreadSearch)({}),
       Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
       Layer.mock(WorkspaceEntries.WorkspaceEntries)({}),
-      options.taskFolders ?? Layer.mock(TaskFolders.TaskFolders)({}),
+      Layer.mock(TaskFolders.TaskFolders)({}),
       Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
       Layer.mock(ExternalLauncher.ExternalLauncher)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({

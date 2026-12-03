@@ -155,7 +155,6 @@ const VOID_UNARY_RPC_TAGS = {
   "shell.openInEditor": true,
   "shell.openExternal": true,
   "attachments.delete": true,
-  "vcs.removeWorktree": true,
 } satisfies Record<VoidUnaryRpcTag, true>;
 
 export function resolveCockpitWsUrl(loc?: Pick<Location, "protocol" | "host">): string {

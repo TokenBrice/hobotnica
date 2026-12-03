@@ -10,7 +10,6 @@ import {
   fetchShellSnapshot,
   fetchThreadHistory,
   signInWithToken,
-  signOutSession,
   uploadAttachmentFile,
 } from "./httpClient.ts";
 
@@ -142,25 +141,19 @@ describe("httpClient", () => {
     });
   });
 
-  it("supports signInWithToken and signOutSession with same-origin credentials", async () => {
+  it("signs in with same-origin credentials", async () => {
     const calls: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), init });
-      if (init?.method === "POST") {
-        return jsonResponse({ authenticated: true, mode: "local", environmentId: "env-1" });
-      }
-      return jsonResponse({ authenticated: false, mode: "local", environmentId: "env-1" });
+      return jsonResponse({ authenticated: true, mode: "local", environmentId: "env-1" });
     }) as unknown as typeof fetch;
 
     const signedIn = await signInWithToken("owner-token-123", { fetchImpl });
     expect(signedIn.authenticated).toBe(true);
     expect(calls[0]?.url).toBe("/api/auth/session");
     expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ token: "owner-token-123" });
-
-    const signedOut = await signOutSession({ fetchImpl });
-    expect(signedOut.authenticated).toBe(false);
-    expect(calls[1]?.init?.method).toBe("DELETE");
-    expect(calls[1]?.init?.credentials).toBe("same-origin");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(calls[0]?.init?.credentials).toBe("same-origin");
   });
 
   it("sends x-hobotnica-orchestration-protocol: 2 on both fetchShellSnapshot and fetchThreadHistory (including view=work)", async () => {

@@ -265,7 +265,6 @@ export const makeProjectionReads = (ctx: ProjectionServices) => {
     canStartQueuedRun: control.canStartQueuedRun,
     getHeldQueuedRuns: control.getHeldQueuedRuns,
     getMessageCount: control.getMessageCount,
-    getTranscriptByteFloor: control.getTranscriptByteFloor,
     listPausedDelegatedTasks: recovery.listPausedDelegatedTasks,
     getRunCount: control.getRunCount,
     getSubagentCount: subagentPage.getSubagentCount,

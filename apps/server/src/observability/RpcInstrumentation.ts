@@ -21,7 +21,6 @@ export const RPC_AGGREGATES = {
   [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getThreadSubagents]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.searchThreads]: "orchestration",
-  [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.launchThread]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: "orchestrationV2",
@@ -63,7 +62,6 @@ export const RPC_AGGREGATES = {
   [WS_METHODS.subscribeWorktreeSetup]: "vcs",
   [WS_METHODS.worktreeSetupCancel]: "vcs",
   [WS_METHODS.vcsListRefs]: "vcs",
-  [WS_METHODS.vcsRemoveWorktree]: "vcs",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

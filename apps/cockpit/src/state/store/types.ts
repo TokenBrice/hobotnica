@@ -42,7 +42,6 @@ import type {
   fetchShellSnapshot,
   fetchThreadHistory,
   signInWithToken,
-  signOutSession,
   uploadAttachmentFile,
 } from "../../wire/httpClient.ts";
 import type {
@@ -222,7 +221,6 @@ export interface CockpitStoreDependencies {
   readonly bootstrapLocalAuth?: typeof bootstrapLocalAuth;
   readonly fetchAuthSession?: typeof fetchAuthSession;
   readonly signInWithToken?: typeof signInWithToken;
-  readonly signOutSession?: typeof signOutSession;
   readonly fetchShellSnapshot?: typeof fetchShellSnapshot;
   readonly fetchThreadHistory?: typeof fetchThreadHistory;
   readonly uploadAttachmentFile?: typeof uploadAttachmentFile;
@@ -323,7 +321,6 @@ export interface CockpitStoreState {
   readonly switchQuotaAndContinue: UnaryRpc<"orchestration.switchQuotaAndContinue">;
   readonly getQuotaPools: () => Promise<UnaryRpcResponse<"orchestration.getQuotaPools">>;
   readonly signInWithToken: (token: string) => Promise<void>;
-  readonly signOut: () => Promise<void>;
   readonly selectThread: (threadId: string | null) => void;
   readonly loadOlderHistory: () => Promise<void>;
   readonly expandDeferredWork: (anchorCursor: string, anchorItemId?: string) => Promise<void>;

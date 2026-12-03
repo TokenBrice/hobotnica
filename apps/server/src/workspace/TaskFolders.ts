@@ -138,14 +138,6 @@ export class TaskFolders extends Context.Service<
         checkout: TaskFolderCheckout,
       ) => Effect.Effect<{ readonly keep: string | null; readonly force: boolean }>;
     }) => Effect.Effect<TaskFolderRemoval, TaskFolderError>;
-    /**
-     * Removes the task folder `path` is the root or the project folder of, for good. False when
-     * it is neither, and a failure naming what could not be removed.
-     */
-    readonly removeIfTaskFolder: (input: {
-      readonly path: string;
-      readonly force: boolean;
-    }) => Effect.Effect<boolean, TaskFolderError>;
     /** Renames the branch in every checkout to one name free in all of them. */
     readonly renameBranch: (input: {
       readonly root: string;
@@ -1455,23 +1447,6 @@ const make = Effect.gen(function* () {
     return yield* removeLocked(taskFolder, input);
   });
 
-  const removeIfTaskFolder: TaskFolders["Service"]["removeIfTaskFolder"] = Effect.fn(
-    "TaskFolders.removeIfTaskFolder",
-  )(function* (input) {
-    const taskFolder = yield* store.findContaining(input.path);
-    const target = path.resolve(input.path);
-    if (taskFolder === null || (target !== taskFolder.root && target !== taskFolder.projectPath))
-      return false;
-    const { kept } = yield* removeLocked(taskFolder, { force: input.force, forget: true });
-    if (kept.length > 0) {
-      return yield* new TaskFolderError({
-        operation: "remove",
-        detail: `Kept ${kept.map((entry) => `${entry.path} (${entry.reason})`).join(", ")}.`,
-      });
-    }
-    return true;
-  });
-
   const renameBranch: TaskFolders["Service"]["renameBranch"] = Effect.fn(
     "TaskFolders.renameBranch",
   )(function* (input) {
@@ -1599,7 +1574,6 @@ const make = Effect.gen(function* () {
         .pipe(Effect.map((folder) => (folder === null ? null : publicFolder(folder)))),
     ),
     remove,
-    removeIfTaskFolder,
     renameBranch,
     restore,
   });

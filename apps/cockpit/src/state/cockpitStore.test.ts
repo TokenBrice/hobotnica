@@ -731,7 +731,7 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
-  it.each([false, true])("shares pending auth bootstrap (signs out: %s)", async (signOut) => {
+  it.each([false, true])("shares pending auth bootstrap (reset: %s)", async (reset) => {
     const session = { authenticated: true, mode: "local" } as const;
     const bootstrap = Promise.withResolvers<typeof session>();
     const bootstrapLocalAuth = vi.fn(() => bootstrap.promise);
@@ -739,25 +739,24 @@ describe("cockpitStore", () => {
     const store = createCockpitStore({
       storage: makeMemoryStorage(),
       bootstrapLocalAuth,
-      signOutSession: async () => ({ authenticated: false, mode: "local" }),
       createRpcClient: (options) =>
         new CockpitRpcClient({ ...options, url: "ws://127.0.0.1:13873/ws", webSocketFactory }),
     });
 
     const first = store.getState().initialize();
-    const second = signOut ? first : store.getState().initialize();
+    const second = store.getState().initialize();
     expect(second).toBe(first);
     expect(bootstrapLocalAuth).toHaveBeenCalledOnce();
-    if (signOut) {
+    if (reset) {
       store.getState().setFreshContext("thread-1", Symbol());
-      await store.getState().signOut();
+      store.getState().reset();
       expect(store.getState().freshContextByThreadId.size).toBe(0);
     }
     bootstrap.resolve(session);
     await Promise.all([first, second]);
 
-    expect(store.getState().authStatus).toBe(signOut ? "unauthenticated" : "authenticated");
-    expect(webSocketFactory).toHaveBeenCalledTimes(signOut ? 0 : 1);
+    expect(store.getState().authStatus).toBe(reset ? "unknown" : "authenticated");
+    expect(webSocketFactory).toHaveBeenCalledTimes(reset ? 0 : 1);
     store.getState().reset();
   });
 
@@ -1022,11 +1021,6 @@ describe("cockpitStore", () => {
     const store = createCockpitStore({
       bootstrapLocalAuth: vi.fn(async () => ({
         authenticated: true,
-        mode: "local" as const,
-        environmentId: "env-local",
-      })),
-      signOutSession: vi.fn(async () => ({
-        authenticated: false as const,
         mode: "local" as const,
         environmentId: "env-local",
       })),
@@ -1308,10 +1302,9 @@ describe("cockpitStore", () => {
     });
     expect(store.getState().worktreeSetupByThreadId["thread-wt-2"]?.phase).toBe("running");
 
-    // Sign out tears down connection and resets state.
-    await store.getState().signOut();
-    expect(store.getState().authStatus).toBe("unauthenticated");
-    expect(store.getState().connectionState).toBe("closed");
+    store.getState().reset();
+    expect(store.getState().authStatus).toBe("unknown");
+    expect(store.getState().connectionState).toBe("idle");
     expect(titles.at(-1)).toBe("Хоботница");
   });
 
@@ -1645,17 +1638,16 @@ describe("cockpitStore", () => {
     },
   );
 
-  it("keeps persisted drafts on sign-out and drops queued writes", async () => {
+  it("keeps persisted drafts on reset and drops queued writes", () => {
     const storage = makeMemoryStorage();
     const store = createCockpitStore({
       storage,
-      signOutSession: async () => ({ authenticated: false, mode: "local" }),
     });
     const tab = store.getState();
     tab.setThreadDraft("x", { text: "persisted", attachments: [] });
     tab.flushUnsavedWork();
     tab.setThreadDraft("x", { text: "unflushed", attachments: [] });
-    await tab.signOut();
+    tab.reset();
     expect(store.getState().draftsByThreadId).toEqual({});
     tab.clearSubmittedDraft("x", { text: "unflushed", attachmentIds: [] });
     tab.flushUnsavedWork();
@@ -3551,10 +3543,6 @@ describe("cockpitStore", () => {
     const store = createCockpitStore({
       bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
       fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      signOutSession: vi.fn(async () => ({
-        authenticated: false as const,
-        mode: "local" as const,
-      })),
       storage: makeMemoryStorage(),
       setDocumentTitle: vi.fn(),
       createRpcClient: (options) =>
@@ -4107,10 +4095,6 @@ describe("cockpitStore", () => {
     const store = createCockpitStore({
       bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
       fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      signOutSession: vi.fn(async () => ({
-        authenticated: false as const,
-        mode: "local" as const,
-      })),
       storage: makeMemoryStorage(),
       setDocumentTitle: vi.fn(),
       createRpcClient: (options) =>
@@ -5684,7 +5668,7 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     store.getState().reset();
   });
 
-  it("preserves active Caelestia root tokens and cache across transient WS disconnects, and clears them on explicit Obsidian, sign-out, or auth reset", async () => {
+  it("preserves active Caelestia root tokens and cache across transient WS disconnects, and clears them on explicit Obsidian or session expiry", async () => {
     vi.useFakeTimers();
     const storage = makeMemoryStorage();
     resetThemeSyncForTest({ storage });
@@ -5694,7 +5678,6 @@ describe("cockpitStore drain, build and verification RPCs", () => {
         storage,
         bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
         fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
-        signOutSession: async () => ({ authenticated: false, mode: "local" }),
         createRpcClient: (options) =>
           new CockpitRpcClient({
             ...options,
@@ -5795,31 +5778,6 @@ describe("cockpitStore drain, build and verification RPCs", () => {
       expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toContain("Twilight");
 
       ws2.close(4401, "Session expired");
-      expect(store.getState().authStatus).toBe("unauthenticated");
-      expect(store.getState().serverTheme).toBeNull();
-      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("");
-      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toBeNull();
-
-      // Re-authenticate, re-apply Caelestia, and verify explicit sign-out clears tokens + cache.
-      await store.getState().initialize();
-      const ws3 = sockets[2]!;
-      ws3.open();
-      const cfgReq3 = ws3.findRequests("subscribeServerConfig")[0]!;
-      ws3.receiveJson({
-        _tag: "Chunk",
-        requestId: cfgReq3.id,
-        values: [
-          {
-            version: 1,
-            type: "snapshot",
-            config: makeConfig({ theme: caelestiaTheme }),
-          },
-        ],
-      });
-      expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("#141218");
-      expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toContain("Twilight");
-
-      await store.getState().signOut();
       expect(store.getState().authStatus).toBe("unauthenticated");
       expect(store.getState().serverTheme).toBeNull();
       expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("");

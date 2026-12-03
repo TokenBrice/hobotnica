@@ -106,7 +106,6 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
       location,
       projectId,
       unsettledOnly = false,
-      familyOf,
       worktreePath,
       threadIds,
       listedOnly = false,
@@ -323,14 +322,6 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
               unsettledOnly
                 ? sql` AND ${displayJsonField("t.payload_json", "$.settledAt")} IS NULL AND ${displayJsonField("t.payload_json", "$.settledOverride")} IS NOT 'settled'`
                 : sql``
-            }${
-              familyOf === undefined
-                ? sql``
-                : sql` AND ${displayJsonField("t.payload_json", "$.lineage.rootThreadId")} = (
-                    SELECT ${displayJsonField("member.payload_json", "$.lineage.rootThreadId")}
-                    FROM orchestration_v2_projection_threads member
-                    WHERE member.thread_id = ${familyOf}
-                  )`
             }${
               worktreePath === undefined
                 ? sql``

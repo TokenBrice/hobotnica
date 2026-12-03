@@ -2,7 +2,6 @@ import type {
   WireEnvironmentOrchestrationShellQuery,
   WireEnvironmentOrchestrationThreadHistoryQuery,
   WireLocalAuthCreateSessionResult,
-  WireLocalAuthDeleteSessionResult,
   WireLocalAuthSessionState,
   WireOrchestrationV2CompactedThreadHistoryPage,
   WireOrchestrationV2ShellHttpResponse,
@@ -190,16 +189,6 @@ export async function signInWithToken(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ token }),
     },
-    options,
-  );
-}
-
-export async function signOutSession(
-  options?: CockpitHttpClientOptions,
-): Promise<WireLocalAuthDeleteSessionResult> {
-  return await fetchJson<WireLocalAuthDeleteSessionResult>(
-    "/api/auth/session",
-    { method: "DELETE" },
     options,
   );
 }

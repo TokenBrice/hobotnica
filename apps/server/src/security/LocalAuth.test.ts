@@ -7,7 +7,14 @@ import { layer as nodeCryptoLayer } from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { AuthSessionId, EnvironmentHttpApi, EnvironmentId } from "@hobotnica/contracts";
+import {
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  EnvironmentHttpApi,
+  EnvironmentId,
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+} from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -22,10 +29,6 @@ import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as ProjectService from "../project/ProjectService.ts";
-import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
-import * as ProjectHttp from "../project/http.ts";
-import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as LocalAuth from "./LocalAuth.ts";
 import * as LocalAuthHttp from "./localAuthHttp.ts";
 import * as LoopbackGuard from "./LoopbackGuard.ts";
@@ -34,7 +37,30 @@ import { SESSION_COOKIE_NAME, sessionCookieName } from "./utils.ts";
 
 class LocalAuthTestApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.auth)
-  .add(EnvironmentHttpApi.groups.projects) {}
+  .add(EnvironmentHttpApi.groups.orchestration) {}
+
+const readShell = (http: HttpClient.HttpClient, headers?: Readonly<Record<string, string>>) =>
+  http.get("/api/orchestration/shell", {
+    headers: { ...headers, [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+  });
+
+const layerTestShell = HttpApiBuilder.group(LocalAuthTestApi, "orchestration", (handlers) =>
+  handlers
+    .handle("shellSnapshot", () =>
+      LocalAuthHttp.requireEnvironmentScope(AuthOrchestrationReadScope).pipe(
+        Effect.as({
+          schemaVersion: 1,
+          snapshotSequence: 0,
+          projects: [],
+          threads: [],
+          archivedThreads: [],
+        }),
+      ),
+    )
+    .handle("threadSnapshot", () => Effect.die("unused"))
+    .handle("threadBoundedSnapshot", () => Effect.die("unused"))
+    .handle("threadHistoryPage", () => Effect.die("unused")),
+);
 
 const environmentId = EnvironmentId.make("env-local-auth-test");
 
@@ -57,15 +83,8 @@ const makeServedHttpLayer = (baseDir: string, fileSystem?: FileSystem.FileSystem
   const layerAuth = makeAuthTestLayer(baseDir, fileSystem);
   const layerRoutes = HttpApiBuilder.layer(LocalAuthTestApi).pipe(
     Layer.provide(LocalAuthHttp.layer),
-    Layer.provide(ProjectHttp.layer),
+    Layer.provide(layerTestShell),
     Layer.provide(LocalAuthHttp.layerAuthenticatedAuth),
-    Layer.provide(
-      Layer.mock(ProjectService.ProjectService)({
-        snapshot: Effect.succeed({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" }),
-      }),
-    ),
-    Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
-    Layer.provide(Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({})),
     Layer.provide(LoopbackGuard.layer),
   );
   return HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
@@ -231,7 +250,7 @@ describe("LocalAuth", () => {
           expect(failed.status).toBe(500);
           expect(failed.headers["set-cookie"]).toBeUndefined();
           expect(failedReads).toBe(2);
-          expect((yield* http.get("/api/projects", { headers })).status).toBe(401);
+          expect((yield* readShell(http, headers)).status).toBe(401);
           expect(yield* fs.readFileString(sessionsPath)).toBe(before);
 
           readFails = false;
@@ -447,16 +466,13 @@ describe("LocalAuth", () => {
             expect(JSON.stringify(unauthBody)).not.toContain(ownerToken);
 
             // 2. Protected route without credentials or with invalid credentials returns 401.
-            expect((yield* httpClient.get("/api/projects")).status).toBe(401);
+            expect((yield* readShell(httpClient)).status).toBe(401);
             expect(
-              (yield* httpClient.get("/api/projects", {
-                headers: { authorization: "Bearer wrong-owner-token" },
-              })).status,
+              (yield* readShell(httpClient, { authorization: "Bearer wrong-owner-token" })).status,
             ).toBe(401);
             expect(
-              (yield* httpClient.get("/api/projects", {
-                headers: { cookie: `${SESSION_COOKIE_NAME}=forged-session` },
-              })).status,
+              (yield* readShell(httpClient, { cookie: `${SESSION_COOKIE_NAME}=forged-session` }))
+                .status,
             ).toBe(401);
 
             // 3. Bearer owner token authenticates both /api/auth/session and protected routes.
@@ -470,9 +486,7 @@ describe("LocalAuth", () => {
               environmentId,
             });
             expect(
-              (yield* httpClient.get("/api/projects", {
-                headers: { authorization: `Bearer ${ownerToken}` },
-              })).status,
+              (yield* readShell(httpClient, { authorization: `Bearer ${ownerToken}` })).status,
             ).toBe(200);
 
             // 4. Single-use launch nonce succeeds once even under concurrent exchange and fails on replay.
@@ -503,15 +517,12 @@ describe("LocalAuth", () => {
 
             // Cookies scoped to another port or without port suffix do not authenticate this port.
             expect(
-              (yield* httpClient.get("/api/projects", {
-                headers: { cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
-              })).status,
+              (yield* readShell(httpClient, { cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` }))
+                .status,
             ).toBe(401);
             expect(
-              (yield* httpClient.get("/api/projects", {
-                headers: {
-                  cookie: `${sessionCookieName(port === 65535 ? 65534 : port + 1)}=${sessionToken}`,
-                },
+              (yield* readShell(httpClient, {
+                cookie: `${sessionCookieName(port === 65535 ? 65534 : port + 1)}=${sessionToken}`,
               })).status,
             ).toBe(401);
 
@@ -528,9 +539,7 @@ describe("LocalAuth", () => {
               mode: "local",
               environmentId,
             });
-            expect(
-              (yield* httpClient.get("/api/projects", { headers: { cookie: cookiePair } })).status,
-            ).toBe(200);
+            expect((yield* readShell(httpClient, { cookie: cookiePair })).status).toBe(200);
 
             // 5b. POST /api/auth/launch-nonce requires owner bearer ONLY (never cookies or unauth).
             expect((yield* httpClient.post("/api/auth/launch-nonce")).status).toBe(401);
@@ -570,22 +579,16 @@ describe("LocalAuth", () => {
             const failedLogout = yield* deleteSession();
             expect(failedLogout.status).toBe(500);
             expect(failedLogout.headers["set-cookie"]).toBeUndefined();
-            expect(
-              (yield* httpClient.get("/api/projects", { headers: { cookie: cookiePair } })).status,
-            ).toBe(401);
+            expect((yield* readShell(httpClient, { cookie: cookiePair })).status).toBe(401);
             const otherCookie = exchangeMinted.headers["set-cookie"]!.split(";", 1)[0]!;
-            expect(
-              (yield* httpClient.get("/api/projects", { headers: { cookie: otherCookie } })).status,
-            ).toBe(200);
+            expect((yield* readShell(httpClient, { cookie: otherCookie })).status).toBe(200);
 
             failLogoutWrite = false;
             const logout = yield* deleteSession();
             expect(logout.status).toBe(200);
             expect(logout.headers["set-cookie"]).toContain(`${expectedCookieName}=;`);
             expect(logout.headers["set-cookie"]).toMatch(/Max-Age=0/i);
-            expect(
-              (yield* httpClient.get("/api/projects", { headers: { cookie: cookiePair } })).status,
-            ).toBe(401);
+            expect((yield* readShell(httpClient, { cookie: cookiePair })).status).toBe(401);
 
             // 7. POST /api/auth/session also accepts owner token directly and rejects wrong token with 401.
             expect(
@@ -601,9 +604,7 @@ describe("LocalAuth", () => {
             expect(ownerLogin.status).toBe(200);
             const ownerCookie = ownerLogin.headers["set-cookie"]!.split(";", 1)[0]!;
             expect(ownerCookie.slice(`${expectedCookieName}=`.length)).not.toBe(ownerToken);
-            expect(
-              (yield* httpClient.get("/api/projects", { headers: { cookie: ownerCookie } })).status,
-            ).toBe(200);
+            expect((yield* readShell(httpClient, { cookie: ownerCookie })).status).toBe(200);
           }).pipe(
             Effect.provide(
               makeServedHttpLayer(baseDir, {

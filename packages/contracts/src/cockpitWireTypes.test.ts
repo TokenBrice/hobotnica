@@ -60,7 +60,6 @@ import type {
   WireOrchestrationV2SubagentTelemetryFrame,
   WireOrchestrationV2SubscribeThreadInput,
   WireOrchestrationV2ThreadEventStreamItem,
-  WireOrchestrationV2ThreadFamily,
   WireOrchestrationV2ThreadHistoryPage,
   WireOrchestrationV2ThreadShell,
   WireOrchestrationV2ThreadSnapshotStreamItem,
@@ -74,7 +73,6 @@ import type {
   WireProjectCreateNewInput,
   WireProjectCreateNewResult,
   WireProjectMutation,
-  WireProjectSnapshot,
   WireProviderAuthCancelInput,
   WireProviderAuthRespondInput,
   WireProviderAuthStartInput,
@@ -122,7 +120,6 @@ import {
   ProjectCreateNewInput,
   ProjectCreateNewResult,
   type ProjectIconOverride,
-  ProjectSnapshot,
 } from "./project.ts";
 import {
   ProjectCloneActionInput,
@@ -639,10 +636,6 @@ type _CheckThreadHistoryPage = AssertExtends<
   JsonEmitted<typeof OrchestrationV2ThreadHistoryPage>,
   WireOrchestrationV2ThreadHistoryPage | WireOrchestrationV2CompactedThreadHistoryPage
 >;
-type _CheckProjectSnapshot = AssertExtends<
-  JsonEmitted<typeof ProjectSnapshot>,
-  WireProjectSnapshot
->;
 type _CheckEnvironmentDescriptor = AssertExtends<
   JsonEmitted<typeof ExecutionEnvironmentDescriptor>,
   WireExecutionEnvironmentDescriptor
@@ -687,7 +680,6 @@ type CanonicalHttpShapes = {
     JsonEmitted<typeof OrchestrationV2ThreadHistoryPage>,
     WireOrchestrationV2ThreadHistoryPage,
   ];
-  projectSnapshot: _CheckProjectSnapshot;
   environment: _CheckEnvironmentDescriptor;
   sessionState: _CheckLocalAuthSessionState;
   createSession: _CheckLocalAuthCreateSessionResult;
@@ -735,7 +727,6 @@ type _AllCompileTimeChecks = [
   _CheckShellResumable,
   _CheckThreadShell,
   _CheckThreadHistoryPage,
-  _CheckProjectSnapshot,
   _CheckEnvironmentDescriptor,
   _CheckLocalAuthSessionState,
   _CheckLocalAuthCreateSessionResult,
@@ -831,7 +822,6 @@ interface GoldenFixtureWireView {
     readonly subagentPage: WireOrchestrationV2GetThreadSubagentsResult;
     readonly commandOutputFrames: ReadonlyArray<WireCommandOutputFrame>;
     readonly worktreeSetupEvents: ReadonlyArray<WireWorktreeSetupEvent>;
-    readonly threadFamily: WireOrchestrationV2ThreadFamily;
     readonly nativeChildWork: WireOrchestrationV2GetNativeChildWorkResult;
     readonly turnItemResult: WireOrchestrationV2GetTurnItemResult;
     readonly searchThreadsResult: WireOrchestrationV2SearchThreadsResult;
@@ -996,7 +986,6 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       fixture.auxiliary.subagentPage.entries[0]?.lifecycle,
     );
     expect(fixture.auxiliary.worktreeSetupEvents).toHaveLength(2);
-    expect(fixture.auxiliary.threadFamily.threads).toHaveLength(2);
     expect(fixture.auxiliary.nativeChildWork.children).toHaveLength(1);
     expect(fixture.auxiliary.turnItemResult.item?.type).toBe("command_execution");
     expect(fixture.auxiliary.searchThreadsResult.matches).toHaveLength(1);

@@ -16,7 +16,6 @@ import {
   fetchShellSnapshot as defaultFetchShellSnapshot,
   fetchThreadHistory as defaultFetchThreadHistory,
   signInWithToken as defaultSignInWithToken,
-  signOutSession as defaultSignOutSession,
   uploadAttachmentFile as defaultUploadAttachmentFile,
 } from "../wire/httpClient.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
@@ -102,7 +101,7 @@ export type {
   StopWaveResult,
 } from "./store/types.ts";
 
-/** State every sign-out and reset returns to; sessions never leak into one another. */
+/** State shared by initialization and reset. */
 function createSessionResetState() {
   return {
     serverConfig: createInitialServerConfigState(),
@@ -158,7 +157,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   const bootstrapLocalAuth = deps.bootstrapLocalAuth ?? defaultBootstrapLocalAuth;
   const fetchAuthSessionHttp = deps.fetchAuthSession ?? defaultFetchAuthSession;
   const signInWithTokenHttp = deps.signInWithToken ?? defaultSignInWithToken;
-  const signOutSessionHttp = deps.signOutSession ?? defaultSignOutSession;
   const fetchShellSnapshotHttp = deps.fetchShellSnapshot ?? defaultFetchShellSnapshot;
   const uploadAttachmentFileHttp = deps.uploadAttachmentFile ?? defaultUploadAttachmentFile;
   const storage = deps.storage;
@@ -994,24 +992,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       for (const pool of streamPools) pool.reattachAll();
     }
 
-    /** Shared teardown for sign-out and reset: every in-flight reply must miss the new epoch. */
-    function resetSessionRuntime() {
-      runtime.epoch += 1;
-      drafts.cancelPersistTimer();
-      drafts.forgetUploads();
-      shellReadyForLaunch = false;
-      pendingThreadLink = null;
-      subagents.invalidateNativeWork();
-      pendingFocus = null;
-      ui.clearHighlightWaveTimer();
-      activeThreadStream.resetCursor();
-      inspectedThreadStream.resetCursor();
-      shellCursor = null;
-      shellStreamError = null;
-      threadSubagentsRequests.clear();
-      serverSettings.resetSession();
-    }
-
     const initialActiveThreadId = persistedNav.activeThreadId;
     const pendingLaunch = launches.latestPendingLaunch();
 
@@ -1125,38 +1105,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           lastError: null,
         });
         ensureRpcClient().connect();
-      },
-
-      signOut: async () => {
-        resetSessionRuntime();
-        launches.clear(true);
-        set({ pendingLaunch: null, launchingThreadId: null, freshContextByThreadId: new Map() });
-        syncServerTheme(null, { storage });
-        teardownStreams(true);
-        runtime.rpcClient?.close();
-        runtime.rpcClient = null;
-        try {
-          const result = await signOutSessionHttp();
-          drafts.cancelPersistTimer();
-          const { activeThread, activeThreadId } = get();
-          set({
-            session: result,
-            authStatus: "unauthenticated",
-            connectionState: "closed",
-            ...createSessionResetState(),
-            ...syncShellDerived(createInitialShellState()),
-            activeThread: {
-              ...selectActiveThreadState(activeThread, activeThreadId),
-              error: activeThread.unavailable ? activeThread.error : null,
-              unavailable: activeThread.unavailable,
-            },
-            inspectedChild: createClearedInspectedChildState(),
-          });
-        } catch (error) {
-          handleHttpAuthError(error);
-          set({ lastError: errorMessageOf(error) });
-          throw error;
-        }
       },
 
       selectThread: (threadId) => selectThreadInternal(threadId),
@@ -1326,8 +1274,21 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       reset: () => {
-        resetSessionRuntime();
-        launches.clear(false);
+        runtime.epoch += 1;
+        drafts.cancelPersistTimer();
+        drafts.forgetUploads();
+        shellReadyForLaunch = false;
+        pendingThreadLink = null;
+        subagents.invalidateNativeWork();
+        pendingFocus = null;
+        ui.clearHighlightWaveTimer();
+        activeThreadStream.resetCursor();
+        inspectedThreadStream.resetCursor();
+        shellCursor = null;
+        shellStreamError = null;
+        threadSubagentsRequests.clear();
+        serverSettings.resetSession();
+        launches.clear();
         unavailableThreadId = null;
         initializeInFlight = null;
         clearRootThemeTokens();

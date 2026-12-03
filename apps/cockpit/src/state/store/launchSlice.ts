@@ -168,10 +168,9 @@ export function createLaunchSlice(
     actions,
     latestPendingLaunch,
     replayPendingLaunches,
-    /** Forgets every receipt; `persist` also clears the tab-session copy (sign-out). */
-    clear: (persist: boolean) => {
+    /** Retain the persisted receipts so launches can replay after a reload. */
+    clear: () => {
       pendingLaunches.clear();
-      if (persist) persistPendingLaunches(pendingLaunches);
       newThreadDraftProjectId = null;
     },
   };

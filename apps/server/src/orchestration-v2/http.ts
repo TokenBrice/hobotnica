@@ -19,7 +19,6 @@ import {
   failEnvironmentNotFound,
   requireEnvironmentScope,
 } from "../security/localAuthHttp.ts";
-import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import {
@@ -42,10 +41,6 @@ import { boundedSnapshotResponseFields } from "./ThreadStream.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
 
 const isInvalidThreadHistoryCursorError = Schema.is(InvalidThreadHistoryCursorError);
-
-const isThreadTranscriptTooLargeError = Schema.is(
-  ThreadManagementService.ThreadTranscriptTooLargeError,
-);
 
 function hasErrorCause(error: unknown, matches: (value: unknown) => boolean): boolean {
   for (let depth = 0; depth < 16; depth += 1) {
@@ -72,7 +67,6 @@ export const layer = HttpApiBuilder.group(
   "orchestration",
   Effect.fnUntraced(function* (handlers) {
     const sql = yield* SqlClient.SqlClient;
-    const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -237,30 +231,6 @@ export const layer = HttpApiBuilder.group(
             ),
           );
           return HttpServerResponse.stream(body, { contentType: "application/json" });
-        }),
-      )
-      .handle(
-        "threadTranscript",
-        Effect.fn("environment.orchestration.threadTranscript")(function* (args) {
-          yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          return yield* threadManagement.getThreadTranscript(args.params.threadId).pipe(
-            Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
-            Effect.catch(
-              Effect.fnUntraced(function* (error) {
-                if (isThreadTranscriptTooLargeError(error)) {
-                  return yield* failEnvironmentInvalidRequest("thread_transcript_too_large");
-                }
-                if (isThreadNotFound(error)) {
-                  return yield* failEnvironmentNotFound("thread_not_found");
-                }
-                return yield* failEnvironmentInternal(
-                  "orchestration_thread_snapshot_failed",
-                  error,
-                );
-              }),
-            ),
-          );
         }),
       )
       .handle(

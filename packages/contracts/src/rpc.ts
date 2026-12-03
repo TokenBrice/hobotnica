@@ -30,12 +30,7 @@ import {
   FilesystemBrowseInput,
   FilesystemBrowseResult,
 } from "./filesystem.ts";
-import {
-  GitCommandError,
-  VcsListRefsInput,
-  VcsListRefsResult,
-  VcsRemoveWorktreeInput,
-} from "./git.ts";
+import { GitCommandError, VcsListRefsInput, VcsListRefsResult } from "./git.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -133,7 +128,6 @@ export const WS_METHODS = {
   attachmentsDelete: "attachments.delete",
 
   vcsListRefs: "vcs.listRefs",
-  vcsRemoveWorktree: "vcs.removeWorktree",
 
   serverRefreshProviders: "server.refreshProviders",
   serverUpdateSettings: "server.updateSettings",
@@ -376,11 +370,6 @@ const WsVcsListRefsRpc = Rpc.make(WS_METHODS.vcsListRefs, {
   error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
 });
 
-const WsVcsRemoveWorktreeRpc = Rpc.make(WS_METHODS.vcsRemoveWorktree, {
-  payload: VcsRemoveWorktreeInput,
-  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
-});
-
 const WsOrchestrationV2DispatchCommandRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
   payload: OrchestrationV2RpcSchemas.dispatchCommand.input,
   success: OrchestrationV2RpcSchemas.dispatchCommand.output,
@@ -414,12 +403,6 @@ const WsOrchestrationV2SearchThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.s
   payload: OrchestrationV2SearchThreadsInput,
   success: OrchestrationV2SearchThreadsResult,
   error: Schema.Union([OrchestrationSearchThreadsError, EnvironmentAuthorizationError]),
-});
-
-const WsOrchestrationV2GetThreadFamilyRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, {
-  payload: OrchestrationV2RpcSchemas.getThreadFamily.input,
-  success: OrchestrationV2RpcSchemas.getThreadFamily.output,
-  error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
 });
 
 const WsOrchestrationV2GetOlderSettledThreadsRpc = Rpc.make(
@@ -595,7 +578,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeWorktreeSetupRpc,
   WsWorktreeSetupCancelRpc,
   WsVcsListRefsRpc,
-  WsVcsRemoveWorktreeRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsGetQuotaSwitchOfferRpc,
   WsSwitchQuotaAndContinueRpc,
@@ -605,7 +587,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetTurnItemRpc,
   WsOrchestrationV2GetThreadSubagentsRpc,
   WsOrchestrationV2SearchThreadsRpc,
-  WsOrchestrationV2GetThreadFamilyRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2LaunchThreadRpc,
   WsOrchestrationV2SubscribeShellRpc,

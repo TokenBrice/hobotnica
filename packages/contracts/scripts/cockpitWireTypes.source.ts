@@ -86,12 +86,7 @@ import type {
   FilesystemBrowseInput,
   FilesystemBrowseResult,
 } from "../src/filesystem.ts";
-import type {
-  VcsListRefsInput,
-  VcsListRefsResult,
-  VcsRef,
-  VcsRemoveWorktreeInput,
-} from "../src/git.ts";
+import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "../src/git.ts";
 import type { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "../src/issue.ts";
 import type {
   BooleanProviderOptionDescriptor,
@@ -137,7 +132,6 @@ import type {
   OrchestrationV2GetNativeChildWorkInput,
   OrchestrationV2GetNativeChildWorkResult,
   OrchestrationV2GetOlderSettledThreadsInput,
-  OrchestrationV2GetThreadFamilyInput,
   OrchestrationV2GetTurnItemInput,
   OrchestrationV2GetTurnItemResult,
   OrchestrationV2HistoricalMessage,
@@ -200,7 +194,6 @@ import type {
   OrchestrationV2SubscribeThreadInput,
   OrchestrationV2ThreadBoundedSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
-  OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadForkSourcePoint,
   OrchestrationV2ThreadHistoryOrigin,
   OrchestrationV2ThreadHistoryPage,
@@ -211,7 +204,6 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadStreamItem,
-  OrchestrationV2ThreadTranscript,
   OrchestrationV2ThreadVisit,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemStatus,
@@ -237,7 +229,6 @@ import type {
   ProjectMutation,
   ProjectScript,
   ProjectScriptIcon,
-  ProjectSnapshot,
 } from "../src/project.ts";
 import type {
   ProjectCloneActionInput,
@@ -750,7 +741,6 @@ export type WireProjectIconColor = JsonEmitted<typeof ProjectIconColor>;
 export type WireProjectIcon = NonNullable<WireProject["projectIcon"]>;
 export type WireOrchestrationProjectShell = JsonEmitted<typeof OrchestrationProjectShell>;
 export type WireProject = JsonEmitted<typeof Project>;
-export type WireProjectSnapshot = JsonEmitted<typeof ProjectSnapshot>;
 export type WireProjectMutation = JsonEmitted<typeof ProjectMutation>;
 export type WireProjectEnsureScratchResult = JsonEmitted<typeof ProjectEnsureScratchResult>;
 export type WireProjectCreateNewInput = JsonEncoded<typeof ProjectCreateNewInput>;
@@ -797,7 +787,6 @@ export type WireFilesystemBrowseResult = JsonEmitted<typeof FilesystemBrowseResu
 export type WireVcsRef = JsonEmitted<typeof VcsRef>;
 export type WireVcsListRefsInput = JsonEncoded<typeof VcsListRefsInput>;
 export type WireVcsListRefsResult = JsonEmitted<typeof VcsListRefsResult>;
-export type WireVcsRemoveWorktreeInput = JsonEncoded<typeof VcsRemoveWorktreeInput>;
 export type WireEditorId = JsonEmitted<typeof EditorId>;
 export type WireLaunchEditorInput = JsonEncoded<typeof LaunchEditorInput>;
 export type WireOpenExternalUrlInput = JsonEncoded<typeof OpenExternalUrlInput>;
@@ -1050,9 +1039,6 @@ export type WireOrchestrationV2ProjectedTurnItem = JsonEmitted<
 export type WireRunLedgerRollup = JsonEmitted<typeof RunLedgerRollup>;
 export type WireOrchestrationV2ThreadProjection = JsonEmitted<
   typeof OrchestrationV2ThreadProjection
->;
-export type WireOrchestrationV2ThreadTranscript = JsonEmitted<
-  typeof OrchestrationV2ThreadTranscript
 >;
 export type WireOrchestrationV2ThreadDetailSnapshot = JsonEmitted<
   typeof OrchestrationV2ThreadDetailSnapshot
@@ -1336,10 +1322,6 @@ export type WireWorktreeSetupEvent =
 export type WireWorktreeSetupSubscribeInput = JsonEncoded<typeof WorktreeSetupSubscribeInput>;
 export type WireWorktreeSetupCancelInput = JsonEncoded<typeof WorktreeSetupCancelInput>;
 export type WireWorktreeSetupCancelResult = JsonEmitted<typeof WorktreeSetupCancelResult>;
-export type WireOrchestrationV2GetThreadFamilyInput = JsonEncoded<
-  typeof OrchestrationV2GetThreadFamilyInput
->;
-export type WireOrchestrationV2ThreadFamily = JsonEmitted<typeof OrchestrationV2ThreadFamily>;
 export type WireOrchestrationV2OlderSettledCursor = JsonEmitted<
   typeof OrchestrationV2OlderSettledCursor
 >;

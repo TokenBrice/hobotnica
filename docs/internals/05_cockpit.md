@@ -40,7 +40,7 @@ invariants. The trust model for rendered HTML, local media, and auth lives in
   threads, and a resync that shifts the older-settled cutoff resets per-project pagination.
   Enforced by [`shellReducer.test.ts`](../../apps/cockpit/src/state/shellReducer.test.ts).
 - **`StoreRuntime.epoch` fences async continuations.** The store's shared `StoreRuntime.epoch`
-  goes up on every sign-out or reset. Every async action captures the epoch before awaiting and drops its result
+  goes up on reset. Every async action captures the epoch before awaiting and drops its result
   when the epoch moved, so a reply from a previous session (provider auth writes, draft uploads,
   launches, session bootstrap) cannot land in the next one. New async store actions must follow the
   same pattern. Covered by [`cockpitStore.test.ts`](../../apps/cockpit/src/state/cockpitStore.test.ts).
@@ -55,7 +55,7 @@ invariants. The trust model for rendered HTML, local media, and auth lives in
 - **Drafts persist per thread.** [`localPersistence.ts`](../../apps/cockpit/src/state/localPersistence.ts)
   stores each composer draft under its own `hobotnica.cockpit.v2.draft:<threadId>` key, prunes by
   `updatedAtMs` rather than insertion order, and migrates the legacy single-record key without
-  replacing per-key drafts. Empty drafts with no explicit choices are not persisted. Sign-out keeps
+  replacing per-key drafts. Empty drafts with no explicit choices are not persisted. Reset keeps
   persisted drafts and drops queued writes. Enforced by
   [`localPersistence.test.ts`](../../apps/cockpit/src/state/localPersistence.test.ts).
 - **Launches are idempotent and replayable.** A new-thread launch is remembered per project before

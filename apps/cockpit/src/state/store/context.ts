@@ -12,7 +12,7 @@ import type {
 } from "./types.ts";
 
 export interface StoreRuntime {
-  /** Bumped by sign-out and reset; async work captures it and drops its result on mismatch. */
+  /** Bumped on reset; async work captures it and drops its result on mismatch. */
   epoch: number;
   rpcClient: CockpitRpcClient | null;
 }

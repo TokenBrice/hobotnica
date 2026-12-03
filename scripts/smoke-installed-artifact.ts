@@ -938,10 +938,12 @@ async function main(): Promise<void> {
       `Unexpected GET /api/auth/session body: ${JSON.stringify(sessionBody)}`,
     );
 
-    const protectedResponse = await fetch(`${baseUrl}/api/projects`);
+    const protectedResponse = await fetch(`${baseUrl}/api/orchestration/shell`, {
+      headers: { "x-hobotnica-orchestration-protocol": "2" },
+    });
     assertCondition(
       protectedResponse.status === 401,
-      `Unauthenticated GET /api/projects returned HTTP ${protectedResponse.status} (expected 401)`,
+      `Unauthenticated GET /api/orchestration/shell returned HTTP ${protectedResponse.status} (expected 401)`,
     );
 
     await verifyCockpitBoot(stageRequire, baseUrl, () =>

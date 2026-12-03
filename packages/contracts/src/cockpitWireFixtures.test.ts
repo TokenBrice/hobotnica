@@ -61,7 +61,6 @@ import {
   OrchestrationV2ShellResumable,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2Subagent,
-  OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
@@ -201,15 +200,12 @@ const worktreeSetupCodec = Schema.toCodecJson(WorktreeSetupStreamEvent);
 const encodeWorktreeSetup = Schema.encodeSync(worktreeSetupCodec);
 const decodeWorktreeSetup = Schema.decodeUnknownSync(worktreeSetupCodec);
 
-const threadFamilyCodec = Schema.toCodecJson(OrchestrationV2ThreadFamily);
-const encodeThreadFamily = Schema.encodeSync(threadFamilyCodec);
 const subagentTelemetryCodec = Schema.toCodecJson(OrchestrationV2SubagentTelemetryFrame);
 const encodeSubagentTelemetry = Schema.encodeSync(subagentTelemetryCodec);
 const decodeSubagentTelemetry = Schema.decodeSync(subagentTelemetryCodec);
 const subagentPageCodec = Schema.toCodecJson(OrchestrationV2GetThreadSubagentsResult);
 const encodeSubagentPage = Schema.encodeSync(subagentPageCodec);
 const decodeSubagentPage = Schema.decodeSync(subagentPageCodec);
-const decodeThreadFamily = Schema.decodeUnknownSync(threadFamilyCodec);
 
 const nativeChildWorkCodec = Schema.toCodecJson(OrchestrationV2GetNativeChildWorkResult);
 const encodeNativeChildWork = Schema.encodeSync(nativeChildWorkCodec);
@@ -2957,12 +2953,6 @@ function buildCockpitWireGoldenFixtures() {
       ),
       toPlainJson(encodeWorktreeSetup(null)),
     ],
-    threadFamily: toPlainJson(
-      encodeThreadFamily({
-        snapshotSequence: 50,
-        threads: [activeThreadShell, subagentThreadShell],
-      }),
-    ),
     nativeChildWork: toPlainJson(
       encodeNativeChildWork({
         children: [
@@ -3418,7 +3408,6 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
     expect(
       committed.auxiliary.worktreeSetupEvents.map((event) => decodeWorktreeSetup(event)),
     ).toHaveLength(2);
-    expect(decodeThreadFamily(committed.auxiliary.threadFamily).threads).toHaveLength(2);
     expect(decodeNativeChildWork(committed.auxiliary.nativeChildWork).children).toHaveLength(1);
     expect(decodeTurnItemResult(committed.auxiliary.turnItemResult).item?.type).toBe(
       "command_execution",

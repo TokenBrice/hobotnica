@@ -1,10 +1,3 @@
-import {
-  AuthOrchestrationOperateScope,
-  AuthAccessWriteScope,
-  AuthSettingsWriteScope,
-  AuthProvidersManageScope,
-  type AuthEnvironmentScope,
-} from "./auth.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Duration from "effect/Duration";
@@ -20,7 +13,7 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
-import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
+import { SettingsSecretValue } from "./settingsSecretValue.ts";
 import { EnvironmentMachineKind, ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import {
   CustomModelSetting,
@@ -30,7 +23,7 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { ProjectScript, type ProjectMutation } from "./project.ts";
+import { ProjectScript } from "./project.ts";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
@@ -1157,56 +1150,3 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
-
-/** The host runs saved project scripts, some without anyone asking: on worktree creation and on settle. */
-function carriesProjectScripts(patch: ServerSettingsPatch): boolean {
-  return (
-    patch.defaultProjectScripts !== undefined ||
-    Object.values(patch.projectScriptOverrides ?? {}).some((scripts) => scripts !== null) ||
-    Object.values(patch.projectSettingsOverrides ?? {}).some(
-      (overrides) => overrides?.defaultProjectScripts !== undefined,
-    )
-  );
-}
-
-function requiredScopesForServerSettingsPatch(
-  patch: ServerSettingsPatch,
-): ReadonlyArray<AuthEnvironmentScope> {
-  let changesProviders = false;
-  let changesSettings = false;
-  let changesAccess = false;
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined) continue;
-    if (key === "enablePreviewTunnel") {
-      changesAccess = true;
-    } else if (key === "providers" || key === "providerInstances" || key === "textGenerators") {
-      changesProviders = true;
-    } else {
-      changesSettings = true;
-    }
-  }
-  // A reference can name any secret the store holds; choosing where one goes is provider authority.
-  if (containsSecretReference(patch)) changesProviders = true;
-  return [
-    ...(changesSettings || (!changesProviders && !changesAccess) ? [AuthSettingsWriteScope] : []),
-    ...(changesProviders ? [AuthProvidersManageScope] : []),
-    ...(changesAccess ? [AuthAccessWriteScope] : []),
-    // Saving a script is choosing a command for the host to run, wherever the patch carries it.
-    ...(carriesProjectScripts(patch) ? [AuthOrchestrationOperateScope] : []),
-  ];
-}
-
-/** Host-executed project scripts require settings-write authority in addition to orchestration:operate. */
-export function requiredScopesForProjectMutation(
-  mutation: ProjectMutation,
-): ReadonlyArray<AuthEnvironmentScope> {
-  if (mutation.type === "project.delete" || mutation.scripts === undefined) {
-    return [AuthOrchestrationOperateScope];
-  }
-  return [
-    ...new Set([
-      AuthOrchestrationOperateScope,
-      ...requiredScopesForServerSettingsPatch({ defaultProjectScripts: mutation.scripts }),
-    ]),
-  ];
-}

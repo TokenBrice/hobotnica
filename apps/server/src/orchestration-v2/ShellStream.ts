@@ -431,8 +431,8 @@ function shellSubscriberThreadIds(
 }
 
 /**
- * A subscriber's active shell snapshot, read like `loadShellSnapshotParts`. With an opt-in, the
- * store's index decides which shells to read, so threads the trims drop are never built.
+ * One transaction keeps the reads consistent, and decoding runs after it commits. With an
+ * opt-in, the store's index selects only the threads the trim can keep.
  */
 export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriberShellSnapshot")(
   function* <E1, E2, E3, E4, E5>(input: {
@@ -474,39 +474,7 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
   },
 );
 
-/**
- * One transaction covers the reads so they agree; the threads are decoded after it commits,
- * because the server shares one SQLite connection and decoding a large shell takes longer than
- * reading it.
- */
-export const loadShellSnapshotParts = Effect.fn("ShellStream.loadShellSnapshotParts")(function* <
-  E1,
-  E2,
-  E3,
-  E4,
->(input: {
-  readonly sql: SqlClient.SqlClient;
-  readonly readThreads: Effect.Effect<Effect.Effect<OrchestrationV2ThreadShellSnapshot, E2>, E1>;
-  readonly listProjects: Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, E3>;
-  readonly latestSequence: Effect.Effect<number, E4>;
-}) {
-  const read = yield* input.sql
-    .withTransaction(
-      Effect.all({
-        decodeThreads: input.readThreads,
-        projects: input.listProjects,
-        snapshotSequence: input.latestSequence,
-      }),
-    )
-    .pipe(NodeSqliteClient.readOnly);
-  return {
-    projects: read.projects,
-    threads: yield* read.decodeThreads,
-    snapshotSequence: read.snapshotSequence,
-  };
-});
-
-/** A page of older settled threads, read and decoded like `loadShellSnapshotParts`. */
+/** Reads the page and cursor in one transaction, then decodes the thread rows after it commits. */
 export const loadOlderSettledThreadsPage = Effect.fn("ShellStream.loadOlderSettledThreadsPage")(
   function* <E1, E2, E3, E4>(input: {
     readonly sql: SqlClient.SqlClient;

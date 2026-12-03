@@ -819,11 +819,6 @@ export interface WireProject {
   readonly archivedAt?: string | null;
 }
 
-export interface WireProjectSnapshot {
-  readonly projects: ReadonlyArray<WireProject>;
-  readonly updatedAt: string;
-}
-
 export type WireProjectMutation =
   | {
       readonly type: "project.create";
@@ -1166,12 +1161,6 @@ export interface WireVcsListRefsResult {
   readonly hasPrimaryRemote: boolean;
   readonly totalCount: number;
   readonly isAtRepositoryRoot?: boolean;
-}
-
-export interface WireVcsRemoveWorktreeInput {
-  readonly cwd: string;
-  readonly path: string;
-  readonly force?: boolean;
 }
 
 export type WireEditorId =
@@ -3665,13 +3654,6 @@ export interface WireOrchestrationV2ThreadProjection {
   readonly waveRunLedgers?: {
     readonly [key: string]: WireRunLedgerRollup;
   };
-}
-
-export interface WireOrchestrationV2ThreadTranscript {
-  readonly threadId: string;
-  readonly title: string;
-  readonly updatedAt: string;
-  readonly items: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
 }
 
 export interface WireOrchestrationV2ThreadDetailSnapshot {
@@ -6257,13 +6239,6 @@ export interface WireWorktreeSetupCancelResult {
   readonly cancelled: boolean;
 }
 
-export type WireOrchestrationV2GetThreadFamilyInput = WireWorktreeSetupSubscribeInput;
-
-export interface WireOrchestrationV2ThreadFamily {
-  readonly snapshotSequence: number;
-  readonly threads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
-}
-
 export interface WireOrchestrationV2OlderSettledCursor {
   readonly settledAt: string;
   readonly threadId?: string;
@@ -6277,8 +6252,8 @@ export interface WireOrchestrationV2GetOlderSettledThreadsInput {
 
 export interface WireOrchestrationV2OlderSettledThreadsPage {
   readonly threads: ReadonlyArray<WireOrchestrationV2ThreadShell>;
-  readonly snapshotSequence: number;
   readonly counts: ReadonlyArray<WireOrchestrationV2OlderSettledCount>;
+  readonly snapshotSequence: number;
   readonly nextCursor?: WireOrchestrationV2OlderSettledCursor | null;
 }
 
@@ -6708,13 +6683,11 @@ export interface WireEnvironmentOrchestrationThreadHistoryQuery {
 
 export type WireEnvironmentRequestInvalidReason =
   | "invalid_audio"
-  | "invalid_command"
   | "invalid_history_cursor"
   | "invalid_scope"
   | "scope_not_granted"
   | "speech_busy"
-  | "speech_unavailable"
-  | "thread_transcript_too_large";
+  | "speech_unavailable";
 
 export type WireEnvironmentAuthInvalidReason = "invalid_credential" | "missing_credential";
 
@@ -6725,9 +6698,7 @@ export type WireEnvironmentInternalErrorReason =
   | "orchestration_snapshot_failed"
   | "orchestration_thread_bounded_snapshot_failed"
   | "orchestration_thread_history_failed"
-  | "orchestration_thread_snapshot_failed"
-  | "project_mutation_failed"
-  | "project_snapshot_failed";
+  | "orchestration_thread_snapshot_failed";
 
 /** Other server versions may require scopes this cockpit does not know. */
 export type WireEnvironmentHttpError =
@@ -6857,11 +6828,6 @@ export interface WireWsUnaryRpcMap {
     readonly response: WireVcsListRefsResult;
     readonly stream: false;
   };
-  readonly "vcs.removeWorktree": {
-    readonly payload: WireVcsRemoveWorktreeInput;
-    readonly response: void;
-    readonly stream: false;
-  };
   readonly "server.refreshProviders": {
     readonly payload: WireServerRefreshProvidersInput;
     readonly response: WireServerProviderUpdatedPayload;
@@ -6960,11 +6926,6 @@ export interface WireWsUnaryRpcMap {
   readonly "orchestration.searchThreads": {
     readonly payload: WireOrchestrationV2SearchThreadsInput;
     readonly response: WireOrchestrationV2SearchThreadsResult;
-    readonly stream: false;
-  };
-  readonly "orchestration.getThreadFamily": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
-    readonly response: WireOrchestrationV2ThreadFamily;
     readonly stream: false;
   };
   readonly "orchestration.getOlderSettledThreads": {
@@ -7159,11 +7120,6 @@ export interface WireWsRpcMap {
     readonly response: WireVcsListRefsResult;
     readonly stream: false;
   };
-  readonly "vcs.removeWorktree": {
-    readonly payload: WireVcsRemoveWorktreeInput;
-    readonly response: void;
-    readonly stream: false;
-  };
   readonly "server.refreshProviders": {
     readonly payload: WireServerRefreshProvidersInput;
     readonly response: WireServerProviderUpdatedPayload;
@@ -7262,11 +7218,6 @@ export interface WireWsRpcMap {
   readonly "orchestration.searchThreads": {
     readonly payload: WireOrchestrationV2SearchThreadsInput;
     readonly response: WireOrchestrationV2SearchThreadsResult;
-    readonly stream: false;
-  };
-  readonly "orchestration.getThreadFamily": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
-    readonly response: WireOrchestrationV2ThreadFamily;
     readonly stream: false;
   };
   readonly "orchestration.getOlderSettledThreads": {
@@ -7380,7 +7331,6 @@ export type WireWsUnaryRpcTag =
   | "orchestration.getOlderSettledThreads"
   | "orchestration.getQuotaPools"
   | "orchestration.getQuotaSwitchOffer"
-  | "orchestration.getThreadFamily"
   | "orchestration.getThreadSubagents"
   | "orchestration.getTurnItem"
   | "orchestration.launchThread"
@@ -7407,8 +7357,7 @@ export type WireWsUnaryRpcTag =
   | "sourceControl.lookupRepository"
   | "system.cancelDrain"
   | "system.requestDrainAndRestart"
-  | "vcs.listRefs"
-  | "vcs.removeWorktree";
+  | "vcs.listRefs";
 
 export type WireWsStreamRpcTag =
   | "cockpit.subscribeUiCommands"
