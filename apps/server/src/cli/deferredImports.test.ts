@@ -11,14 +11,9 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { Command } from "effect/cli";
-import { FetchHttpClient } from "effect/http";
 import { vi } from "vite-plus/test";
 
 import { cli } from "../binCli.ts";
-import {
-  makePersistedServerRuntimeState,
-  persistServerRuntimeState,
-} from "../serverRuntimeState.ts";
 
 const hooks = vi.hoisted(() => ({
   importsAttempted: [] as string[],
@@ -30,10 +25,6 @@ const hooks = vi.hoisted(() => ({
 vi.mock("../server.ts", () => {
   hooks.importsAttempted.push("server");
   throw new Error("server import failed");
-});
-vi.mock("../orchestration-v2/runtimeLayer.ts", () => {
-  hooks.importsAttempted.push("runtimeLayer");
-  throw new Error("runtime import failed");
 });
 vi.mock("../claudeHistoryWorker.ts", async () => {
   hooks.importsAttempted.push("claudeHistoryWorker");
@@ -50,7 +41,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("CLI deferred imp
   it.effect("runs commands that do not need them without loading them", () =>
     Effect.gen(function* () {
       hooks.importsAttempted.length = 0;
-      for (const args of [["--version"], ["--help"], ["project", "--help"], ["thread", "--help"]]) {
+      for (const args of [["--version"], ["--help"], ["doctor", "--help"], ["update", "--help"]]) {
         yield* runCli(args);
       }
       assert.deepEqual(hooks.importsAttempted, []);
@@ -69,91 +60,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("CLI deferred imp
       }
 
       assert.isFalse(yield* fs.exists(baseDir));
-    }),
-  );
-
-  it.effect("keeps server state when the offline project runtime fails to import", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-deferred-project-" });
-      const baseDir = NodePath.join(root, "state");
-      const runtimeStatePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
-      yield* persistServerRuntimeState({
-        path: runtimeStatePath,
-        // An owner id skips the legacy liveness probe, so only the free lock decides.
-        state: {
-          ...(yield* makePersistedServerRuntimeState({
-            config: { host: "127.0.0.1", devUrl: undefined },
-            port: 3_773,
-          })),
-          ownerId: "dead-server",
-        },
-      });
-      const unreachable: typeof globalThis.fetch = () =>
-        Promise.reject(
-          new TypeError("fetch failed", {
-            cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
-          }),
-        );
-
-      const exit = yield* runCli(["project", "add", root, "--base-dir", baseDir]).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, unreachable),
-        Effect.exit,
-      );
-
-      assert.isTrue(Exit.hasDies(exit));
-      assert.isTrue(yield* fs.exists(runtimeStatePath));
-    }),
-  );
-
-  it.effect("forwards live project mutations without importing the offline runtime", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-deferred-live-project-" });
-      const baseDir = NodePath.join(root, "state");
-      const workspaceRoot = NodePath.join(root, "workspace");
-      yield* fs.makeDirectory(workspaceRoot);
-      yield* persistServerRuntimeState({
-        path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
-        state: {
-          ...(yield* makePersistedServerRuntimeState({
-            config: { host: "127.0.0.1", devUrl: undefined },
-            port: 3_773,
-          })),
-          origin: "https://localhost:3773",
-          startedAt: "2100-01-01T00:00:00.000Z",
-        },
-      });
-
-      hooks.importsAttempted.length = 0;
-      let mutations = 0;
-      const fetch: typeof globalThis.fetch = async (_input, init) => {
-        const isMutation = init?.method === "POST";
-        if (isMutation) mutations++;
-        return Response.json(
-          isMutation
-            ? {
-                id: "live-project",
-                title: NodePath.basename(workspaceRoot),
-                workspaceRoot,
-                defaultModelSelection: null,
-                scripts: [],
-                createdAt: "2026-01-01T00:00:00.000Z",
-                updatedAt: "2026-01-01T00:00:00.000Z",
-                deletedAt: null,
-              }
-            : { projects: [], updatedAt: "2026-01-01T00:00:00.000Z" },
-        );
-      };
-
-      const exit = yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.exit,
-      );
-
-      assert.isTrue(Exit.isSuccess(exit));
-      assert.equal(mutations, 1);
-      assert.deepEqual(hooks.importsAttempted, []);
     }),
   );
 

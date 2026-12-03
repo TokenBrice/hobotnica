@@ -1229,18 +1229,6 @@ describe("AntigravityAdapterV2 html_render pages", () => {
                     yield* updateTool("send-bare-fail", "failed");
                     yield* updateTool("send-bare-fail-sibling", "completed");
 
-                    yield* startTool("recording-stop", "preview_recording", {
-                      action: "stop",
-                      toolSummary: "Stop preview recording",
-                    });
-                    yield* mcpSessions.recordToolResult(
-                      threadId,
-                      "preview_recording",
-                      { action: "stop" },
-                      { id: `${threadId}-rec-1` },
-                    );
-                    yield* updateTool("recording-stop", "completed");
-
                     // Unfinished call projected at turn end must not claim or leak to Turn 2.
                     yield* startTool("send-unfinished", "send_to_user", {
                       message: unfinishedText,
@@ -1350,10 +1338,7 @@ describe("AntigravityAdapterV2 html_render pages", () => {
           sentMessageFromToolItem(toolIn(turn2Events, "turn2-leaked-check")!),
           undefined,
         );
-        const recording = tool("recording-stop")!;
-        assert.strictEqual(recording.toolName, "hobotnica.preview_recording");
-        assert.strictEqual(previewRecordingIdFromToolItem(recording), `${threadId}-rec-1`);
-
+        // preview_recording is no longer offered; its historical rows still resolve.
         const historical = {
           toolName: "hobotnica.preview_recording_stop",
           output: { id: `${threadId}-rec-1` },
