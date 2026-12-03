@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 
+import { legacyOwnerIsLive } from "./legacyServerOwner.ts";
 import { isSqliteBusy, ownershipLockPath } from "./serverOwnershipLock.ts";
 import {
   clearPersistedServerRuntimeState,
@@ -140,6 +141,17 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
       Effect.ensuring(Effect.sync(() => db.close())),
     ),
   );
+
+  const previous = yield* readPersistedServerRuntimeState(statePath).pipe(
+    Effect.orElseSucceed(() => Option.none<PersistedServerRuntimeState>()),
+  );
+  if (
+    Option.isSome(previous) &&
+    previous.value.ownerId === undefined &&
+    (yield* legacyOwnerIsLive(previous.value))
+  ) {
+    return yield* new ServerAlreadyRunningError({ stateDir });
+  }
 
   yield* Effect.gen(function* () {
     let lost = lock.replacedDuringAcquire;

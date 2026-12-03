@@ -15,11 +15,13 @@ import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
+import * as ProcessRunner from "./processRunner.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerRuntimeState from "./serverRuntimeState.ts";
 
 describe("server ownership", () => {
   const layerOwnership = Layer.mergeAll(
+    ProcessRunner.layer,
     Layer.effect(
       HostProcess.HomeDirectory,
       Effect.gen(function* () {
@@ -228,15 +230,26 @@ describe("server ownership", () => {
     });
   });
 
-  it.effect("ignores a runtime record without a lock owner, even with a live PID", () =>
+  it.effect("refuses beside a live pre-lock server and ignores a stale record", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-legacy-" });
       const statePath = path.join(root, "server-runtime.json");
       const state = yield* makeState;
-      yield* ServerRuntimeState.persistServerRuntimeState({ path: statePath, state });
-      assert.isTrue(Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)));
+      yield* ServerRuntimeState.persistServerRuntimeState({
+        path: statePath,
+        // Any record time after this process started proves the PID was not reused.
+        state: { ...state, startedAt: "2100-01-01T00:00:00.000Z" },
+      });
+      const refused = yield* Effect.scoped(ServerOwnership.acquireServerOwnership(statePath)).pipe(
+        Effect.flip,
+      );
+      assert.equal(refused._tag, "ServerAlreadyRunningError");
+      yield* ServerRuntimeState.persistServerRuntimeState({
+        path: statePath,
+        state: { ...state, pid: 0 },
+      });
       yield* Effect.scoped(ServerOwnership.acquireServerOwnership(statePath));
     }).pipe(Effect.provide(layerOwnership)),
   );
