@@ -94,6 +94,8 @@ import {
 } from "./providerRuntime.ts";
 import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
 import {
+  DelegatedExecutionTimeoutMs,
+  DelegatedTaskCancellationReason,
   DelegatedTaskContinuationModes,
   DelegatedTaskPause,
   OrchestrationV2GetThreadSubagentsInput,
@@ -821,13 +823,10 @@ export const OrchestrationV2DelegatedCompletionTaskDelivery = Schema.Struct({
 export type OrchestrationV2DelegatedCompletionTaskDelivery =
   typeof OrchestrationV2DelegatedCompletionTaskDelivery.Type;
 
-export const DelegatedExecutionTimeoutMs = Schema.Int.check(
-  Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 }),
-);
+export { DelegatedExecutionTimeoutMs, DelegatedTaskCancellationReason };
 export const DelegatedWakeGroup = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u),
 );
-export const DelegatedTaskCancellationReason = Schema.Literal("execution_timeout");
 
 const WakeGroupUpdate = Schema.Struct({
   parentRunId: RunId,

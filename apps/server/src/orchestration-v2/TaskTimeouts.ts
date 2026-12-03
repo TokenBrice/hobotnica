@@ -138,7 +138,9 @@ export const make = (sql: SqlClient.SqlClient) => {
         case "subagent.updated": {
           const task = event.payload;
           if (task.origin !== "app_owned" || task.childThreadId === null) return false;
-          const activeTask = ["idle", "pending", "running", "waiting"].includes(task.status);
+          const pausedTask = event.type === "delegated_task.paused" || task.workState === "paused";
+          const activeTask =
+            !pausedTask && ["idle", "pending", "running", "waiting"].includes(task.status);
           const now = DateTime.formatIso(at);
           if (task.executionTimeoutMs !== undefined && activeTask) {
             yield* sql`
@@ -147,10 +149,28 @@ export const make = (sql: SqlClient.SqlClient) => {
               VALUES (${task.id}, ${task.threadId}, ${task.childThreadId},
                 ${task.executionTimeoutMs}, ${task.executionTimeoutMs}, ${now})
             `;
+            // Explicit resume after an execution-timeout pause grants one fresh budget window.
+            if (task.pause?.reason === "execution_timeout" && task.cancelledRunId === undefined) {
+              yield* sql`
+                UPDATE orchestration_v2_projection_task_timeouts
+                SET remaining_ms = budget_ms, timeout_at = NULL, attempt_id = NULL,
+                  claimed_attempt_id = NULL, claimed_at = NULL, updated_at = ${now}
+                WHERE task_id = ${task.id} AND remaining_ms = 0
+                  AND attempt_id IS NULL AND claimed_attempt_id IS NULL
+                  AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_task_timeout_blockers
+                    WHERE timed_task_id = ${task.id}
+                      AND blocker_kind = 'paused_task'
+                      AND blocker_id = ${task.id}
+                  )
+              `;
+            }
           }
           let deadlineChanged = false;
           if (task.executionTimeoutMs !== undefined && !activeTask) {
-            yield* sql`DELETE FROM orchestration_v2_projection_task_timeout_blockers WHERE timed_task_id = ${task.id}`;
+            if (!pausedTask) {
+              yield* sql`DELETE FROM orchestration_v2_projection_task_timeout_blockers WHERE timed_task_id = ${task.id}`;
+            }
             const rows = yield* sql`
               UPDATE orchestration_v2_projection_task_timeouts
               SET remaining_ms = ${pause(DateTime.toEpochMillis(at))}, timeout_at = NULL,
@@ -161,7 +181,7 @@ export const make = (sql: SqlClient.SqlClient) => {
             deadlineChanged = rows.length > 0;
           }
           const refreshed = yield* refreshBlockers(task.childThreadId, at);
-          // A terminal edge is no longer reachable from its child, so refresh its parent as well.
+          // A terminal or paused edge is no longer active for its parent, so refresh ancestors as well.
           const ancestorsChanged = !activeTask && (yield* refreshBlockers(task.threadId, at));
           return deadlineChanged || refreshed || ancestorsChanged;
         }

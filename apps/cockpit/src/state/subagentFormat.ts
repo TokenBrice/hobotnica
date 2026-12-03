@@ -10,7 +10,7 @@ import type {
 
 import type { ClaudeVillePortraitMood } from "./claudevillePortraitCache.ts";
 import { formatCompactTokens } from "./cockpitHelpers.ts";
-import { formatDurationMs } from "./elapsedTimer.ts";
+import { formatCompactDuration, formatDurationMs } from "./elapsedTimer.ts";
 
 import {
   isShellRuntimeRequestOperatorTargeted,
@@ -206,16 +206,34 @@ function buildStatus(
   };
 }
 
+export function formatPausedReason(
+  pause: WireDelegatedTaskPause,
+  executionTimeoutMs?: number,
+): string {
+  if (pause.reason === "execution_timeout") {
+    return executionTimeoutMs !== undefined
+      ? `Timed out (${formatCompactDuration(executionTimeoutMs)})`
+      : "Timed out";
+  }
+  return "Turn limit reached";
+}
+
 export function describeAgentStatus(
   agent: FleetAgentEntry,
   childShell?: WireOrchestrationV2ThreadShell | null,
 ): AgentStatusDescription {
   if (agent.pause !== null) {
-    return buildStatus("paused", "needs_you", "Paused", "Turn limit reached", {
-      isTerminal: false,
-      isActive: false,
-      needsOperatorAttention: true,
-    });
+    return buildStatus(
+      "paused",
+      "needs_you",
+      "Paused",
+      formatPausedReason(agent.pause, agent.executionTimeoutMs),
+      {
+        isTerminal: false,
+        isActive: false,
+        needsOperatorAttention: true,
+      },
+    );
   }
   const isTerminal = !agent.isActive;
   if (isTerminal) {
@@ -232,6 +250,24 @@ export function describeAgentStatus(
           ? collapseSingleLine(`${baseDetail} · ${resetHint}`)
           : collapseSingleLine(baseDetail);
       return buildStatus("failed", "failed", "Failed", detail, {
+        isTerminal: true,
+        isActive: false,
+        needsOperatorAttention: false,
+      });
+    }
+
+    if (
+      (agent.status === "cancelled" ||
+        agent.status === "interrupted" ||
+        agent.phase === "interrupted" ||
+        agent.isStopped) &&
+      agent.cancellationReason === "execution_timeout"
+    ) {
+      const detail =
+        agent.executionTimeoutMs !== undefined
+          ? `Timed out (${formatCompactDuration(agent.executionTimeoutMs)})`
+          : null;
+      return buildStatus("stopped", "muted", "Timed out", detail, {
         isTerminal: true,
         isActive: false,
         needsOperatorAttention: false,

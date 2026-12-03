@@ -280,6 +280,9 @@ export function cancelledAppOwnedTask(
   return {
     ...rest,
     status: "cancelled",
+    ...(task.workState === "paused" && task.pause?.reason === "execution_timeout"
+      ? { cancellationReason: "execution_timeout" as const }
+      : {}),
     completedAt: now,
     updatedAt: now,
     completionDelivery: { state: "disposed", observedByRunId: null },

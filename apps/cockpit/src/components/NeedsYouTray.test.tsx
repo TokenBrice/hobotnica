@@ -1359,4 +1359,131 @@ describe("paused delegated tasks", () => {
     });
     expect(resume).toHaveBeenCalledWith(PARENT_THREAD_ID, "sub-p1", "child-run-1", "");
   });
+
+  it("surfaces Timed out copy for execution_timeout pauses and terminal timed-out tasks across Cockpit views", async () => {
+    const timeoutPause = makePause({ reason: "execution_timeout" });
+    const resume = seedPaused(
+      { p1: timeoutPause },
+      {
+        subagents: [
+          {
+            id: "sub-p1",
+            threadId: PARENT_THREAD_ID,
+            runId: "run-1",
+            parentNodeId: "node-1",
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: "codex",
+            providerInstanceId: "codex",
+            providerThreadId: null,
+            childThreadId: "p1",
+            nativeTaskRef: null,
+            prompt: "Finish PR 6.1",
+            title: "Seat p1",
+            model: "gpt-6.2-astra",
+            waveId: PARENT_WAVE_ID,
+            seatIndex: 0,
+            status: "waiting",
+            workState: "paused",
+            pause: timeoutPause,
+            executionTimeoutMs: 1_200_000,
+            result: null,
+            startedAt: FIXTURE_T0,
+            completedAt: null,
+            updatedAt: new Date(T0_MS + 120_000).toISOString(),
+          },
+          {
+            id: "sub-timed",
+            threadId: PARENT_THREAD_ID,
+            runId: "run-1",
+            parentNodeId: "node-1",
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: "codex",
+            providerInstanceId: "codex",
+            providerThreadId: null,
+            childThreadId: "timed-child",
+            nativeTaskRef: null,
+            prompt: "Delete legacy markdown",
+            title: "Seat timed",
+            model: "gpt-6.2-astra",
+            waveId: PARENT_WAVE_ID,
+            seatIndex: 1,
+            status: "cancelled",
+            cancellationReason: "execution_timeout",
+            executionTimeoutMs: 1_200_000,
+            result: "Timed out",
+            startedAt: FIXTURE_T0,
+            completedAt: new Date(T0_MS + 1_200_000).toISOString(),
+            updatedAt: new Date(T0_MS + 1_200_000).toISOString(),
+          },
+        ],
+      },
+    );
+    const stopSubagent = vi.fn().mockResolvedValue(undefined);
+    useCockpitStore.setState({
+      stopSubagent,
+      inspectedChild: {
+        target: {
+          key: "p1",
+          owningThreadId: PARENT_THREAD_ID,
+          subagentId: "sub-p1",
+          childThreadId: "p1",
+          origin: "app_owned",
+        },
+        activeThread: { ...createInitialActiveThreadState(), threadId: "p1" },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+    });
+    const wave = groupFleetAgentsByWave(
+      selectThreadFleet(useCockpitStore.getState(), PARENT_THREAD_ID),
+    ).find((candidate) => candidate.agents.some((agent) => agent.key === "p1"))!;
+    act(() => {
+      root.render(
+        <>
+          <NeedsYouTray threadId={PARENT_THREAD_ID} />
+          <FleetRail threadId={PARENT_THREAD_ID} />
+          <LiveChildInspector />
+          <DelegationWaveCard threadId={PARENT_THREAD_ID} wave={wave!} fleetVisible={false} />
+        </>,
+      );
+    });
+
+    const trayCard = container.querySelector('[data-action-kind="paused"]')!;
+    expect(trayCard.textContent).toContain("Timed out (20m)");
+    expect(trayCard.textContent).not.toContain("Turn limit reached");
+
+    const inspectorBanner = container.querySelector('[data-inspector-paused-banner="true"]')!;
+    expect(inspectorBanner.textContent).toContain("Paused · Timed out (20m)");
+    expect(inspectorBanner.textContent).not.toContain("Turn limit reached");
+
+    const wavePausedRow = container.querySelector('[data-wave-child-key="p1"]')!;
+    expect(wavePausedRow.querySelector("[data-wave-paused-badge]")?.textContent).toBe("Paused");
+    expect(wavePausedRow.textContent).toContain("Timed out (20m)");
+
+    const waveTimedRow = container.querySelector('[data-wave-child-key="timed-child"]')!;
+    expect(waveTimedRow.textContent).toContain("Timed out (20m)");
+    expect(waveTimedRow.textContent).not.toContain("Stopped");
+
+    const fleetPausedRow = container.querySelector('[data-fleet-agent-key="p1"]')!;
+    expect(fleetPausedRow.querySelector("[data-fleet-paused-badge]")?.textContent).toBe("Paused");
+    expect(fleetPausedRow.textContent).toContain("Timed out (20m)");
+    const fleetTimedRow = container.querySelector('[data-fleet-agent-key="timed-child"]')!;
+    expect(fleetTimedRow.textContent).toContain("Timed out");
+    expect(fleetTimedRow.textContent).not.toContain("Stopped");
+
+    await act(async () => {
+      findButton(trayCard, "Continue")!.click();
+      await Promise.resolve();
+    });
+    expect(resume).toHaveBeenCalledWith(PARENT_THREAD_ID, "sub-p1", "child-run-1", "");
+    await act(async () => {
+      findButton(trayCard, "Stop")!.click();
+      await Promise.resolve();
+    });
+    expect(stopSubagent).toHaveBeenCalledWith(PARENT_THREAD_ID, { subagentId: "sub-p1" });
+  });
 });

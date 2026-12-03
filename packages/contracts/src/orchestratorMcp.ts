@@ -212,7 +212,7 @@ const WorktreeOverrides = {
 };
 
 const ExecutionTimeout = Schema.optionalKey(DelegatedExecutionTimeoutMs).annotate({
-  description: "Provider execution budget in ms.",
+  description: "Optional execution cap in ms; omit unless bounded or requested.",
 });
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({

@@ -1513,6 +1513,51 @@ describe("paused seats in compare and store dispatch", () => {
     );
   });
 
+  it("CouncilCompare shows Timed out copy for execution_timeout paused and cancelled seats", () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1440,
+      configurable: true,
+      writable: true,
+    });
+    useCockpitStore.setState({
+      activeThreadId: PARENT_THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [PARENT_THREAD_ID]: ["p1", "timed"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: PARENT_THREAD_ID,
+        projection: makeParentProjection(),
+      },
+      subagentTelemetryByKey: {
+        p1: {
+          ...makePausedTelemetry(
+            "p1",
+            makePause({
+              reason: "execution_timeout",
+              partialSummary: null,
+            }),
+          ),
+          executionTimeoutMs: 1_200_000,
+        },
+        timed: makeSeatTelemetry("timed", {
+          phase: "interrupted",
+          cancellationReason: "execution_timeout",
+          executionTimeoutMs: 1_200_000,
+        }),
+      },
+    });
+    act(() => {
+      root.render(<CouncilCompare threadId={PARENT_THREAD_ID} />);
+    });
+    const pausedColumn = container.querySelector('article[data-compare-column-key="p1"]')!;
+    expect(pausedColumn.querySelector('[data-compare-paused="true"]')?.textContent).toContain(
+      "Paused · Timed out (20m)",
+    );
+    const timedColumn = container.querySelector('article[data-compare-column-key="timed"]')!;
+    expect(timedColumn.textContent).toContain("Timed out");
+    expect(timedColumn.textContent).not.toContain("Stopped");
+  });
+
   it("resumeDelegatedTask dispatches thread.delegatedTask.resume on the parent thread", async () => {
     const dispatchCommandWithRetry = vi.fn().mockResolvedValue({ sequence: 1 });
     const store = createCockpitStore({

@@ -906,12 +906,24 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       (waveId === null ? undefined : waveTeams.get(waveId)?.name) ??
       base.rosterName;
     const seatIndex = subagent.seatIndex ?? base.seatIndex;
-    const { pause: _priorPause, workState: _priorWorkState, ...entryWithoutPause } = base;
+    const {
+      pause: _priorPause,
+      workState: _priorWorkState,
+      cancellationReason: _priorCancellationReason,
+      executionTimeoutMs: _priorExecutionTimeoutMs,
+      ...entryWithoutPause
+    } = base;
     const next: SubagentTelemetryEntry = {
       ...entryWithoutPause,
       ...(subagent.workState === "paused" && subagent.pause !== undefined
         ? { workState: "paused" as const, pause: subagent.pause }
         : {}),
+      ...(subagent.cancellationReason === undefined
+        ? {}
+        : { cancellationReason: subagent.cancellationReason }),
+      ...(subagent.executionTimeoutMs === undefined
+        ? {}
+        : { executionTimeoutMs: subagent.executionTimeoutMs }),
       key: targetKey,
       subagentId: subagent.id,
       owningThreadId: subagent.threadId,

@@ -500,6 +500,9 @@ const FleetAgentRow = memo(function FleetAgentRow({
             Paused
           </span>
         ) : null}
+        {agent.pause?.reason === "execution_timeout" ? (
+          <span className="shrink-0 text-[var(--status-needs-you)]">Timed out</span>
+        ) : null}
         <TurnProgress pause={agent.pause} />
         {status.isTerminal ? (
           <span

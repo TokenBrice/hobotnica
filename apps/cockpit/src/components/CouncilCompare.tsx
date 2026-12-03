@@ -45,6 +45,7 @@ import { detectWorkingSetCollisions, formatCompactModelEffort } from "../state/s
 import {
   deriveAgentPortraitMood,
   describeAgentStatus,
+  formatPausedReason,
   type AgentStatusDescription,
   resolveTotalTokens,
 } from "../state/subagentFormat.ts";
@@ -1170,7 +1171,8 @@ export function CouncilCompare({
                     </p>
                   ) : seat.entry.pause !== null ? (
                     <p data-compare-paused="true" className="text-xs text-[var(--ink-secondary)]">
-                      {seat.entry.pause.partialSummary ?? "Paused · Turn limit reached"}
+                      {seat.entry.pause.partialSummary ??
+                        `Paused · ${formatPausedReason(seat.entry.pause, seat.entry.executionTimeoutMs)}`}
                     </p>
                   ) : seat.status.kind === "failed" ? (
                     <p className="text-xs text-[var(--status-failed)]">

@@ -66,6 +66,7 @@ import {
   deriveAgentPortraitMood,
   describeAgentStatus,
   type AgentStatusTone,
+  formatPausedReason,
   labelForClaudeVilleStatus,
   resolveTotalTokens,
 } from "../state/subagentFormat.ts";
@@ -1366,7 +1367,7 @@ function LiveChildInspectorBody({
             className="space-y-1 border-b border-[var(--hairline-subtle)]/60 bg-[var(--status-needs-you-surface)] px-3 py-1.5 text-xs"
           >
             <div className="font-medium text-[var(--status-needs-you)]">
-              Paused · Turn limit reached
+              Paused · {formatPausedReason(matchedEntry.pause, matchedEntry.executionTimeoutMs)}
             </div>
             {matchedEntry.pause.partialSummary ? (
               <p className="line-clamp-2 text-[var(--ink-secondary)]">

@@ -639,9 +639,15 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         return yield* reject("This paused task cannot continue in its original session.");
       if (child.runs.some(isActiveRun))
         return yield* reject("The delegated child already has active work.");
+      const resumableSourceStatus =
+        pause.reason === "execution_timeout"
+          ? source?.status === "interrupted" ||
+            source?.status === "cancelled" ||
+            source?.status === "completed"
+          : source?.status === "failed";
       if (
         source === undefined ||
-        source.status !== "failed" ||
+        !resumableSourceStatus ||
         !child.providerThreads.some(
           (thread) =>
             thread.id === source.providerThreadId &&
@@ -2025,16 +2031,27 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         task,
         childResult.providerTurns,
       );
-      if (
+      const previous = task.pause;
+      const sessionId =
+        providerTurnForRun(childProjection, childRun)?.nativeThreadRef?.nativeId ??
+        providerThreadForRun(childControls, childRun)?.nativeThreadRef?.nativeId ??
+        null;
+      const remainingContinuations =
+        previous?.remainingContinuations ?? MAX_DELEGATED_TASK_CONTINUATIONS;
+      const hasOtherActiveChildRun = childControls.runs.some(
+        (run) => run.id !== childRun.id && isActiveRun(run),
+      );
+      const timeoutPause =
+        timedOut &&
         !rolledBackBarrierMember &&
-        task.cancelledRunId === undefined &&
-        (capped || startupFailed)
+        task.workState !== "paused" &&
+        sessionId !== null &&
+        remainingContinuations > 0 &&
+        !hasOtherActiveChildRun;
+      if (
+        timeoutPause ||
+        (!rolledBackBarrierMember && task.cancelledRunId === undefined && (capped || startupFailed))
       ) {
-        const previous = task.pause;
-        const sessionId =
-          providerTurnForRun(childProjection, childRun)?.nativeThreadRef?.nativeId ??
-          providerThreadForRun(childControls, childRun)?.nativeThreadRef?.nativeId ??
-          null;
         const evidence = failure?.turnLimit;
         const output =
           childResult.messages
@@ -2057,7 +2074,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           return new Uint8Array(digest).toHex();
         });
         const toolWork =
-          capped && task.cappedOutputDigest !== undefined
+          !timeoutPause && capped && task.cappedOutputDigest !== undefined
             ? yield* projectionStore.getThreadRecords(childThreadId, ["turnItems"], {
                 turnItemRunIds: [childRun.id],
                 turnItemTypes: RUN_TOOL_ITEM_TYPES,
@@ -2071,7 +2088,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
               item.status === "completed" && item.startedAt !== null && item.completedAt !== null,
           ) === true;
         const pause =
-          startupFailed && previous !== undefined && !capped
+          startupFailed && previous !== undefined && !capped && !timeoutPause
             ? {
                 ...previous,
                 occurrenceRunId: childRun.id,
@@ -2079,7 +2096,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
               }
             : {
                 sourceRunId: childRun.id,
-                reason: "turn_limit" as const,
+                reason: timeoutPause ? ("execution_timeout" as const) : ("turn_limit" as const),
                 partialSummary:
                   (output === "" ? previous?.partialSummary : output.slice(-8_000)) ?? null,
                 ...(output === "" && previous?.partialSummary != null
@@ -2092,23 +2109,34 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
                     }
                   : { partialSummaryTruncated: output.length > 8_000 }),
                 requiredNativeSessionId: sessionId,
-                canContinueInSession: sessionId !== null && evidence?.canContinueInSession === true,
-                remainingContinuations:
-                  previous?.remainingContinuations ?? MAX_DELEGATED_TASK_CONTINUATIONS,
+                canContinueInSession:
+                  sessionId !== null && (timeoutPause || evidence?.canContinueInSession === true),
+                remainingContinuations,
                 startedModes:
                   childResult.attempts[0]?.startedModes ??
                   childRun.turnLimitContinuationModes ??
                   unrecordedContinuationModes,
-                ...(evidence?.turnCount === undefined ? {} : { turnCount: evidence.turnCount }),
-                ...(evidence?.turnLimit === undefined ? {} : { turnLimit: evidence.turnLimit }),
+                ...(!timeoutPause && evidence?.turnCount !== undefined
+                  ? { turnCount: evidence.turnCount }
+                  : {}),
+                ...(!timeoutPause && evidence?.turnLimit !== undefined
+                  ? { turnLimit: evidence.turnLimit }
+                  : {}),
               };
+        // Timeout pauses stay resumable until explicitly cancelled or continuations run out.
+        const {
+          cancelledRunId: _cancelledRunId,
+          cancellationReason: _cancellationReason,
+          ...taskWithoutCancel
+        } = task;
         const paused = {
-          ...task,
+          ...(timeoutPause ? taskWithoutCancel : task),
           status: "waiting" as const,
           workState: "paused" as const,
           pause,
-          ...(capped ? { cappedOutputDigest: outputDigest } : {}),
+          ...(!timeoutPause && capped ? { cappedOutputDigest: outputDigest } : {}),
           autoResumePending:
+            !timeoutPause &&
             capped &&
             madeProgress &&
             pause.canContinueInSession &&
@@ -2178,12 +2206,17 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       const parentTurnItem = parentTask.turnItems.find(
         (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
       );
+      const pausedForTimeout =
+        task.workState === "paused" && task.pause?.reason === "execution_timeout";
       const updatedTask: OrchestrationV2Subagent = {
         ...taskWithoutPause,
         ...(workspace === undefined ? {} : { workspace }),
         structuredResult,
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
+        ...(pausedForTimeout && terminalStatus === "cancelled"
+          ? { cancellationReason: "execution_timeout" as const }
+          : {}),
         result: result.text,
         completedAt: now,
         updatedAt: now,

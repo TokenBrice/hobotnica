@@ -2238,16 +2238,22 @@ const make = Effect.gen(function* () {
         turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
       })
       .pipe(mapThreadManagementFailure);
-    // The child's end event commits before the parent's pause. Keep waiting for that pause.
+    // The child's end event commits before the parent's pause or timeout settlement. Keep waiting.
     const heldForPause =
       task.workState !== "paused" &&
       !settledTask &&
-      task.cancelledRunId === undefined &&
       taskWorkState === "result_available" &&
       taskResultRun !== undefined &&
-      (latestRootProviderFailure(taskResultRun, resultRecords.turnItems)?.class ===
-        "turn_limit_reached" ||
-        isUndeliveredCapContinuationFailure(taskResultRun, task, childControls.providerTurns));
+      ((task.cancellationReason === "execution_timeout" &&
+        isOrchestrationV2WorkActive(task.status)) ||
+        (task.cancelledRunId === undefined &&
+          (latestRootProviderFailure(taskResultRun, resultRecords.turnItems)?.class ===
+            "turn_limit_reached" ||
+            isUndeliveredCapContinuationFailure(
+              taskResultRun,
+              task,
+              childControls.providerTurns,
+            ))));
     const heldForWorkspace =
       !settledTask &&
       taskWorkState === "result_available" &&

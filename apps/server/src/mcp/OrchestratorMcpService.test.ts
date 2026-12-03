@@ -1685,6 +1685,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     "child question",
     "child approval",
     "parent commit after a child turn cap",
+    "parent commit after a child execution timeout",
     "interrupted pause delivery",
     "Node fetch's 300 s idle timeout",
   ] as const)("a task wait still returns on %s", (wake) =>
@@ -1700,7 +1701,9 @@ describe("OrchestratorMcpService provider resolution", () => {
       let holdAcknowledgement = wake === "interrupted completion delivery";
       const parentCompletion = wake === "parent completion" || holdAcknowledgement;
       const interruptedPause = wake === "interrupted pause delivery";
-      const turnCap = wake === "parent commit after a child turn cap" || interruptedPause;
+      const timeoutPause = wake === "parent commit after a child execution timeout";
+      const turnCap =
+        wake === "parent commit after a child turn cap" || timeoutPause || interruptedPause;
       const releasedPauses: RunId[] = [];
       const nestedId = NodeId.make("node:mcp-wait-nested");
       const childRunId = RunId.make("run:mcp-wait-child");
@@ -1727,17 +1730,20 @@ describe("OrchestratorMcpService provider resolution", () => {
         childThreadId,
         model: "gpt-5.4",
         status: ready && terminal ? "completed" : ready && turnCap ? "waiting" : "running",
+        ...(!ready && timeoutPause
+          ? { cancelledRunId: childRunId, cancellationReason: "execution_timeout" as const }
+          : {}),
         ...(ready && turnCap
           ? {
               workState: "paused",
               pause: {
                 sourceRunId: childRunId,
                 ...(interruptedPause ? { occurrenceRunId: failedContinuationId } : {}),
-                reason: "turn_limit",
+                reason: timeoutPause ? "execution_timeout" : "turn_limit",
                 partialSummary: "Partial report",
-                requiredNativeSessionId: null,
-                canContinueInSession: false,
-                remainingContinuations: 0,
+                requiredNativeSessionId: timeoutPause ? "native:timeout" : null,
+                canContinueInSession: timeoutPause,
+                remainingContinuations: timeoutPause ? 3 : 0,
               },
             }
           : {}),
@@ -1751,11 +1757,13 @@ describe("OrchestratorMcpService provider resolution", () => {
               id: childRunId,
               ordinal: 1,
               rootNodeId: childRootId,
-              status: turnCap
-                ? "failed"
-                : wake === "nested child completion" || (ready && terminal)
-                  ? "completed"
-                  : "running",
+              status: timeoutPause
+                ? "interrupted"
+                : turnCap
+                  ? "failed"
+                  : wake === "nested child completion" || (ready && terminal)
+                    ? "completed"
+                    : "running",
               startedAt: DateTime.makeUnsafe(0),
               completedAt: ready && terminal ? DateTime.makeUnsafe(1) : null,
             },
@@ -1765,18 +1773,19 @@ describe("OrchestratorMcpService provider resolution", () => {
               ? [{ id: nestedId, status: ready ? "completed" : "running" }]
               : [],
           nodes: [{ id: childRootId, runId: childRunId }],
-          turnItems: turnCap
-            ? [
-                {
-                  type: "error",
-                  runId: childRunId,
-                  nodeId: childRootId,
-                  ordinal: 1,
-                  status: "failed",
-                  failure: { class: "turn_limit_reached", message: "Reached the turn cap" },
-                },
-              ]
-            : [],
+          turnItems:
+            turnCap && !timeoutPause
+              ? [
+                  {
+                    type: "error",
+                    runId: childRunId,
+                    nodeId: childRootId,
+                    ordinal: 1,
+                    status: "failed",
+                    failure: { class: "turn_limit_reached", message: "Reached the turn cap" },
+                  },
+                ]
+              : [],
           runtimeRequests:
             ready && !terminal && !turnCap
               ? [
@@ -1878,6 +1887,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           }
           const result = yield* Fiber.join(waiting);
           assert.equal(result.status, "paused");
+          assert.equal(result.pause?.reason, timeoutPause ? "execution_timeout" : "turn_limit");
           assert.equal(result.summary, "Partial report");
           assert.isNull(result.latestTerminalRunId);
           assert.deepEqual(upgrades, [childRunId]);

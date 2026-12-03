@@ -649,7 +649,12 @@ function resolveCompareSeatStatusLabel(
 ): string {
   if (entry.isFailed) return "Failed";
   if (entry.isPaused) return "Paused";
-  if (entry.isStopped) return entry.status === "cancelled" ? "Stopped" : "Interrupted";
+  if (entry.isStopped) {
+    if (entry.cancellationReason === "execution_timeout") {
+      return "Timed out";
+    }
+    return entry.status === "cancelled" ? "Stopped" : "Interrupted";
+  }
   if (entry.isActive) return "Running";
   if (verdict.kind !== "neutral") return verdict.label;
   return "Done";

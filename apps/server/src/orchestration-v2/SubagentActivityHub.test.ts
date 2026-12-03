@@ -74,6 +74,12 @@ function makeSubagentRecord(
     updatedAt: overrides.updatedAt ?? now,
     ...(overrides.modelSelection === undefined ? {} : { modelSelection: overrides.modelSelection }),
     ...(overrides.progress === undefined ? {} : { progress: overrides.progress }),
+    ...(overrides.executionTimeoutMs === undefined
+      ? {}
+      : { executionTimeoutMs: overrides.executionTimeoutMs }),
+    ...(overrides.cancellationReason === undefined
+      ? {}
+      : { cancellationReason: overrides.cancellationReason }),
   };
 }
 
@@ -2275,4 +2281,88 @@ describe("SubagentActivityHub", () => {
       anchoredSteps.some((step) => step.text === "Step 14" && step.status === "pending"),
     );
   });
+
+  it.effect(
+    "propagates executionTimeoutMs and cancellationReason and clears cancellationReason on pause",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make();
+        const parentId = ThreadId.make("thread-parent-timeout");
+        const childId = ThreadId.make("thread-child-timeout");
+        const subId = NodeId.make("sub-timeout-1");
+        const t0 = DateTime.makeUnsafe("2026-11-28T02:00:00.000Z");
+        const t1 = DateTime.makeUnsafe("2026-11-28T02:05:00.000Z");
+        const t2 = DateTime.makeUnsafe("2026-11-28T02:06:00.000Z");
+
+        const base = makeSubagentRecord({
+          id: subId,
+          threadId: parentId,
+          origin: "app_owned",
+          childThreadId: childId,
+          title: "Timed Worker",
+          executionTimeoutMs: 1_200_000,
+          cancellationReason: "execution_timeout",
+          status: "running",
+          updatedAt: t0,
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-sub-timeout-mark"),
+          type: "subagent.updated",
+          threadId: parentId,
+          occurredAt: t0,
+          payload: base,
+        });
+        const marked = (yield* hub.getSnapshot()).find((entry) => entry.key === childId)!;
+        assert.equal(marked.executionTimeoutMs, 1_200_000);
+        assert.equal(marked.cancellationReason, "execution_timeout");
+
+        const { cancellationReason: _dropped, ...pausedBase } = base;
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-sub-timeout-pause"),
+          type: "delegated_task.paused",
+          threadId: parentId,
+          occurredAt: t1,
+          payload: {
+            ...pausedBase,
+            status: "waiting",
+            workState: "paused",
+            pause: {
+              sourceRunId: RunId.make("run-child-1"),
+              reason: "execution_timeout",
+              partialSummary: "Halfway",
+              requiredNativeSessionId: "native-1",
+              canContinueInSession: true,
+              remainingContinuations: 3,
+            },
+            updatedAt: t1,
+          },
+        });
+        const paused = (yield* hub.getSnapshot()).find((entry) => entry.key === childId)!;
+        assert.equal(paused.phase, "interrupted");
+        assert.equal(paused.workState, "paused");
+        assert.equal(paused.executionTimeoutMs, 1_200_000);
+        assert.isUndefined(paused.cancellationReason);
+        assert.equal(paused.pause?.reason, "execution_timeout");
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-sub-timeout-cancel"),
+          type: "subagent.updated",
+          threadId: parentId,
+          occurredAt: t2,
+          payload: {
+            ...pausedBase,
+            status: "cancelled",
+            cancellationReason: "execution_timeout",
+            completedAt: t2,
+            updatedAt: t2,
+          },
+        });
+        const cancelled = (yield* hub.getSnapshot()).find((entry) => entry.key === childId)!;
+        assert.equal(cancelled.phase, "interrupted");
+        assert.isUndefined(cancelled.workState);
+        assert.equal(cancelled.executionTimeoutMs, 1_200_000);
+        assert.equal(cancelled.cancellationReason, "execution_timeout");
+        assert.isUndefined(cancelled.pause);
+      }).pipe(Effect.scoped),
+  );
 });

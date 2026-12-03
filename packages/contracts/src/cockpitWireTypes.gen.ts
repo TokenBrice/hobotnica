@@ -2016,7 +2016,7 @@ export interface WireOrchestrationV2RemoteTaskChild {
 export type WireOrchestrationV2SubagentOrigin = "app_owned" | "provider_native";
 
 export interface WireDelegatedTaskPause {
-  readonly reason: "turn_limit";
+  readonly reason: "execution_timeout" | "turn_limit";
   readonly sourceRunId: string;
   readonly requiredNativeSessionId: string | null;
   readonly canContinueInSession: boolean;
@@ -2071,13 +2071,13 @@ export interface WireOrchestrationV2Subagent {
   readonly seatIndex?: number;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;
+  readonly cancellationReason?: "execution_timeout";
+  readonly executionTimeoutMs?: number;
   readonly remainingAutoContinuations?: number;
   readonly autoResumePending?: boolean;
   readonly observedPauseRunId?: string;
   readonly cappedOutputDigest?: string;
   readonly executedModel?: string;
-  readonly executionTimeoutMs?: number;
-  readonly cancellationReason?: "execution_timeout";
   readonly completionDelivery?: WireOrchestrationV2DelegatedCompletionTaskDelivery;
   readonly cancelledRunId?: string;
 }
@@ -6502,6 +6502,8 @@ export interface WireSubagentTelemetryEntry {
   readonly effort?: string | null;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;
+  readonly cancellationReason?: "execution_timeout";
+  readonly executionTimeoutMs?: number;
   readonly toolCallCount?: number;
   readonly failureSummary?: string | null;
   readonly failureClass?: string | null;
@@ -6559,6 +6561,8 @@ export interface WireOrchestrationV2SubagentSummary {
   readonly effort?: string | null;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;
+  readonly cancellationReason?: "execution_timeout";
+  readonly executionTimeoutMs?: number;
   readonly toolCallCount?: number;
   readonly failureSummary?: string | null;
   readonly failureClass?: string | null;

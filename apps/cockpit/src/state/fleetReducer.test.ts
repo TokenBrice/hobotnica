@@ -37,7 +37,7 @@ import {
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
 } from "./subagentDetails.ts";
-import { describeAgentStatus, summarizeFleet } from "./subagentFormat.ts";
+import { describeAgentStatus, formatPausedReason, summarizeFleet } from "./subagentFormat.ts";
 import { makeProjection as baseMakeProjection } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
@@ -1772,4 +1772,142 @@ it("derives the wave topic beside a roster name and falls back to the roster nam
       launch("dt-c", "Security Audit: Auth"),
     ]),
   ).toBe("Custom topic");
+});
+
+it("propagates execution_timeout metadata and formats Timed out status across paused and cancelled agents", () => {
+  const root = "thread-timeout";
+  const projection = makeProjection(root, [
+    {
+      id: "sub-timed-cancelled",
+      threadId: root,
+      runId: "run-1",
+      parentNodeId: "node-1",
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: "codex",
+      providerInstanceId: "codex",
+      providerThreadId: null,
+      childThreadId: "child-timed-cancelled",
+      nativeTaskRef: null,
+      prompt: "Long run",
+      title: "Timed out task",
+      model: "gpt-6.2-astra",
+      status: "cancelled",
+      cancellationReason: "execution_timeout",
+      executionTimeoutMs: 1_200_000,
+      result: "Timed out",
+      startedAt: T0,
+      completedAt: "2026-11-27T10:20:00.000Z",
+      updatedAt: "2026-11-27T10:20:00.000Z",
+    },
+    {
+      id: "sub-stopped",
+      threadId: root,
+      runId: "run-1",
+      parentNodeId: "node-1",
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: "codex",
+      providerInstanceId: "codex",
+      providerThreadId: null,
+      childThreadId: "child-stopped",
+      nativeTaskRef: null,
+      prompt: "Stopped run",
+      title: "Stopped task",
+      model: "gpt-6.2-astra",
+      status: "cancelled",
+      result: "Cancelled",
+      startedAt: T0,
+      completedAt: "2026-11-27T10:05:00.000Z",
+      updatedAt: "2026-11-27T10:05:00.000Z",
+    },
+  ]);
+
+  const summaries: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [
+    makeSummary({
+      key: "child-timed-summary",
+      subagentId: "sub-timed-summary",
+      threadId: root,
+      childThreadId: "child-timed-summary",
+      title: "Summary timed out",
+      status: "cancelled",
+      phase: "interrupted",
+      cancellationReason: "execution_timeout",
+    }),
+  ];
+
+  const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+    "child-timed-paused": makeTelemetry({
+      key: "child-timed-paused",
+      subagentId: "sub-timed-paused",
+      owningThreadId: root,
+      childThreadId: "child-timed-paused",
+      title: "Paused on timeout",
+      phase: "interrupted",
+      completedAtMs: null,
+      workState: "paused",
+      executionTimeoutMs: 1_200_000,
+      pause: {
+        sourceRunId: "child-run-1",
+        reason: "execution_timeout",
+        partialSummary: "Halfway through",
+        requiredNativeSessionId: "native-1",
+        canContinueInSession: true,
+        remainingContinuations: 3,
+      },
+    }),
+  };
+
+  const agents = selectFleetAgentsForThread({
+    threadId: root,
+    telemetryByKey,
+    summaries,
+    projection,
+  });
+
+  const timedCancelled = agents.find((agent) => agent.key === "child-timed-cancelled")!;
+  expect(timedCancelled.cancellationReason).toBe("execution_timeout");
+  expect(timedCancelled.executionTimeoutMs).toBe(1_200_000);
+  expect(describeAgentStatus(timedCancelled)).toMatchObject({
+    kind: "stopped",
+    label: "Timed out",
+    detail: "Timed out (20m)",
+  });
+
+  const timedSummary = agents.find((agent) => agent.key === "child-timed-summary")!;
+  expect(timedSummary.cancellationReason).toBe("execution_timeout");
+  expect(timedSummary.executionTimeoutMs).toBeUndefined();
+  expect(describeAgentStatus(timedSummary)).toMatchObject({
+    kind: "stopped",
+    label: "Timed out",
+    detail: null,
+  });
+
+  const manualStopped = agents.find((agent) => agent.key === "child-stopped")!;
+  expect(manualStopped.cancellationReason).toBeUndefined();
+  expect(describeAgentStatus(manualStopped)).toMatchObject({
+    kind: "stopped",
+    label: "Stopped",
+    detail: null,
+  });
+
+  const timedPaused = agents.find((agent) => agent.key === "child-timed-paused")!;
+  expect(timedPaused.executionTimeoutMs).toBe(1_200_000);
+  expect(describeAgentStatus(timedPaused)).toMatchObject({
+    kind: "paused",
+    label: "Paused",
+    detail: "Timed out (20m)",
+  });
+  expect(formatPausedReason(timedPaused.pause!, 1_200_000)).toBe("Timed out (20m)");
+  expect(formatPausedReason(timedPaused.pause!)).toBe("Timed out");
+  expect(formatPausedReason({ ...timedPaused.pause!, reason: "turn_limit" }, 1_200_000)).toBe(
+    "Turn limit reached",
+  );
+
+  const digest = buildCouncilCompareDigest([
+    { entry: timedCancelled, verdict: parseCouncilVerdict(""), markdown: "" },
+    { entry: manualStopped, verdict: parseCouncilVerdict(""), markdown: "" },
+  ]);
+  expect(digest).toContain("| Timed out task | Codex · gpt-6.2-astra | Timed out |");
+  expect(digest).toContain("| Stopped task | Codex · gpt-6.2-astra | Stopped |");
 });

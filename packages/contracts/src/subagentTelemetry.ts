@@ -11,6 +11,11 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 
+export const DelegatedExecutionTimeoutMs = Schema.Int.check(
+  Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 }),
+);
+export const DelegatedTaskCancellationReason = Schema.Literal("execution_timeout");
+
 export const DelegatedTaskContinuationModes = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -19,7 +24,7 @@ export const DelegatedTaskContinuationModes = Schema.Struct({
 export const DelegatedTaskPause = Schema.Struct({
   sourceRunId: RunId,
   occurrenceRunId: Schema.optionalKey(RunId),
-  reason: Schema.Literal("turn_limit"),
+  reason: Schema.Literals(["turn_limit", "execution_timeout"]),
   partialSummary: Schema.NullOr(Schema.String),
   partialSummaryTruncated: Schema.optionalKey(Schema.Boolean),
   partialSummarySourceRunId: Schema.optionalKey(RunId),
@@ -143,6 +148,8 @@ export const SubagentTelemetryEntry = Schema.Struct({
   phase: SubagentActivityPhase,
   workState: Schema.optionalKey(Schema.Literal("paused")),
   pause: Schema.optionalKey(DelegatedTaskPause),
+  cancellationReason: Schema.optionalKey(DelegatedTaskCancellationReason),
+  executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs),
   activeToolName: Schema.NullOr(Schema.String),
   currentActivityLabel: Schema.NullOr(
     Schema.String.check(Schema.isMaxLength(SUBAGENT_ACTIVITY_LABEL_MAX_CHARS)),
@@ -229,6 +236,8 @@ export const OrchestrationV2SubagentSummary = Schema.Struct({
   phase: SubagentActivityPhase,
   workState: Schema.optionalKey(Schema.Literal("paused")),
   pause: Schema.optionalKey(DelegatedTaskPause),
+  cancellationReason: Schema.optionalKey(DelegatedTaskCancellationReason),
+  executionTimeoutMs: Schema.optionalKey(DelegatedExecutionTimeoutMs),
   promptPreview: Schema.String.check(Schema.isMaxLength(SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS)),
   resultPreview: Schema.NullOr(
     Schema.String.check(Schema.isMaxLength(SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS)),

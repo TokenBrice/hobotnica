@@ -59,6 +59,7 @@ import {
   type ChildPendingOperatorAction,
 } from "../state/shellReducer.ts";
 import { formatCompactModelEffort } from "../state/subagentDetails.ts";
+import { formatPausedReason } from "../state/subagentFormat.ts";
 import {
   selectPendingOperatorActions,
   type ThreadPendingOperatorAction,
@@ -300,7 +301,9 @@ function PausedTaskCard({
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 text-xs">
           <div className="truncate font-medium text-[var(--ink-primary)]">{agent.title}</div>
-          <div className="text-2xs text-[var(--status-needs-you)]">Turn limit reached</div>
+          <div className="text-2xs text-[var(--status-needs-you)]">
+            {formatPausedReason(agent.pause, agent.executionTimeoutMs)}
+          </div>
         </div>
         <button
           type="button"

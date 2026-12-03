@@ -51,6 +51,8 @@ export interface FleetAgentEntry {
   readonly isStopped: boolean;
   readonly isPaused: boolean;
   readonly pause: WireDelegatedTaskPause | null;
+  readonly cancellationReason?: WireOrchestrationV2Subagent["cancellationReason"];
+  readonly executionTimeoutMs?: number;
   readonly activeToolName: string | null;
   readonly currentActivityLabel: string | null;
   readonly latestSnippet: string | null;
@@ -797,6 +799,10 @@ function deriveFleetAgents(
       nonEmptyString(telemetry?.nativeSessionId) ??
       nonEmptyString(proj?.nativeTaskRef?.nativeId) ??
       null;
+    const cancellationReason =
+      proj?.cancellationReason ?? summary?.cancellationReason ?? telemetry?.cancellationReason;
+    const executionTimeoutMs =
+      proj?.executionTimeoutMs ?? summary?.executionTimeoutMs ?? telemetry?.executionTimeoutMs;
 
     return {
       key,
@@ -822,6 +828,8 @@ function deriveFleetAgents(
       isStopped,
       isPaused: pause !== null,
       pause,
+      ...(cancellationReason === undefined ? {} : { cancellationReason }),
+      ...(executionTimeoutMs === undefined ? {} : { executionTimeoutMs }),
       activeToolName: telemetry?.activeToolName ?? summary?.activeToolName ?? null,
       currentActivityLabel:
         telemetry?.currentActivityLabel ??

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Resumable delegated execution timeouts and Cockpit timed-out status:** `delegate_task` and `delegate_wave` now describe `executionTimeoutMs` as an optional cap to omit unless bounded or requested. When a delegated child with a resumable native session hits `executionTimeoutMs`, it pauses (`reason: "execution_timeout"`) instead of immediately terminating, waking the parent and surfacing **Continue** and **Stop** controls in the Cockpit; explicitly resuming grants one fresh timeout budget window, while stopping or exhausting continuations settles terminally with `cancellationReason: "execution_timeout"`. Fleet Rail, Delegation Wave Cards, Needs You Tray, Live Child Inspector, and Council Compare now label timed-out pauses and cancellations as **Timed out** (with the configured budget when known) instead of generic **Stopped** or **Turn limit reached**.
+
 ### Removed
 
 - **Startup Codex provider worker fencing:** Removes the temporary startup fencing path (`Fencing.ts`, `Scope.ts`, `FencedWorkerInstances`, and `ServerSecretStore.removeByPrefix`) retained in `v0.2.9` to stop leftover `v0.2.8` worker scopes, completing the two-release Codex worker pilot retirement.

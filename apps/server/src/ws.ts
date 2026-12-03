@@ -519,6 +519,12 @@ function summarizeSubagentWithOverlay(
     ...(subagent.workState === "paused" && subagent.pause !== undefined
       ? { workState: "paused" as const, pause: subagent.pause }
       : {}),
+    ...(subagent.cancellationReason === undefined
+      ? {}
+      : { cancellationReason: subagent.cancellationReason }),
+    ...(subagent.executionTimeoutMs === undefined
+      ? {}
+      : { executionTimeoutMs: subagent.executionTimeoutMs }),
     promptPreview,
     resultPreview,
     activeToolName: subagent.workState === "paused" ? null : (overlay?.activeToolName ?? null),
