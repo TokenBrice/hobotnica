@@ -6,10 +6,12 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { htmlRenderFrameHeight } from "@hobotnica/shared/htmlRender";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as NodeDgram from "node:dgram";
 import type * as NodeDns from "node:dns";
 import * as NodeDnsPromises from "node:dns/promises";
@@ -23,7 +25,12 @@ import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { MISSING_TEST_BROWSER, testBrowserExecutable } from "../testUtils/testBrowser.ts";
-import { launchBrowser } from "./headlessChrome.ts";
+import {
+  BrowserLauncher,
+  type HeadlessBrowser,
+  launchBrowser,
+  type LaunchBrowser,
+} from "./headlessChrome.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 
 // Real-Chromium cases; CI runs them in the test_server_browser job (see serverCiExcludes.ts).
@@ -66,8 +73,9 @@ vi.mock("node:dns/promises", async (importOriginal) => {
   };
 });
 
-const layerHtmlRender = (executable: string) =>
+const layerHtmlRender = (executable: string, browserLayer: Layer.Layer<never> = Layer.empty) =>
   HtmlRender.layer.pipe(
+    Layer.provide(browserLayer),
     Layer.provide(
       Layer.succeed(
         PreviewBrowser.PreviewBrowser,
@@ -110,29 +118,56 @@ describe("HtmlRender in a real browser", () => {
     Effect.gen(function* () {
       const executable = yield* Effect.sync(() => testBrowserExecutable());
       if (!executable) return ctx.skip(MISSING_TEST_BROWSER);
-      const noSandbox = PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment);
-      // A cold capture launches first; a warm one claims the pool's already launched spare.
-      const started = yield* Clock.currentTimeMillis;
-      const browser = yield* launchBrowser({ executable, noSandbox });
-      const launched = yield* Clock.currentTimeMillis;
-      const capture = yield* browser.capture({
-        html: `<p>Report</p><script>console.log("x" + "\u{1F600}".repeat(300));</script>`,
-        appearance: "dark",
-        width: 728,
-        urlFragment: "",
-      });
-      const captured = yield* Clock.currentTimeMillis;
-      const cold = captured - started;
-      const warm = captured - launched;
-      yield* Effect.promise(() =>
-        ctx.annotate(`HTML preview capture latency: cold ${cold} ms, warm ${warm} ms`),
+      const launched = yield* Queue.unbounded<number>();
+      const spareReady = yield* Deferred.make<number>();
+      const capturedPids: Array<number> = [];
+      const observedLauncher: LaunchBrowser = (input) =>
+        launchBrowser(input).pipe(
+          Effect.map((browser): HeadlessBrowser => ({
+            pid: browser.pid,
+            isConnected: browser.isConnected,
+            // WarmChromePool reads `browser.disconnected` right after publishing `candidate.browser`.
+            get disconnected() {
+              Deferred.doneUnsafe(spareReady, Effect.succeed(browser.pid));
+              return browser.disconnected;
+            },
+            capture: (captureInput) =>
+              Effect.sync(() => {
+                capturedPids.push(browser.pid);
+              }).pipe(Effect.andThen(browser.capture(captureInput))),
+          })),
+          Effect.tap((browser) => Queue.offer(launched, browser.pid)),
+        );
+      const html = `<p>Report</p><script>console.log("x" + "\u{1F600}".repeat(300));</script>`;
+      yield* Effect.gen(function* () {
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const coldStarted = yield* Clock.currentTimeMillis;
+        const first = yield* htmlRender.preview({ html });
+        const cold = (yield* Clock.currentTimeMillis) - coldStarted;
+        const coldPid = yield* Queue.take(launched);
+        const sparePid = yield* Deferred.await(spareReady);
+        expect(sparePid).not.toBe(coldPid);
+
+        const warmStarted = yield* Clock.currentTimeMillis;
+        const second = yield* htmlRender.preview({ html });
+        const warm = (yield* Clock.currentTimeMillis) - warmStarted;
+        yield* Effect.promise(() =>
+          ctx.annotate(`HTML preview capture latency: cold ${cold} ms, warm ${warm} ms`),
+        );
+        expect(capturedPids).toEqual([coldPid, sparePid]);
+        expect(cold).toBeLessThan(20_000);
+        expect(warm).toBeLessThan(20_000);
+        for (const result of [first, second]) {
+          const logged = result.consoleMessages[0]?.text ?? "";
+          expect(logged.isWellFormed()).toBe(true);
+          expect(logged).toHaveLength(500);
+        }
+      }).pipe(
+        Effect.provide(
+          layerHtmlRender(executable, Layer.succeed(BrowserLauncher, observedLauncher)),
+        ),
       );
-      expect(warm).toBeLessThanOrEqual(cold);
-      expect(cold).toBeLessThan(20_000);
-      const logged = capture.consoleMessages[0]?.text ?? "";
-      expect(logged.isWellFormed()).toBe(true);
-      expect(logged).toHaveLength(500);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }),
   );
 
   it.live("matches preview media queries and text colors to the requested appearance", (ctx) =>

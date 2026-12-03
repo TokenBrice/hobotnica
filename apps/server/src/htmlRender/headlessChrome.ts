@@ -201,7 +201,7 @@ export const ProcessGroupAlive = Context.Reference<
   defaultValue: () => defaultProcessGroupAlive,
 });
 
-export const killProcessGroup = (pgid: number) =>
+const killProcessGroup = (pgid: number) =>
   Effect.sync(() => {
     try {
       process.kill(-pgid, "SIGKILL");
@@ -228,6 +228,19 @@ const browserCall = <A>(reason: string, run: () => Promise<A>) =>
     catch: (cause) => new HtmlRenderBrowserError({ reason, cause }),
   });
 
+const boundedBrowserCall = <A>(
+  reason: string,
+  run: () => Promise<A>,
+  timeoutReason: string,
+  timeout: Duration.Input = COMMAND_TIMEOUT,
+) =>
+  browserCall(reason, run).pipe(
+    Effect.timeoutOrElse({
+      duration: timeout,
+      orElse: () => Effect.fail(new HtmlRenderBrowserError({ reason: timeoutReason })),
+    }),
+  );
+
 // Playwright appends Chrome's output only when Chrome ran, and rewrites sandbox refusals
 // into a note that drops Chrome's own wording.
 const launchFailure = (cause: unknown) => {
@@ -245,16 +258,26 @@ const launchFailure = (cause: unknown) => {
 };
 
 // Playwright hides the process; a pid of 0 leaves retirement to Playwright's own close.
-const browserPid = async (browser: Browser) => {
-  try {
+const browserPid = Effect.fn("headlessChrome.browserPid")(function* (browser: Browser) {
+  return yield* browserCall("the browser process id could not be read", async () => {
     const session = await browser.newBrowserCDPSession();
-    const { processInfo } = await session.send("SystemInfo.getProcessInfo");
-    await session.detach();
-    return processInfo.find(({ type }) => type === "browser")?.id ?? 0;
-  } catch {
-    return 0;
-  }
-};
+    try {
+      const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+      return processInfo.find(({ type }) => type === "browser")?.id ?? 0;
+    } finally {
+      await session.detach().catch(constVoid);
+    }
+  }).pipe(
+    Effect.orElseSucceed(() => 0),
+    Effect.timeoutOrElse({
+      duration: COMMAND_TIMEOUT,
+      orElse: () =>
+        Effect.fail(
+          new HtmlRenderBrowserError({ reason: "the browser did not reply after launch" }),
+        ),
+    }),
+  );
+});
 
 // Only a verified group leader is eligible for group signals; a pid of 0 or 1 would hit far more.
 const ownGroupLeader = Effect.fn("headlessChrome.ownGroupLeader")(function* (pid: number) {
@@ -278,14 +301,53 @@ const scratchDirectory = Effect.gen(function* () {
   );
 });
 
+/** Attach scoped retirement, process-group tracking, and capture handling to a launched browser. */
+export const attachBrowser = Effect.fn("headlessChrome.attachBrowser")(function* (
+  acquireBrowser: Effect.Effect<Browser, HtmlRenderBrowserError>,
+) {
+  let verifiedLeader: number | undefined;
+  // The launch settles before release, so its process tree is never orphaned mid-start.
+  const browser = yield* Effect.acquireRelease(acquireBrowser, (browser) =>
+    Effect.gen(function* () {
+      // Playwright asks Chrome to quit over CDP first; signals can miss a confined
+      // browser (AppArmor in LXC).
+      yield* browserCall("the browser did not close", () => browser.close()).pipe(
+        Effect.timeout(CLOSE_TIMEOUT),
+        Effect.ignore,
+      );
+      if (verifiedLeader !== undefined) {
+        yield* awaitProcessGroupExit(verifiedLeader, killProcessGroup(verifiedLeader));
+      }
+    }),
+  );
+
+  // Register close cleanup before PID discovery so interruption or a stalled browser cannot leak it.
+  const pid = yield* browserPid(browser);
+  // Verify group leadership while Chrome is live; after close `/proc/<pid>/stat` is already gone.
+  verifiedLeader = yield* ownGroupLeader(pid);
+
+  const disconnected = yield* Deferred.make<void>();
+  browser.on("disconnected", () => Deferred.doneUnsafe(disconnected, Effect.void));
+  if (!browser.isConnected()) Deferred.doneUnsafe(disconnected, Effect.void);
+
+  const capture = (captureInput: CaptureInput) =>
+    captureIn(browser, captureInput).pipe(Effect.scoped);
+
+  return {
+    pid,
+    isConnected: () => browser.isConnected(),
+    disconnected: Deferred.await(disconnected),
+    capture,
+  } satisfies HeadlessBrowser;
+});
+
 /** A single-use browser, separate from the interactive preview browser, under a dead proxy. */
 export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function* (
   input: LaunchInput,
 ) {
   const path = yield* Path.Path;
   const directory = yield* scratchDirectory;
-  // The launch settles before release, so its process tree is never orphaned mid-start.
-  const { browser, pid } = yield* Effect.acquireRelease(
+  return yield* attachBrowser(
     Effect.tryPromise({
       try: async () => {
         // The persistent default context opens about:blank, starting a renderer before any capture.
@@ -315,37 +377,11 @@ export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function*
             ],
           },
         );
-        const browser = defaultContext.browser()!;
-        return { browser, pid: await browserPid(browser) };
+        return defaultContext.browser()!;
       },
       catch: launchFailure,
     }),
-    ({ browser, pid }) =>
-      Effect.gen(function* () {
-        // Playwright asks Chrome to quit over CDP first; signals can miss a confined
-        // browser (AppArmor in LXC).
-        yield* browserCall("the browser did not close", () => browser.close()).pipe(
-          Effect.timeout(CLOSE_TIMEOUT),
-          Effect.ignore,
-        );
-        const leader = yield* ownGroupLeader(pid);
-        if (leader !== undefined) yield* awaitProcessGroupExit(leader, killProcessGroup(leader));
-      }),
   );
-
-  const disconnected = yield* Deferred.make<void>();
-  browser.on("disconnected", () => Deferred.doneUnsafe(disconnected, Effect.void));
-  if (!browser.isConnected()) Deferred.doneUnsafe(disconnected, Effect.void);
-
-  const capture = (captureInput: CaptureInput) =>
-    captureIn(browser, captureInput).pipe(Effect.scoped);
-
-  return {
-    pid,
-    isConnected: () => browser.isConnected(),
-    disconnected: Deferred.await(disconnected),
-    capture,
-  } satisfies HeadlessBrowser;
 });
 
 export type LaunchBrowser = (
@@ -361,6 +397,41 @@ export const BrowserLauncher = Context.Reference<LaunchBrowser>(
   { defaultValue: () => launchBrowser },
 );
 
+const acquireBrowserContext = Effect.fn("headlessChrome.acquireBrowserContext")(function* (
+  browser: Browser,
+  options: Parameters<Browser["newContext"]>[0],
+) {
+  return yield* Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      let handedOff = false;
+      let creating: Promise<BrowserContext> | undefined;
+      const closeIfLate = () => {
+        void creating?.then((context) => {
+          if (!handedOff) return context.close().catch(constVoid);
+        }, constVoid);
+      };
+      const context = yield* restore(
+        boundedBrowserCall(
+          "the capture context could not be created",
+          () => {
+            creating = browser.newContext(options);
+            return creating;
+          },
+          "creating the capture context did not reply",
+        ),
+      ).pipe(Effect.onError(() => Effect.sync(closeIfLate)));
+      handedOff = true;
+      yield* Effect.addFinalizer(() =>
+        browserCall("the capture context did not close", () => context.close()).pipe(
+          Effect.timeout(CLOSE_TIMEOUT),
+          Effect.ignore,
+        ),
+      );
+      return context;
+    }),
+  );
+});
+
 const captureIn = Effect.fnUntraced(function* (browser: Browser, input: CaptureInput) {
   const proxy = yield* publicProxy.pipe(
     Effect.mapError(
@@ -368,29 +439,28 @@ const captureIn = Effect.fnUntraced(function* (browser: Browser, input: CaptureI
     ),
   );
   // An isolated context per capture: Chrome's default context can stall Fetch interception.
-  const context = yield* Effect.acquireRelease(
-    browserCall("the capture context could not be created", () =>
-      browser.newContext({
-        proxy: { server: `socks5://127.0.0.1:${proxy.port}`, bypass: PROXY_BYPASS_LIST },
-        viewport: { width: input.width, height: VIEWPORT_HEIGHT },
-        deviceScaleFactor: 1,
-        colorScheme: input.appearance,
-        acceptDownloads: false,
-      }),
-    ),
-    (context: BrowserContext) =>
-      browserCall("the capture context did not close", () => context.close()).pipe(
-        Effect.timeout(CLOSE_TIMEOUT),
-        Effect.ignore,
-      ),
-  );
+  const context = yield* acquireBrowserContext(browser, {
+    proxy: { server: `socks5://127.0.0.1:${proxy.port}`, bypass: PROXY_BYPASS_LIST },
+    viewport: { width: input.width, height: VIEWPORT_HEIGHT },
+    deviceScaleFactor: 1,
+    colorScheme: input.appearance,
+    acceptDownloads: false,
+  });
   // Runs before page scripts in every frame, including out-of-process ones.
-  yield* browserCall("the capture context could not be prepared", () =>
-    context.addInitScript({ content: REMOVE_WEBRTC }),
+  yield* boundedBrowserCall(
+    "the capture context could not be prepared",
+    () => context.addInitScript({ content: REMOVE_WEBRTC }),
+    "preparing the capture context did not reply",
   );
-  const page = yield* browserCall("the capture page could not be opened", () => context.newPage());
-  const session = yield* browserCall("the capture page could not be inspected", () =>
-    context.newCDPSession(page),
+  const page = yield* boundedBrowserCall(
+    "the capture page could not be opened",
+    () => context.newPage(),
+    "opening the capture page did not reply",
+  );
+  const session = yield* boundedBrowserCall(
+    "the capture page could not be inspected",
+    () => context.newCDPSession(page),
+    "inspecting the capture page did not reply",
   );
 
   const command = <A>(
@@ -398,13 +468,7 @@ const captureIn = Effect.fnUntraced(function* (browser: Browser, input: CaptureI
     run: (session: CDPSession) => Promise<A>,
     timeoutReason = `${method} did not reply`,
     timeout: Duration.Input = COMMAND_TIMEOUT,
-  ) =>
-    browserCall(`${method} failed`, () => run(session)).pipe(
-      Effect.timeoutOrElse({
-        duration: timeout,
-        orElse: () => Effect.fail(new HtmlRenderBrowserError({ reason: timeoutReason })),
-      }),
-    );
+  ) => boundedBrowserCall(`${method} failed`, () => run(session), timeoutReason, timeout);
 
   const { frameTree } = yield* command("Page.getFrameTree", (cdp) => cdp.send("Page.getFrameTree"));
   const mainFrameId = frameTree.frame.id;

@@ -20,6 +20,7 @@ import * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
+import type { Browser, BrowserContext } from "playwright-core";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -27,13 +28,14 @@ import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
 import {
+  attachBrowser,
   awaitProcessGroupExit,
   BrowserLauncher,
   hasLiveLinuxProcessGroupMember,
   HtmlRenderBrowserError,
-  killProcessGroup,
   type LaunchBrowser,
   ProcessGroupAlive,
+  withCaptureTimeout,
 } from "./headlessChrome.ts";
 import * as WarmChromePool from "./warmChromePool.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
@@ -339,7 +341,11 @@ describe("HTML preview Chromium pool", () => {
         const fs = yield* FileSystem.FileSystem;
         const probe = yield* makeProcessProbe;
         const descendant = `process.on("SIGTERM", () => {}); ${processProbeSource(probe.port)}`;
-        const leaderSource = `require("node:child_process").spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(descendant)}], { stdio: "ignore" }).unref();`;
+        const leaderSource = [
+          `require("node:child_process").spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(descendant)}], { stdio: "ignore" }).unref();`,
+          `process.on("SIGTERM", () => process.exit(0));`,
+          `setInterval(() => {}, 60_000);`,
+        ].join(" ");
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const leader = yield* spawner.spawn(
           ChildProcess.make(yield* HostProcess.ExecutablePath, ["-e", leaderSource], {
@@ -348,16 +354,114 @@ describe("HTML preview Chromium pool", () => {
           }),
         );
         const pid = yield* probe.started;
-        yield* leader.exitCode;
-        yield* awaitProcessGroupExit(leader.pid, killProcessGroup(leader.pid)).pipe(
+        const fakeBrowser = {
+          newBrowserCDPSession: async () => ({
+            send: async () => ({ processInfo: [{ type: "browser", id: leader.pid }] }),
+            detach: async () => {},
+          }),
+          close: async () => {},
+          isConnected: () => true,
+          on: () => {},
+        } as unknown as Browser;
+
+        const browserScope = yield* Scope.make();
+        const browser = yield* attachBrowser(Effect.succeed(fakeBrowser)).pipe(
+          Scope.provide(browserScope),
           TestClock.withLive,
         );
+        expect(browser.pid).toBe(leader.pid);
+        // Exit only the leader so `/proc/<leader>/stat` is gone before retirement runs.
+        process.kill(leader.pid, "SIGTERM");
+        yield* leader.exitCode;
+        expect(yield* fs.readFileString(`/proc/${leader.pid}/stat`).pipe(Effect.option)).toEqual(
+          Option.none(),
+        );
+        yield* Scope.close(browserScope, Exit.void).pipe(TestClock.withLive);
         const status = yield* fs.readFileString(`/proc/${pid}/status`).pipe(Effect.option);
         expect(Option.getOrElse(status, () => "State:\tZ")).toMatch(/^State:\s+Z/m);
         yield* probe.exited;
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   });
+
+  it.effect(
+    "bounds stalled PID discovery and capture context setup without blocking interruption",
+    () =>
+      Effect.gen(function* () {
+        let closedBrowsers = 0;
+        const stalledPidBrowser = {
+          newBrowserCDPSession: () => new Promise(() => {}),
+          close: async () => {
+            closedBrowsers += 1;
+          },
+          isConnected: () => true,
+          on: () => {},
+        } as unknown as Browser;
+
+        const interruptedLaunch = yield* attachBrowser(Effect.succeed(stalledPidBrowser)).pipe(
+          Effect.scoped,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.interrupt(interruptedLaunch);
+        expect(closedBrowsers).toBe(1);
+
+        const timedOutLaunch = yield* attachBrowser(Effect.succeed(stalledPidBrowser)).pipe(
+          Effect.scoped,
+          Effect.flip,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("5 seconds");
+        const launchError = yield* Fiber.join(timedOutLaunch);
+        expect(launchError).toBeInstanceOf(HtmlRenderBrowserError);
+        expect(launchError.reason).toBe("the browser did not reply after launch");
+        expect(closedBrowsers).toBe(2);
+
+        const contextRequests = yield* Queue.unbounded<void>();
+        const resolvers: Array<(context: BrowserContext) => void> = [];
+        const stalledContextBrowser = {
+          newBrowserCDPSession: () => Promise.reject(new Error("no cdp")),
+          newContext: () => {
+            Queue.offerUnsafe(contextRequests, undefined);
+            return new Promise<BrowserContext>((resolve) => {
+              resolvers.push(resolve);
+            });
+          },
+          close: async () => {
+            closedBrowsers += 1;
+          },
+          isConnected: () => true,
+          on: () => {},
+        } as unknown as Browser;
+
+        const browser = yield* attachBrowser(Effect.succeed(stalledContextBrowser));
+        expect(browser.pid).toBe(0);
+
+        const timedOutCapture = yield* withCaptureTimeout(
+          browser.capture({ html: "<p>Hi</p>", width: 728, appearance: "dark", urlFragment: "" }),
+        ).pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
+        yield* Queue.take(contextRequests);
+        yield* TestClock.adjust("5 seconds");
+        const captureError = yield* Fiber.join(timedOutCapture);
+        expect(captureError).toBeInstanceOf(HtmlRenderBrowserError);
+        expect(captureError.reason).toBe("creating the capture context did not reply");
+
+        let closedLateContext = 0;
+        resolvers.shift()?.({
+          close: async () => {
+            closedLateContext += 1;
+          },
+        } as unknown as BrowserContext);
+        yield* Effect.promise(() => Promise.resolve());
+        expect(closedLateContext).toBe(1);
+
+        const interruptedCapture = yield* withCaptureTimeout(
+          browser.capture({ html: "<p>Hi</p>", width: 728, appearance: "dark", urlFragment: "" }),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Queue.take(contextRequests);
+        yield* Fiber.interrupt(interruptedCapture);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 
   it.effect("skips incomplete RSS snapshots and drains an oversized idle process tree", () =>
     Effect.gen(function* () {
