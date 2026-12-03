@@ -2,21 +2,27 @@ import {
   providerSessionRecord,
   providerThreadRecord,
 } from "@hobotnica/provider-core/server/adapterSession";
-import { type ServerProviderModel, ThreadId } from "@hobotnica/contracts";
-import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import type {
+  ServerProviderModel,
+  ThreadId,
   ModelSelection,
   OrchestrationV2ProviderSession,
   OrchestrationV2ProviderThread,
   ProviderInstanceId,
 } from "@hobotnica/contracts";
+import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import type * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
   CODEX_DRIVER_KIND as CODEX_PROVIDER,
   CodexProviderCapabilitiesV2,
 } from "./codexIdentity.ts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
+import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
+import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
 // How long Stop waits for Codex to end the turn before the user is offered Force stop.
 
@@ -113,3 +119,80 @@ export const decodeCodexChildThread = Schema.decodeUnknownEffect(
     }),
   }),
 );
+
+export const makeCodexThreads = (ctx: CodexSessionContext) => {
+  const { client, adapterOptions } = ctx.adapter;
+  const { appliedThreadNames, threadClosings, activeTurns } = ctx.state;
+
+  const applyThreadName = Effect.fn("CodexAdapterV2.applyThreadName")(function* (
+    threadId: string,
+    name: string,
+  ) {
+    if (appliedThreadNames.get(threadId) === name) return;
+    const renamed = yield* client
+      .request("thread/name/set", { threadId, name })
+      .pipe(Effect.timeout("10 seconds"), Effect.isSuccess);
+    if (renamed) appliedThreadNames.set(threadId, name);
+    else appliedThreadNames.delete(threadId);
+  });
+
+  // Codex refuses to resume a session archived elsewhere until it is unarchived, and
+  // one it is still unloading after thread/unsubscribe until it emits thread/closed.
+  const resumeNativeThread = Effect.fn("CodexAdapterV2.resumeNativeThread")(function* (
+    threadId: string,
+    params: Record<string, unknown>,
+  ) {
+    const resume = client.raw.request("thread/resume", { threadId, ...params });
+    return yield* resume.pipe(
+      Effect.catchTags({
+        CodexAppServerRequestError: (cause) => {
+          if (/\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(cause.errorMessage)) {
+            return client.raw
+              .request("thread/unarchive", { threadId })
+              .pipe(Effect.andThen(resume));
+          }
+          if (/\bthread \S+ is closing\b/i.test(cause.errorMessage)) {
+            const closing = threadClosings.get(threadId);
+            return (
+              closing === undefined
+                ? Effect.void
+                : Deferred.await(closing).pipe(Effect.timeoutOption("10 seconds"))
+            ).pipe(Effect.andThen(resume));
+          }
+          return Effect.fail(cause);
+        },
+      }),
+    );
+  });
+
+  // turn/steer carries no settings, and the turns Codex starts on its own reuse the thread's.
+  const applyServiceTier = Effect.fn("CodexAdapterV2.applyServiceTier")(function* (
+    threadId: string,
+    modelSelection: ModelSelection | undefined,
+  ) {
+    const serviceTier =
+      adapterOptions.resolveRuntime === undefined
+        ? getCodexServiceTierOptionValue(modelSelection)
+        : undefined;
+    if (serviceTier === undefined) return;
+    const applied = yield* client.request("thread/settings/update", { threadId, serviceTier }).pipe(
+      Effect.as(true),
+      Effect.catch((cause) =>
+        Effect.logWarning("orchestration-v2.codex-service-tier-update-failed", {
+          cause,
+        }).pipe(Effect.as(false)),
+      ),
+    );
+    if (!applied) return;
+    for (const turn of (yield* Ref.get(activeTurns)).values()) {
+      if (turn.providerThread.nativeThreadRef?.nativeId === threadId) {
+        turn.appliedServiceTier = serviceTier;
+      }
+    }
+  });
+
+  return { applyThreadName, resumeNativeThread, applyServiceTier } satisfies Pick<
+    CodexOps,
+    "applyThreadName" | "resumeNativeThread" | "applyServiceTier"
+  >;
+};

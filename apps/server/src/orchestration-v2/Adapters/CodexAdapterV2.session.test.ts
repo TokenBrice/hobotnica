@@ -847,6 +847,93 @@ describe("CodexAdapterV2 process exit", () => {
 });
 
 describe("CodexAdapterV2 session initialize", () => {
+  it.effect("registers every server handler exactly once before openSession returns", () =>
+    Effect.gen(function* () {
+      const registrations: Array<readonly [kind: "notification" | "request", method: string]> = [];
+      const record = (kind: "notification" | "request", method: string) =>
+        Effect.sync(() => {
+          registrations.push([kind, method]);
+        });
+      const unexpectedRpc = () => Effect.die("Unexpected RPC while opening the Codex session");
+      const client: CodexClient.CodexAppServerClient["Service"] = {
+        request: unexpectedRpc,
+        notify: unexpectedRpc,
+        raw: {
+          notifications: Stream.empty,
+          requests: Stream.empty,
+          request: unexpectedRpc,
+          notify: unexpectedRpc,
+          respond: unexpectedRpc,
+          respondError: unexpectedRpc,
+        },
+        awaitTermination: Effect.never,
+        handleServerNotification: (method) => record("notification", method),
+        handleServerRequest: (method) => record("request", method),
+        handleUnknownServerNotification: () => record("notification", "*"),
+        handleUnknownServerRequest: () => record("request", "*"),
+      };
+      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+        instanceId: CODEX_DEFAULT_INSTANCE_ID,
+        settings: DEFAULT_CODEX_SETTINGS,
+        environment: {},
+        clientFactory: { open: () => Effect.succeed(client) },
+        digest: yield* Digest.Digest,
+        fileSystem: yield* FileSystem.FileSystem,
+        idAllocator: yield* IdAllocator.IdAllocatorV2,
+        serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig(
+          "handler-registration",
+        ).pipe(Effect.orDie),
+      });
+      yield* adapter.openSession({
+        threadId: ThreadId.make("thread-handler-registration"),
+        providerSessionId: ProviderSessionId.make("provider-session-handler-registration"),
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+
+      assert.deepEqual(registrations, [
+        ["notification", "item/agentMessage/delta"],
+        ["notification", "item/commandExecution/outputDelta"],
+        ["notification", "item/reasoning/summaryTextDelta"],
+        ["notification", "item/reasoning/textDelta"],
+        ["notification", "item/plan/delta"],
+        ["notification", "turn/plan/updated"],
+        ["notification", "account/rateLimits/updated"],
+        ["notification", "thread/tokenUsage/updated"],
+        ["notification", "thread/settings/updated"],
+        ["notification", "model/rerouted"],
+        ["notification", "mcpServer/startupStatus/updated"],
+        ["notification", "mcpServer/oauthLogin/completed"],
+        ["notification", "hook/completed"],
+        ["notification", "turn/started"],
+        ["notification", "thread/goal/updated"],
+        ["notification", "thread/goal/cleared"],
+        ["notification", "error"],
+        ["notification", "thread/closed"],
+        ["notification", "item/started"],
+        ["notification", "item/completed"],
+        ["request", "item/commandExecution/requestApproval"],
+        ["request", "item/fileChange/requestApproval"],
+        ["request", "item/permissions/requestApproval"],
+        ["request", "mcpServer/elicitation/request"],
+        ["request", "execCommandApproval"],
+        ["request", "applyPatchApproval"],
+        ["request", "item/tool/requestUserInput"],
+        ["notification", "turn/completed"],
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   const openReplaySession = (
     transcript: CodexReplay.CodexAppServerReplayTranscript,
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
