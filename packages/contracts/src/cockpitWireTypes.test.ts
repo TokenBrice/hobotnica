@@ -824,6 +824,11 @@ interface GoldenFixtureWireView {
     >;
   };
   readonly auxiliary: {
+    readonly subagentTelemetry: Extract<
+      WireOrchestrationV2SubagentTelemetryFrame,
+      { readonly type: "snapshot" }
+    >;
+    readonly subagentPage: WireOrchestrationV2GetThreadSubagentsResult;
     readonly commandOutputFrames: ReadonlyArray<WireCommandOutputFrame>;
     readonly worktreeSetupEvents: ReadonlyArray<WireWorktreeSetupEvent>;
     readonly threadFamily: WireOrchestrationV2ThreadFamily;
@@ -987,6 +992,9 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
 
     // 6. Auxiliary payloads
     expect(fixture.auxiliary.commandOutputFrames).toHaveLength(2);
+    expect(fixture.auxiliary.subagentTelemetry.entries[0]?.lifecycle).toEqual(
+      fixture.auxiliary.subagentPage.entries[0]?.lifecycle,
+    );
     expect(fixture.auxiliary.worktreeSetupEvents).toHaveLength(2);
     expect(fixture.auxiliary.threadFamily.threads).toHaveLength(2);
     expect(fixture.auxiliary.nativeChildWork.children).toHaveLength(1);

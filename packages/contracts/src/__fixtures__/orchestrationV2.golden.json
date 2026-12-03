@@ -6822,6 +6822,169 @@
     }
   },
   "auxiliary": {
+    "subagentTelemetry": {
+      "type": "snapshot",
+      "entries": [
+        {
+          "key": "thread-subagent-4",
+          "subagentId": "node-subagent-app",
+          "owningThreadId": "thread-main-1",
+          "parentThreadId": "thread-main-1",
+          "childThreadId": "thread-subagent-4",
+          "origin": "app_owned",
+          "waveId": "wave:wire-schema-review",
+          "rosterName": "Schema Review",
+          "seatIndex": 0,
+          "role": "auditor",
+          "title": "Audit wire schemas",
+          "providerDriver": "claudeAgent",
+          "providerInstanceId": "claudeAgent",
+          "model": "claude-opus-5-5",
+          "nativeSessionId": "native-sub-1",
+          "cwd": "/workspace/hobotnica-wt-wire",
+          "projectName": "hobotnica",
+          "phase": "tool_running",
+          "lifecycle": {
+            "phase": "working",
+            "atMs": 1780000000000
+          },
+          "activeToolName": "file_change",
+          "currentActivityLabel": "Edit orchestrationV2.ts",
+          "latestSnippet": "Verified counters",
+          "workingSet": [
+            {
+              "path": "/workspace/hobotnica/packages/contracts/src/orchestrationV2.ts",
+              "op": "edit",
+              "at": 1780000000000,
+              "source": "push"
+            }
+          ],
+          "planProgress": {
+            "completed": 2,
+            "total": 4,
+            "currentStep": "Run tests"
+          },
+          "tokenUsage": {
+            "inputTokens": 1200,
+            "outputTokens": 300,
+            "totalTokens": 1500
+          },
+          "pendingActions": [],
+          "startedAtMs": 1780000000000,
+          "updatedAtMs": 1780000000000,
+          "completedAtMs": null
+        },
+        {
+          "key": "node-subagent-native",
+          "subagentId": "node-subagent-native",
+          "owningThreadId": "thread-main-1",
+          "parentThreadId": "thread-main-1",
+          "childThreadId": null,
+          "origin": "provider_native",
+          "waveId": "wave:wire-schema-review",
+          "rosterName": "Schema Review",
+          "seatIndex": 0,
+          "role": "auditor",
+          "title": "Audit wire schemas",
+          "providerDriver": "claudeAgent",
+          "providerInstanceId": "claudeAgent",
+          "model": "claude-opus-5-5",
+          "nativeSessionId": "native-sub-1",
+          "cwd": "/workspace/hobotnica-wt-wire",
+          "projectName": "hobotnica",
+          "phase": "tool_running",
+          "activeToolName": "file_change",
+          "currentActivityLabel": "Edit orchestrationV2.ts",
+          "latestSnippet": "Verified counters",
+          "workingSet": [
+            {
+              "path": "/workspace/hobotnica/packages/contracts/src/orchestrationV2.ts",
+              "op": "edit",
+              "at": 1780000000000,
+              "source": "push"
+            }
+          ],
+          "planProgress": {
+            "completed": 2,
+            "total": 4,
+            "currentStep": "Run tests"
+          },
+          "tokenUsage": {
+            "inputTokens": 1200,
+            "outputTokens": 300,
+            "totalTokens": 1500
+          },
+          "pendingActions": [],
+          "startedAtMs": 1780000000000,
+          "updatedAtMs": 1780000000000,
+          "completedAtMs": null
+        }
+      ],
+      "serverTimeMs": 1780000000000
+    },
+    "subagentPage": {
+      "entries": [
+        {
+          "key": "thread-subagent-4",
+          "subagentId": "node-subagent-app",
+          "threadId": "thread-main-1",
+          "runId": "run-1",
+          "origin": "app_owned",
+          "driver": "claudeAgent",
+          "providerInstanceId": "claudeAgent",
+          "childThreadId": "thread-subagent-4",
+          "waveId": "wave:wire-schema-review",
+          "rosterName": "Schema Review",
+          "seatIndex": 0,
+          "role": "auditor",
+          "title": "Audit wire schemas",
+          "model": "claude-opus-5-5",
+          "status": "running",
+          "phase": "tool_running",
+          "lifecycle": {
+            "phase": "working",
+            "atMs": 1780000000000
+          },
+          "promptPreview": "Audit every schema field.",
+          "resultPreview": null,
+          "activeToolName": "file_change",
+          "currentActivityLabel": "Edit orchestrationV2.ts",
+          "latestSnippet": "Verified counters",
+          "pendingActionCount": 0,
+          "startedAtMs": 1780000000000,
+          "updatedAtMs": 1780000000000,
+          "completedAtMs": null
+        },
+        {
+          "key": "node-subagent-native",
+          "subagentId": "node-subagent-native",
+          "threadId": "thread-main-1",
+          "runId": "run-1",
+          "origin": "provider_native",
+          "driver": "claudeAgent",
+          "providerInstanceId": "claudeAgent",
+          "childThreadId": null,
+          "waveId": "wave:wire-schema-review",
+          "rosterName": "Schema Review",
+          "seatIndex": 0,
+          "role": "auditor",
+          "title": "Audit wire schemas",
+          "model": "claude-opus-5-5",
+          "status": "running",
+          "phase": "tool_running",
+          "promptPreview": "Audit every schema field.",
+          "resultPreview": null,
+          "activeToolName": "file_change",
+          "currentActivityLabel": "Edit orchestrationV2.ts",
+          "latestSnippet": "Verified counters",
+          "pendingActionCount": 0,
+          "startedAtMs": 1780000000000,
+          "updatedAtMs": 1780000000000,
+          "completedAtMs": null
+        }
+      ],
+      "nextCursor": null
+    },
     "insertDraft": {
       "kind": "pr_comment",
       "title": "Review comment",

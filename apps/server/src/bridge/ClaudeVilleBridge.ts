@@ -7,6 +7,7 @@ import {
   type SubagentPendingAction,
   type SubagentTelemetryEntry,
 } from "@hobotnica/contracts";
+import { isDelegatedTaskObservationPaused } from "@hobotnica/shared/delegatedTaskLifecycle";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -89,7 +90,7 @@ export function isClaudeVilleMood(value: unknown): value is ClaudeVilleMood {
 }
 
 function moodForEntry(entry: SubagentTelemetryEntry): ClaudeVilleMood {
-  if (entry.workState === "paused") return "paused";
+  if (isDelegatedTaskObservationPaused(entry)) return "paused";
   if (
     entry.pendingActions.length > 0 ||
     entry.phase === "awaiting_approval" ||

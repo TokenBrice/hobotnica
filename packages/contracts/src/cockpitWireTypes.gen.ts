@@ -2033,6 +2033,20 @@ export interface WireDelegatedTaskPause {
   };
 }
 
+export type WireDelegatedTaskLifecyclePhase =
+  | "cancelling"
+  | "paused"
+  | "pending"
+  | "settled"
+  | "stopping_for_timeout"
+  | "working";
+
+export interface WireDelegatedTaskLifecycle {
+  readonly phase: WireDelegatedTaskLifecyclePhase;
+  readonly atMs: number;
+  readonly outcome?: "cancelled" | "completed" | "failed" | "interrupted" | "rolled_back";
+}
+
 export type WireOrchestrationV2SubagentStatus = WireOrchestrationV2ExecutionNodeStatus;
 
 export interface WireOrchestrationV2Subagent {
@@ -6501,6 +6515,7 @@ export interface WireSubagentTelemetryEntry {
   readonly rosterName?: string;
   readonly seatIndex?: number;
   readonly effort?: string | null;
+  readonly lifecycle?: WireDelegatedTaskLifecycle;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;
   readonly cancellationReason?: "execution_timeout";
@@ -6560,6 +6575,7 @@ export interface WireOrchestrationV2SubagentSummary {
   readonly rosterName?: string;
   readonly seatIndex?: number;
   readonly effort?: string | null;
+  readonly lifecycle?: WireDelegatedTaskLifecycle;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;
   readonly cancellationReason?: "execution_timeout";

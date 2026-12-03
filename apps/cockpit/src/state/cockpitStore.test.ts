@@ -28,6 +28,8 @@ import { resetThemeSyncForTest } from "./themeSync.ts";
 import {
   makeThreadShell as baseMakeThreadShell,
   makeProjection as baseMakeProjection,
+  makeSubagentSummary,
+  makeTelemetryEntry,
 } from "../testUtils/cockpitFixtures.ts";
 
 class FakeWebSocket implements WebSocketLike {
@@ -2728,6 +2730,73 @@ describe("cockpitStore", () => {
       store.getState().stopSubagent("thread-parent", { subagentId: "sub-orphan-native" }),
     ).rejects.toThrow("Missing runId");
     expect(ws.findRequests("orchestration.dispatchCommand")).toHaveLength(beforeCmdCount);
+
+    const threadId = "thread-parent";
+    const childThreadId = "child-with-run";
+    const followup = { key: childThreadId, childThreadId, subagentId: "follow-up" };
+    for (const [phase, lateRun] of [
+      ["paused", false],
+      ["working", false],
+      ["working", true],
+    ] as const) {
+      store.setState({
+        threadSubagentsByThreadId: {
+          [threadId]: {
+            entries: [
+              makeSubagentSummary({
+                ...followup,
+                subagentId: "earlier",
+                threadId,
+                runId: "old-parent-run",
+                lifecycle: { phase: "settled", outcome: "cancelled", atMs: 10 },
+              }),
+              makeSubagentSummary({
+                ...followup,
+                threadId,
+                runId: "follow-up-parent-run",
+                lifecycle: { phase, atMs: phase === "paused" ? 1 : 3 },
+              }),
+            ],
+            nextCursor: null,
+            loading: false,
+            loaded: true,
+          },
+        },
+        subagentTelemetryByKey: {
+          [childThreadId]: makeTelemetryEntry({
+            ...followup,
+            owningThreadId: threadId,
+            phase: lateRun ? "interrupted" : "starting",
+            ...(lateRun ? {} : { workState: "paused" }),
+            lifecycle: lateRun ? { phase: "working", atMs: 3 } : { phase: "paused", atMs: 1 },
+            updatedAtMs: 1_000,
+          }),
+        },
+      });
+      const stop = store.getState().stopSubagent(threadId, followup);
+      const [parent, child] = ws.findRequests("orchestration.dispatchCommand").slice(-2);
+      expect(parent?.payload).toMatchObject({
+        type: "subagent.stop",
+        subagentId: "follow-up",
+        runId: "follow-up-parent-run",
+      });
+      expect(child?.payload).toMatchObject({ type: "run.interrupt", threadId: childThreadId });
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: parent?.id,
+        exit: {
+          _tag: "Failure",
+          cause: [{ _tag: "Fail", error: { message: "Parent Stop rejected" } }],
+        },
+      });
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: child?.id,
+        exit: { _tag: "Success", value: { sequence: 5 } },
+      });
+      if (phase === "paused") await expect(stop).rejects.toThrow("Parent Stop rejected");
+      else await expect(stop).resolves.toBeUndefined();
+    }
 
     store.getState().reset();
   });

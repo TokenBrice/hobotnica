@@ -1,4 +1,5 @@
 import type {
+  WireDelegatedTaskLifecycle,
   WireDelegatedTaskPause,
   WireOrchestrationV2DelegatedCompletionTaskDelivery,
   WireOrchestrationV2Subagent,
@@ -174,4 +175,48 @@ export function decodeDelegatedTaskLifecycle<
 
 export function isDelegatedTaskLifecyclePaused(lifecycle: DelegatedTaskLifecycle): boolean {
   return lifecycle._tag === "Paused" || (lifecycle._tag === "Cancelling" && lifecycle.wasPaused);
+}
+
+export function observeDelegatedTaskLifecycle(
+  lifecycle: DelegatedTaskLifecycle,
+  atMs: number,
+): WireDelegatedTaskLifecycle | undefined {
+  switch (lifecycle._tag) {
+    case "Active":
+      return {
+        phase:
+          lifecycle.status === "idle" || lifecycle.status === "pending" ? "pending" : "working",
+        atMs,
+      };
+    case "StoppingForTimeout":
+      return { phase: "stopping_for_timeout", atMs };
+    case "Paused":
+      return { phase: "paused", atMs };
+    case "Cancelling":
+      return { phase: "cancelling", atMs };
+    case "Settled":
+      return { phase: "settled", outcome: lifecycle.outcome, atMs };
+    case "Unrecognized":
+      return undefined;
+  }
+}
+
+export function isDelegatedTaskObservationPaused(
+  row:
+    | { readonly lifecycle?: WireDelegatedTaskLifecycle; readonly workState?: "paused" }
+    | null
+    | undefined,
+): boolean {
+  return row?.lifecycle ? row.lifecycle.phase === "paused" : row?.workState === "paused";
+}
+
+export function compareDelegatedTaskObservations(
+  left: WireDelegatedTaskLifecycle | undefined,
+  right: WireDelegatedTaskLifecycle | undefined,
+): number {
+  if (left === undefined) return right === undefined ? 0 : -1;
+  if (right === undefined) return 1;
+  return (
+    left.atMs - right.atMs || Number(left.phase === "settled") - Number(right.phase === "settled")
+  );
 }

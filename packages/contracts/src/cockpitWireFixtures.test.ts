@@ -83,6 +83,8 @@ import { SourceControlProviderKind } from "./sourceControl.ts";
 import {
   OrchestrationV2GetThreadSubagentsResult,
   OrchestrationV2SubagentTelemetryFrame,
+  type OrchestrationV2SubagentSummary,
+  type SubagentTelemetryEntry,
 } from "./subagentTelemetry.ts";
 import { ThreadPullRequestLink } from "./threadPullRequest.ts";
 import { WorktreeSetupStreamEvent } from "./worktreeSetup.ts";
@@ -201,6 +203,12 @@ const decodeWorktreeSetup = Schema.decodeUnknownSync(worktreeSetupCodec);
 
 const threadFamilyCodec = Schema.toCodecJson(OrchestrationV2ThreadFamily);
 const encodeThreadFamily = Schema.encodeSync(threadFamilyCodec);
+const subagentTelemetryCodec = Schema.toCodecJson(OrchestrationV2SubagentTelemetryFrame);
+const encodeSubagentTelemetry = Schema.encodeSync(subagentTelemetryCodec);
+const decodeSubagentTelemetry = Schema.decodeSync(subagentTelemetryCodec);
+const subagentPageCodec = Schema.toCodecJson(OrchestrationV2GetThreadSubagentsResult);
+const encodeSubagentPage = Schema.encodeSync(subagentPageCodec);
+const decodeSubagentPage = Schema.decodeSync(subagentPageCodec);
 const decodeThreadFamily = Schema.decodeUnknownSync(threadFamilyCodec);
 
 const nativeChildWorkCodec = Schema.toCodecJson(OrchestrationV2GetNativeChildWorkResult);
@@ -286,6 +294,106 @@ function makeTurnItemBase(
     startedAt: options.startedAt === undefined ? T1 : options.startedAt,
     completedAt: options.completedAt === undefined ? T1 : options.completedAt,
     updatedAt: options.updatedAt ?? T1,
+  };
+}
+
+function buildSubagentWireFixtures() {
+  const telemetryEntry: SubagentTelemetryEntry = {
+    key: THREAD_SUBAGENT_ID,
+    subagentId: SUBAGENT_APP_ID,
+    owningThreadId: THREAD_ID,
+    parentThreadId: THREAD_ID,
+    childThreadId: THREAD_SUBAGENT_ID,
+    origin: "app_owned",
+    waveId: "wave:wire-schema-review",
+    rosterName: "Schema Review",
+    seatIndex: 0,
+    role: "auditor",
+    title: "Audit wire schemas",
+    providerDriver: "claudeAgent",
+    providerInstanceId: "claudeAgent",
+    model: "claude-opus-5-5",
+    nativeSessionId: "native-sub-1",
+    cwd: "/workspace/hobotnica-wt-wire",
+    projectName: "hobotnica",
+    phase: "tool_running",
+    activeToolName: "file_change",
+    currentActivityLabel: "Edit orchestrationV2.ts",
+    latestSnippet: "Verified counters",
+    workingSet: [
+      {
+        path: "/workspace/hobotnica/packages/contracts/src/orchestrationV2.ts",
+        op: "edit",
+        at: 1_780_000_000_000,
+        source: "push",
+      },
+    ],
+    planProgress: { completed: 2, total: 4, currentStep: "Run tests" },
+    tokenUsage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500 },
+    pendingActions: [],
+    startedAtMs: 1_780_000_000_000,
+    updatedAtMs: 1_780_000_000_000,
+    completedAtMs: null,
+  };
+  const summaryEntry: OrchestrationV2SubagentSummary = {
+    key: THREAD_SUBAGENT_ID,
+    subagentId: SUBAGENT_APP_ID,
+    threadId: THREAD_ID,
+    runId: RUN_1_ID,
+    origin: "app_owned",
+    driver: CLAUDE_DRIVER,
+    providerInstanceId: CLAUDE_INSTANCE,
+    childThreadId: THREAD_SUBAGENT_ID,
+    waveId: "wave:wire-schema-review",
+    rosterName: "Schema Review",
+    seatIndex: 0,
+    role: "auditor",
+    title: "Audit wire schemas",
+    model: "claude-opus-5-5",
+    status: "running",
+    phase: "tool_running",
+    promptPreview: "Audit every schema field.",
+    resultPreview: null,
+    activeToolName: "file_change",
+    currentActivityLabel: "Edit orchestrationV2.ts",
+    latestSnippet: "Verified counters",
+    pendingActionCount: 0,
+    startedAtMs: 1_780_000_000_000,
+    updatedAtMs: 1_780_000_000_000,
+    completedAtMs: null,
+  };
+  return {
+    subagentTelemetry: toPlainJson(
+      encodeSubagentTelemetry({
+        type: "snapshot",
+        serverTimeMs: 1_780_000_000_000,
+        entries: [
+          { ...telemetryEntry, lifecycle: { phase: "working", atMs: 1_780_000_000_000 } },
+          {
+            ...telemetryEntry,
+            key: SUBAGENT_NATIVE_ID,
+            subagentId: SUBAGENT_NATIVE_ID,
+            origin: "provider_native",
+            childThreadId: null,
+          },
+        ],
+      }),
+    ),
+    subagentPage: toPlainJson(
+      encodeSubagentPage({
+        entries: [
+          { ...summaryEntry, lifecycle: { phase: "working", atMs: 1_780_000_000_000 } },
+          {
+            ...summaryEntry,
+            key: SUBAGENT_NATIVE_ID,
+            subagentId: SUBAGENT_NATIVE_ID,
+            origin: "provider_native",
+            childThreadId: null,
+          },
+        ],
+        nextCursor: null,
+      }),
+    ),
   };
 }
 
@@ -2770,6 +2878,7 @@ function buildCockpitWireGoldenFixtures() {
   };
 
   const auxiliary = {
+    ...buildSubagentWireFixtures(),
     insertDraft: toPlainJson(
       encodeCockpitUiCommand({
         type: "insertDraft",
@@ -3324,90 +3433,15 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
   });
 
   it("round-trips Stage 1d-B subagent telemetry, paginated subagents, and cockpit focus wire codecs", () => {
-    const telemetryCodec = Schema.toCodecJson(OrchestrationV2SubagentTelemetryFrame);
-    const frame = Schema.decodeSync(telemetryCodec)(
-      Schema.encodeSync(telemetryCodec)({
-        type: "snapshot",
-        serverTimeMs: 1_780_000_000_000,
-        entries: [
-          {
-            key: THREAD_SUBAGENT_ID,
-            subagentId: SUBAGENT_APP_ID,
-            owningThreadId: THREAD_ID,
-            parentThreadId: THREAD_ID,
-            childThreadId: THREAD_SUBAGENT_ID,
-            origin: "app_owned",
-            waveId: "wave:wire-schema-review",
-            rosterName: "Schema Review",
-            seatIndex: 0,
-            role: "auditor",
-            title: "Audit wire schemas",
-            providerDriver: "claudeAgent",
-            providerInstanceId: "claudeAgent",
-            model: "claude-opus-5-5",
-            nativeSessionId: "native-sub-1",
-            cwd: "/workspace/hobotnica-wt-wire",
-            projectName: "hobotnica",
-            phase: "tool_running",
-            activeToolName: "file_change",
-            currentActivityLabel: "Edit orchestrationV2.ts",
-            latestSnippet: "Verified counters",
-            workingSet: [
-              {
-                path: "/workspace/hobotnica/packages/contracts/src/orchestrationV2.ts",
-                op: "edit",
-                at: 1_780_000_000_000,
-                source: "push",
-              },
-            ],
-            planProgress: { completed: 2, total: 4, currentStep: "Run tests" },
-            tokenUsage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500 },
-            pendingActions: [],
-            startedAtMs: 1_780_000_000_000,
-            updatedAtMs: 1_780_000_000_000,
-            completedAtMs: null,
-          },
-        ],
-      }),
-    );
+    const frame = decodeSubagentTelemetry(goldenFixture.auxiliary.subagentTelemetry);
     expect(frame.type).toBe("snapshot");
-
-    const subagentsCodec = Schema.toCodecJson(OrchestrationV2GetThreadSubagentsResult);
-    const page = Schema.decodeSync(subagentsCodec)(
-      Schema.encodeSync(subagentsCodec)({
-        entries: [
-          {
-            key: THREAD_SUBAGENT_ID,
-            subagentId: SUBAGENT_APP_ID,
-            threadId: THREAD_ID,
-            runId: RUN_1_ID,
-            origin: "app_owned",
-            driver: CLAUDE_DRIVER,
-            providerInstanceId: CLAUDE_INSTANCE,
-            childThreadId: THREAD_SUBAGENT_ID,
-            waveId: "wave:wire-schema-review",
-            rosterName: "Schema Review",
-            seatIndex: 0,
-            role: "auditor",
-            title: "Audit wire schemas",
-            model: "claude-opus-5-5",
-            status: "running",
-            phase: "tool_running",
-            promptPreview: "Audit every schema field.",
-            resultPreview: null,
-            activeToolName: "file_change",
-            currentActivityLabel: "Edit orchestrationV2.ts",
-            latestSnippet: "Verified counters",
-            pendingActionCount: 0,
-            startedAtMs: 1_780_000_000_000,
-            updatedAtMs: 1_780_000_000_000,
-            completedAtMs: null,
-          },
-        ],
-        nextCursor: null,
-      }),
-    );
-    expect(page.entries).toHaveLength(1);
+    if (frame.type !== "snapshot") throw new Error("Expected a telemetry snapshot");
+    const page = decodeSubagentPage(goldenFixture.auxiliary.subagentPage);
+    for (const entries of [frame.entries, page.entries]) {
+      expect(entries).toHaveLength(2);
+      expect(entries[0]?.lifecycle).toEqual({ phase: "working", atMs: 1_780_000_000_000 });
+      expect(entries[1]).not.toHaveProperty("lifecycle");
+    }
 
     const focusCodec = Schema.toCodecJson(ClaudeVilleFocusResult);
     expect(

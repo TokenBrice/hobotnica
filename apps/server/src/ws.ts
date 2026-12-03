@@ -10,6 +10,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import {
   decodeDelegatedTaskLifecycle,
   isDelegatedTaskLifecyclePaused,
+  observeDelegatedTaskLifecycle,
 } from "@hobotnica/shared/delegatedTaskLifecycle";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 
@@ -462,6 +463,11 @@ function summarizeSubagentWithOverlay(
   overlay: SubagentTelemetryEntry | undefined,
 ): OrchestrationV2SubagentSummary {
   const lifecycle = decodeDelegatedTaskLifecycle(subagent);
+  const updatedAtMs = DateTime.toEpochMillis(subagent.updatedAt);
+  const observation =
+    subagent.origin === "app_owned"
+      ? observeDelegatedTaskLifecycle(lifecycle, updatedAtMs)
+      : undefined;
   const raw = lifecycle._tag === "Unrecognized" ? lifecycle.raw : undefined;
   const isPaused = isDelegatedTaskLifecyclePaused(lifecycle) || raw?.workState === "paused";
   const pause =
@@ -532,6 +538,7 @@ function summarizeSubagentWithOverlay(
     effort,
     status: subagent.status,
     phase: isPaused ? "interrupted" : (overlay?.phase ?? phaseFromSubagentStatus(subagent.status)),
+    ...(observation === undefined ? {} : { lifecycle: observation }),
     ...(isPaused && pause != null ? { workState: "paused" as const, pause } : {}),
     ...(cancellationReason == null ? {} : { cancellationReason }),
     ...(subagent.executionTimeoutMs === undefined
@@ -556,10 +563,13 @@ function summarizeSubagentWithOverlay(
     startedAtMs:
       overlay?.startedAtMs ??
       (subagent.startedAt === null ? null : DateTime.toEpochMillis(subagent.startedAt)),
-    updatedAtMs: Math.max(DateTime.toEpochMillis(subagent.updatedAt), overlay?.updatedAtMs ?? 0),
+    updatedAtMs: Math.max(updatedAtMs, overlay?.updatedAtMs ?? 0),
     completedAtMs:
-      overlay?.completedAtMs ??
-      (subagent.completedAt === null ? null : DateTime.toEpochMillis(subagent.completedAt)),
+      observation === undefined && overlay?.completedAtMs != null
+        ? overlay.completedAtMs
+        : subagent.completedAt === null
+          ? null
+          : DateTime.toEpochMillis(subagent.completedAt),
   };
 }
 
@@ -1635,7 +1645,13 @@ export const layerWsRpc = (
                 (subagent.childThreadId === null
                   ? undefined
                   : overlays.get(subagent.childThreadId));
-              return summarizeSubagentWithOverlay(subagent, overlay);
+              return summarizeSubagentWithOverlay(
+                subagent,
+                overlay?.subagentId === subagent.id ||
+                  overlay?.subagentId === subagent.childThreadId
+                  ? overlay
+                  : undefined,
+              );
             });
             return { entries, nextCursor: page.nextCursor };
           },

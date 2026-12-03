@@ -7,7 +7,9 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   AuthSessionId,
   CommandId,
+  EventId,
   MessageId,
+  NodeId,
   ORCHESTRATION_V2_WS_METHODS,
   PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES,
   ProjectId,
@@ -23,6 +25,7 @@ import {
   type ServerProvider,
 } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -50,12 +53,15 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
+import * as SubagentActivityHub from "./orchestration-v2/SubagentActivityHub.ts";
+import { subagentFixture } from "./orchestration-v2/testkit/OrchestrationBuilders.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
@@ -570,6 +576,86 @@ describe("server.refreshProviders", () => {
       ),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
+
+  it.effect(
+    "uses the durable task clock and outcome in the mounted subagent page with a newer overlay",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make();
+        const threadId = ThreadId.make("parent-lifecycle");
+        const childThreadId = ThreadId.make("child-lifecycle");
+        const settledAt = DateTime.makeUnsafe("2026-11-27T00:00:00.000Z");
+        const overlayAt = DateTime.makeUnsafe("2026-11-27T00:00:01.000Z");
+        const task = {
+          ...subagentFixture({
+            id: NodeId.make("task-lifecycle"),
+            threadId,
+            runId: RunId.make("parent-run"),
+            parentNodeId: NodeId.make("parent-node"),
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            childThreadId,
+            prompt: "Review the patch.",
+            status: "cancelled",
+            completedAt: settledAt,
+            updatedAt: settledAt,
+          }),
+          waveId: null,
+        };
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("overlay-lifecycle"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: overlayAt,
+          payload: {
+            ...task,
+            waveId: "wave:live",
+            status: "running",
+            completedAt: null,
+            updatedAt: overlayAt,
+            progress: "Live overlay",
+          },
+        });
+        const olderTask = { ...task, id: NodeId.make("older-task") };
+        const services = Layer.mergeAll(
+          makeUnusedWsServices({
+            providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            listThreadSubagentsPage: () =>
+              Effect.succeed({ subagents: [task, olderTask], nextCursor: null }),
+          }),
+          Layer.succeed(SubagentActivityHub.SubagentActivityHub, hub),
+        );
+        const client = yield* RpcTest.makeClient(
+          RpcGroup.make(WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.getThreadSubagents)!),
+        ).pipe(
+          Effect.provide(
+            layerWsRpc(
+              {
+                sessionId: AuthSessionId.make("page-lifecycle"),
+                subject: "local-owner",
+                method: "browser-session-cookie",
+                scopes: [],
+              },
+              { secretReferences: true },
+            ).pipe(Layer.provide(services)),
+          ),
+        );
+        const page = yield* client[ORCHESTRATION_V2_WS_METHODS.getThreadSubagents]({ threadId });
+        const atMs = DateTime.toEpochMillis(settledAt);
+        expect(page.entries[0]).toMatchObject({
+          lifecycle: { phase: "settled", outcome: "cancelled", atMs },
+          completedAtMs: atMs,
+          currentActivityLabel: "Live overlay",
+          updatedAtMs: DateTime.toEpochMillis(overlayAt),
+        });
+        expect(page.entries[1]?.currentActivityLabel).toBeNull();
+      }).pipe(Effect.scoped),
+  );
 
   it.effect.each(["local-owner", "limited"] as const)(
     "holds Cockpit window presence for the UI command stream's lifetime (%s)",

@@ -31,6 +31,8 @@ import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderA
 import {
   decodeDelegatedTaskLifecycle,
   isDelegatedTaskLifecyclePaused,
+  isDelegatedTaskObservationPaused,
+  observeDelegatedTaskLifecycle,
 } from "@hobotnica/shared/delegatedTaskLifecycle";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -605,8 +607,10 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     const evictable = [...entries.values()]
       .filter(
         (entry) =>
-          entry.workState !== "paused" &&
-          !isSubagentActivityPhaseActive(entry.phase) &&
+          !isDelegatedTaskObservationPaused(entry) &&
+          (entry.lifecycle
+            ? entry.lifecycle.phase === "settled"
+            : !isSubagentActivityPhaseActive(entry.phase)) &&
           entry.pendingActions.length === 0,
       )
       .toSorted(
@@ -740,13 +744,16 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     const enteredTerminal =
       previous?.phase !== next.phase &&
       (next.phase === "completed" || next.phase === "failed" || next.phase === "interrupted");
-    const enteredStart = previous?.phase !== "starting" && next.phase === "starting";
+    const nextPaused = isDelegatedTaskObservationPaused(next);
+    const enteredStart = previous?.phase !== "starting" && next.phase === "starting" && !nextPaused;
+    const resumed = isDelegatedTaskObservationPaused(previous) && !nextPaused;
     const urgentBridge =
       isNew ||
       nativeIdChanged ||
       pendingChanged ||
       enteredTerminal ||
       enteredStart ||
+      resumed ||
       extraRemoved.length > 0;
 
     yield* notifySubscribers([next], removed, urgentBridge);
@@ -759,6 +766,20 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   ) {
     const ownerKey = ownerSubagentKey(subagent.threadId, subagent.id);
     const eventUpdatedAtMs = DateTime.toEpochMillis(subagent.updatedAt);
+    const targetKey =
+      subagent.childThreadId ?? nativeSubagentEntryKey(subagent.threadId, subagent.id);
+    const existingAtTarget = entries.get(targetKey);
+    const priorKey = byOwnerAndSubagent.get(ownerKey);
+    if (
+      existingAtTarget?.lifecycle &&
+      existingAtTarget.subagentId !== subagent.id &&
+      (priorKey === targetKey ||
+        (subagent.startedAt !== null &&
+          DateTime.toEpochMillis(subagent.startedAt) < existingAtTarget.startedAtMs))
+    ) {
+      // An acknowledgement for an earlier task cannot retake the shared child entry.
+      return;
+    }
     const nextRank = subagentStatusRank(subagent.status);
     const prevVersion = subagentVersions.get(ownerKey);
     if (prevVersion !== undefined) {
@@ -792,9 +813,6 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       MAX_VERSION_ENTRIES,
     );
 
-    const targetKey: string =
-      subagent.childThreadId ?? nativeSubagentEntryKey(subagent.threadId, subagent.id);
-    const priorKey = byOwnerAndSubagent.get(ownerKey);
     let migratedFrom: string | null = null;
     let priorEntry: SubagentTelemetryEntry | undefined;
     let priorSeenToolIds: Set<string> | undefined;
@@ -809,7 +827,6 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       removedKeys.push(priorKey);
     }
 
-    const existingAtTarget = entries.get(targetKey);
     if (priorSeenToolIds !== undefined) {
       const targetSeen = seenToolItemIdsByKey.get(targetKey);
       if (targetSeen === undefined) {
@@ -854,12 +871,6 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     const isTerminal = !isSubagentActivityPhaseActive(phase);
     const startedAtMs =
       subagent.startedAt !== null ? DateTime.toEpochMillis(subagent.startedAt) : base.startedAtMs;
-    const completedAtMs =
-      subagent.completedAt !== null
-        ? DateTime.toEpochMillis(subagent.completedAt)
-        : isTerminal
-          ? (base.completedAtMs ?? nowMs)
-          : null;
     const updatedAtMs = Math.max(nowMs, eventUpdatedAtMs);
     const model =
       subagent.executedModel ?? subagent.model ?? subagent.modelSelection?.model ?? base.model;
@@ -911,6 +922,16 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       base.rosterName;
     const seatIndex = subagent.seatIndex ?? base.seatIndex;
     const lifecycle = decodeDelegatedTaskLifecycle(subagent);
+    const observation =
+      subagent.origin === "app_owned"
+        ? observeDelegatedTaskLifecycle(lifecycle, eventUpdatedAtMs)
+        : undefined;
+    const completedAtMs =
+      subagent.completedAt !== null
+        ? DateTime.toEpochMillis(subagent.completedAt)
+        : observation === undefined && isTerminal
+          ? (base.completedAtMs ?? nowMs)
+          : null;
     const raw = lifecycle._tag === "Unrecognized" ? lifecycle.raw : undefined;
     const isPaused = isDelegatedTaskLifecyclePaused(lifecycle) || raw?.workState === "paused";
     const pause =
@@ -926,6 +947,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
           ? lifecycle.cancellationReason
           : raw?.cancellationReason;
     const {
+      lifecycle: _priorLifecycle,
       pause: _priorPause,
       workState: _priorWorkState,
       cancellationReason: _priorCancellationReason,
@@ -934,6 +956,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     } = base;
     const next: SubagentTelemetryEntry = {
       ...entryWithoutPause,
+      ...(observation === undefined ? {} : { lifecycle: observation }),
       ...(isPaused && pause != null ? { workState: "paused" as const, pause } : {}),
       ...(cancellationReason == null ? {} : { cancellationReason }),
       ...(subagent.executionTimeoutMs === undefined
@@ -1080,11 +1103,13 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               ),
             ),
           }),
-      completedAtMs: isTerminal
-        ? providerTurn.completedAt !== null
-          ? DateTime.toEpochMillis(providerTurn.completedAt)
-          : (entry.completedAtMs ?? nowMs)
-        : null,
+      completedAtMs: entry.lifecycle
+        ? entry.completedAtMs
+        : isTerminal
+          ? providerTurn.completedAt !== null
+            ? DateTime.toEpochMillis(providerTurn.completedAt)
+            : (entry.completedAtMs ?? nowMs)
+          : null,
     };
     yield* commitEntry(created ? undefined : entry, next);
   });
@@ -1185,7 +1210,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       const mappedKey = byOwnerAndSubagent.get(ownerKey);
       if (mappedKey !== undefined) {
         const existing = entries.get(mappedKey);
-        if (existing !== undefined) {
+        if (existing?.subagentId === item.subagentId) {
           const next: SubagentTelemetryEntry = {
             ...withoutSupersedes(existing),
             currentActivityLabel:
@@ -1582,7 +1607,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
             : (entry.failureClass ?? null),
       updatedAtMs: nowMs,
       lastTurnActivityAtMs: lastTurnActivity(entry, nowMs),
-      completedAtMs: nowMs,
+      completedAtMs: entry.lifecycle ? entry.completedAtMs : nowMs,
     };
     yield* commitEntry(created ? undefined : entry, next);
   });
@@ -1793,7 +1818,9 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               activeToolName: isTerminal ? null : entry.activeToolName,
               ...(clearFailure ? { failureSummary: null, failureClass: null } : {}),
               startedAtMs:
-                run.startedAt !== null ? DateTime.toEpochMillis(run.startedAt) : entry.startedAtMs,
+                entry.lifecycle === undefined && run.startedAt !== null
+                  ? DateTime.toEpochMillis(run.startedAt)
+                  : entry.startedAtMs,
               updatedAtMs: nowMs,
               ...(activityTime === null
                 ? {}
@@ -1803,11 +1830,13 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
                       DateTime.toEpochMillis(activityTime),
                     ),
                   }),
-              completedAtMs: isTerminal
-                ? run.completedAt !== null
-                  ? DateTime.toEpochMillis(run.completedAt)
-                  : (entry.completedAtMs ?? nowMs)
-                : null,
+              completedAtMs: entry.lifecycle
+                ? entry.completedAtMs
+                : isTerminal
+                  ? run.completedAt !== null
+                    ? DateTime.toEpochMillis(run.completedAt)
+                    : (entry.completedAtMs ?? nowMs)
+                  : null,
             };
             yield* commitEntry(created ? undefined : entry, next);
           });

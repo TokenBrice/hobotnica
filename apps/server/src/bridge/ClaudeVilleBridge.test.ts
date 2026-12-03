@@ -93,6 +93,22 @@ function makeEntry(
   };
 }
 
+it.each([
+  { lifecycle: { phase: "paused", atMs: 1 }, phase: "starting", mood: "paused" },
+  {
+    lifecycle: { phase: "working", atMs: 2 },
+    phase: "starting",
+    workState: "paused",
+    mood: "working",
+  },
+  { phase: "starting", workState: "paused", mood: "paused" },
+] as const)("uses the durable pause in the bridge mood ($mood)", ({ mood, ...entry }) => {
+  assert.equal(
+    ClaudeVilleBridge.toClaudeVilleAgentPayload(makeEntry(1, "working", entry)).mood,
+    mood,
+  );
+});
+
 function listenLoopback(
   handler: NodeHttp.RequestListener,
   onConnection?: (socket: NodeNet.Socket) => void,

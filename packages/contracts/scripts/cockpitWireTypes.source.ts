@@ -359,6 +359,8 @@ import type {
   SourceControlRepositoryLookupInput,
 } from "../src/sourceControl.ts";
 import type {
+  DelegatedTaskLifecycle,
+  DelegatedTaskLifecyclePhase,
   DelegatedTaskPause,
   OrchestrationV2GetThreadSubagentsInput,
   OrchestrationV2GetThreadSubagentsResult,
@@ -913,6 +915,8 @@ export type WireOrchestrationV2SubagentWorkflow = JsonEmitted<
 export type WireOrchestrationV2RemoteTaskChild = JsonEmitted<typeof OrchestrationV2RemoteTaskChild>;
 export type WireOrchestrationV2SubagentOrigin = WireOrchestrationV2Subagent["origin"];
 export type WireDelegatedTaskPause = JsonEmitted<typeof DelegatedTaskPause>;
+export type WireDelegatedTaskLifecyclePhase = JsonEmitted<typeof DelegatedTaskLifecyclePhase>;
+export type WireDelegatedTaskLifecycle = JsonEmitted<typeof DelegatedTaskLifecycle>;
 export type WireOrchestrationV2SubagentStatus = WireOrchestrationV2Subagent["status"];
 export type WireOrchestrationV2Subagent = JsonEmitted<typeof OrchestrationV2Subagent>;
 export type WireOrchestrationV2CheckpointScope = JsonEmitted<typeof OrchestrationV2CheckpointScope>;

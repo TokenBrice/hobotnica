@@ -7,6 +7,7 @@ import type {
   WireSupportedImageMimeType,
   WireWorktreeSetupSnapshot,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { compareDelegatedTaskObservations } from "@hobotnica/shared/delegatedTaskLifecycle";
 
 import type { CockpitRpcClient, CockpitRpcError } from "../../wire/rpcClient.ts";
 import { readSessionStorage, recordChunkReloadAttempt } from "../chunkReloadGuard.ts";
@@ -136,10 +137,16 @@ export function mergeSubagentSummaryPages(
 ): ReadonlyArray<WireOrchestrationV2SubagentSummary> {
   const byKey = new Map<string, WireOrchestrationV2SubagentSummary>();
   for (const entry of existing) {
-    byKey.set(entry.childThreadId ?? entry.subagentId, entry);
+    byKey.set(entry.subagentId, entry);
   }
   for (const entry of incoming) {
-    byKey.set(entry.childThreadId ?? entry.subagentId, entry);
+    const previous = byKey.get(entry.subagentId);
+    if (
+      previous === undefined ||
+      compareDelegatedTaskObservations(entry.lifecycle, previous.lifecycle) >= 0
+    ) {
+      byKey.set(entry.subagentId, entry);
+    }
   }
   return [...byKey.values()];
 }

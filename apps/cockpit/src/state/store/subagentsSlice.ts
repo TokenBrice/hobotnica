@@ -1,4 +1,6 @@
+import { isDelegatedTaskObservationPaused } from "@hobotnica/shared/delegatedTaskLifecycle";
 import { newClientId } from "../cockpitHelpers.ts";
+import { selectDelegatedTaskObservation, selectThreadFleet } from "../fleetReducer.ts";
 import { selectActiveRun } from "../threadSync.ts";
 import type { StoreContext } from "./context.ts";
 import {
@@ -42,11 +44,10 @@ export function resolveFocusTarget(
   subagentId: string | null | undefined,
   childThreadId: string | null | undefined,
 ): { readonly target: InspectedChildTarget; readonly resolved: boolean } {
-  const match = knownSubagents(state, threadId).find(
-    (ref) =>
-      (childThreadId != null && ref.childThreadId === childThreadId) ||
-      (subagentId != null && ref.subagentId === subagentId),
-  );
+  const refs = knownSubagents(state, threadId);
+  const match =
+    refs.find((ref) => ref.subagentId === subagentId) ??
+    refs.find((ref) => childThreadId != null && ref.childThreadId === childThreadId);
   if (match !== undefined) {
     const resolvedChildId = match.childThreadId ?? childThreadId ?? null;
     return {
@@ -282,33 +283,38 @@ export function createSubagentsSlice(
       const requestedId = target.subagentId;
       const explicitChildThreadId = nonEmptyString(target.childThreadId);
       const explicitRunId = nonEmptyString(target.runId);
-      const matchesChild = (childThreadId: string | null | undefined) =>
-        childThreadId === requestedId ||
-        (explicitChildThreadId !== null && childThreadId === explicitChildThreadId);
-
-      const projSub =
+      const projectedTasks =
         state.activeThread.threadId === threadId
-          ? state.activeThread.projection?.subagents.find(
-              (candidate) => candidate.id === requestedId || matchesChild(candidate.childThreadId),
-            )
+          ? state.activeThread.projection?.subagents
           : undefined;
-      const summary = state.threadSubagentsByThreadId[threadId]?.entries.find(
-        (candidate) =>
-          candidate.subagentId === requestedId ||
-          candidate.key === requestedId ||
-          matchesChild(candidate.childThreadId),
-      );
-      const telemetry = Object.values(state.subagentTelemetryByKey).find(
+      const summaries = state.threadSubagentsByThreadId[threadId]?.entries;
+      const liveTasks = Object.values(state.subagentTelemetryByKey).filter(
         (candidate) =>
           candidate.origin !== "root" &&
-          (candidate.owningThreadId === threadId || candidate.parentThreadId === threadId) &&
-          (candidate.subagentId === requestedId ||
-            candidate.key === requestedId ||
-            matchesChild(candidate.childThreadId)),
+          (candidate.owningThreadId === threadId || candidate.parentThreadId === threadId),
       );
-
-      const resolvedSubagentId =
-        projSub?.id ?? summary?.subagentId ?? telemetry?.subagentId ?? requestedId;
+      const matchesId = (candidate: { readonly subagentId: string }) =>
+        candidate.subagentId === requestedId;
+      let projSub = projectedTasks?.find((candidate) => candidate.id === requestedId);
+      let summary = summaries?.find(matchesId);
+      let telemetry = liveTasks.find(matchesId);
+      let resolvedSubagentId = requestedId;
+      if (projSub === undefined && summary === undefined && telemetry === undefined) {
+        const child = explicitChildThreadId ?? requestedId;
+        const resolved = selectThreadFleet(state, threadId)
+          .filter((candidate) => candidate.childThreadId === child || candidate.key === requestedId)
+          .reduce<ReturnType<typeof selectThreadFleet>[number] | undefined>(
+            (latest, candidate) =>
+              latest === undefined || candidate.startedAtMs > latest.startedAtMs
+                ? candidate
+                : latest,
+            undefined,
+          );
+        resolvedSubagentId = resolved?.subagentId ?? requestedId;
+        projSub = projectedTasks?.find((candidate) => candidate.id === resolvedSubagentId);
+        summary = summaries?.find((candidate) => candidate.subagentId === resolvedSubagentId);
+        telemetry = liveTasks.find((candidate) => candidate.subagentId === resolvedSubagentId);
+      }
       const childThreadId =
         explicitChildThreadId ??
         projSub?.childThreadId ??
@@ -362,10 +368,10 @@ export function createSubagentsSlice(
         await get().forceStopThread(childThreadId);
       };
 
-      const isPausedTask =
-        projSub?.workState === "paused" ||
-        summary?.workState === "paused" ||
-        telemetry?.workState === "paused";
+      const observation = selectDelegatedTaskObservation(telemetry, summary, projSub);
+      const isPausedTask = observation
+        ? isDelegatedTaskObservationPaused(observation)
+        : [projSub, summary, telemetry].some(isDelegatedTaskObservationPaused);
       const [parentResult, childResult] = await Promise.allSettled([
         runParentStop(),
         runChildStop(),

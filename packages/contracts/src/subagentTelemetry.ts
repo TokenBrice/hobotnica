@@ -16,6 +16,30 @@ export const DelegatedExecutionTimeoutMs = Schema.Int.check(
 );
 export const DelegatedTaskCancellationReason = Schema.Literal("execution_timeout");
 
+const TerminalStatusSchema = Schema.Literals([
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
+
+export const DelegatedTaskLifecyclePhase = Schema.Literals([
+  "pending",
+  "working",
+  "stopping_for_timeout",
+  "paused",
+  "cancelling",
+  "settled",
+]);
+
+export const DelegatedTaskLifecycle = Schema.Struct({
+  phase: DelegatedTaskLifecyclePhase,
+  outcome: Schema.optionalKey(TerminalStatusSchema),
+  atMs: Schema.Finite,
+});
+export type DelegatedTaskLifecycle = typeof DelegatedTaskLifecycle.Type;
+
 export const DelegatedTaskContinuationModes = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -146,6 +170,7 @@ export const SubagentTelemetryEntry = Schema.Struct({
   cwd: Schema.NullOr(Schema.String),
   projectName: Schema.NullOr(Schema.String),
   phase: SubagentActivityPhase,
+  lifecycle: Schema.optionalKey(DelegatedTaskLifecycle),
   workState: Schema.optionalKey(Schema.Literal("paused")),
   pause: Schema.optionalKey(DelegatedTaskPause),
   cancellationReason: Schema.optionalKey(DelegatedTaskCancellationReason),
@@ -234,6 +259,7 @@ export const OrchestrationV2SubagentSummary = Schema.Struct({
     "rolled_back",
   ]),
   phase: SubagentActivityPhase,
+  lifecycle: Schema.optionalKey(DelegatedTaskLifecycle),
   workState: Schema.optionalKey(Schema.Literal("paused")),
   pause: Schema.optionalKey(DelegatedTaskPause),
   cancellationReason: Schema.optionalKey(DelegatedTaskCancellationReason),

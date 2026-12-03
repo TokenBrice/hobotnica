@@ -18,6 +18,12 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { shallow } from "zustand/shallow";
+import {
+  compareDelegatedTaskObservations,
+  decodeDelegatedTaskLifecycle,
+  isDelegatedTaskObservationPaused,
+  observeDelegatedTaskLifecycle,
+} from "@hobotnica/shared/delegatedTaskLifecycle";
 
 import { extractHtmlRenderMeta, extractSentMessage } from "./cockpitHelpers.ts";
 import type { CockpitStoreState } from "./cockpitStore.ts";
@@ -230,12 +236,40 @@ function extractEffort(
 
 interface MergeBucket {
   subagentId: string;
-  owningThreadId: string;
   childThreadId: string | null;
   telemetry: WireSubagentTelemetryEntry | null;
   summary: WireOrchestrationV2SubagentSummary | null;
   projectionSubagent: WireOrchestrationV2Subagent | null;
   turnItem: WireOrchestrationV2SubagentTurnItem | null;
+}
+
+export function selectDelegatedTaskObservation(
+  telemetry: WireSubagentTelemetryEntry | null | undefined,
+  summary: WireOrchestrationV2SubagentSummary | null | undefined,
+  projection: WireOrchestrationV2Subagent | null | undefined,
+) {
+  if (summary?.lifecycle === undefined && telemetry?.lifecycle === undefined) return null;
+
+  // At equal task timestamps, settlement wins, then projection, telemetry, and page.
+  const wire =
+    telemetry?.lifecycle !== undefined &&
+    compareDelegatedTaskObservations(telemetry.lifecycle, summary?.lifecycle) >= 0
+      ? telemetry
+      : summary;
+  if (projection?.origin === "app_owned") {
+    const atMs = parseIsoMs(projection.updatedAt);
+    const lifecycle =
+      atMs === null
+        ? undefined
+        : observeDelegatedTaskLifecycle(decodeDelegatedTaskLifecycle(projection), atMs);
+    if (
+      lifecycle !== undefined &&
+      compareDelegatedTaskObservations(lifecycle, wire?.lifecycle) >= 0
+    ) {
+      return { lifecycle, source: projection };
+    }
+  }
+  return wire?.lifecycle === undefined ? null : { lifecycle: wire.lifecycle, source: wire };
 }
 
 const EMPTY_FLEET_INPUT: readonly never[] = [];
@@ -418,21 +452,26 @@ export function selectPausedTaskParentThreadIds(
   if (cached !== undefined) return cached;
   const ids = new Set<string>();
   for (const entry of Object.values(telemetryByKey)) {
-    if (entry.workState === "paused" && entry.pause !== undefined) ids.add(entry.owningThreadId);
+    if (isDelegatedTaskObservationPaused(entry)) ids.add(entry.owningThreadId);
   }
   pausedParentIdsByTelemetry.set(telemetryByKey, ids);
   return ids;
 }
 
 export function hasPausedDelegatedTask(
-  state: Pick<CockpitStoreState, "activeThread" | "subagentTelemetryByKey">,
+  state: Pick<
+    CockpitStoreState,
+    "activeThread" | "subagentTelemetryByKey" | "threadSubagentsByThreadId"
+  >,
   threadId: string,
 ): boolean {
-  return (
-    selectPausedTaskParentThreadIds(state.subagentTelemetryByKey).has(threadId) ||
-    (state.activeThread.projection?.thread.id === threadId &&
-      state.activeThread.projection.subagents.some((task) => task.workState === "paused"))
-  );
+  if (
+    state.activeThread.projection?.thread.id === threadId ||
+    state.threadSubagentsByThreadId[threadId]?.entries.length
+  ) {
+    return selectThreadFleet(state, threadId).some((task) => task.isPaused);
+  }
+  return selectPausedTaskParentThreadIds(state.subagentTelemetryByKey).has(threadId);
 }
 
 export function selectThreadFleet(
@@ -456,85 +495,36 @@ function deriveFleetAgents(
   threadId: string,
   { telemetry, summaries, subagents, turnItems }: FleetInputs,
 ): ReadonlyArray<FleetAgentEntry> {
-  const buckets: MergeBucket[] = [];
-  const byChildThreadId = new Map<string, MergeBucket>();
   const bySubagentId = new Map<string, MergeBucket>();
-
-  const registerBucketKeys = (bucket: MergeBucket) => {
-    bySubagentId.set(bucket.subagentId, bucket);
-    if (bucket.childThreadId !== null) {
-      byChildThreadId.set(bucket.childThreadId, bucket);
-    }
-  };
-
+  const byChildThreadId = new Map<string, Set<MergeBucket>>();
   const getOrCreateBucket = (subagentId: string, childThreadId: string | null): MergeBucket => {
-    const byChild = childThreadId !== null ? byChildThreadId.get(childThreadId) : undefined;
-    const bySub = bySubagentId.get(subagentId);
-
-    if (byChild !== undefined && bySub !== undefined && byChild !== bySub) {
-      // Merge both into the bucket with live telemetry preference so no pre-bound entry duplicates.
-      const merged: MergeBucket = {
-        subagentId: bySub.subagentId || byChild.subagentId,
-        owningThreadId: threadId,
-        childThreadId: byChild.childThreadId ?? bySub.childThreadId,
-        telemetry:
-          byChild.telemetry !== null && bySub.telemetry !== null
-            ? byChild.telemetry.updatedAtMs >= bySub.telemetry.updatedAtMs
-              ? byChild.telemetry
-              : bySub.telemetry
-            : (byChild.telemetry ?? bySub.telemetry),
-        summary: byChild.summary ?? bySub.summary,
-        projectionSubagent: byChild.projectionSubagent ?? bySub.projectionSubagent,
-        turnItem: byChild.turnItem ?? bySub.turnItem,
-      };
-      const removeIdx = buckets.indexOf(bySub);
-      if (removeIdx !== -1) buckets.splice(removeIdx, 1);
-      const replaceIdx = buckets.indexOf(byChild);
-      if (replaceIdx !== -1) buckets[replaceIdx] = merged;
-      for (const [key, value] of bySubagentId.entries()) {
-        if (value === byChild || value === bySub) {
-          bySubagentId.set(key, merged);
-        }
-      }
-      for (const [key, value] of byChildThreadId.entries()) {
-        if (value === byChild || value === bySub) {
-          byChildThreadId.set(key, merged);
-        }
-      }
-      registerBucketKeys(merged);
-      return merged;
-    }
-
-    const existing = byChild ?? bySub;
-    if (existing !== undefined) {
-      if (existing.childThreadId === null && childThreadId !== null) {
-        existing.childThreadId = childThreadId;
-      }
-      if (existing.subagentId.length === 0 && subagentId.length > 0) {
-        existing.subagentId = subagentId;
-      }
-      registerBucketKeys(existing);
-      return existing;
-    }
-
-    const created: MergeBucket = {
+    const bucket = bySubagentId.get(subagentId) ?? {
       subagentId,
-      owningThreadId: threadId,
       childThreadId,
       telemetry: null,
       summary: null,
       projectionSubagent: null,
       turnItem: null,
     };
-    buckets.push(created);
-    registerBucketKeys(created);
-    return created;
+    bySubagentId.set(subagentId, bucket);
+    bucket.childThreadId ??= childThreadId;
+    if (bucket.childThreadId !== null) {
+      const siblings = byChildThreadId.get(bucket.childThreadId);
+      if (siblings === undefined) byChildThreadId.set(bucket.childThreadId, new Set([bucket]));
+      else siblings.add(bucket);
+    }
+    return bucket;
   };
 
   for (const summary of summaries) {
     if (summary.threadId !== threadId) continue;
     const bucket = getOrCreateBucket(summary.subagentId, summary.childThreadId);
-    if (bucket.summary === null || summary.updatedAtMs >= bucket.summary.updatedAtMs) {
+    if (
+      bucket.summary === null ||
+      (summary.lifecycle || bucket.summary.lifecycle
+        ? compareDelegatedTaskObservations(summary.lifecycle, bucket.summary.lifecycle) >= 0
+        : summary.updatedAtMs >= bucket.summary.updatedAtMs)
+    ) {
       bucket.summary = summary;
     }
   }
@@ -550,19 +540,54 @@ function deriveFleetAgents(
   }
 
   for (const entry of telemetry) {
-    const bucket = getOrCreateBucket(entry.subagentId, entry.childThreadId);
-    if (
-      bucket.telemetry === null ||
-      entry.updatedAtMs > bucket.telemetry.updatedAtMs ||
-      (entry.updatedAtMs === bucket.telemetry.updatedAtMs &&
-        entry.childThreadId !== null &&
-        bucket.telemetry.childThreadId === null)
-    ) {
+    const placeholder = entry.lifecycle === undefined && entry.subagentId === entry.childThreadId;
+    const siblings = placeholder ? byChildThreadId.get(entry.subagentId) : undefined;
+    const bucket =
+      (siblings?.size === 1 && !bySubagentId.has(entry.subagentId)
+        ? siblings.values().next().value
+        : undefined) ?? getOrCreateBucket(entry.subagentId, entry.childThreadId);
+    const previous = bucket.telemetry;
+    if (previous === null) {
+      bucket.telemetry = entry;
+      continue;
+    }
+    const binding = Number(entry.childThreadId !== null) - Number(previous.childThreadId !== null);
+    const order =
+      entry.lifecycle || previous.lifecycle
+        ? compareDelegatedTaskObservations(entry.lifecycle, previous.lifecycle) ||
+          binding ||
+          entry.key.localeCompare(previous.key)
+        : entry.updatedAtMs - previous.updatedAtMs || binding;
+    if (order > 0) {
       bucket.telemetry = entry;
     }
   }
 
-  const drafts = buckets.map((bucket) => {
+  // Older pages could name an alias before the turn item bound the projected task.
+  for (const [childThreadId, siblings] of byChildThreadId) {
+    if (siblings.size !== 2) continue;
+    const [first, second] = siblings;
+    if (first === undefined || second === undefined) continue;
+    const bound = first.projectionSubagent === null ? second : first;
+    const alias = bound === first ? second : first;
+    if (
+      bound.projectionSubagent?.childThreadId === null &&
+      bound.turnItem?.childThreadId === childThreadId &&
+      alias.projectionSubagent === null &&
+      alias.turnItem === null &&
+      alias.summary?.runId === bound.projectionSubagent.runId &&
+      [alias.summary, alias.telemetry, bound.summary, bound.telemetry].every(
+        (row) => !row?.lifecycle,
+      )
+    ) {
+      bound.summary ??= alias.summary;
+      bound.telemetry ??= alias.telemetry;
+      bySubagentId.delete(alias.subagentId);
+      siblings.delete(alias);
+    }
+  }
+
+  const drafts = [...bySubagentId.values()].map((bucket) => {
     const telemetry = bucket.telemetry;
     const summary = bucket.summary;
     const proj = bucket.projectionSubagent;
@@ -575,7 +600,10 @@ function deriveFleetAgents(
       turnItem?.childThreadId ??
       bucket.childThreadId;
     const subagentId = bucket.subagentId;
-    const key = childThreadId ?? subagentId;
+    const key =
+      childThreadId !== null && byChildThreadId.get(childThreadId)?.size === 1
+        ? childThreadId
+        : subagentId;
 
     const origin: "app_owned" | "provider_native" =
       telemetry?.origin === "provider_native" || telemetry?.origin === "app_owned"
@@ -611,8 +639,13 @@ function deriveFleetAgents(
     );
     const startedAtMs =
       telemetry?.startedAtMs ?? summary?.startedAtMs ?? projStartedMs ?? updatedAtMs;
+    const observation = selectDelegatedTaskObservation(telemetry, summary, proj);
     const completedAtMs =
-      telemetry?.completedAtMs ?? summary?.completedAtMs ?? projCompletedMs ?? null;
+      observation === null
+        ? (telemetry?.completedAtMs ?? summary?.completedAtMs ?? projCompletedMs)
+        : "completedAtMs" in observation.source
+          ? observation.source.completedAtMs
+          : projCompletedMs;
 
     const durableUpdatedAtMs = Math.max(summary?.updatedAtMs ?? 0, projUpdatedMs ?? 0);
     const durableSource =
@@ -639,7 +672,29 @@ function deriveFleetAgents(
       | WireSubagentTelemetryEntry
       | null = null;
 
-    if (durableStatus === "rolled_back") {
+    let pause: WireDelegatedTaskPause | null = null;
+    if (observation !== null) {
+      const { lifecycle, source } = observation;
+      statusSource = source;
+      if (lifecycle.phase === "settled") {
+        const observedStatus = "status" in source ? source.status : statusFromPhase(source.phase);
+        status =
+          lifecycle.outcome ??
+          (TERMINAL_STATUSES.has(observedStatus) ? observedStatus : "interrupted");
+        phase = phaseFromStatus(status);
+      } else if (lifecycle.phase === "paused") {
+        status = "waiting";
+        phase = "interrupted";
+        pause = source.pause ?? null;
+      } else {
+        const activityPhase = telemetry?.phase ?? summary?.phase;
+        status = lifecycle.phase === "pending" ? "pending" : "running";
+        phase =
+          activityPhase !== undefined && ACTIVE_PHASES.has(activityPhase)
+            ? activityPhase
+            : phaseFromStatus(status);
+      }
+    } else if (durableStatus === "rolled_back") {
       status = durableStatus;
       phase = phaseFromStatus(status);
       statusSource = durableSource;
@@ -718,13 +773,17 @@ function deriveFleetAgents(
       phase = "starting";
     }
 
-    const pause = pauseSourcePaused && !TERMINAL_STATUSES.has(status) ? pauseSource.pause : null;
+    if (observation === null && pauseSourcePaused && !TERMINAL_STATUSES.has(status)) {
+      pause = pauseSource.pause;
+    }
+    const isPaused =
+      observation === null ? pause !== null : observation.lifecycle.phase === "paused";
     const isActive =
-      pause === null &&
+      !isPaused &&
       (ACTIVE_PHASES.has(phase) || (!TERMINAL_PHASES.has(phase) && ACTIVE_STATUSES.has(status)));
-    const isFailed = pause === null && (FAILED_PHASES.has(phase) || FAILED_STATUSES.has(status));
+    const isFailed = !isPaused && (FAILED_PHASES.has(phase) || FAILED_STATUSES.has(status));
     const isStopped =
-      pause === null && !isFailed && (STOPPED_PHASES.has(phase) || STOPPED_STATUSES.has(status));
+      !isPaused && !isFailed && (STOPPED_PHASES.has(phase) || STOPPED_STATUSES.has(status));
 
     const role = nonEmptyString(telemetry?.role) ?? nonEmptyString(summary?.role) ?? null;
     const rawTitle =
@@ -841,7 +900,7 @@ function deriveFleetAgents(
       isActive,
       isFailed,
       isStopped,
-      isPaused: pause !== null,
+      isPaused,
       pause,
       ...(cancellationReason === undefined ? {} : { cancellationReason }),
       ...(executionTimeoutMs === undefined ? {} : { executionTimeoutMs }),

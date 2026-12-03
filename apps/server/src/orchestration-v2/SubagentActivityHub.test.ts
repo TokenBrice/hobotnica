@@ -80,6 +80,7 @@ function makeSubagentRecord(
     ...(overrides.cancellationReason === undefined
       ? {}
       : { cancellationReason: overrides.cancellationReason }),
+    ...(overrides.cancelledRunId === undefined ? {} : { cancelledRunId: overrides.cancelledRunId }),
   };
 }
 
@@ -2302,6 +2303,7 @@ describe("SubagentActivityHub", () => {
           title: "Timed Worker",
           executionTimeoutMs: 1_200_000,
           cancellationReason: "execution_timeout",
+          cancelledRunId: RunId.make("run-child-1"),
           status: "running",
           updatedAt: t0,
         });
@@ -2315,8 +2317,12 @@ describe("SubagentActivityHub", () => {
         const marked = (yield* hub.getSnapshot()).find((entry) => entry.key === childId)!;
         assert.equal(marked.executionTimeoutMs, 1_200_000);
         assert.equal(marked.cancellationReason, "execution_timeout");
+        assert.deepStrictEqual(marked.lifecycle, {
+          phase: "stopping_for_timeout",
+          atMs: DateTime.toEpochMillis(t0),
+        });
 
-        const { cancellationReason: _dropped, ...pausedBase } = base;
+        const { cancellationReason: _dropped, cancelledRunId: _oldRun, ...pausedBase } = base;
         yield* hub.ingestDomainEvent({
           id: EventId.make("evt-sub-timeout-pause"),
           type: "delegated_task.paused",
@@ -2344,6 +2350,95 @@ describe("SubagentActivityHub", () => {
         assert.isUndefined(paused.cancellationReason);
         assert.equal(paused.pause?.reason, "execution_timeout");
 
+        const frames = yield* Queue.unbounded<OrchestrationV2SubagentTelemetryFrame>();
+        yield* hub.subscribeBridge().pipe(
+          Stream.runForEach((frame) => Queue.offer(frames, frame)),
+          Effect.forkScoped,
+        );
+        assert.equal((yield* Queue.take(frames)).type, "snapshot");
+        const run = runFixture({
+          id: RunId.make("run-child-2"),
+          threadId: childId,
+          modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+          userMessageId: MessageId.make("resume-message"),
+          status: "starting",
+          requestedAt: t2,
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("resume-child-start"),
+          type: "run.created",
+          threadId: childId,
+          runId: run.id,
+          occurredAt: t2,
+          payload: run,
+        });
+        yield* TestClock.adjust(0);
+        assert.equal(yield* Queue.size(frames), 0);
+        const intermediate = (yield* hub.getSnapshot()).find((entry) => entry.key === childId)!;
+        assert.equal(intermediate.phase, "starting");
+        assert.deepStrictEqual(intermediate.lifecycle, {
+          phase: "paused",
+          atMs: DateTime.toEpochMillis(t1),
+        });
+        assert.deepStrictEqual(intermediate.pause, paused.pause);
+        assert.isNull(intermediate.completedAtMs);
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("resume-parent-commit"),
+          type: "subagent.updated",
+          threadId: parentId,
+          occurredAt: t2,
+          payload: { ...pausedBase, status: "running", updatedAt: t2 },
+        });
+        const resumed = yield* Queue.take(frames);
+        assert.equal(resumed.type, "upsert");
+        if (resumed.type !== "upsert") throw new Error("Expected resume upsert");
+        assert.deepStrictEqual(resumed.entries[0]?.lifecycle, {
+          phase: "working",
+          atMs: DateTime.toEpochMillis(t2),
+        });
+        assert.isUndefined(resumed.entries[0]?.pause);
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("resume-old-run-interrupted"),
+          type: "run.updated",
+          threadId: childId,
+          runId: RunId.make("run-child-1"),
+          occurredAt: t2,
+          payload: {
+            ...run,
+            id: RunId.make("run-child-1"),
+            status: "interrupted",
+            completedAt: t1,
+          },
+        });
+        const late = (yield* hub.getSnapshot()).find((entry) => entry.key === childId)!;
+        assert.deepStrictEqual(late.lifecycle, resumed.entries[0]?.lifecycle);
+        assert.isUndefined(late.pause);
+        assert.isNull(late.completedAtMs);
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("resume-old-provider-turn"),
+          type: "provider-turn.updated",
+          threadId: childId,
+          occurredAt: t2,
+          payload: {
+            id: ProviderTurnId.make("old-provider-turn"),
+            providerThreadId: ProviderThreadId.make("child-provider-thread"),
+            nodeId: NodeId.make("child-root"),
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "completed",
+            startedAt: t0,
+            completedAt: t1,
+          },
+        });
+        const lateTurn = (yield* hub.getSnapshot()).find((entry) => entry.key === childId)!;
+        assert.deepStrictEqual(lateTurn.lifecycle, late.lifecycle);
+        assert.isUndefined(lateTurn.pause);
+        assert.isNull(lateTurn.completedAtMs);
+
         yield* hub.ingestDomainEvent({
           id: EventId.make("evt-sub-timeout-cancel"),
           type: "subagent.updated",
@@ -2363,6 +2458,36 @@ describe("SubagentActivityHub", () => {
         assert.equal(cancelled.executionTimeoutMs, 1_200_000);
         assert.equal(cancelled.cancellationReason, "execution_timeout");
         assert.isUndefined(cancelled.pause);
+        assert.deepStrictEqual(cancelled.lifecycle, {
+          phase: "settled",
+          outcome: "cancelled",
+          atMs: DateTime.toEpochMillis(t2),
+        });
+
+        const followupId = NodeId.make("followup-task");
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("followup-task"),
+          type: "subagent.updated",
+          threadId: parentId,
+          occurredAt: t2,
+          payload: { ...pausedBase, id: followupId, startedAt: t2, updatedAt: t2 },
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("old-task-acknowledged"),
+          type: "subagent.updated",
+          threadId: parentId,
+          occurredAt: t2,
+          payload: {
+            ...pausedBase,
+            status: "cancelled",
+            completedAt: t2,
+            updatedAt: DateTime.makeUnsafe("2026-11-28T02:07:00.000Z"),
+            completionDelivery: { state: "acknowledged", observedByRunId: run.id },
+          },
+        });
+        const followup = (yield* hub.getSnapshot()).find((entry) => entry.key === childId)!;
+        assert.equal(followup.subagentId, followupId);
+        assert.equal(followup.lifecycle?.phase, "working");
       }).pipe(Effect.scoped),
   );
 });

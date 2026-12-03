@@ -44,6 +44,11 @@ invariants. The trust model for rendered HTML, local media, and auth lives in
   when the epoch moved, so a reply from a previous session (provider auth writes, draft uploads,
   launches, session bootstrap) cannot land in the next one. New async store actions must follow the
   same pattern. Covered by [`cockpitStore.test.ts`](../../apps/cockpit/src/state/cockpitStore.test.ts).
+- **Delegated task lifecycle is scoped to task identity.** Follow-ups may share a child thread.
+  Reconcile observations for the same task using the owning task's update timestamp. At equal
+  timestamps, settlement takes precedence. Source precedence is projection, live telemetry, then pages.
+  Pause details and terminal outcomes come from the winning observation. Provider activity has its
+  own clock and cannot settle or resume a task.
 
 ## Drafts and launches
 

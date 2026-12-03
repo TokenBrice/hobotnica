@@ -22,12 +22,14 @@ import {
   doesFleetAgentNeedAttention,
   extractDelegatedTaskIds,
   groupFleetAgentsByWave,
+  hasPausedDelegatedTask,
   isCapabilitiesLookupToolItem,
   isDelegationFollowupToolItem,
   isDelegationLaunchToolItem,
   matchDelegationToolToWave,
   selectActiveChildProviderColors,
   selectFleetAgentsForThread,
+  selectPausedTaskParentThreadIds,
   resolveCompareCandidateKeys,
 } from "./fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "./fleetWaveLabel.ts";
@@ -38,10 +40,203 @@ import {
   resolveFirstOperatorPendingRequestId,
 } from "./subagentDetails.ts";
 import { describeAgentStatus, formatPausedReason, summarizeFleet } from "./subagentFormat.ts";
-import { makeProjection as baseMakeProjection } from "../testUtils/cockpitFixtures.ts";
+import {
+  makeProjection as baseMakeProjection,
+  makeSubagentRecord,
+} from "../testUtils/cockpitFixtures.ts";
+import { mergeSubagentSummaryPages } from "./store/storeHelpers.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);
+
+describe("T6 delegated task lifecycle reconciliation", () => {
+  const threadId = "parent";
+  const childThreadId = "shared-child";
+  const task = { childThreadId, subagentId: "follow-up", key: childThreadId };
+  const pause = {
+    sourceRunId: "old-child-run",
+    reason: "execution_timeout",
+    partialSummary: "Halfway",
+    requiredNativeSessionId: null,
+    canContinueInSession: true,
+    remainingContinuations: 1,
+  } as const;
+  const pausedPage = makeSummary({
+    ...task,
+    threadId,
+    status: "waiting",
+    phase: "interrupted",
+    workState: "paused",
+    pause,
+    lifecycle: { phase: "paused", atMs: T0_MS },
+    completedAtMs: null,
+  });
+  const intermediate = makeTelemetry({
+    ...task,
+    owningThreadId: threadId,
+    phase: "starting",
+    workState: "paused",
+    pause,
+    lifecycle: { phase: "paused", atMs: T0_MS },
+    updatedAtMs: T0_MS + 60_000,
+  });
+  const resumedAt = T0_MS + 1;
+  const lateRun = makeTelemetry({
+    ...task,
+    owningThreadId: threadId,
+    phase: "interrupted",
+    lifecycle: { phase: "working", atMs: resumedAt },
+    updatedAtMs: T0_MS + 120_000,
+  });
+  const resumed = makeSubagentRecord({
+    id: task.subagentId,
+    threadId,
+    childThreadId,
+    status: "running",
+    completedAt: null,
+    updatedAt: new Date(resumedAt).toISOString(),
+  });
+
+  it.each([
+    {
+      event: "child starts before the parent commits",
+      telemetry: intermediate,
+      projection: null,
+      paused: true,
+      phase: "interrupted",
+    },
+    {
+      event: "parent commits with the intermediate frame still cached",
+      telemetry: intermediate,
+      projection: makeProjection(threadId, [resumed]),
+      paused: false,
+      phase: "starting",
+    },
+    {
+      event: "the old child run interrupts after the resume",
+      telemetry: lateRun,
+      projection: makeProjection(threadId, [resumed]),
+      paused: false,
+      phase: "thinking",
+    },
+  ])("$event", ({ telemetry, projection, paused, phase }) => {
+    const telemetryByKey = { [childThreadId]: telemetry };
+    const [agent] = selectFleetAgentsForThread({
+      threadId,
+      telemetryByKey,
+      projection,
+      summaries: [pausedPage],
+    });
+    expect(agent).toMatchObject({
+      status: paused ? "waiting" : "running",
+      phase,
+      isPaused: paused,
+      isActive: !paused,
+      isStopped: false,
+      pause: paused ? pause : null,
+      completedAtMs: null,
+    });
+    expect(selectPausedTaskParentThreadIds(telemetryByKey).has(threadId)).toBe(
+      telemetry === intermediate,
+    );
+    expect(
+      hasPausedDelegatedTask(
+        {
+          activeThread: { ...createInitialActiveThreadState(), threadId, projection },
+          subagentTelemetryByKey: telemetryByKey,
+          threadSubagentsByThreadId: {
+            [threadId]: { entries: [pausedPage], nextCursor: null, loading: false, loaded: true },
+          },
+        },
+        threadId,
+      ),
+    ).toBe(paused);
+  });
+
+  it.each(["stopping_for_timeout", "cancelling"] as const)(
+    "keeps %s active when the runtime interrupts",
+    (phase) => {
+      const [agent] = selectFleetAgentsForThread({
+        threadId,
+        projection: null,
+        summaries: [pausedPage],
+        telemetryByKey: { [childThreadId]: { ...lateRun, lifecycle: { phase, atMs: resumedAt } } },
+      });
+      expect(agent).toMatchObject({
+        status: "running",
+        phase: "thinking",
+        isActive: true,
+        isPaused: false,
+      });
+    },
+  );
+
+  it.each(["cancelled", "interrupted", "rolled_back"] as const)(
+    "keeps a telemetry-only settlement's exact %s outcome",
+    (outcome) => {
+      const [agent] = selectFleetAgentsForThread({
+        threadId,
+        projection: null,
+        summaries: [],
+        telemetryByKey: {
+          [childThreadId]: {
+            ...lateRun,
+            lifecycle: { phase: "settled", outcome, atMs: resumedAt },
+          },
+        },
+      });
+      expect(agent).toMatchObject({
+        status: outcome,
+        phase: "interrupted",
+        isActive: false,
+        isStopped: true,
+      });
+    },
+  );
+
+  it("reconciles equal timestamps by settlement then source, with the winning pause details", () => {
+    const select = (page: WireOrchestrationV2SubagentSummary) =>
+      selectFleetAgentsForThread({
+        threadId,
+        projection: null,
+        summaries: [page],
+        telemetryByKey: { [childThreadId]: intermediate },
+      })[0];
+    expect(
+      select({ ...pausedPage, pause: { ...pause, sourceRunId: "stale-page" } })?.pause,
+    ).toEqual(pause);
+    expect(
+      select({
+        ...pausedPage,
+        lifecycle: { phase: "settled", outcome: "cancelled", atMs: T0_MS },
+        completedAtMs: T0_MS,
+      }),
+    ).toMatchObject({ status: "cancelled", isPaused: false, pause: null, completedAtMs: T0_MS });
+  });
+
+  it("keeps a late acknowledgement for the earlier task out of the follow-up's lifecycle", () => {
+    const earlier = makeSummary({
+      ...task,
+      subagentId: "earlier",
+      threadId,
+      lifecycle: { phase: "settled", outcome: "completed", atMs: resumedAt + 100 },
+    });
+    const agents = selectFleetAgentsForThread({
+      threadId,
+      projection: makeProjection(threadId, [resumed]),
+      summaries: mergeSubagentSummaryPages([pausedPage], [earlier]),
+      telemetryByKey: { [childThreadId]: lateRun },
+    });
+    expect(agents).toHaveLength(2);
+    expect(new Set(agents.map((agent) => agent.key)).size).toBe(2);
+    expect(agents.find((agent) => agent.subagentId === "earlier")?.status).toBe("completed");
+    expect(agents.find((agent) => agent.subagentId === task.subagentId)).toMatchObject({
+      status: "running",
+      isActive: true,
+      isPaused: false,
+    });
+  });
+});
 
 function makeTelemetry(
   overrides: Partial<WireSubagentTelemetryEntry> & {
