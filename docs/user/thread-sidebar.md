@@ -17,10 +17,9 @@ The Navigation Rail on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus s
 - **Project switcher**: Filter the rail to a single project or view all projects. Right-click a project in the switcher for **Select** or **Remove**; see [Remove a project](./project-settings.md#remove-a-project).
 - **Status badges**: Each thread row shows live state—**Approval** or **Input** (needs attention), **Setting up**, **Goal**, **Working**, **Waiting**, **Limited** (quota exhausted), **Failed**, or **Done**—along with elapsed run time, active subagent count, provider icons, and linked GitHub PR status.
 - **Needs You jump**: Press `Alt+U` to jump to the oldest pending approval, question, or secret request, `Alt+I` to open the **Attention Inbox** listing all of them, and `Alt+R` to return to the thread you were in before the jump.
-- **Reorder threads** by dragging a row within **Pinned** or **Active**. To move a row without dragging, right-click it and choose **Move to top**, **Move up**, or **Move down** when available.
-- **Thread context menu** opens on right-click. Use it to rename a thread, pin or unpin it, snooze it, open its workspace, or copy thread details.
-- **Pin, settle, and fork**:
-  - **Pin**: Keep important threads at the top of the rail.
+- **Reorder threads** by dragging a row within **Active**. To move a row without dragging, right-click it and choose **Move to top**, **Move up**, or **Move down** when available.
+- **Thread context menu** opens on right-click. Use it to rename a thread, settle it, open its workspace, or copy thread details.
+- **Settle and fork**:
   - **Settle / Unsettle**: Move finished work to the **Settled** section (remains searchable; sending a new message or unsettling reactivates it, and any `runOnSettle` / `stopOnSettle` project scripts run). You can also send `/settle` in the composer.
   - **Fork**: Fork an existing thread from the latest stable run via the stream header or `/fork` in the composer.
 

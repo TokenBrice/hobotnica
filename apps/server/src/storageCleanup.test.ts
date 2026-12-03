@@ -109,9 +109,6 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
     archivedAt: null,
     settledOverride: null,
     settledAt: null,
-    snoozedUntil: null,
-    snoozedAt: null,
-    pinnedAt: null,
     ...overrides,
   };
 }
@@ -190,11 +187,9 @@ describe("V2 storage cleanup eligibility", () => {
   });
 
   it.each([
-    { name: "snoozed until a future reset", snooze: true, resetIn: DAY_MS, idle: false },
     { name: "set to auto-resume", autoResume: true, resetIn: DAY_MS, idle: false },
     { name: "with recovery turned off", resetIn: DAY_MS, idle: true },
     { name: "auto-resuming after the reset", autoResume: true, resetIn: -1_000, idle: false },
-    { name: "snoozed past its reset", snooze: true, resetIn: -1_000, idle: true },
     {
       name: "settled with an auto-resume pending",
       autoResume: true,
@@ -202,7 +197,13 @@ describe("V2 storage cleanup eligibility", () => {
       resetIn: -1_000,
       idle: true,
     },
-    { name: "not yet armed by the recovery worker", armed: false, resetIn: DAY_MS, idle: false },
+    {
+      name: "not yet armed by the recovery worker",
+      armed: false,
+      autoResumeSetting: true,
+      resetIn: DAY_MS,
+      idle: false,
+    },
     {
       name: "not yet armed, auto-resume after reset",
       armed: false,
@@ -217,25 +218,10 @@ describe("V2 storage cleanup eligibility", () => {
       resetIn: -5 * DAY_MS,
       idle: true,
     },
-    {
-      name: "not armed with recovery settings off",
-      armed: false,
-      settingsOff: true,
-      resetIn: DAY_MS,
-      idle: true,
-    },
+    { name: "not armed with auto-resume off", armed: false, resetIn: DAY_MS, idle: true },
   ])(
     "treats a usage-limited thread $name as idle: $idle",
-    ({
-      autoResume = false,
-      snooze = false,
-      armed = true,
-      autoResumeSetting = false,
-      settled,
-      settingsOff,
-      resetIn,
-      idle,
-    }) => {
+    ({ autoResume = false, armed = true, autoResumeSetting = false, settled, resetIn, idle }) => {
       const runId = RunId.make("run-1");
       const resetAt = DateTime.formatIso(at(resetIn));
       expect(
@@ -246,10 +232,10 @@ describe("V2 storage cleanup eligibility", () => {
             lastErrorClass: "usage_limit",
             usageLimitResetAt: resetAt,
             settledOverride: settled ? "settled" : null,
-            limitRecovery: armed ? { runId, resetAt, autoResume, snooze } : null,
+            limitRecovery: armed ? { runId, resetAt, autoResume } : null,
           },
           NOW_MS,
-          { autoResumeLimitedThreads: autoResumeSetting, snoozeLimitedThreads: !settingsOff },
+          { autoResumeLimitedThreads: autoResumeSetting },
         ),
       ).toBe(idle);
     },
@@ -1172,7 +1158,7 @@ describe("subagent worktree ownership", () => {
     "running-parent",
     "pending-parent",
     "unsettled-child",
-    "pinned-child",
+    "legacy-pinned-child",
     "fork",
     "missing-parent",
     "cycle",
@@ -1216,8 +1202,10 @@ describe("subagent worktree ownership", () => {
           scenario === "pending-child" ? [{ taskId: "task", kind: "command" }] : [],
         latestRunCompletedAt: scenario === "recent-child-activity" ? at(-2 * DAY_MS) : null,
         settledOverride: scenario === "unsettled-child" ? "active" : null,
-        pinnedAt: scenario === "pinned-child" ? at(-DAY_MS) : null,
       });
+      // A pin stored before pinning was removed no longer holds a child's checkout.
+      const stored =
+        scenario === "legacy-pinned-child" ? { ...child, pinnedAt: at(-DAY_MS) } : child;
       const middle = shell({
         id: ThreadId.make("middle"),
         status: scenario === "running-parent" ? "running" : "idle",
@@ -1229,9 +1217,11 @@ describe("subagent worktree ownership", () => {
           relationshipToParent: "subagent",
         },
       });
-      fixture.setThreads([child, middle, root]);
+      fixture.setThreads([stored, middle, root]);
       const report = yield* fixture.service.runNow;
-      const removed = ["child", "grandchild", "immediate"].includes(scenario);
+      const removed = ["child", "grandchild", "immediate", "legacy-pinned-child"].includes(
+        scenario,
+      );
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(!removed);
       expect(report.entries[0]).toMatchObject({
         threadId: child.id,
@@ -4112,14 +4102,14 @@ describe("storage cleanup reports and local file policies", () => {
 });
 
 describe("settled worktree rechecks", () => {
-  it.effect.each(["autoResumeLimitedThreads", "snoozeLimitedThreads"] as const)(
+  it.effect.each(["autoResumeLimitedThreads"] as const)(
     "keeps a usage-limited checkout when %s is enabled during measurement",
     (preference) =>
       runCleanupTest(
         Effect.gen(function* () {
           yield* TestClock.setTime(NOW_MS);
           const fixture = yield* pausedMeasurementFixture();
-          fixture.setSettings({ autoResumeLimitedThreads: false, snoozeLimitedThreads: false });
+          fixture.setSettings({ autoResumeLimitedThreads: false });
           fixture.setThreads([
             shell({
               branch: "feature",

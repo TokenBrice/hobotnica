@@ -44,7 +44,6 @@ export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
   autoResume: boolean,
   nowMs: number,
-  snooze = false,
 ): OrchestrationV2Command | null {
   if (
     thread.status !== "failed" ||
@@ -67,7 +66,7 @@ export function limitRecoveryCommand(
   const recovery = thread.limitRecovery;
   if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
     if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
-    if (!autoResume && (!snooze || resetMs <= nowMs)) return null;
+    if (!autoResume) return null;
     return {
       type: "thread.metadata.update",
       commandId: CommandId.make(`limit-arm:${identity}`),
@@ -76,16 +75,10 @@ export function limitRecoveryCommand(
         runId: thread.latestRunId,
         resetAt: thread.usageLimitResetAt,
         autoResume,
-        snooze: snooze && resetMs > nowMs,
       },
     };
   }
-  if (
-    !recovery.autoResume ||
-    resetMs > nowMs ||
-    (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
-  )
-    return null;
+  if (!recovery.autoResume || resetMs > nowMs) return null;
   const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}`;
   return {
     type: "message.dispatch",
@@ -158,13 +151,10 @@ const makeSweep = Effect.gen(function* () {
     const readVersion = yield* due.version;
     const preferences = yield* settings.getSettings;
     const autoSwitch =
-      preferences.quotaFailoverMode !== "manual" &&
-      (Object.keys(preferences.quotaFailoverChains).length > 0 ||
-        preferences.quotaFailoverChain.length > 0);
+      preferences.quotaFailoverMode !== "manual" && preferences.quotaFailoverChain.length > 0;
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
       autoResume: preferences.autoResumeLimitedThreads,
-      snooze: preferences.snoozeLimitedThreads,
       autoSwitch,
     });
     let acted = false;
@@ -184,12 +174,7 @@ const makeSweep = Effect.gen(function* () {
           continue;
         }
       }
-      const command = limitRecoveryCommand(
-        thread,
-        preferences.autoResumeLimitedThreads,
-        nowMs,
-        preferences.snoozeLimitedThreads,
-      );
+      const command = limitRecoveryCommand(thread, preferences.autoResumeLimitedThreads, nowMs);
       if (command === null) continue;
       acted = true;
       yield* Effect.gen(function* () {

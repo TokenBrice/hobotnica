@@ -81,7 +81,6 @@ function makeThread(id: string): WireOrchestrationV2ThreadShell {
     archivedAt: null,
     settledOverride: null,
     settledAt: null,
-    pinnedAt: null,
     deletedAt: null,
   };
 }

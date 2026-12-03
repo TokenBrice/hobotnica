@@ -5,7 +5,6 @@ import {
   NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2Run,
-  type OrchestrationV2RuntimeRequest,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -18,14 +17,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import {
-  isAutoSettlementCandidate,
-  isSnoozed,
-  resolveAutoSettlementAt,
-} from "./ThreadSettlementService.ts";
+import { isAutoSettlementCandidate, resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 
 const layerSql = ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
@@ -140,76 +136,6 @@ const createItem = Effect.fn(function* (
   });
 });
 
-it.effect.each([["sql", layerSql]] as const)(
-  "%s: pending approvals wake a snoozed question even with older creation times",
-  ([, testLayer]) =>
-    Effect.gen(function* () {
-      const store = yield* ProjectionStore.ProjectionStoreV2;
-      const threadId = yield* createThread("snoozed-question-approval", {
-        snoozedAt: now,
-        snoozedUntil: DateTime.add(now, { days: 1 }),
-      });
-      const question: OrchestrationV2RuntimeRequest = {
-        id: RuntimeRequestId.make("question"),
-        nodeId: NodeId.make("node:question"),
-        providerTurnId: null,
-        nativeRequestRef: null,
-        kind: "user_input",
-        status: "pending",
-        responseCapability: { type: "message" },
-        createdAt: DateTime.subtract(now, { hours: 1 }),
-        resolvedAt: null,
-      };
-      const approval: OrchestrationV2RuntimeRequest = {
-        ...question,
-        id: RuntimeRequestId.make("approval"),
-        kind: "command",
-        createdAt: old,
-      };
-      const newerApproval = {
-        ...approval,
-        id: RuntimeRequestId.make("newer-approval"),
-        createdAt: DateTime.add(old, { hours: 1 }),
-      };
-      const setRequest = (request: OrchestrationV2RuntimeRequest) =>
-        store.apply({
-          id: EventId.make(`event:${request.id}:${request.status}`),
-          type: "runtime-request.updated",
-          threadId,
-          occurredAt: now,
-          payload: request,
-        });
-      const assertPending = (expected: RuntimeRequestId, snoozed: boolean) =>
-        Effect.gen(function* () {
-          const snapshot = yield* store.getShellSnapshot();
-          const shell = snapshot.threads.find((thread) => thread.id === threadId)!;
-          const projection = yield* store.getThreadProjection(threadId);
-          for (const candidate of [shell, ProjectionStore.threadShellFromProjection(projection)]) {
-            assert.equal(candidate.pendingRuntimeRequest?.id, expected);
-            assert.equal(isSnoozed(candidate, DateTime.toEpochMillis(now)), snoozed);
-          }
-        });
-      const olderQuestion = {
-        ...question,
-        id: RuntimeRequestId.make("older-question"),
-        createdAt: old,
-      };
-      yield* setRequest(olderQuestion);
-      yield* setRequest(question);
-      yield* assertPending(olderQuestion.id, true);
-
-      // A request becoming pending can retain a creation time older than the snooze.
-      yield* setRequest(approval);
-      yield* assertPending(approval.id, false);
-      yield* setRequest(newerApproval);
-      yield* assertPending(approval.id, false);
-      yield* setRequest({ ...approval, status: "resolved", resolvedAt: now });
-      yield* assertPending(newerApproval.id, false);
-      yield* setRequest({ ...newerApproval, status: "resolved", resolvedAt: now });
-      yield* assertPending(olderQuestion.id, true);
-    }).pipe(Effect.provide(testLayer)),
-);
-
 it.effect(
   "sql: discovers settlement work with the same activity and background semantics as the shell",
   () =>
@@ -223,7 +149,6 @@ it.effect(
         ["deleted", { deletedAt: old }],
         ["settled", { settledOverride: "settled" }],
         ["unsettled", { settledOverride: "active" }],
-        ["pinned", { pinnedAt: old }],
         ["auto-settle-disabled", { autoSettleDisabledAt: old }],
       ] satisfies ReadonlyArray<readonly [string, Partial<OrchestrationV2AppThread>]>) {
         yield* createRun(yield* createThread(name, overrides));
@@ -273,17 +198,20 @@ it.effect(
           updatedAt: now,
         },
       });
-      yield* createRun(
-        yield* createThread("snoozed", {
-          snoozedUntil: DateTime.add(now, { days: 1 }),
-          snoozedAt: now,
-        }),
-      );
-      const woke = yield* createThread("woke", {
-        snoozedUntil: DateTime.add(now, { days: 1 }),
-        snoozedAt: DateTime.subtract(old, { days: 1 }),
-      });
-      yield* createRun(woke, "failed");
+      const failed = yield* createThread("failed");
+      yield* createRun(failed, "failed");
+      // Rows written before pin and snooze were removed still carry their fields; neither holds.
+      const legacyPinned = yield* createThread("legacy-pinned");
+      yield* createRun(legacyPinned);
+      const legacySnoozed = yield* createThread("legacy-snoozed");
+      yield* createRun(legacySnoozed);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.pinnedAt', ${DateTime.formatIso(old)}, '$.pinOrderKey', 'm')
+        WHERE thread_id = ${legacyPinned}`;
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.snoozedUntil', ${DateTime.formatIso(DateTime.add(now, { days: 1 }))}, '$.snoozedAt', ${DateTime.formatIso(now)})
+        WHERE thread_id = ${legacySnoozed}`;
       const background = yield* createThread("idle-background");
       yield* createItem(background, yield* createRun(background), "idle");
       const persistent = yield* createThread("persistent-monitor");
@@ -324,7 +252,17 @@ it.effect(
       );
       assert.deepEqual(
         new Set(eligible.map((thread) => thread.id)),
-        new Set([idle, completed, queued, woke, background, persistent, rolledBack]),
+        new Set([
+          idle,
+          completed,
+          queued,
+          failed,
+          legacyPinned,
+          legacySnoozed,
+          background,
+          persistent,
+          rolledBack,
+        ]),
       );
       assert.deepEqual(
         new Set(eligible.map((thread) => thread.id)),

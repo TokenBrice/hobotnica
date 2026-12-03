@@ -94,7 +94,6 @@ function makeThreadShell(
     archivedAt: null,
     settledOverride: null,
     settledAt: null,
-    pinnedAt: null,
     deletedAt: null,
     ...overrides,
   };

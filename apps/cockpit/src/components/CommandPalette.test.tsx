@@ -153,7 +153,6 @@ describe("CommandPalette thread actions and combobox semantics", () => {
     thread: WireOrchestrationV2ThreadShell | null,
     options: {
       readonly projection?: WireOrchestrationV2ThreadProjection;
-      readonly extraThreads?: ReadonlyArray<WireOrchestrationV2ThreadShell>;
     } = {},
   ) {
     const onOpenModelPicker = vi.fn();
@@ -169,12 +168,7 @@ describe("CommandPalette thread actions and combobox semantics", () => {
         ...createInitialShellState(),
         synchronized: true,
         projectsById: { "proj-1": makeProject() },
-        threadsById: Object.fromEntries(
-          [...(thread ? [thread] : []), ...(options.extraThreads ?? [])].map((entry) => [
-            entry.id,
-            entry,
-          ]),
-        ),
+        threadsById: thread ? { [thread.id]: thread } : {},
       },
       activeThreadId: thread?.id ?? null,
       activeThread: {
@@ -191,14 +185,12 @@ describe("CommandPalette thread actions and combobox semantics", () => {
     return { ...mocks, onOpenModelPicker };
   }
 
-  it("offers Settle, Pin, Fork, Open in editor, and Switch model for an active thread via direct store calls", async () => {
-    const mocks = renderPalette(makeThreadShell("thread-1"), {
-      extraThreads: [makeThreadShell("thread-top", { pinnedAt: T0, pinOrderKey: "g" })],
-    });
+  it("offers Settle, Fork, Open in editor, and Switch model for an active thread via direct store calls", async () => {
+    const mocks = renderPalette(makeThreadShell("thread-1"));
 
     const threadGroup = container.querySelector('[role="group"][aria-label="This Thread"]');
     expect(threadGroup?.textContent).toContain("Settle thread");
-    expect(threadGroup?.textContent).toContain("Pin thread");
+    expect(threadGroup?.textContent).not.toContain("Pin thread");
     expect(threadGroup?.textContent).toContain("Fork thread");
     expect(threadGroup?.textContent).toContain("Open in editor");
     expect(threadGroup?.textContent).toContain("Switch model");
@@ -209,18 +201,6 @@ describe("CommandPalette thread actions and combobox semantics", () => {
     expect(mocks.dispatchCommand).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: "thread.settle", threadId: "thread-1" }),
     );
-
-    act(() => {
-      findOption(container, "Pin thread")!.click();
-    });
-    const pinCommand = mocks.dispatchCommand.mock.lastCall?.[0] as {
-      readonly type: string;
-      readonly threadId: string;
-      readonly orderKey?: string;
-    };
-    expect(pinCommand).toMatchObject({ type: "thread.pin", threadId: "thread-1" });
-    expect(pinCommand.orderKey).toBeDefined();
-    expect(pinCommand.orderKey! < "g").toBe(true);
 
     await act(async () => {
       findOption(container, "Fork thread")!.click();
@@ -261,11 +241,9 @@ describe("CommandPalette thread actions and combobox semantics", () => {
     expect(mocks.onOpenModelPicker).toHaveBeenCalledTimes(1);
   });
 
-  it("uses Move thread to active for settled threads, hides Pin, and keeps Unpin for pinned threads", () => {
+  it("uses Move thread to active for settled threads", () => {
     const settledMocks = renderPalette(makeThreadShell("thread-settled", { settledAt: T0 }));
     expect(findOption(container, "Settle thread")).toBeUndefined();
-    expect(findOption(container, "Pin thread")).toBeUndefined();
-    expect(findOption(container, "Unpin thread")).toBeUndefined();
 
     act(() => {
       findOption(container, "Move thread to active")!.click();
@@ -276,31 +254,6 @@ describe("CommandPalette thread actions and combobox semantics", () => {
         threadId: "thread-settled",
         reason: "user",
       }),
-    );
-
-    act(() => {
-      root.render(null);
-    });
-    const pinnedMocks = renderPalette(makeThreadShell("thread-pinned", { pinnedAt: T0 }));
-    act(() => {
-      findOption(container, "Unpin thread")!.click();
-    });
-    expect(pinnedMocks.dispatchCommand).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "thread.unpin", threadId: "thread-pinned" }),
-    );
-
-    act(() => {
-      root.render(null);
-    });
-    const settledPinnedMocks = renderPalette(
-      makeThreadShell("thread-settled-pinned", { settledAt: T0, pinnedAt: T0 }),
-    );
-    expect(findOption(container, "Move thread to active")).toBeDefined();
-    act(() => {
-      findOption(container, "Unpin thread")!.click();
-    });
-    expect(settledPinnedMocks.dispatchCommand).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "thread.unpin", threadId: "thread-settled-pinned" }),
     );
   });
 

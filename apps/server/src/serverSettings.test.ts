@@ -111,7 +111,7 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
-  it.effect("validates quota routing against the full settings patch", () =>
+  it.effect("validates the global quota failover chain against the full settings patch", () =>
     Effect.gen(function* () {
       const codex = ProviderInstanceId.make("codex");
       const claude = ProviderInstanceId.make("claudeAgent");
@@ -120,52 +120,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const fromLegacy = yield* decodeServerSettings({
         fallbackModelSelection: { provider: claude, model: fallback.model },
         autoResumeLimitedThreads: true,
-        snoozeLimitedThreads: true,
       });
       assert.deepInclude(fromLegacy, {
         quotaFailoverMode: "manual",
         quotaFailoverChain: [],
-        quotaFailoverChains: {},
-        quotaAccountPools: {},
         fallbackModelSelection: fallback,
         autoResumeLimitedThreads: true,
-        snoozeLimitedThreads: true,
       });
 
       const settings = yield* ServerSettingsModule.ServerSettingsService;
-      const poolCandidate = { poolId: "personal", model: "codex-model" };
-      const valid = yield* settings.updateSettings({
+      yield* settings.updateSettings({
         providerInstances: { [personal]: { driver: ProviderDriverKind.make("codex") } },
         quotaFailoverMode: "same-driver",
-        quotaAccountPools: {
-          personal: [personal, codex],
-          antigravity: [ProviderInstanceId.make("antigravity")],
-        },
-        quotaFailoverChains: { [codex]: [poolCandidate] },
         fallbackModelSelection: fallback,
       });
-      assert.deepEqual(valid.quotaFailoverChains[codex], [poolCandidate]);
-
-      for (const patch of [
-        { quotaAccountPools: { personal: [personal, personal] } },
-        { quotaAccountPools: { personal: [personal, claude] } },
-        { quotaAccountPools: {} },
-        { quotaFailoverChains: { [codex]: [poolCandidate, poolCandidate] } },
-        {
-          quotaFailoverChains: {
-            [codex]: [poolCandidate, { instanceId: personal, model: poolCandidate.model }],
-          },
-        },
-      ]) {
-        const error = yield* settings.updateSettings(patch).pipe(Effect.flip);
-        assert.equal(error.operation, "validate-quota-failover");
-        assert.deepEqual((yield* settings.getSettings).quotaFailoverChains[codex], [poolCandidate]);
-      }
-      const tooLong = yield* decodeServerSettingsPatch({
-        quotaFailoverChains: { [codex]: Array.from({ length: 17 }, () => ({ ...poolCandidate })) },
-      }).pipe(Effect.flip);
-      assert.equal(tooLong._tag, "SchemaError");
-
       const globalTooLong = yield* decodeServerSettingsPatch({
         quotaFailoverChain: [
           { instanceId: codex, model: "m1" },
@@ -194,11 +162,53 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
       const cleared = yield* settings.updateSettings({
         quotaFailoverChain: [],
-        quotaFailoverChains: { [codex]: [] },
       });
       assert.deepEqual(cleared.quotaFailoverChain, []);
-      assert.deepEqual(cleared.quotaFailoverChains[codex], []);
       assert.deepEqual(cleared.fallbackModelSelection, fallback);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("loads a settings file that still holds removed quota pool and snooze keys", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const legacy = {
+        quotaFailoverMode: "same-driver",
+        quotaFailoverChain: [{ instanceId: "claudeAgent", model: "claude-model" }],
+        quotaFailoverChains: { codex: [{ poolId: "personal", model: "codex-model" }] },
+        quotaAccountPools: { personal: ["codex", "codex-personal"] },
+        snoozeLimitedThreads: true,
+        snoozePresets: [{ kind: "after", minutes: 60 }],
+        autoResumeLimitedThreads: true,
+      };
+      assert.deepInclude(yield* decodeServerSettings(legacy), {
+        quotaFailoverMode: "same-driver",
+        autoResumeLimitedThreads: true,
+      });
+      yield* fs.writeFileString(config.settingsPath, JSON.stringify(legacy));
+
+      const loaded = yield* service.getSettings;
+      assert.equal(loaded.quotaFailoverMode, "same-driver");
+      assert.deepEqual(loaded.quotaFailoverChain, [
+        { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-model" },
+      ]);
+      assert.isTrue(loaded.autoResumeLimitedThreads);
+      for (const removed of [
+        "quotaFailoverChains",
+        "quotaAccountPools",
+        "snoozeLimitedThreads",
+        "snoozePresets",
+      ]) {
+        assert.notProperty(loaded, removed);
+      }
+      // The next save rewrites the file without the removed keys.
+      yield* service.updateSettings({ autoResumeLimitedThreads: false });
+      const persisted = JSON.parse(yield* fs.readFileString(config.settingsPath));
+      assert.equal(persisted.quotaFailoverMode, "same-driver");
+      assert.notProperty(persisted, "quotaFailoverChains");
+      assert.notProperty(persisted, "quotaAccountPools");
+      assert.notProperty(persisted, "snoozeLimitedThreads");
     }).pipe(Effect.provide(layerServerSettings())),
   );
 

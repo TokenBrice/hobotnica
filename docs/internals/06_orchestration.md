@@ -43,9 +43,8 @@ high-level flow (commands, events, projections, outbox) is in
   new driver cannot enforce. Outbox claim rules are in
   [01_architecture.md](./01_architecture.md#durable-intent-and-side-effects).
 - **Waves are bounded and replay-safe.** A wave admits up to `MAX_WAVE_SEATS` (100, in
-  [`settings.ts`](../../packages/contracts/src/settings.ts)) seats, each with at most
-  `MAX_WAVE_SEAT_ALTERNATES` (15) alternates. Seat command IDs are derived from the wave ID and seat
-  index (`waveSeatCommandId` in
+  [`settings.ts`](../../packages/contracts/src/settings.ts)) seats. Seat command IDs are derived from
+  the wave ID and seat index (`waveSeatCommandId` in
   [`WaveCoordinator.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.ts)), so a replayed
   launch deduplicates ([`WaveCoordinator.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.test.ts)).
 - **Wake groups share the seat cap.** [`WakeGroups.ts`](../../apps/server/src/orchestration-v2/WakeGroups.ts)
@@ -62,9 +61,9 @@ high-level flow (commands, events, projections, outbox) is in
 ## Quota routing
 
 [`QuotaRoutingService.ts`](../../apps/server/src/orchestration-v2/QuotaRoutingService.ts) picks
-failover candidates in three layers: the source instance's own `quotaFailoverChains` entry, then the
-global `quotaFailoverChain`, then (only for implicit launches with neither configured) the legacy
-`fallbackModelSelection`. Chain entries may name an account pool from `quotaAccountPools`.
+failover candidates in two layers: the global `quotaFailoverChain`, then (only for implicit launches
+with no chain configured) the legacy `fallbackModelSelection`. Older `settings.json` files may still
+hold `quotaFailoverChains` or `quotaAccountPools`; they decode without error and are ignored.
 
 - Candidates must affirmatively support the source run's effective policy (runtime mode, interaction
   mode, workspace). Native agent-mode picks and runtime modes above the ceiling never route.

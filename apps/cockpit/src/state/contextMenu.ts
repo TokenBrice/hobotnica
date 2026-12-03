@@ -46,7 +46,6 @@ export type ContextMenuPayload =
   | {
       readonly kind: "nav-row";
       readonly rowEl: HTMLElement;
-      readonly nowMs: number;
       readonly onStartDraft: (projectId?: string | null) => void;
       readonly onSelect: (threadId: string) => void;
       readonly onRename: (threadId: string) => void;

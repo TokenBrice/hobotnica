@@ -6,16 +6,9 @@ import type {
   ThreadMenuReorder,
 } from "../state/contextMenu.ts";
 import { isThreadSettled } from "../state/shellReducer.ts";
-import { topOfPinnedOrderKey } from "../state/threadOrder.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { SIDEBAR_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
 import { getCodeBlockSourceText } from "./MarkdownContent.tsx";
-
-export interface SnoozePreset {
-  readonly id: string;
-  readonly label: string;
-  readonly snoozedUntil: string;
-}
 
 function copyTextToClipboard(text: string): void {
   try {
@@ -50,35 +43,6 @@ export function normalizeContextMenuItems(
     normalized.pop();
   }
   return normalized;
-}
-
-export function computeSnoozePresets(nowMs = Date.now()): ReadonlyArray<SnoozePreset> {
-  const oneHour = new Date(nowMs + 60 * 60 * 1_000);
-  const fourHours = new Date(nowMs + 4 * 60 * 60 * 1_000);
-
-  const tomorrow = new Date(nowMs);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  tomorrow.setHours(9, 0, 0, 0);
-  if (tomorrow.getTime() <= nowMs) {
-    tomorrow.setDate(tomorrow.getDate() + 1);
-  }
-
-  const nextMonday = new Date(nowMs);
-  const day = nextMonday.getDay();
-  const daysUntilMonday = day === 1 ? 7 : (8 - day) % 7;
-  nextMonday.setDate(nextMonday.getDate() + daysUntilMonday);
-  nextMonday.setHours(9, 0, 0, 0);
-
-  return [
-    { id: "1h", label: "For 1 hour", snoozedUntil: oneHour.toISOString() },
-    { id: "4h", label: "For 4 hours", snoozedUntil: fourHours.toISOString() },
-    { id: "tomorrow", label: "Until tomorrow (9:00 AM)", snoozedUntil: tomorrow.toISOString() },
-    {
-      id: "next-week",
-      label: "Until next week (Mon 9:00 AM)",
-      snoozedUntil: nextMonday.toISOString(),
-    },
-  ];
 }
 
 function buildCopySubmenu(opts: {
@@ -132,7 +96,6 @@ type CockpitState = ReturnType<typeof useCockpitStore.getState>;
 
 interface ThreadMenuOptions {
   readonly threadId: string;
-  readonly nowMs: number;
   readonly onSelect?: ((threadId: string) => void) | undefined;
   readonly onStartDraft?: ((projectId?: string | null) => void) | undefined;
   readonly onRename?: ((threadId: string) => void) | undefined;
@@ -155,12 +118,7 @@ function buildThreadMenu(
 
   const project = state.shell.projectsById[thread.projectId] ?? null;
   const settled = isThreadSettled(thread);
-  const isPinned = (shellThread?.pinnedAt ?? projection?.thread.pinnedAt) != null;
   const autoSettleEnabled = thread.autoSettleDisabledAt == null;
-  const snoozedMs = thread.snoozedUntil ? Date.parse(thread.snoozedUntil) : Number.NaN;
-  const isSnoozed = Number.isFinite(snoozedMs) && snoozedMs > options.nowMs;
-  const pendingKind = shellThread?.pendingRuntimeRequest?.kind ?? null;
-  const hasPendingApproval = pendingKind !== null && pendingKind !== "user_input";
   const cwd = thread.worktreePath ?? project?.workspaceRoot ?? null;
   const isFilteredToProject = project !== null && state.selectedProjectFilterId === project.id;
   const activeRun = selectActiveRun(projection);
@@ -172,39 +130,6 @@ function buildThreadMenu(
       .then(() => after?.())
       .catch(() => undefined);
   };
-
-  const snoozeItems: ContextMenuItem[] = [
-    ...(isSnoozed
-      ? [
-          {
-            kind: "action" as const,
-            id: "unsnooze",
-            label: "Unsnooze",
-            onSelect: () =>
-              dispatch({
-                type: "thread.unsnooze",
-                commandId: newClientId("cmd"),
-                threadId,
-                reason: "user",
-              }),
-          },
-          { kind: "separator" as const, id: "sep-unsnooze" },
-        ]
-      : []),
-    ...computeSnoozePresets(options.nowMs).map((preset) => ({
-      kind: "action" as const,
-      id: `snooze-${preset.id}`,
-      label: preset.label,
-      disabled: hasPendingApproval,
-      onSelect: () =>
-        dispatch({
-          type: "thread.snooze",
-          commandId: newClientId("cmd"),
-          threadId,
-          snoozedUntil: preset.snoozedUntil,
-        }),
-    })),
-  ];
 
   const items: ContextMenuItem[] = [];
   if (options.onStartDraft) {
@@ -218,29 +143,6 @@ function buildThreadMenu(
       },
       { kind: "separator", id: "sep-new" },
     );
-  }
-
-  if (isPinned || !settled) {
-    items.push({
-      kind: "action",
-      id: "toggle-pin",
-      label: isPinned ? "Unpin thread" : "Pin thread",
-      onSelect: () => {
-        if (isPinned) {
-          dispatch({ type: "thread.unpin", commandId: newClientId("cmd"), threadId });
-          return;
-        }
-        const orderKey = topOfPinnedOrderKey(
-          Object.values(useCockpitStore.getState().shell.threadsById),
-        );
-        dispatch({
-          type: "thread.pin",
-          commandId: newClientId("cmd"),
-          threadId,
-          ...(orderKey ? { orderKey } : {}),
-        });
-      },
-    });
   }
 
   if (reorder?.canMoveUp) {
@@ -274,16 +176,6 @@ function buildThreadMenu(
           : { type: "thread.settle", commandId: newClientId("cmd"), threadId },
       ),
   });
-  if (!settled) {
-    items.push({
-      kind: "submenu",
-      id: "snooze",
-      label: isSnoozed ? "Snoozed" : "Snooze",
-      disabled: hasPendingApproval && !isSnoozed,
-      items: snoozeItems,
-    });
-  }
-
   items.push({ kind: "separator", id: "sep-edit" });
   if (options.onRename) {
     const onRename = options.onRename;
@@ -461,7 +353,6 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
     case "thread":
       return buildThreadMenu(useCockpitStore.getState(), {
         threadId: payload.threadId,
-        nowMs: Date.now(),
         onRename: payload.onRename,
       });
 
@@ -511,7 +402,6 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
       if (!threadId) return EMPTY_THREAD_MENU;
       return buildThreadMenu(state, {
         threadId,
-        nowMs: payload.nowMs,
         onSelect: payload.onSelect,
         onStartDraft: payload.onStartDraft,
         onRename: payload.onRename,

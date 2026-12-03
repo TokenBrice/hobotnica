@@ -20,8 +20,6 @@ import {
   GitPullRequest,
   MessageCircleQuestion,
   PanelLeftClose,
-  Pin,
-  PinOff,
   Search,
   Settings,
   ShieldQuestion,
@@ -77,10 +75,7 @@ import {
 import {
   isNoOpVisibleReorder,
   planThreadReorder,
-  topOfPinnedOrderKey,
-  type ReorderableThreadSection,
   type ThreadDropPlacement,
-  type ThreadOrderKeyOverride,
 } from "../state/threadOrder.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
@@ -113,12 +108,12 @@ const ACTIVE_TELEMETRY_PHASES = new Set([
 
 interface ActiveThreadDragState {
   readonly threadId: string;
-  readonly section: ReorderableThreadSection;
   readonly targetId: string | null;
   readonly placement: ThreadDropPlacement | null;
 }
 
-interface PendingThreadOrderOverride extends ThreadOrderKeyOverride {
+interface PendingThreadOrderOverride {
+  readonly orderKey: string;
   readonly previousKey: string | null;
   readonly settled: boolean;
   readonly token: number;
@@ -349,27 +344,12 @@ function resolvePullRequestColorClass(
 function ThreadCardStatusBadge({
   status,
   updatedAt,
-  snoozedUntil,
   nowMs,
 }: {
   readonly status: ThreadCardStatus;
   readonly updatedAt: string;
-  readonly snoozedUntil?: string | null | undefined;
   readonly nowMs: number;
 }) {
-  if (
-    (status.kind === "idle" || status.kind === "done") &&
-    snoozedUntil &&
-    Date.parse(snoozedUntil) > nowMs
-  ) {
-    return (
-      <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--ink-muted)]">
-        <CircleDotDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
-        <span>Snoozed</span>
-      </span>
-    );
-  }
-
   switch (status.kind) {
     case "approval":
       return (
@@ -616,10 +596,8 @@ const ThreadCard = memo(function ThreadCard({
   isDragging,
   isAnyDragging,
   dropIndicator,
-  section,
   onDragPointerDown,
   onSelect,
-  onTogglePin,
   onToggleSettle,
   onConfirmDeleteChange,
   onDelete,
@@ -639,14 +617,8 @@ const ThreadCard = memo(function ThreadCard({
   readonly isDragging: boolean;
   readonly isAnyDragging: boolean;
   readonly dropIndicator: ThreadDropPlacement | null;
-  readonly section: ReorderableThreadSection;
-  readonly onDragPointerDown: (
-    event: ReactPointerEvent<HTMLDivElement>,
-    threadId: string,
-    section: ReorderableThreadSection,
-  ) => void;
+  readonly onDragPointerDown: (event: ReactPointerEvent<HTMLDivElement>, threadId: string) => void;
   readonly onSelect: (threadId: string) => void;
-  readonly onTogglePin: (threadId: string) => void;
   readonly onToggleSettle: (threadId: string, settled: boolean) => void;
   readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
   readonly onDelete: (threadId: string) => void;
@@ -678,7 +650,6 @@ const ThreadCard = memo(function ThreadCard({
     lastVisitedAt,
   });
 
-  const isPinned = thread.pinnedAt != null;
   const isCriticalStatus =
     status.kind === "approval" ||
     status.kind === "input" ||
@@ -759,12 +730,7 @@ const ThreadCard = memo(function ThreadCard({
           data-thread-status-slot="true"
           className={`relative ml-auto flex shrink-0 items-center transition-[opacity,margin] ${statusSlotVisibilityClass}`}
         >
-          <ThreadCardStatusBadge
-            status={status}
-            updatedAt={thread.updatedAt}
-            snoozedUntil={thread.snoozedUntil}
-            nowMs={nowMs}
-          />
+          <ThreadCardStatusBadge status={status} updatedAt={thread.updatedAt} nowMs={nowMs} />
         </div>
       </div>
 
@@ -885,9 +851,7 @@ const ThreadCard = memo(function ThreadCard({
       data-thread-dragging={isDragging ? "true" : undefined}
       data-thread-drop-indicator={dropIndicator ?? undefined}
       onPointerDown={
-        isRenaming || confirmDelete
-          ? undefined
-          : (event) => onDragPointerDown(event, thread.id, section)
+        isRenaming || confirmDelete ? undefined : (event) => onDragPointerDown(event, thread.id)
       }
       className={`group relative rounded-[var(--radius-control)] transition-colors ${urgencyCardClass} ${
         isDragging ? "opacity-45" : ""
@@ -946,17 +910,6 @@ const ThreadCard = memo(function ThreadCard({
           }}
           className={`pointer-events-none absolute top-2 right-2 z-10 flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS}`}
         >
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onTogglePin(thread.id);
-            }}
-            aria-label={isPinned ? "Unpin thread" : "Pin thread"}
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-          >
-            {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-          </button>
           <button
             type="button"
             onClick={(event) => {
@@ -1301,22 +1254,19 @@ export const NavRail = memo(function NavRail({
   );
   const effectiveSelectedProjectId = scopedProject?.id ?? null;
 
-  const activeOrderKeyOverrides = useMemo<
-    Readonly<Record<string, ThreadOrderKeyOverride>> | undefined
-  >(() => {
+  const activeOrderKeyOverrides = useMemo<Readonly<Record<string, string>> | undefined>(() => {
     const entries = Object.entries(pendingOrderOverrides);
     if (entries.length === 0) return undefined;
-    const next: Record<string, ThreadOrderKeyOverride> = {};
+    const next: Record<string, string> = {};
     let hasAny = false;
     for (const [threadId, entry] of entries) {
       const thread = shell.threadsById[threadId];
       if (!thread) continue;
-      const currentKey =
-        (entry.section === "pinned" ? thread.pinOrderKey : thread.activeOrderKey) || null;
+      const currentKey = thread.activeOrderKey || null;
       if (entry.settled && (currentKey === entry.orderKey || currentKey !== entry.previousKey)) {
         continue;
       }
-      next[threadId] = { section: entry.section, orderKey: entry.orderKey };
+      next[threadId] = entry.orderKey;
       hasAny = true;
     }
     return hasAny ? next : undefined;
@@ -1480,51 +1430,23 @@ export const NavRail = memo(function NavRail({
     );
   };
 
-  const handleTogglePin = useCallback(
-    (threadId: string) => {
-      const { threadsById } = useCockpitStore.getState().shell;
-      const thread = threadsById[threadId];
-      if (!thread) return;
-      if (thread.pinnedAt != null) {
-        void dispatchCommand({
-          type: "thread.unpin",
-          commandId: newClientId("cmd"),
-          threadId,
-        }).catch(() => undefined);
-        return;
-      }
-      const orderKey = topOfPinnedOrderKey(Object.values(threadsById));
-      void dispatchCommand({
-        type: "thread.pin",
-        commandId: newClientId("cmd"),
-        threadId,
-        ...(orderKey ? { orderKey } : {}),
-      }).catch(() => undefined);
-    },
-    [dispatchCommand],
-  );
+  const readVisibleIds = () =>
+    latestNavRef.current.flatThreads.active.map((entry) => entry.thread.id);
 
-  const readVisibleIds = (section: ReorderableThreadSection) =>
-    latestNavRef.current.flatThreads[section].map((entry) => entry.thread.id);
-
-  const commitSectionReorder = (
-    section: ReorderableThreadSection,
+  const commitActiveReorder = (
     draggedId: string,
     targetId: string,
     placement: ThreadDropPlacement,
   ) => {
     const currentShell = useCockpitStore.getState().shell;
     const { orderKeyOverrides } = latestNavRef.current;
-    const visibleOrderedIds = readVisibleIds(section);
+    const visibleOrderedIds = readVisibleIds();
     const fullFlat = selectFlatNavThreads(
       currentShell,
       orderKeyOverrides ? { orderKeyOverrides } : undefined,
     );
-    const fullOrderedThreads = (section === "pinned" ? fullFlat.pinned : fullFlat.active).map(
-      (entry) => entry.thread,
-    );
+    const fullOrderedThreads = fullFlat.active.map((entry) => entry.thread);
     const updates = planThreadReorder({
-      section,
       fullOrderedThreads,
       visibleOrderedIds,
       draggedId,
@@ -1539,10 +1461,8 @@ export const NavRail = memo(function NavRail({
       for (const update of updates) {
         const thread = currentShell.threadsById[update.threadId];
         next[update.threadId] = {
-          section,
           orderKey: update.orderKey,
-          previousKey:
-            (section === "pinned" ? thread?.pinOrderKey : thread?.activeOrderKey) || null,
+          previousKey: thread?.activeOrderKey || null,
           settled: false,
           token: batchToken,
         };
@@ -1550,11 +1470,10 @@ export const NavRail = memo(function NavRail({
       return next;
     });
 
-    const commandType = section === "pinned" ? "thread.pin.reorder" : "thread.active.reorder";
     void Promise.allSettled(
       updates.map((update) =>
         dispatchCommand({
-          type: commandType,
+          type: "thread.active.reorder",
           commandId: newClientId("cmd"),
           threadId: update.threadId,
           orderKey: update.orderKey,
@@ -1571,9 +1490,7 @@ export const NavRail = memo(function NavRail({
           if (!existing || existing.token !== batchToken) continue;
           changed = true;
           const latestThread = latestThreads[threadId];
-          const latestKey =
-            (section === "pinned" ? latestThread?.pinOrderKey : latestThread?.activeOrderKey) ||
-            null;
+          const latestKey = latestThread?.activeOrderKey || null;
           if (results[idx]?.status === "rejected" || latestKey === existing.orderKey) {
             delete next[threadId];
           } else {
@@ -1588,13 +1505,12 @@ export const NavRail = memo(function NavRail({
   const handleCardDragPointerDown = (
     event: ReactPointerEvent<HTMLDivElement>,
     threadId: string,
-    section: ReorderableThreadSection,
   ) => {
     if (event.button !== 0 || event.pointerType === "touch") return;
     if (query.trim().length > 0) return;
     if (isNonDraggableTarget(event.target)) return;
 
-    if (readVisibleIds(section).length < 2) return;
+    if (readVisibleIds().length < 2) return;
 
     const win = globalThis.window;
     if (!win) return;
@@ -1615,8 +1531,8 @@ export const NavRail = memo(function NavRail({
 
     const resolveDropTargetAt = (clientY: number) => {
       const sectionEl =
-        navRef.current?.querySelector<HTMLElement>(`[data-thread-section="${section}"]`) ?? null;
-      return resolveSectionDropTarget(sectionEl, clientY, readVisibleIds(section), threadId);
+        navRef.current?.querySelector<HTMLElement>('[data-thread-section="active"]') ?? null;
+      return resolveSectionDropTarget(sectionEl, clientY, readVisibleIds(), threadId);
     };
 
     const updateDropTarget = (clientY: number) => {
@@ -1626,7 +1542,6 @@ export const NavRail = memo(function NavRail({
         latestPlacement = next.placement;
         setDragState({
           threadId,
-          section,
           targetId: next.targetId,
           placement: next.placement,
         });
@@ -1754,7 +1669,6 @@ export const NavRail = memo(function NavRail({
         document.body.style.cursor = "grabbing";
         setDragState({
           threadId,
-          section,
           targetId: null,
           placement: null,
         });
@@ -1772,7 +1686,7 @@ export const NavRail = memo(function NavRail({
       if (drop === null) return;
       installClickSuppression();
       if (drop.targetId !== null && drop.placement !== null) {
-        commitSectionReorder(section, threadId, drop.targetId, drop.placement);
+        commitActiveReorder(threadId, drop.targetId, drop.placement);
       }
     };
 
@@ -1806,7 +1720,7 @@ export const NavRail = memo(function NavRail({
     latestNavRef.current = { flatThreads, orderKeyOverrides: activeOrderKeyOverrides };
   });
   const onCardDragPointerDown = useCallback<typeof handleCardDragPointerDown>(
-    (event, threadId, section) => dragPointerDownRef.current(event, threadId, section),
+    (event, threadId) => dragPointerDownRef.current(event, threadId),
     [],
   );
 
@@ -1867,17 +1781,13 @@ export const NavRail = memo(function NavRail({
     setConfirmDeleteThreadId(open ? threadId : null);
   }, []);
 
-  const handleMoveThread = (
-    threadId: string,
-    section: ReorderableThreadSection,
-    move: ThreadMenuMove,
-  ) => {
-    const visibleIds = readVisibleIds(section);
+  const handleMoveThread = (threadId: string, move: ThreadMenuMove) => {
+    const visibleIds = readVisibleIds();
     const index = visibleIds.indexOf(threadId);
     const targetId =
       move === "top" ? visibleIds[0] : visibleIds[move === "up" ? index - 1 : index + 1];
     if (index === -1 || targetId === undefined || targetId === threadId) return;
-    commitSectionReorder(section, threadId, targetId, move === "down" ? "after" : "before");
+    commitActiveReorder(threadId, targetId, move === "down" ? "after" : "before");
   };
 
   const handleNavContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
@@ -1892,13 +1802,8 @@ export const NavRail = memo(function NavRail({
     event.preventDefault();
     const cardId = rowEl.dataset.threadCard;
     const section = rowEl.closest<HTMLElement>("[data-thread-section]")?.dataset.threadSection;
-    const reorderSection =
-      cardId !== undefined &&
-      query.trim().length === 0 &&
-      (section === "pinned" || section === "active")
-        ? section
-        : null;
-    const sectionIds = reorderSection !== null ? readVisibleIds(reorderSection) : [];
+    const reorderable = cardId !== undefined && query.trim().length === 0 && section === "active";
+    const sectionIds = reorderable ? readVisibleIds() : [];
     const rowIndex = cardId !== undefined ? sectionIds.indexOf(cardId) : -1;
     const rowButton =
       rowEl instanceof HTMLButtonElement
@@ -1911,7 +1816,6 @@ export const NavRail = memo(function NavRail({
       {
         kind: "nav-row",
         rowEl,
-        nowMs,
         onStartDraft: handleStartDraftFromNav,
         onSelect: handleSelectThread,
         onRename: (id) => {
@@ -1922,12 +1826,12 @@ export const NavRail = memo(function NavRail({
           setRenamingThreadId(null);
           setConfirmDeleteThreadId(id);
         },
-        ...(reorderSection !== null && cardId !== undefined && rowIndex !== -1
+        ...(reorderable && cardId !== undefined && rowIndex !== -1
           ? {
               reorder: {
                 canMoveUp: rowIndex > 0,
                 canMoveDown: rowIndex < sectionIds.length - 1,
-                onMove: (move: ThreadMenuMove) => handleMoveThread(cardId, reorderSection, move),
+                onMove: (move: ThreadMenuMove) => handleMoveThread(cardId, move),
               },
             }
           : {}),
@@ -2040,7 +1944,6 @@ export const NavRail = memo(function NavRail({
 
     const { archivedThreadsById, projectsById, threadsById } = shell;
     const localIds = new Set<string>();
-    for (const entry of flatThreads.pinned) localIds.add(entry.thread.id);
     for (const entry of flatThreads.active) localIds.add(entry.thread.id);
     for (const entry of settledRows) localIds.add(entry.thread.id);
 
@@ -2103,9 +2006,7 @@ export const NavRail = memo(function NavRail({
   }, [activeRemoteSearch, effectiveSelectedProjectId, flatThreads, settledRows, shell]);
 
   const hasVisibleActiveThreads =
-    flatThreads.pinned.length > 0 ||
-    flatThreads.active.length > 0 ||
-    remoteActiveSearchRows.length > 0;
+    flatThreads.active.length > 0 || remoteActiveSearchRows.length > 0;
 
   const isSettledShelfOpen =
     settledShelfExpanded ||
@@ -2131,7 +2032,6 @@ export const NavRail = memo(function NavRail({
       flatThreads.unloadedSettledCount > 0);
 
   const firstVisibleThreadId =
-    flatThreads.pinned[0]?.thread.id ??
     flatThreads.active[0]?.thread.id ??
     remoteActiveSearchRows[0]?.threadId ??
     visibleSettledRows[0]?.thread.id ??
@@ -2217,14 +2117,10 @@ export const NavRail = memo(function NavRail({
     return ids;
   }, [pendingGitHobotnicaDrafts]);
 
-  const renderThreadCard = (summary: FlatNavThreadSummary, section: ReorderableThreadSection) => {
+  const renderThreadCard = (summary: FlatNavThreadSummary) => {
     const isDragging = dragState?.threadId === summary.thread.id;
     const dropIndicator =
-      dragState !== null &&
-      dragState.section === section &&
-      dragState.targetId === summary.thread.id
-        ? dragState.placement
-        : null;
+      dragState !== null && dragState.targetId === summary.thread.id ? dragState.placement : null;
     return (
       <ThreadCard
         key={summary.thread.id}
@@ -2244,10 +2140,8 @@ export const NavRail = memo(function NavRail({
         isDragging={isDragging}
         isAnyDragging={dragState !== null}
         dropIndicator={dropIndicator}
-        section={section}
         onDragPointerDown={onCardDragPointerDown}
         onSelect={handleSelectThread}
-        onTogglePin={handleTogglePin}
         onToggleSettle={handleToggleSettle}
         onConfirmDeleteChange={handleConfirmDeleteChange}
         onDelete={handleDeleteThread}
@@ -2495,23 +2389,9 @@ export const NavRail = memo(function NavRail({
           )
         ) : (
           <div>
-            {flatThreads.pinned.length > 0 ? (
-              <div className="space-y-0.5" data-thread-section="pinned">
-                <div className="px-2 pt-0.5 pb-1 text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-                  Pinned
-                </div>
-                {flatThreads.pinned.map((summary) => renderThreadCard(summary, "pinned"))}
-              </div>
-            ) : null}
-
-            {flatThreads.pinned.length > 0 &&
-            (flatThreads.active.length > 0 || remoteActiveSearchRows.length > 0) ? (
-              <div role="separator" className="my-1.5 border-t border-[var(--hairline-subtle)]" />
-            ) : null}
-
             {flatThreads.active.length > 0 || remoteActiveSearchRows.length > 0 ? (
               <div className="space-y-0.5" data-thread-section="active">
-                {flatThreads.active.map((summary) => renderThreadCard(summary, "active"))}
+                {flatThreads.active.map((summary) => renderThreadCard(summary))}
                 {remoteActiveSearchRows.map((row) => renderRemoteSearchRow(row, "active"))}
               </div>
             ) : null}

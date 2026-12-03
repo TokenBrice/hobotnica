@@ -362,8 +362,6 @@ import type {
   ProviderModelPreferences,
   SecretProviderConfig,
   ServerSettings,
-  SnoozePresetDay,
-  SnoozePresetSetting,
   SourceControlWritingStyleSettings,
   StorageCleanupSettings,
   TeamRoster,
@@ -1190,14 +1188,9 @@ export type WireRunInterruptCommand = CommandOf<"run.interrupt">;
 export type WireRuntimeRequestRespondCommand = CommandOf<"runtime-request.respond">;
 export type WireThreadUserInputDismissCommand = CommandOf<"thread.user-input.dismiss">;
 export type WireThreadMetadataUpdateCommand = CommandOf<"thread.metadata.update">;
-export type WireThreadPinCommand = CommandOf<"thread.pin">;
-export type WireThreadUnpinCommand = CommandOf<"thread.unpin">;
-export type WireThreadPinReorderCommand = CommandOf<"thread.pin.reorder">;
 export type WireThreadActiveReorderCommand = CommandOf<"thread.active.reorder">;
 export type WireThreadSettleCommand = CommandOf<"thread.settle">;
 export type WireThreadUnsettleCommand = CommandOf<"thread.unsettle">;
-export type WireThreadSnoozeCommand = CommandOf<"thread.snooze">;
-export type WireThreadUnsnoozeCommand = CommandOf<"thread.unsnooze">;
 export type WireThreadAutoSettleSetCommand = CommandOf<"thread.auto-settle.set">;
 export type WireThreadDeleteCommand = CommandOf<"thread.delete">;
 export type WireThreadForkCommand = CommandOf<"thread.fork">;
@@ -1290,8 +1283,6 @@ export type WireProviderInstanceConfig = JsonEmitted<typeof ProviderInstanceConf
 export type WireProviderInstanceMutation = JsonEmitted<typeof ProviderInstanceMutation>;
 export type WireModelFavorite = JsonEmitted<typeof ModelFavorite>;
 export type WireProviderModelPreferences = JsonEmitted<typeof ProviderModelPreferences>;
-export type WireSnoozePresetDay = JsonEmitted<typeof SnoozePresetDay>;
-export type WireSnoozePresetSetting = JsonEmitted<typeof SnoozePresetSetting>;
 export type WireWorktreeKeepWhen = JsonEmitted<typeof WorktreeKeepWhen>;
 export type WireWorktreeCleanupRules = JsonEmitted<typeof WorktreeCleanupRules>;
 export type WireWorktreeCleanup = JsonEmitted<typeof WorktreeCleanup>;

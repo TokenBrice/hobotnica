@@ -306,8 +306,6 @@ function omitOlderSettledShellsWith(
     const isHiddenSettled = isHiddenSettledRootShell(thread);
     if (!isOlderSettledThreadShell(thread, beforeMs) && !isHiddenSettled) return true;
     return (
-      thread.pinnedAt != null ||
-      (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) ||
       isLiveSubagentShell(thread) ||
       ancestorIds.has(thread.id) ||
       (isHiddenSettled && facts.subagentParentIds.has(thread.id)) ||
@@ -357,8 +355,8 @@ export function activeShellRowsForSubscriber(
 /**
  * Opted-in snapshots keep the 25 newest settled top-level threads (and ties) and count the rest per
  * project in `olderSettled`; clients page them with `getOlderSettledThreads`. Older rows stay while
- * pinned, snoozed, live, above a kept subagent or side chat, or the parent of a task in a linked
- * environment, so walks over shell rows and other environments' tasks still find them.
+ * live, above a kept subagent or side chat, or the parent of a task in a linked environment, so
+ * walks over shell rows and other environments' tasks still find them.
  */
 export function omitOlderSettledShells(input: {
   readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
@@ -423,9 +421,7 @@ function shellSubscriberThreadIds(
     const isOlderSettled = beforeMs !== undefined && isOlderSettledThreadShell(entry, beforeMs);
     const isHiddenSettled = isHiddenSettledRootShell(entry);
     if (!isOlderSettled && !isHiddenSettled) return [entry.id];
-    return entry.pinnedAt != null ||
-      entry.snoozedUntil != null ||
-      entry.mayBeLive ||
+    return entry.mayBeLive ||
       entry.hasRemoteTasks ||
       ancestorIds.has(entry.id) ||
       (isHiddenSettled && facts.subagentParentIds.has(entry.id))

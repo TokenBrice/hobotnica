@@ -460,23 +460,14 @@ export const OrchestrationV2LimitRecovery = Schema.Struct({
   runId: RunId,
   resetAt: IsoDateTime,
   autoResume: Schema.Boolean,
-  snooze: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2LimitRecovery = typeof OrchestrationV2LimitRecovery.Type;
 
 export const OrchestrationV2LimitRecoveryUpdate = Schema.Struct({
   runId: RunId,
   resetAt: IsoDateTime,
-  autoResume: Schema.optional(Schema.Boolean),
-  snooze: Schema.optional(Schema.Boolean),
-}).check(
-  Schema.makeFilter(
-    (update) =>
-      update.autoResume !== undefined ||
-      update.snooze !== undefined ||
-      "A recovery update must include autoResume or snooze.",
-  ),
-);
+  autoResume: Schema.Boolean,
+});
 export type OrchestrationV2LimitRecoveryUpdate = typeof OrchestrationV2LimitRecoveryUpdate.Type;
 
 /**
@@ -630,15 +621,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   quotaSelectionRevision: Schema.optional(CommandId),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
-  pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
@@ -2315,17 +2301,9 @@ export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
 });
 export type OrchestrationV2ProjectedTurnItem = typeof OrchestrationV2ProjectedTurnItem.Type;
 
-export const MAX_WAVE_SEAT_ALTERNATES = 15;
-
 const briefEncoder = new TextEncoder();
 export const waveBriefBytes = (seats: ReadonlyArray<{ readonly brief: string }>): number =>
   seats.reduce((total, seat) => total + briefEncoder.encode(seat.brief).byteLength, 0);
-
-const DelegatedQuotaPoolRouting = Schema.Struct({
-  sameDriver: Schema.Boolean,
-  preserveSelection: Schema.Boolean,
-  allowCrossPoolFailover: Schema.optionalKey(Schema.Boolean),
-});
 
 export const OrchestrationV2WaveSeat = Schema.Struct({
   contextForkPin: Schema.optionalKey(Schema.NullOr(DelegatedContextPin)),
@@ -2336,12 +2314,6 @@ export const OrchestrationV2WaveSeat = Schema.Struct({
   brief: TrimmedNonEmptyString,
   workspaceReservationDirectory: Schema.optionalKey(TrimmedNonEmptyString),
   modelSelection: ModelSelection,
-  alternates: Schema.optionalKey(
-    Schema.Array(ModelSelection).check(Schema.isMaxLength(MAX_WAVE_SEAT_ALTERNATES)),
-  ),
-  quotaPoolDriver: Schema.optionalKey(ProviderDriverKind),
-  quotaPoolSourceSelection: Schema.optionalKey(ModelSelection),
-  quotaPoolAllowCrossPoolFailover: Schema.optionalKey(Schema.Boolean),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
@@ -2460,6 +2432,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.deleted",
       "thread.settled",
       "thread.unsettled",
+      // Snooze and pin events predate their removal; they replay as plain thread snapshots.
       "thread.snoozed",
       "thread.unsnoozed",
       "thread.pinned",
@@ -2789,12 +2762,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])),
   settledAt: Schema.NullOr(Schema.DateTimeUtc),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
-  pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
@@ -2972,10 +2941,6 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -3418,9 +3383,6 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   settledAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   titleRegeneration: Schema.optional(
@@ -3501,6 +3463,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.deleted",
       "thread.settled",
       "thread.unsettled",
+      // Snooze and pin events predate their removal; they replay as plain thread snapshots.
       "thread.snoozed",
       "thread.unsnoozed",
       "thread.pinned",
@@ -3739,45 +3702,11 @@ const ThreadUnsettleCommand = Schema.Struct({
   restoreUnsettledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 
-const ThreadSnoozeCommand = Schema.Struct({
-  type: Schema.Literal("thread.snooze"),
-  commandId: CommandId,
-  threadId: ThreadId,
-  snoozedUntil: IsoDateTime,
-});
-
-const ThreadUnsnoozeCommand = Schema.Struct({
-  type: Schema.Literal("thread.unsnooze"),
-  commandId: CommandId,
-  threadId: ThreadId,
-  reason: Schema.Literal("user"),
-});
-
 const ThreadAutoSettleSetCommand = Schema.Struct({
   type: Schema.Literal("thread.auto-settle.set"),
   commandId: CommandId,
   threadId: ThreadId,
   enabled: Schema.Boolean,
-});
-
-const ThreadPinCommand = Schema.Struct({
-  type: Schema.Literal("thread.pin"),
-  commandId: CommandId,
-  threadId: ThreadId,
-  orderKey: Schema.optional(TrimmedNonEmptyString),
-});
-
-const ThreadUnpinCommand = Schema.Struct({
-  type: Schema.Literal("thread.unpin"),
-  commandId: CommandId,
-  threadId: ThreadId,
-});
-
-const ThreadPinReorderCommand = Schema.Struct({
-  type: Schema.Literal("thread.pin.reorder"),
-  commandId: CommandId,
-  threadId: ThreadId,
-  orderKey: TrimmedNonEmptyString,
 });
 
 const ThreadActiveReorderCommand = Schema.Struct({
@@ -4055,14 +3984,9 @@ export const PublicOrchestrationV2Command = Schema.Union([
   RuntimeRequestRespondCommand,
   ThreadUserInputDismissCommand,
   ThreadMetadataUpdateCommand,
-  ThreadPinCommand,
-  ThreadUnpinCommand,
-  ThreadPinReorderCommand,
   ThreadActiveReorderCommand,
   ThreadSettleCommand,
   ThreadUnsettleCommand,
-  ThreadSnoozeCommand,
-  ThreadUnsnoozeCommand,
   ThreadAutoSettleSetCommand,
   ThreadDeleteCommand,
   ThreadForkCommand,
@@ -4133,11 +4057,7 @@ export const OrchestrationV2Command = Schema.Union([
     settledAt: Schema.optional(Schema.DateTimeUtc),
   }),
   ThreadUnsettleCommand,
-  ThreadSnoozeCommand,
-  ThreadUnsnoozeCommand,
   ThreadAutoSettleSetCommand,
-  ThreadPinCommand,
-  ThreadUnpinCommand,
   Schema.Struct({
     type: Schema.Literal("thread.tag.set"),
     commandId: CommandId,
@@ -4145,7 +4065,6 @@ export const OrchestrationV2Command = Schema.Union([
     tag: ThreadTag,
     tagged: Schema.Boolean,
   }),
-  ThreadPinReorderCommand,
   ThreadActiveReorderCommand,
   ThreadVisitCommand,
   Schema.Struct({
@@ -4311,7 +4230,6 @@ export const OrchestrationV2Command = Schema.Union([
     parentRunId: RunId,
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
-    quotaPoolRouting: Schema.optionalKey(DelegatedQuotaPoolRouting),
     workspaceReservationDirectory: Schema.optionalKey(TrimmedNonEmptyString),
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,
@@ -4398,12 +4316,10 @@ const OrchestrationV2InternalCommand = Schema.Union([
         title: Schema.optional(TrimmedNonEmptyString),
         maxParallel: PositiveInt,
         wakePolicy: WaveWakePolicy,
-        seats: Schema.Array(
-          Schema.Struct({
-            ...OrchestrationV2WaveSeat.fields,
-            quotaPoolRouting: Schema.optionalKey(DelegatedQuotaPoolRouting),
-          }),
-        ).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_WAVE_SEATS)),
+        seats: Schema.Array(OrchestrationV2WaveSeat).check(
+          Schema.isMinLength(1),
+          Schema.isMaxLength(MAX_WAVE_SEATS),
+        ),
       }).check(
         Schema.makeFilter(
           (manifest) =>

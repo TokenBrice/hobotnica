@@ -163,14 +163,9 @@ const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
   "thread.interaction-mode.set",
   "thread.metadata.update",
   "thread.model-selection.set",
-  "thread.pin",
-  "thread.pin.reorder",
   "thread.runtime-mode.set",
   "thread.settle",
-  "thread.snooze",
-  "thread.unpin",
   "thread.unsettle",
-  "thread.unsnooze",
   "thread.user-input.dismiss",
   "thread.visit",
   "wave.stop",
@@ -233,6 +228,11 @@ describe("mounted WS RPC surface", () => {
       "delegated_task.request",
       "notification.delivery.accept",
       "provider-session.detach",
+      "thread.snooze",
+      "thread.unsnooze",
+      "thread.pin",
+      "thread.unpin",
+      "thread.pin.reorder",
     ]) {
       expect(acceptedTypes).not.toContain(disallowed);
     }
@@ -247,17 +247,7 @@ describe("mounted WS RPC surface", () => {
           snoozedUntil: "2099-01-01T00:00:00.000Z",
         }),
       ),
-    ).toBe(true);
-    expect(
-      Exit.isSuccess(
-        decode({
-          type: "thread.unsnooze",
-          commandId: "cmd-unsnooze",
-          threadId: "thread-1",
-          reason: "user",
-        }),
-      ),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       Exit.isSuccess(
         decode({
@@ -277,7 +267,7 @@ describe("mounted WS RPC surface", () => {
           orderKey: "m",
         }),
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       Exit.isSuccess(
         decode({

@@ -12,8 +12,6 @@ import {
 import {
   isNoOpVisibleReorder,
   planThreadReorder,
-  topOfPinnedOrderKey,
-  type ReorderableThreadSection,
   type ThreadDropPlacement,
 } from "./threadOrder.ts";
 
@@ -88,16 +86,12 @@ function makeShell(
 
 function applyUpdatesToThreads(
   threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
-  section: ReorderableThreadSection,
   updates: ReadonlyArray<{ readonly threadId: string; readonly orderKey: string }>,
 ): ReadonlyArray<WireOrchestrationV2ThreadShell> {
   const byId = new Map(updates.map((update) => [update.threadId, update.orderKey]));
   return threads.map((thread) => {
     const nextKey = byId.get(thread.id);
-    if (nextKey === undefined) return thread;
-    return section === "pinned"
-      ? { ...thread, pinOrderKey: nextKey }
-      : { ...thread, activeOrderKey: nextKey };
+    return nextKey === undefined ? thread : { ...thread, activeOrderKey: nextKey };
   });
 }
 
@@ -123,63 +117,6 @@ describe("threadOrder", () => {
     expect(isNoOpVisibleReorder(ids, "b", "c", "after")).toBe(false);
     expect(isNoOpVisibleReorder(ids, "a", "b", "before")).toBe(true);
     expect(isNoOpVisibleReorder(ids, "c", "b", "after")).toBe(true);
-  });
-
-  it("computes topOfPinnedOrderKey strictly ahead of the smallest existing pinned key", () => {
-    const threads = [
-      makeThread("u-1", "proj-1", { pinOrderKey: "b" }),
-      makeThread("p-1", "proj-1", { pinnedAt: T0, pinOrderKey: "m" }),
-      makeThread("p-2", "proj-1", { pinnedAt: T0, pinOrderKey: "g" }),
-      makeThread("p-3", "proj-1", { pinnedAt: T0, pinOrderKey: null }),
-    ];
-    const key = topOfPinnedOrderKey(threads);
-    expect(key).not.toBeNull();
-    expect(key! < "g").toBe(true);
-
-    expect(topOfPinnedOrderKey([makeThread("u-2", "proj-1", { pinOrderKey: "c" })])).toBe("n");
-  });
-
-  it("pins above the lowest lexical boundary key 'a' via the leading tier instead of dropping the key", () => {
-    const keyed = makeThread("p-a", "proj-1", { pinnedAt: T0, pinOrderKey: "a" });
-    const key = topOfPinnedOrderKey([keyed]);
-    expect(key).toBe("0n");
-
-    const pinned = makeThread("p-new", "proj-1", { pinnedAt: T0, pinOrderKey: key });
-    const flat = selectFlatNavThreads(makeShell([keyed, pinned]));
-    expect(flat.pinned.map((entry) => entry.thread.id)).toEqual(["p-new", "p-a"]);
-
-    // Uppercase or digit keys from foreign writers still get a strictly smaller leading-tier key.
-    for (const foreign of ["A", "1", "Zz"]) {
-      const next = topOfPinnedOrderKey([
-        makeThread("p-foreign", "proj-1", { pinnedAt: T0, pinOrderKey: foreign }),
-      ]);
-      expect(next).not.toBeNull();
-      expect(next! < foreign).toBe(true);
-    }
-
-    // Leading-tier minimum with no room below ("0a") yields no key rather than a colliding one.
-    expect(
-      topOfPinnedOrderKey([makeThread("p-0a", "proj-1", { pinnedAt: T0, pinOrderKey: "0a" })]),
-    ).toBeNull();
-  });
-
-  it("keeps producing unique, strictly descending top keys across repeated pins from the 'a' boundary", () => {
-    const threads: WireOrchestrationV2ThreadShell[] = [
-      makeThread("p-0", "proj-1", { pinnedAt: T0, pinOrderKey: "a" }),
-    ];
-    let previous = "a";
-    for (let idx = 1; idx <= 40; idx += 1) {
-      const key = topOfPinnedOrderKey(threads);
-      expect(key, `pin #${idx}`).not.toBeNull();
-      expect(key! < previous).toBe(true);
-      expect(threads.some((thread) => thread.pinOrderKey === key)).toBe(false);
-      threads.push(makeThread(`p-${idx}`, "proj-1", { pinnedAt: T0, pinOrderKey: key }));
-      previous = key!;
-    }
-    const flat = selectFlatNavThreads(makeShell(threads));
-    expect(flat.pinned.map((entry) => entry.thread.id)).toEqual(
-      threads.map((thread) => thread.id).toReversed(),
-    );
   });
 
   it("reorders every (from, to, placement) pair in active lists across unkeyed, keyed, and mixed tiers", () => {
@@ -251,7 +188,6 @@ describe("threadOrder", () => {
         for (const targetId of initialIds) {
           for (const placement of ["before", "after"] as const) {
             const updates = planThreadReorder({
-              section: "active",
               fullOrderedThreads: initialOrdered,
               visibleOrderedIds: initialIds,
               draggedId,
@@ -268,7 +204,7 @@ describe("threadOrder", () => {
               updates.length,
               `${scenario.label}: ${draggedId} ${placement} ${targetId}`,
             ).toBeGreaterThan(0);
-            const nextThreads = applyUpdatesToThreads(scenario.threads, "active", updates);
+            const nextThreads = applyUpdatesToThreads(scenario.threads, updates);
             const nextIds = selectFlatNavThreads(makeShell(nextThreads)).active.map(
               (entry) => entry.thread.id,
             );
@@ -291,7 +227,6 @@ describe("threadOrder", () => {
     const ids = ordered.map((thread) => thread.id);
 
     const updates = planThreadReorder({
-      section: "active",
       fullOrderedThreads: ordered,
       visibleOrderedIds: ids,
       draggedId: "t-3",
@@ -301,7 +236,7 @@ describe("threadOrder", () => {
     expect(updates).toHaveLength(1);
     expect(updates[0]?.threadId).toBe("t-3");
 
-    const reordered = applyUpdatesToThreads(threads, "active", updates);
+    const reordered = applyUpdatesToThreads(threads, updates);
     const withBrandNewThread = [
       ...reordered,
       makeThread("t-fresh", "proj-1", { createdAt: "2026-11-28T04:00:00.000Z" }),
@@ -309,52 +244,6 @@ describe("threadOrder", () => {
     expect(
       selectFlatNavThreads(makeShell(withBrandNewThread)).active.map((entry) => entry.thread.id),
     ).toEqual(["t-fresh", "t-3", "t-1", "t-2"]);
-  });
-
-  it("reorders pinned lists with single updates when keyed and heals mixed/corrupt keys", () => {
-    const keyed = [
-      makeThread("p-1", "proj-1", { pinnedAt: T0, pinOrderKey: "eb" }),
-      makeThread("p-2", "proj-1", { pinnedAt: T0, pinOrderKey: "mb" }),
-      makeThread("p-3", "proj-1", { pinnedAt: T0, pinOrderKey: "tb" }),
-    ];
-    const keyedOrdered = selectFlatNavThreads(makeShell(keyed)).pinned.map((entry) => entry.thread);
-    const singleUpdate = planThreadReorder({
-      section: "pinned",
-      fullOrderedThreads: keyedOrdered,
-      visibleOrderedIds: ["p-1", "p-2", "p-3"],
-      draggedId: "p-3",
-      targetId: "p-2",
-      placement: "before",
-    });
-    expect(singleUpdate).toHaveLength(1);
-    expect(singleUpdate[0]?.threadId).toBe("p-3");
-    expect(
-      selectFlatNavThreads(
-        makeShell(applyUpdatesToThreads(keyed, "pinned", singleUpdate)),
-      ).pinned.map((entry) => entry.thread.id),
-    ).toEqual(["p-1", "p-3", "p-2"]);
-
-    const unkeyed = [
-      makeThread("p-a", "proj-1", { pinnedAt: "2026-11-28T03:00:00.000Z", pinOrderKey: null }),
-      makeThread("p-b", "proj-1", { pinnedAt: "2026-11-28T02:00:00.000Z", pinOrderKey: null }),
-      makeThread("p-c", "proj-1", { pinnedAt: "2026-11-28T01:00:00.000Z", pinOrderKey: null }),
-    ];
-    const unkeyedOrdered = selectFlatNavThreads(makeShell(unkeyed)).pinned.map(
-      (entry) => entry.thread,
-    );
-    const spreadUpdates = planThreadReorder({
-      section: "pinned",
-      fullOrderedThreads: unkeyedOrdered,
-      visibleOrderedIds: ["p-a", "p-b", "p-c"],
-      draggedId: "p-a",
-      targetId: "p-c",
-      placement: "after",
-    });
-    expect(
-      selectFlatNavThreads(
-        makeShell(applyUpdatesToThreads(unkeyed, "pinned", spreadUpdates)),
-      ).pinned.map((entry) => entry.thread.id),
-    ).toEqual(["p-b", "p-c", "p-a"]);
   });
 
   it("preserves hidden projects' relative order when dragging inside a project-filtered view", () => {
@@ -373,7 +262,6 @@ describe("threadOrder", () => {
     // Dropping a-1 right before a-2 is a no-op in the Alpha-filtered view and must not touch b-1.
     expect(
       planThreadReorder({
-        section: "active",
         fullOrderedThreads: fullOrdered,
         visibleOrderedIds: ["a-1", "a-2", "a-3"],
         draggedId: "a-1",
@@ -384,7 +272,6 @@ describe("threadOrder", () => {
 
     // Dragging a-3 before a-1 moves a-3 to the top without disturbing Beta's [b-1, b-2] order.
     const updates = planThreadReorder({
-      section: "active",
       fullOrderedThreads: fullOrdered,
       visibleOrderedIds: ["a-1", "a-2", "a-3"],
       draggedId: "a-3",
@@ -392,7 +279,7 @@ describe("threadOrder", () => {
       placement: "before",
     });
     expect(updates).toHaveLength(1);
-    const nextShell = makeShell(applyUpdatesToThreads(threads, "active", updates), projects);
+    const nextShell = makeShell(applyUpdatesToThreads(threads, updates), projects);
     expect(
       selectFlatNavThreads(nextShell, { projectFilterId: "proj-a" }).active.map(
         (entry) => entry.thread.id,

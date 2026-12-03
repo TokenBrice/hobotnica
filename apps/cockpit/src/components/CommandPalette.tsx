@@ -19,8 +19,6 @@ import {
   LayoutPanelLeft,
   ListTodo,
   PanelRight,
-  Pin,
-  PinOff,
   Plus,
   Radio,
   RefreshCw,
@@ -44,7 +42,6 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { resolveCompareCandidateKeys, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { isListedOrchestratorThread, isThreadSettled } from "../state/shellReducer.ts";
-import { topOfPinnedOrderKey } from "../state/threadOrder.ts";
 import { selectVisibleStickyTodoPlan } from "../state/threadSync.ts";
 import {
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
@@ -553,7 +550,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     if (!activeThread) return composerActions;
     const threadId = activeThread.id;
     const settled = isThreadSettled(activeThread);
-    const pinned = (activeThread.pinnedAt ?? activeShellThread?.pinnedAt) != null;
     const actions: Array<QuickActionEntry> = [
       ...composerActions,
       {
@@ -576,35 +572,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         },
       },
     ];
-    if (pinned || !settled) {
-      actions.push({
-        kind: "action",
-        id: "action:toggle-pin",
-        label: pinned ? "Unpin thread" : "Pin thread",
-        keywords: "pin unpin favorite top",
-        icon: pinned ? <PinOff className={ICON_CLASS} /> : <Pin className={ICON_CLASS} />,
-        run: () => {
-          close();
-          if (pinned) {
-            void dispatchCommand({
-              type: "thread.unpin",
-              commandId: newClientId("cmd"),
-              threadId,
-            }).catch(() => undefined);
-            return;
-          }
-          const orderKey = topOfPinnedOrderKey(
-            Object.values(useCockpitStore.getState().shell.threadsById),
-          );
-          void dispatchCommand({
-            type: "thread.pin",
-            commandId: newClientId("cmd"),
-            threadId,
-            ...(orderKey ? { orderKey } : {}),
-          }).catch(() => undefined);
-        },
-      });
-    }
     actions.push(
       {
         kind: "action",
@@ -646,7 +613,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     );
     return actions;
   }, [
-    activeShellThread?.pinnedAt,
     activeThread,
     activeThreadCwd,
     availableEditors,

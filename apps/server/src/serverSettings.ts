@@ -10,8 +10,6 @@ import {
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
   isProviderDriverKind,
-  unconfiguredDefaultInstanceDriver,
-  type ProviderInstanceId,
   ProviderDriverKind,
   resolveProviderInstanceEnabled,
   ResponseStreamingMode,
@@ -160,53 +158,16 @@ const stripUnknownSettingsSecrets = (settings: ServerSettings): ServerSettings =
 };
 
 function quotaFailoverSettingsIssue(settings: ServerSettings): string | undefined {
-  const driverFor = (id: ProviderInstanceId) =>
-    Object.hasOwn(settings.providerInstances, id)
-      ? settings.providerInstances[id]?.driver
-      : unconfiguredDefaultInstanceDriver(id);
-
-  for (const [poolId, members] of Object.entries(settings.quotaAccountPools)) {
-    if (new Set(members).size !== members.length) {
-      return `Quota account pool "${poolId}" has duplicate members.`;
+  const seen = new Set<string>();
+  for (const candidate of settings.quotaFailoverChain) {
+    const options = candidate.options ?? [];
+    if (new Set(options.map(({ id }) => id)).size !== options.length) {
+      return `Quota failover chain "default" has duplicate option IDs.`;
     }
-    const drivers = new Set(members.map(driverFor));
-    if (drivers.has(undefined) || drivers.size !== 1) {
-      return `Quota account pool "${poolId}" must contain configured instances of one driver.`;
-    }
-  }
-  const validateChain = (
-    label: string,
-    chain: ServerSettings["quotaFailoverChains"][ProviderInstanceId],
-  ): string | undefined => {
-    const seen = new Set<string>();
-    for (const candidate of chain) {
-      const members =
-        "poolId" in candidate
-          ? Object.hasOwn(settings.quotaAccountPools, candidate.poolId)
-            ? settings.quotaAccountPools[candidate.poolId]
-            : undefined
-          : [candidate.instanceId];
-      if (members === undefined) {
-        return `Quota failover chain "${label}" references an unknown account pool.`;
-      }
-      const options = candidate.options ?? [];
-      if (new Set(options.map(({ id }) => id)).size !== options.length) {
-        return `Quota failover chain "${label}" has duplicate option IDs.`;
-      }
-      const sortedOptions = options.map(({ id, value }) => [id, value]).toSorted();
-      for (const instanceId of members) {
-        const key = JSON.stringify([instanceId, candidate.model, sortedOptions]);
-        if (seen.has(key)) return `Quota failover chain "${label}" has duplicate candidates.`;
-        seen.add(key);
-      }
-    }
-    return undefined;
-  };
-  const globalChainIssue = validateChain("default", settings.quotaFailoverChain);
-  if (globalChainIssue !== undefined) return globalChainIssue;
-  for (const [source, chain] of Object.entries(settings.quotaFailoverChains)) {
-    const issue = validateChain(source, chain);
-    if (issue !== undefined) return issue;
+    const sortedOptions = options.map(({ id, value }) => [id, value]).toSorted();
+    const key = JSON.stringify([candidate.instanceId, candidate.model, sortedOptions]);
+    if (seen.has(key)) return `Quota failover chain "default" has duplicate candidates.`;
+    seen.add(key);
   }
 }
 

@@ -82,8 +82,6 @@ function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSe
     fallbackModelSelection: null,
     quotaFailoverMode: "manual",
     quotaFailoverChain: [],
-    quotaFailoverChains: {},
-    quotaAccountPools: {},
     defaultRuntimeMode: "auto",
     projectSettingsOverrides: {},
     projectSettingsFolded: false,
@@ -92,9 +90,7 @@ function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSe
     deviceOnboardingCompleted: false,
     sidebarAutoSettleAfterDays: 7,
     compactIdleThreads: false,
-    snoozeLimitedThreads: false,
     autoResumeLimitedThreads: false,
-    snoozePresets: [],
     hiddenThreadTags: [],
     hideTaggedThreads: false,
     guestSharingEnabled: false,
@@ -393,9 +389,7 @@ describe("SettingsModal", () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>("#quota-auto-resume")!.click();
     });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("#quota-snooze")!.click();
-    });
+    expect(container.querySelector("#quota-snooze")).toBeNull();
     const mode = Array.from(container.querySelectorAll("select")).find(
       (select) => select.selectedOptions[0]?.textContent === "Manual only",
     )!;
@@ -420,7 +414,6 @@ describe("SettingsModal", () => {
 
     expect(updateSettings.mock.calls.map(([input]) => input.patch)).toEqual([
       { autoResumeLimitedThreads: true },
-      { snoozeLimitedThreads: true },
       { quotaFailoverMode: "cross-provider" },
       { quotaFailoverChain: [{ instanceId: "codex", model: "gpt-5.4" }] },
       {

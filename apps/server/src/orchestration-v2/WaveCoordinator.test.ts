@@ -87,7 +87,6 @@ import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { rootTurnRunning } from "./ProviderTurnStartService.testkit.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
-import { effectiveQuotaPolicy } from "./QuotaRoutingService.ts";
 import { matchedRosterContext } from "./MatchedRosterContext.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as SubagentActivityHub from "./SubagentActivityHub.ts";
@@ -883,27 +882,13 @@ const makeMcpLayer = (
   );
 
 it.effect(
-  "balances and rechecks persisted pool seats without changing wave order or child identity",
+  "freezes the parent digest for wave seats without changing wave order or child identity",
   () =>
     Effect.gen(function* () {
-      const backupId = ProviderInstanceId.make("codex-backup");
-      const reserveId = ProviderInstanceId.make("codex-reserve");
-      const instances = [instanceId, backupId, reserveId];
-      const adapters = ProviderAdapterRegistry.layerFromAdapters(
-        instances.map((id) => ({ ...adapter, instanceId: id })),
-      );
-      const settings = ServerSettings.layerTest({
-        quotaAccountPools: { codex: [backupId, instanceId, reserveId] },
-        quotaFailoverMode: "same-driver",
-        quotaFailoverChains: {
-          [instanceId]: [{ ...modelSelection, instanceId: backupId }],
-        },
-        providerInstances: {
-          [backupId]: { driver: adapter.driver, enabled: true },
-          [reserveId]: { driver: adapter.driver, enabled: true },
-        },
-      });
-      const snapshots = (spent: readonly ProviderInstanceId[], reserveReady = false) =>
+      const instances = [instanceId];
+      const adapters = ProviderAdapterRegistry.layerFromAdapters([adapter]);
+      const settings = ServerSettings.layerTest({});
+      const snapshots = (spent: readonly ProviderInstanceId[]) =>
         Effect.gen(function* () {
           const checkedAt = DateTime.formatIso(yield* DateTime.now);
           return instances.map((id): ServerProvider => ({
@@ -921,36 +906,24 @@ it.effect(
             supportedRuntimeModes: ["full-access"],
             slashCommands: [],
             skills: [],
-            ...(id === reserveId && !reserveReady
-              ? {}
-              : {
-                  usageLimits: {
-                    checkedAt,
-                    windows: [
-                      {
-                        id: "primary",
-                        label: "Raw Account Name person@example.test",
-                        kind: "session",
-                        usedPercent: spent.includes(id) ? 100 : 50,
-                      },
-                      { id: "individual", label: "Individual", kind: "other", usedPercent: 100 },
-                    ],
-                  },
-                }),
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "primary",
+                  label: "Raw Account Name person@example.test",
+                  kind: "session",
+                  usedPercent: spent.includes(id) ? 100 : 50,
+                },
+                { id: "individual", label: "Individual", kind: "other", usedPercent: 100 },
+              ],
+            },
           }));
         });
       const providers = yield* Ref.make(yield* snapshots([]));
-      const restricted = yield* Ref.make(false);
       const registry = Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Ref.get(providers),
-        runtimeModeLimits: ({ instanceId: id }) =>
-          Ref.get(restricted).pipe(
-            Effect.map((limited) =>
-              limited && id === instanceId
-                ? [{ mode: "full-access", reason: "project-settings" }]
-                : [],
-            ),
-          ),
+        runtimeModeLimits: () => Effect.succeed([]),
       });
       const cwd = "/wave-quota";
       const runtime = ProviderReplayHarness.layerWithRegistry(
@@ -1006,10 +979,7 @@ it.effect(
         const capabilities = yield* mcp.capabilities(scope);
         assert.include(
           capabilities.providers.find((provider) => provider.providerInstanceId === instanceId),
-          {
-            poolId: "codex",
-            remainingPercent: 50,
-          },
+          { remainingPercent: 50 },
         );
         const encodedCapabilities = yield* encodeCapabilities(capabilities);
         assert.notInclude(encodedCapabilities, "Raw Account Name");
@@ -1023,7 +993,7 @@ it.effect(
             { task: "Inherited one" },
             { task: "Named driver", target: { driverKind: adapter.driver } },
             { task: "Inherited three" },
-            { task: "Explicit pin", target: { providerInstanceId: instanceId, pinInstance: true } },
+            { task: "Explicit", target: { providerInstanceId: instanceId } },
           ],
         };
         const recordedAt = yield* DateTime.now;
@@ -1146,20 +1116,8 @@ it.effect(
         const targets = (yield* members).map(({ resolved_target_json }) => resolved_target_json);
         const decoded = yield* Effect.forEach(targets, (target) => decodeSeatTarget(target));
         assert.deepEqual(
-          decoded.map(({ quotaPoolSourceSelection }) => quotaPoolSourceSelection),
-          [modelSelection, modelSelection, modelSelection, undefined],
-        );
-        assert.deepEqual(
-          decoded.map(({ modelSelection, alternates }) => [
-            modelSelection.instanceId,
-            alternates?.map(({ instanceId }) => instanceId),
-          ]),
-          [
-            [backupId, [instanceId]],
-            [instanceId, [backupId]],
-            [backupId, [instanceId]],
-            [instanceId, undefined],
-          ],
+          decoded.map(({ modelSelection }) => modelSelection.instanceId),
+          [instanceId, instanceId, instanceId, instanceId],
         );
         assert.deepEqual(
           (yield* members).map(({ status }) => status),
@@ -1184,7 +1142,7 @@ it.effect(
           orchestrator
             .getThreadRecords(id, [])
             .pipe(Effect.map(({ thread }) => thread.modelSelection));
-        assert.equal((yield* readSelection(second)).instanceId, backupId);
+        assert.equal((yield* readSelection(second)).instanceId, instanceId);
         yield* sql`
         UPDATE orchestration_v2_effect_outbox SET status = 'running', lease_owner = 'lost-worker'
         WHERE effect_id = ${releaseId}
@@ -1194,155 +1152,15 @@ it.effect(
         assert.equal((yield* members)[1]!.thread_id, second);
         assert.lengthOf((yield* orchestrator.getThreadProjection(parent.threadId)).subagents, 2);
 
-        yield* Ref.set(providers, yield* snapshots(instances, true));
-        assert.equal((yield* readSelection(second)).instanceId, backupId);
         yield* finish(second);
-        yield* launch(parent.threadId, waveId, 2);
-        assert.deepEqual(
-          (yield* members).map(({ status }) => status),
-          ["completed", "completed", "failed", "scheduled"],
-        );
-        assert.isNull((yield* members)[2]!.thread_id);
-        const pinned = childId(yield* launch(parent.threadId, waveId, 3));
-        assert.equal((yield* readSelection(pinned)).instanceId, instanceId);
-        yield* Ref.set(providers, yield* snapshots([instanceId]));
-        const { thread, runs, attempts } = yield* orchestrator.getThreadRecords(pinned, [
-          "runs",
-          "attempts",
-        ]);
-        const pinnedRun = runs[0]!;
-        const attempt = attempts.find(({ id }) => id === pinnedRun.activeAttemptId)!;
-        const now = yield* DateTime.now;
-        const timed = { threadId: pinned, runId: pinnedRun.id, occurredAt: now };
-        yield* sink.write({
-          events: [
-            {
-              ...timed,
-              id: EventId.make(`${pinnedRun.id}:attempt`),
-              type: "run-attempt.updated",
-              payload: {
-                ...attempt,
-                status: "failed",
-                startedAt: now,
-                completedAt: now,
-                quotaPolicyAtStart: effectiveQuotaPolicy({
-                  runtimeMode: thread.runtimeMode,
-                  interactionMode: thread.interactionMode,
-                  cwd,
-                })!,
-              },
-            },
-            {
-              ...timed,
-              id: EventId.make(`${pinnedRun.id}:limit`),
-              type: "turn-item.updated",
-              payload: {
-                id: TurnItemId.make(`${pinnedRun.id}:limit`),
-                threadId: pinned,
-                runId: pinnedRun.id,
-                nodeId: pinnedRun.rootNodeId,
-                providerThreadId: pinnedRun.providerThreadId,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: 1,
-                type: "error",
-                status: "failed",
-                title: "Usage limit reached",
-                startedAt: now,
-                completedAt: now,
-                updatedAt: now,
-                failure: {
-                  class: "usage_limit",
-                  code: "usage_limit",
-                  message: "Plan limit reached.",
-                  retryable: null,
-                },
-              },
-            },
-            {
-              ...timed,
-              id: EventId.make(`${pinnedRun.id}:started-and-failed`),
-              type: "run.updated",
-              payload: { ...pinnedRun, status: "failed", startedAt: now, completedAt: now },
-            },
-          ],
-        });
-        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-        const candidates = yield* projectionStore.getLimitRecoveryCandidates({
-          now,
-          autoSwitch: true,
-          autoResume: false,
-          snooze: false,
-        });
-        assert.isNotNull(yield* orchestrator.getQuotaSwitchOffer(pinned));
-        const candidate = candidates.find(({ id }) => id === pinned);
-        assert.isDefined(candidate);
-        assert.isFalse(yield* orchestrator.autoSwitchLimitRecovery(candidate));
-        assert.lengthOf((yield* orchestrator.getThreadRecords(pinned, ["runs"])).runs, 1);
-        yield* orchestrator.recoverDelegatedTask(pinned, { completedRunId: pinnedRun.id });
+        for (const seat of [2, 3])
+          yield* finish(childId(yield* launch(parent.threadId, waveId, seat)));
         assert.include(yield* sink.waves!.find(parent.threadId, { waveId }), {
           status: "settled",
           settled_members: 4,
-          failed_members: 2,
         });
 
         yield* Ref.set(providers, yield* snapshots([]));
-        const policyWave = yield* mcp.delegateWave(scope, {
-          clientRequestId: "policy",
-          tasks: [{ task: "Respect the admitted mode", runtimeMode: "full-access" }],
-        });
-        yield* Ref.set(providers, yield* snapshots([backupId]));
-        yield* Ref.set(restricted, true);
-        yield* launch(parent.threadId, policyWave.waveId, 0);
-        assert.include((yield* sink.waves!.memberDetails(policyWave.waveId))[0], {
-          status: "failed",
-          thread_id: null,
-        });
-        assert.include(yield* sink.waves!.find(parent.threadId, { waveId: policyWave.waveId }), {
-          status: "settled",
-          settled_members: 1,
-          failed_members: 1,
-        });
-        yield* Ref.set(restricted, false);
-        yield* Ref.set(providers, yield* snapshots([instanceId]));
-        const explicitTarget = { providerInstanceId: instanceId };
-        const delayedWave = yield* mcp.delegateWave(scope, {
-          clientRequestId: "quota-delayed",
-          maxParallel: 1,
-          tasks: [
-            { task: "Primary", target: explicitTarget },
-            { task: "Delayed primary", target: explicitTarget },
-          ],
-        });
-        const primary = childId(yield* launch(parent.threadId, delayedWave.waveId, 0));
-        assert.equal((yield* readSelection(primary)).instanceId, backupId);
-        const persisted = (yield* sink.waves!.memberDetails(delayedWave.waveId)).slice(1);
-        assert.deepEqual(
-          yield* Effect.forEach(persisted, ({ resolved_target_json }) =>
-            decodeSeatTarget(resolved_target_json).pipe(
-              Effect.map(({ quotaPoolAllowCrossPoolFailover, modelSelection }) => [
-                quotaPoolAllowCrossPoolFailover,
-                modelSelection.instanceId,
-              ]),
-            ),
-          ),
-          [[false, backupId]],
-        );
-        const settingsService = yield* ServerSettings.ServerSettingsService;
-        yield* settingsService.updateSettings({
-          quotaAccountPools: { codex: [instanceId, reserveId], other: [backupId] },
-        });
-        yield* TestClock.adjust("1 minute");
-        yield* Ref.set(providers, yield* snapshots([]));
-        yield* finish(primary);
-        const delayed = childId(yield* launch(parent.threadId, delayedWave.waveId, 1));
-        assert.equal((yield* readSelection(delayed)).instanceId, instanceId);
-        yield* finish(delayed);
-        yield* settingsService.updateSettings({
-          quotaAccountPools: { codex: [backupId, instanceId, reserveId] },
-        });
-        yield* Ref.set(providers, yield* snapshots([instanceId]));
         const standalone = {
           clientRequestId: "quota-standalone",
           task: "Standalone",
@@ -1350,7 +1168,7 @@ it.effect(
           target: { providerInstanceId: instanceId },
         };
         const task = yield* mcp.delegateTask(scope, standalone);
-        assert.equal(task.providerInstanceId, backupId);
+        assert.equal(task.providerInstanceId, instanceId);
         const records = yield* orchestrator.getThreadRecords(task.childThreadId!, ["messages"]);
         assert.include(records.messages[0]?.text, "Later parent progress");
         assert.notInclude(records.messages[0]?.text, "shell-secret");
@@ -1359,12 +1177,6 @@ it.effect(
         assert.equal((yield* mcp.delegateTask(scope, standalone)).taskId, task.taskId);
         const replayed = yield* orchestrator.getThreadRecords(task.childThreadId!, ["messages"]);
         assert.deepEqual(replayed.messages, records.messages);
-        const pinnedTask = yield* mcp.delegateTask(scope, {
-          ...standalone,
-          clientRequestId: "quota-standalone-pinned",
-          target: { ...standalone.target, pinInstance: true },
-        });
-        assert.equal(pinnedTask.providerInstanceId, instanceId);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

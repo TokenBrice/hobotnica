@@ -78,7 +78,6 @@ function makeThreadShell(
     archivedAt: null,
     settledOverride: null,
     settledAt: null,
-    pinnedAt: null,
     deletedAt: null,
     ...overrides,
   };
@@ -109,7 +108,6 @@ function makeProjection(
       archivedAt: null,
       settledOverride: null,
       settledAt: null,
-      pinnedAt: null,
       lastVisitedAt: null,
       deletedAt: null,
     },
@@ -348,7 +346,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(header?.textContent).not.toContain("Claude Opus 4.6");
   });
 
-  it("opens the unified thread menu from the overflow trigger with Rename, Pin (top orderKey), Settle, run controls, editor, and copy, and restores focus on Escape", async () => {
+  it("opens the unified thread menu from the overflow trigger with Rename, Settle, run controls, editor, and copy, and restores focus on Escape", async () => {
     const threadId = "thread-overflow-1";
     const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
     const forceStopThread = vi.fn().mockResolvedValue({ stopped: true });
@@ -373,7 +371,6 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
         projectsById: { "proj-1": makeProject() },
         threadsById: {
           [threadId]: makeThreadShell(threadId),
-          "pinned-top": makeThreadShell("pinned-top", { pinnedAt: T0, pinOrderKey: "a" }),
         },
       },
       activeThread: {
@@ -421,9 +418,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(menu?.className).toContain("rounded-[var(--radius-card)]");
     expect(menu?.querySelectorAll('[role="menuitem"]:not([aria-haspopup]) svg')).toHaveLength(0);
     expect(menuLabels()).toEqual([
-      "Pin thread",
       "Settle",
-      "Snooze",
       "Rename thread",
       "Regenerate title",
       "Fork thread",
@@ -484,15 +479,6 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       expect.objectContaining({ type: "thread.settle", threadId }),
     );
 
-    // Pin from the header always carries a top-of-pinned orderKey, even above the "a" boundary.
-    await clickMenuItem("Pin thread");
-    const pinCommand = dispatchCommand.mock.calls
-      .map(([command]) => command as { type: string; orderKey?: string })
-      .find((command) => command.type === "thread.pin");
-    expect(pinCommand).toMatchObject({ type: "thread.pin", threadId });
-    expect(typeof pinCommand?.orderKey).toBe("string");
-    expect(pinCommand!.orderKey! < "a").toBe(true);
-
     await clickMenuItem("Stop");
     expect(dispatchCommand).toHaveBeenCalledWith(
       expect.objectContaining({ type: "run.interrupt", threadId, runId: "run-live-1" }),
@@ -531,7 +517,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
         .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
 
-    // Settled + idle: quiet Settled chip, Move to active, no Pin offer, no run controls.
+    // Settled + idle: quiet Settled chip, Move to active, no run controls.
     const settledProjection = makeProjection(threadId, {
       runs: [],
       thread: {

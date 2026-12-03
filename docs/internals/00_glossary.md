@@ -32,7 +32,7 @@ Shared vocabulary across Hobotnica. Architecture and lifecycle constraints belon
 | Outbox effect           | Side-effect intent committed with the events, such as starting a provider turn or finalizing a run.                                                                  |
 | Effect worker           | The worker that runs outbox effects after commit and feeds their results back as commands.                                                                           |
 | Wave                    | A batch of delegated child runs started together with `delegate_wave`, up to 100 seats. See [orchestration](./06_orchestration.md#delegation-waves-and-wake-groups). |
-| Seat                    | One member of a wave: its own target provider, model, modes, and isolation, with optional alternates.                                                                |
+| Seat                    | One member of a wave: its own target provider, model, modes, and isolation.                                                                                          |
 | Team roster             | A saved wave layout (name, keywords, seats) from settings or `hobotnica.json` `teamRosters`.                                                                         |
 | Wake group              | Delegations that share one parent wake: the parent is woken once, after the whole group settles.                                                                     |
 | Drain                   | A server-wide hold on new provider starts so running work can finish before a restart or handoff. Drains hold; they never kill.                                      |

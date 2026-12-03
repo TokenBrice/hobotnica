@@ -34,20 +34,11 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("hobotnica_thread_organize", {
   description:
-    "Pin, snooze, settle, or mark unread. Current thread by default. Snooze needs `snoozedUntil`. Self-settle at turn end unless failure or queued message.",
+    "Settle, unsettle, or mark unread. Current thread by default. Self-settle at turn end unless failure or queued message.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
-    action: Schema.Literals([
-      "pin",
-      "unpin",
-      "snooze",
-      "unsnooze",
-      "settle",
-      "unsettle",
-      "mark_unread",
-    ]),
-    snoozedUntil: Schema.optional(IsoDateTime),
+    action: Schema.Literals(["settle", "unsettle", "mark_unread"]),
   }),
   success: Schema.Union([
     OrchestrationV2DispatchCommandResult,

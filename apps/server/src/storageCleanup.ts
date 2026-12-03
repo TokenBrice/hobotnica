@@ -157,10 +157,7 @@ function sameProjectWorktreePolicies(left: ServerSettings, right: ServerSettings
   );
 }
 
-type LimitRecoverySettings = Pick<
-  ServerSettings,
-  "autoResumeLimitedThreads" | "snoozeLimitedThreads"
->;
+type LimitRecoverySettings = Pick<ServerSettings, "autoResumeLimitedThreads">;
 
 export function storageCleanupThreadIdle(
   thread: OrchestrationV2ThreadShell,
@@ -210,7 +207,7 @@ function heldForLimitRecovery(
   const recovery = thread.limitRecovery;
   if (recovery?.runId === thread.latestRunId && recovery.resetAt === thread.usageLimitResetAt)
     // An auto-resume holds until its continuation replaces the failed run.
-    return recovery.autoResume || (recovery.snooze === true && resetMs > now);
+    return recovery.autoResume;
   // The recovery worker arms this failure on a later tick; hold it until then.
   // Like the worker, skip a reset that had already passed when the run ended
   // or that is too overdue to arm.
@@ -220,7 +217,7 @@ function heldForLimitRecovery(
     now - resetMs > MAX_OVERDUE_ARM_MS
   )
     return false;
-  return settings.autoResumeLimitedThreads || (settings.snoozeLimitedThreads && resetMs > now);
+  return settings.autoResumeLimitedThreads;
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */
@@ -274,11 +271,7 @@ function worktreeSettlementChain(
   const chain = [thread];
   let current = thread;
   while (current.settledAt === null) {
-    if (
-      current.lineage.relationshipToParent !== "subagent" ||
-      current.settledOverride === "active" ||
-      current.pinnedAt != null
-    )
+    if (current.lineage.relationshipToParent !== "subagent" || current.settledOverride === "active")
       return [];
     const parent = byId.get(current.lineage.parentThreadId!);
     if (
@@ -1646,7 +1639,6 @@ const make = Effect.gen(function* () {
           const current = resolveWorktreeCleanup(currentSettings, thread.projectId);
           return (
             currentSettings.autoResumeLimitedThreads !== serverSettings.autoResumeLimitedThreads ||
-            currentSettings.snoozeLimitedThreads !== serverSettings.snoozeLimitedThreads ||
             Object.keys(settings).some(
               (key) =>
                 current[key as keyof typeof settings] !== settings[key as keyof typeof settings],

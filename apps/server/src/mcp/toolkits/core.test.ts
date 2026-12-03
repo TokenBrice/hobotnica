@@ -19,12 +19,9 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2ServerCommand,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
 } from "@hobotnica/contracts";
-import { pinOrderKeyBetween } from "@hobotnica/shared/pinOrderKey";
-import * as DateTime from "effect/DateTime";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
@@ -118,7 +115,7 @@ it.effect("checks capability through the production registration", () =>
     const server = yield* McpServer.McpServer;
     expect(server.tools.some(({ tool }) => tool.name === "hobotnica_thread_organize")).toBe(true);
     const result = yield* server
-      .callTool({ name: "hobotnica_thread_organize", arguments: { action: "pin" } })
+      .callTool({ name: "hobotnica_thread_organize", arguments: { action: "mark_unread" } })
       .pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, {
           ...scope,
@@ -616,7 +613,7 @@ it.effect("keeps unexpected handler defects private through the production regis
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const result = yield* server
-      .callTool({ name: "hobotnica_thread_organize", arguments: { action: "pin" } })
+      .callTool({ name: "hobotnica_thread_organize", arguments: { action: "mark_unread" } })
       .pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         Effect.provideService(McpSchema.McpServerClient, client),
@@ -702,22 +699,22 @@ it.effect("a client caller targets any thread within its ceiling and cannot act 
 
     const untargeted = yield* call(
       "hobotnica_thread_organize",
-      { action: "pin" },
+      { action: "mark_unread" },
       clientScope("auto"),
     );
     expect(declaredFailure(untargeted)).toMatchObject({ code: "target_required" });
 
-    const pinned = yield* call(
+    const marked = yield* call(
       "hobotnica_thread_organize",
-      { action: "pin", threadId: "other-project-thread" },
+      { action: "mark_unread", threadId: "other-project-thread" },
       clientScope("auto"),
     );
-    expect(pinned.isError).toBe(false);
-    expect(pinned.structuredContent).toMatchObject({ sequence: 7 });
+    expect(marked.isError).toBe(false);
+    expect(marked.structuredContent).toMatchObject({ sequence: 7 });
 
     const aboveCeiling = yield* call(
       "hobotnica_thread_organize",
-      { action: "pin", threadId: "other-project-thread" },
+      { action: "mark_unread", threadId: "other-project-thread" },
       clientScope("approval-required"),
     );
     expect(declaredFailure(aboveCeiling)).toMatchObject({
@@ -757,78 +754,6 @@ it.effect("a client caller targets any thread within its ceiling and cannot act 
     ),
   ),
 );
-
-it.effect("an MCP pin lands above every existing pin, as a client pin does", () => {
-  const dispatched: Array<OrchestrationV2ServerCommand> = [];
-  let targetPinnedAt: DateTime.Utc | null = null;
-  const pinnedAt = DateTime.makeUnsafe("2026-11-10T00:00:00.000Z");
-  const indexEntry = (id: string, pinned: boolean, pinOrderKey: string | null) => ({
-    ...McpToolAccessTestkit.liveThreadShell(ThreadId.make(id)),
-    pinnedAt: pinned ? pinnedAt : null,
-    pinOrderKey,
-    mayBeLive: false,
-    hasRemoteTasks: false,
-  });
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const pin = server
-      .callTool({
-        name: "hobotnica_thread_organize",
-        arguments: { action: "pin", threadId: "pin-target" },
-      })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-
-    const first = yield* pin;
-    expect(first.isError).toBe(false);
-    const orderKey = (dispatched[0] as { readonly orderKey?: string }).orderKey;
-    expect(dispatched[0]).toMatchObject({ type: "thread.pin", threadId: "pin-target" });
-    // The smallest key among pinned threads is "g"; the unpinned "b" and keyless pin are ignored.
-    expect(orderKey).toBe(pinOrderKeyBetween(null, "g"));
-
-    // A thread the handler last saw pinned still gets a key: an unpin can commit
-    // before this command, and the reducer ignores the key if the pin holds.
-    targetPinnedAt = pinnedAt;
-    const again = yield* pin;
-    expect(again.isError).toBe(false);
-    expect(dispatched[1]).toMatchObject({ type: "thread.pin", orderKey });
-  }).pipe(
-    Effect.provide(
-      layerThreadToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (id) =>
-              Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" })),
-            getProjectThreadRecords: ({ threadId: id }) => {
-              const projection = McpToolAccessTestkit.idleThreadProjection(
-                McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" }),
-              );
-              return Effect.succeed({
-                ...projection,
-                thread: { ...projection.thread, pinnedAt: targetPinnedAt },
-              });
-            },
-            listActiveShellIndex: () =>
-              Effect.succeed([
-                indexEntry("pinned-late", true, "t"),
-                indexEntry("pinned-top", true, "g"),
-                indexEntry("pinned-keyless", true, null),
-                indexEntry("unpinned-stale-key", false, "b"),
-              ]),
-            dispatch: (command) => {
-              dispatched.push(command);
-              return Effect.succeed({ sequence: dispatched.length, storedEvents: [] });
-            },
-          }),
-        ),
-      ),
-    ),
-  );
-});
 
 it.effect("search names the calling thread, so an agent can tell its own match apart", () =>
   Effect.gen(function* () {
@@ -947,11 +872,11 @@ it.effect("a read-only client reads threads and is refused every write before it
     expect(configuration.isError).toBe(false);
     expect(configuration.structuredContent).toMatchObject({ runtimeMode: "auto" });
 
-    const pinned = yield* call("hobotnica_thread_organize", {
-      action: "pin",
+    const marked = yield* call("hobotnica_thread_organize", {
+      action: "mark_unread",
       threadId: "other-project-thread",
     });
-    expect(declaredFailure(pinned)).toMatchObject({ code: "capability_denied" });
+    expect(declaredFailure(marked)).toMatchObject({ code: "capability_denied" });
     expect(dispatched).toEqual([]);
 
     const configure = yield* call("hobotnica_thread_configure", {

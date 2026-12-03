@@ -11,7 +11,6 @@ import {
   EventId,
   ProviderInstanceId,
   MessageId,
-  RuntimeRequestId,
   RunId,
   type OrchestrationV2Run,
   ThreadId,
@@ -112,9 +111,6 @@ function shell(overrides: Partial<SettlementShell> = {}): SettlementShell {
     archivedAt: null,
     settledOverride: null,
     settledAt: null,
-    snoozedUntil: null,
-    snoozedAt: null,
-    pinnedAt: null,
     ...overrides,
   };
 }
@@ -171,57 +167,33 @@ describe("isAutoSettlementCandidate", () => {
     ).toBe(false);
   });
 
-  it("never settles, or keeps snoozed, a thread whose guest is waiting on the owner", () => {
+  it("never settles a thread whose guest is waiting on the owner", () => {
     expect(
       ThreadSettlementService.isAutoSettlementCandidate(
         shell({ pendingGuestMessageCount: 1 }),
         NOW_MS,
       ),
     ).toBe(false);
-    const snoozed = shell({
-      snoozedUntil: at(60 * 60 * 1_000),
-      snoozedAt: at(-60 * 60 * 1_000),
-      pendingGuestMessageCount: 1,
-    });
-    expect(ThreadSettlementService.isSnoozed(snoozed, NOW_MS)).toBe(false);
   });
 
-  it("keeps snoozed threads parked until a fresh failure or timer wake", () => {
-    const snoozed = shell({
-      snoozedUntil: at(60 * 60 * 1_000),
+  it("settles a thread that still carries a pin or snooze from before their removal", () => {
+    const legacy = {
+      ...shell(),
+      pinnedAt: at(-DAY_MS),
+      pinOrderKey: "m",
+      snoozedUntil: at(DAY_MS),
       snoozedAt: at(-60 * 60 * 1_000),
-    });
-    expect(ThreadSettlementService.isAutoSettlementCandidate(snoozed, NOW_MS)).toBe(false);
+    };
+    expect(ThreadSettlementService.isAutoSettlementCandidate(legacy, NOW_MS)).toBe(true);
     expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
-        shell({ ...snoozed, status: "failed", latestRunCompletedAt: at(-30 * 60 * 1_000) }),
-        NOW_MS,
-      ),
-    ).toBe(true);
-    expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
-        shell({ ...snoozed, status: "failed", latestRunCompletedAt: at(-2 * 60 * 60 * 1_000) }),
-        NOW_MS,
-      ),
-    ).toBe(false);
-    expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
-        shell({ ...snoozed, status: "failed", latestRunCompletedAt: snoozed.snoozedAt }),
-        NOW_MS,
-      ),
-    ).toBe(false);
-    expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
-        shell({ ...snoozed, status: "failed", latestRunCompletedAt: null }),
-        NOW_MS,
-      ),
-    ).toBe(false);
-    expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
-        shell({ ...snoozed, snoozedUntil: at(-1) }),
-        NOW_MS,
-      ),
-    ).toBe(true);
+      ThreadSettlementService.resolveAutoSettlementAt({
+        thread: legacy,
+        pullRequest: null,
+        nowMs: NOW_MS,
+        autoSettleAfterDays: 7,
+        autoSettleOnMerge: false,
+      }),
+    ).toEqual(at(-30 * DAY_MS));
   });
 });
 
@@ -341,32 +313,6 @@ describe("resolveAutoSettlementAt", () => {
         thread: shell({ createdAt: at(-DAY_MS) }),
       }),
     ).toBeNull();
-    expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
-        ...input,
-        thread: { ...input.thread, lastSnoozeWakeAt: at(-DAY_MS) },
-      }),
-    ).toBeNull();
-  });
-
-  it.each(["manual", "timer"])("restarts inactivity on a %s snooze wake", (wake) => {
-    const thread = {
-      ...shell({ latestRunCompletedAt: at(-4 * DAY_MS) }),
-      ...(wake === "manual"
-        ? { lastSnoozeWakeAt: at(-1_000) }
-        : { snoozedAt: at(-3 * DAY_MS), snoozedUntil: at(-1_000) }),
-    };
-    const input = {
-      thread,
-      pullRequest: null,
-      nowMs: NOW_MS,
-      autoSettleAfterDays: 1,
-      autoSettleOnMerge: false,
-    };
-    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toBeNull();
-    expect(
-      ThreadSettlementService.resolveAutoSettlementAt({ ...input, nowMs: NOW_MS + DAY_MS }),
-    ).toEqual(at(-1_000));
   });
 
   it("settles on merge only after the user's last action and preserves the activity time", () => {
@@ -925,28 +871,22 @@ const makeSettlementReplayLayer = (
     { ...options, runEffectWorker: false },
   );
 
-it.effect.each([false, true])(
-  "rejects settlement when a same-ms pin advanced the sequence (unpinned again: %s)",
-  (unpin) =>
+it.effect(
+  "rejects settlement when a same-ms reorder advanced the sequence without touching updatedAt",
+  () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
-      const thread = appThread("settlement-pin-race", null);
+      const thread = appThread("settlement-reorder-race", null);
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       yield* createSettlementThread(thread);
       const observedSequence = yield* orchestrator.latestThreadEventSequence;
       const snapshot = yield* orchestrator.getThreadProjection(thread.id);
       yield* orchestrator.dispatch({
-        type: "thread.pin",
-        commandId: CommandId.make("pin-race"),
+        type: "thread.active.reorder",
+        commandId: CommandId.make("reorder-race"),
         threadId: thread.id,
+        orderKey: "m",
       });
-      if (unpin) {
-        yield* orchestrator.dispatch({
-          type: "thread.unpin",
-          commandId: CommandId.make("unpin-race"),
-          threadId: thread.id,
-        });
-      }
       const result = yield* orchestrator
         .dispatch({
           type: "thread.auto-settle",
@@ -959,7 +899,7 @@ it.effect.each([false, true])(
       const current = (yield* orchestrator.getThreadProjection(thread.id)).thread;
       assert.isTrue(Exit.isFailure(result));
       assert.deepEqual(current.updatedAt, snapshot.thread.updatedAt);
-      assert.deepEqual(current.pinnedAt ?? null, unpin ? null : snapshot.thread.updatedAt);
+      assert.equal(current.activeOrderKey, "m");
       assert.isNull(current.settledAt);
     }).pipe(Effect.provide(makeSettlementReplayLayer())),
 );
@@ -1346,12 +1286,14 @@ describe("ThreadSettlementServiceV2 worker", () => {
         const empty = child("empty");
         const recent = child("recent");
         const busy = child("busy");
+        // A child pinned before pinning was removed settles like any other idle child.
+        const legacyPinned = { ...child("legacy-pinned"), pinnedAt: DateTime.makeUnsafe(NOW) };
         for (const thread of [
           parent,
           empty,
           recent,
           busy,
-          child("pinned", { pinnedAt: DateTime.makeUnsafe(NOW) }),
+          legacyPinned,
           child("opted-out", { autoSettleDisabledAt: DateTime.makeUnsafe(NOW) }),
         ]) {
           yield* store.apply({
@@ -1411,6 +1353,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
           const commands = yield* Ref.get(fixture.commands);
           expect(commands.map((command) => command.threadId).toSorted()).toEqual([
             empty.id,
+            legacyPinned.id,
             recent.id,
           ]);
           for (const command of commands) {
@@ -1429,22 +1372,22 @@ describe("ThreadSettlementServiceV2 worker", () => {
           yield* fixture.publishEvent(finished);
           yield* Queue.take(fixture.snapshotReads);
           yield* service.drain;
-          expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
-            empty.id,
-            recent.id,
-            busy.id,
-          ]);
+          const settled = (yield* Ref.get(fixture.commands)).map((command) => command.threadId);
+          expect(settled.at(-1)).toBe(busy.id);
+          expect(settled.toSorted()).toEqual(
+            [empty.id, legacyPinned.id, recent.id, busy.id].toSorted(),
+          );
           expect(yield* Ref.get(fixture.branchCalls)).toEqual([]);
           expect(yield* Ref.get(fixture.summaryCalls)).toEqual([]);
         }).pipe(Effect.provide(fixture.layer));
       }).pipe(Effect.provide(projectionStoreSql)),
   );
 
-  it.effect("settles a finished subagent whose pinned parent never settles", () =>
+  it.effect("settles a finished subagent whose active parent never settles", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
       const store = yield* ProjectionStore.ProjectionStoreV2;
-      const parent = { ...appThread("pinned-parent", null), pinnedAt: DateTime.makeUnsafe(NOW) };
+      const parent = appThread("active-parent", null);
       const child = {
         ...appThread("finished-child", null),
         lineage: {
@@ -2762,60 +2705,4 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       }).pipe(Effect.provide(fixture.layerCleanup));
     }),
   );
-});
-
-describe("isSnoozed", () => {
-  const snoozed = { snoozedAt: at(-2 * DAY_MS), snoozedUntil: at(DAY_MS) };
-  it("defers existing input while new questions and approvals wake the thread", () => {
-    const request = {
-      id: RuntimeRequestId.make("question"),
-      kind: "user_input" as const,
-      createdAt: snoozed.snoozedAt,
-    };
-    expect(
-      ThreadSettlementService.isSnoozed(
-        shell({ ...snoozed, pendingRuntimeRequest: request }),
-        NOW_MS,
-      ),
-    ).toBe(true);
-    expect(
-      ThreadSettlementService.isSnoozed(
-        shell({ ...snoozed, pendingRuntimeRequest: { ...request, createdAt: at(-DAY_MS) } }),
-        NOW_MS,
-      ),
-    ).toBe(false);
-    expect(
-      ThreadSettlementService.isSnoozed(
-        shell({ ...snoozed, pendingRuntimeRequest: { ...request, kind: "command" } }),
-        NOW_MS,
-      ),
-    ).toBe(false);
-    expect(
-      ThreadSettlementService.isSnoozed(
-        shell({ ...snoozed, snoozedAt: null, pendingRuntimeRequest: request }),
-        NOW_MS,
-      ),
-    ).toBe(false);
-  });
-  it("keeps a run requested and completed after snoozing parked until the timer", () => {
-    const thread = shell({
-      ...snoozed,
-      status: "completed",
-      latestRunRequestedAt: at(-2 * DAY_MS + 1),
-      latestRunStartedAt: at(-DAY_MS - 1),
-      latestRunCompletedAt: at(-DAY_MS),
-    });
-
-    expect(ThreadSettlementService.isSnoozed(thread, NOW_MS)).toBe(true);
-    expect(ThreadSettlementService.isAutoSettlementCandidate(thread, NOW_MS)).toBe(false);
-    expect(
-      ThreadSettlementService.resolveAutoSettlementAt({
-        thread,
-        pullRequest: { state: "merged", mergedAt: DateTime.formatIso(at(-1)) },
-        nowMs: NOW_MS,
-        autoSettleAfterDays: null,
-        autoSettleOnMerge: true,
-      }),
-    ).toBeNull();
-  });
 });

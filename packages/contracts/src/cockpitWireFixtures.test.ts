@@ -495,8 +495,6 @@ function buildCockpitWireGoldenFixtures() {
     archivedAt: null,
     settledOverride: null,
     settledAt: null,
-    pinnedAt: T0,
-    pinOrderKey: "a0",
     activeOrderKey: "b0",
     lastVisitedAt: T1,
     opens: {
@@ -550,7 +548,6 @@ function buildCockpitWireGoldenFixtures() {
     archivedAt: null,
     settledOverride: "settled",
     settledAt: T0,
-    pinnedAt: null,
     lastVisitedAt: T0,
     deletedAt: null,
   };
@@ -799,8 +796,6 @@ function buildCockpitWireGoldenFixtures() {
     archivedAt: null,
     settledOverride: null,
     settledAt: null,
-    pinnedAt: T0,
-    pinOrderKey: "a0",
     activeOrderKey: "b0",
     lastVisitedAt: T1,
     opens: {
@@ -2667,8 +2662,8 @@ function buildCockpitWireGoldenFixtures() {
   };
 
   const unaryPayload = encodeDispatchInput({
-    type: "thread.pin",
-    commandId: CommandId.make("cmd-pin-1"),
+    type: "thread.active.reorder",
+    commandId: CommandId.make("cmd-reorder-1"),
     threadId: THREAD_ID,
     orderKey: "a0",
   });
@@ -2745,8 +2740,8 @@ function buildCockpitWireGoldenFixtures() {
     exit: encodeDispatchExit(
       Exit.fail(
         new OrchestrationV2DispatchCommandError({
-          commandId: CommandId.make("cmd-pin-fail"),
-          commandType: "thread.pin",
+          commandId: CommandId.make("cmd-reorder-fail"),
+          commandType: "thread.active.reorder",
           message: "Thread not found.",
         }),
       ),
@@ -3045,7 +3040,7 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
       const unaryReq = unaryFrames[0] as RpcMessage.RequestEncoded;
       expect(unaryReq._tag).toBe("Request");
       expect(decodeDispatchInput(unaryReq.payload)).toMatchObject({
-        type: "thread.pin",
+        type: "thread.active.reorder",
         threadId: THREAD_ID,
       });
 

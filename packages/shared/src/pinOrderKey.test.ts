@@ -1,34 +1,33 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { pinOrderKeyBetween, topOfPinnedRunOrderKey } from "./pinOrderKey.ts";
+import { generateSpreadPinOrderKeys, pinOrderKeyBetween } from "./pinOrderKey.ts";
 
-describe("topOfPinnedRunOrderKey", () => {
-  it("returns a fresh key with no existing keys and a strictly smaller key otherwise", () => {
-    expect(topOfPinnedRunOrderKey([])).toBe("n");
-    expect(topOfPinnedRunOrderKey([null, undefined])).toBe("n");
-    const key = topOfPinnedRunOrderKey(["m", "g", null]);
-    expect(key).toBe(pinOrderKeyBetween(null, "g"));
-    expect(key! < "g").toBe(true);
+describe("pinOrderKeyBetween", () => {
+  it("returns a key strictly between its neighbors and a fresh key with open bounds", () => {
+    expect(pinOrderKeyBetween(null, null)).toBe("n");
+    const key = pinOrderKeyBetween("g", "m");
+    expect(key).not.toBeNull();
+    expect(key! > "g" && key! < "m").toBe(true);
   });
 
-  it("pins above the lowest boundary key 'a' via the leading tier instead of dropping the key", () => {
-    expect(topOfPinnedRunOrderKey(["a"])).toBe("0n");
-    for (const foreign of ["A", "1", "Zz"]) {
-      const next = topOfPinnedRunOrderKey([foreign]);
-      expect(next).not.toBeNull();
-      expect(next! < foreign).toBe(true);
-    }
-    expect(topOfPinnedRunOrderKey(["0a"])).toBeNull();
+  it("keeps a key before a leading-tier neighbor in the leading tier", () => {
+    const key = pinOrderKeyBetween(null, "0n");
+    expect(key).not.toBeNull();
+    expect(key!.startsWith("0")).toBe(true);
+    expect(key! < "0n").toBe(true);
   });
 
-  it("keeps producing unique, strictly descending keys across repeated pins from the 'a' boundary", () => {
-    const keys = ["a"];
-    for (let idx = 1; idx <= 40; idx += 1) {
-      const key = topOfPinnedRunOrderKey(keys);
-      expect(key, `pin #${idx}`).not.toBeNull();
-      expect(key! < keys.at(-1)!).toBe(true);
-      expect(keys.includes(key!)).toBe(false);
-      keys.push(key!);
-    }
+  it("returns null for corrupt or out-of-order neighbors", () => {
+    expect(pinOrderKeyBetween("m", "g")).toBeNull();
+    expect(pinOrderKeyBetween("A", null)).toBeNull();
+  });
+});
+
+describe("generateSpreadPinOrderKeys", () => {
+  it("produces unique, strictly ascending keys", () => {
+    const keys = generateSpreadPinOrderKeys(40);
+    expect(keys).toHaveLength(40);
+    expect(keys.toSorted()).toEqual(keys);
+    expect(new Set(keys).size).toBe(40);
   });
 });

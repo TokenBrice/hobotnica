@@ -302,11 +302,16 @@ describe("omitOlderSettledShells", () => {
     expect(result.olderSettled.counts).toEqual([]);
   });
 
-  it("keeps older rows that are snoozed, live, or above a kept subagent or side chat, and still counts them", () => {
+  it("keeps older rows that are live, or above a kept subagent or side chat, and still counts them", () => {
+    // A row stored before snooze and pin were removed no longer stays for them.
+    const legacy = {
+      ...row("legacy-snoozed-pinned", 30),
+      snoozedUntil: DateTime.makeUnsafe(101 * DAY),
+      pinnedAt: DateTime.makeUnsafe(DAY),
+    };
     const threads = [
       ...newest,
-      row("snoozed", 30, { snoozedUntil: DateTime.makeUnsafe(101 * DAY) }),
-      row("woke", 30, { snoozedUntil: DateTime.makeUnsafe(99 * DAY) }),
+      legacy,
       row("running", 30, { activityRunStatus: "running" }),
       row("parent", 30),
       row("middle", null, {
@@ -344,7 +349,6 @@ describe("omitOlderSettledShells", () => {
     ];
     const result = omit(omitIdleSubagentShells(threads));
     expect(result.threads.map((thread) => thread.id).slice(25)).toEqual([
-      "snoozed",
       "running",
       "parent",
       "middle",
@@ -352,7 +356,7 @@ describe("omitOlderSettledShells", () => {
       "side-chat-parent",
       "side-chat",
     ]);
-    expect(result.olderSettled.counts).toEqual([{ projectId: "project-a", count: 5 }]);
+    expect(result.olderSettled.counts).toEqual([{ projectId: "project-a", count: 4 }]);
   });
 
   it("excludes settled delegated and workflowStep threads from olderSettled.counts and trims idle ones from snapshots", () => {

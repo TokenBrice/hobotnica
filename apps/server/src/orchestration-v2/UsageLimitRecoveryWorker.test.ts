@@ -56,7 +56,6 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
             getSettings: Effect.succeed({
               ...DEFAULT_SERVER_SETTINGS,
               autoResumeLimitedThreads: true,
-              snoozeLimitedThreads: false,
             }),
             streamChanges: Stream.never,
           }),
@@ -98,7 +97,6 @@ const failedThread = (failedAgoMs: number, resetAgoMs: number) => {
     settledOverride: null,
     pendingRuntimeRequest: null,
     limitRecovery: null,
-    snoozedUntil: null,
   };
   return candidate;
 };
@@ -107,7 +105,6 @@ describe("limitRecoveryCommand arming", () => {
   it("does not freshly arm a failure whose reset passed days ago", () => {
     const thread = failedThread(5 * 24 * HOUR_MS, 4 * 24 * HOUR_MS);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
-    assert.isNull(limitRecoveryCommand(thread, true, nowMs, true));
   });
 
   it("still arms a failure whose reset only just passed", () => {
@@ -125,6 +122,23 @@ describe("limitRecoveryCommand arming", () => {
   it("does not arm a reset that is 24 hours and 1ms overdue", () => {
     const thread = failedThread(30 * HOUR_MS, 24 * HOUR_MS + 1);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
+  });
+
+  it("resumes an armed thread that still carries a snooze from before snoozing was removed", () => {
+    const source = failedThread(6 * HOUR_MS, HOUR_MS);
+    const legacy = {
+      ...source,
+      limitRecovery: {
+        runId: source.latestRunId!,
+        resetAt: source.usageLimitResetAt!,
+        autoResume: true,
+        requestId: CommandId.make("arm:legacy-snooze"),
+      },
+      snoozedUntil: DateTime.makeUnsafe(nowMs + 24 * HOUR_MS),
+      snoozedAt: DateTime.makeUnsafe(nowMs - 6 * HOUR_MS),
+    };
+    const resume = limitRecoveryCommand(legacy, true, nowMs);
+    assert.equal(resume?.type, "message.dispatch");
   });
 });
 
@@ -175,7 +189,7 @@ it.effect(
               getSettings: Effect.succeed({
                 ...DEFAULT_SERVER_SETTINGS,
                 quotaFailoverMode: "same-driver",
-                quotaFailoverChains: { [instanceId]: [target] },
+                quotaFailoverChain: [target],
               }),
               streamChanges: Stream.never,
             }),
@@ -224,7 +238,6 @@ it.effect("delivers a due timer continuation during the switch cooldown", () =>
         runId: source.latestRunId!,
         resetAt,
         autoResume: true,
-        snooze: false,
         requestId: CommandId.make("arm:spent"),
       },
     };
@@ -259,9 +272,9 @@ it.effect("delivers a due timer continuation during the switch cooldown", () =>
               ...DEFAULT_SERVER_SETTINGS,
               autoResumeLimitedThreads: true,
               quotaFailoverMode: "same-driver",
-              quotaFailoverChains: {
-                codex: [{ instanceId: ProviderInstanceId.make("backup"), model: "model" }],
-              },
+              quotaFailoverChain: [
+                { instanceId: ProviderInstanceId.make("backup"), model: "model" },
+              ],
             }),
             streamChanges: Stream.never,
           }),

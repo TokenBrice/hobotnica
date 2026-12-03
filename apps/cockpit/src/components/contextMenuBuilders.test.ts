@@ -58,7 +58,6 @@ function makeThread(
     archivedAt: null,
     settledOverride: null,
     settledAt: null,
-    pinnedAt: null,
     deletedAt: null,
     ...overrides,
   };
@@ -77,7 +76,6 @@ function navRowPayload(
   return {
     kind: "nav-row",
     rowEl,
-    nowMs: Date.parse(T0),
     onStartDraft: vi.fn(),
     onSelect: vi.fn(),
     onRename: vi.fn(),
@@ -110,8 +108,6 @@ describe("unified thread context menu builder", () => {
         threadsById: {
           active: makeThread("active"),
           settled: makeThread("settled", { settledAt: T0 }),
-          "settled-pinned": makeThread("settled-pinned", { settledAt: T0, pinnedAt: T0 }),
-          "pinned-a": makeThread("pinned-a", { pinnedAt: T0, pinOrderKey: "a" }),
         },
       },
       dispatchCommand,
@@ -122,58 +118,23 @@ describe("unified thread context menu builder", () => {
     useCockpitStore.setState(originalStoreState, true);
   });
 
-  it("never offers Pin on settled rows but keeps Unpin for settled pinned threads, and drops Project settings", () => {
+  it("offers Settle or Move to active without Pin, Snooze, or Project settings", () => {
     const settled = resolveContextMenuContent(
       navRowPayload(rowElement({ "data-settled-thread-row": "settled" })),
     );
-    expect(labels(settled.items)).not.toContain("Pin thread");
     expect(labels(settled.items)).toContain("Move to active");
-    expect(labels(settled.items)).not.toContain("Snooze");
-
-    const settledPinned = resolveContextMenuContent({ kind: "thread", threadId: "settled-pinned" });
-    expect(labels(settledPinned.items)).toContain("Unpin thread");
 
     for (const payload of [
       navRowPayload(rowElement({ "data-thread-card": "active" })),
       { kind: "thread", threadId: "active" } as const,
     ]) {
       const menu = resolveContextMenuContent(payload);
-      expect(labels(menu.items)).toContain("Pin thread");
       expect(labels(menu.items)).toContain("Settle");
+      expect(labels(menu.items)).not.toContain("Pin thread");
+      expect(labels(menu.items)).not.toContain("Snooze");
       expect(labels(menu.items)).not.toContain("Project settings");
       expect(labels(menu.items)).not.toContain("Unsettle thread");
     }
-  });
-
-  it("always sends a top-of-pinned orderKey when pinning, even above the 'a' boundary", () => {
-    for (const payload of [
-      navRowPayload(rowElement({ "data-thread-card": "active" })),
-      { kind: "thread", threadId: "active" } as const,
-    ]) {
-      dispatchCommand.mockClear();
-      selectItem(resolveContextMenuContent(payload).items, "Pin thread");
-      expect(dispatchCommand).toHaveBeenCalledTimes(1);
-      const command = dispatchCommand.mock.calls[0]![0] as { type: string; orderKey?: string };
-      expect(command).toMatchObject({ type: "thread.pin", threadId: "active" });
-      expect(command.orderKey).toBe("0n");
-    }
-  });
-
-  it("computes snooze presets from the payload clock rather than the wall clock", () => {
-    const nowMs = Date.parse("2026-01-05T12:00:00.000Z");
-    const menu = resolveContextMenuContent(
-      navRowPayload(rowElement({ "data-thread-card": "active" }), { nowMs }),
-    );
-    const snooze = menu.items.find((item) => item.kind === "submenu" && item.label === "Snooze");
-    if (snooze?.kind !== "submenu") throw new Error("missing Snooze submenu");
-    selectItem(snooze.items, "For 1 hour");
-    expect(dispatchCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "thread.snooze",
-        threadId: "active",
-        snoozedUntil: new Date(nowMs + 60 * 60 * 1_000).toISOString(),
-      }),
-    );
   });
 
   it("adds keyboard reorder actions only where the row can move", () => {

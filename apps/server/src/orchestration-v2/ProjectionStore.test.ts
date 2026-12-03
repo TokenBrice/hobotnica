@@ -151,14 +151,7 @@ const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
   const trimmed = (
     row: Pick<
       ProjectionStore.ActiveShellIndexEntry,
-      | "id"
-      | "projectId"
-      | "lineage"
-      | "settledOverride"
-      | "settledAt"
-      | "pinnedAt"
-      | "pinOrderKey"
-      | "snoozedUntil"
+      "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
     > & {
       readonly hasDelegatedFrom?: boolean | undefined;
       readonly delegatedFrom?: unknown;
@@ -171,9 +164,6 @@ const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
       row.hasDelegatedFrom !== undefined ? row.hasDelegatedFrom : row.delegatedFrom != null,
     settledOverride: row.settledOverride,
     settledAt: iso(row.settledAt),
-    pinnedAt: iso(row.pinnedAt),
-    pinOrderKey: row.pinOrderKey ?? null,
-    snoozedUntil: iso(row.snoozedUntil),
   });
   assert.deepEqual(index.map(trimmed), shells.map(trimmed));
   shells.forEach((shell, position) => {
@@ -2855,28 +2845,31 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
   assert.deepEqual(reordered.updatedAt, createdAt);
   assert.equal(reordered.thread.activeOrderKey, "a");
 
-  // MCP pins read the stored pin key from the active shell index.
+  // Pin events recorded before pinning was removed replay as plain snapshots, pin fields dropped.
+  const legacyPin = {
+    ...reordered.thread,
+    pinnedAt: DateTime.add(createdAt, { minutes: 52 }),
+    pinOrderKey: "m",
+  };
   yield* store.apply({
     id: EventId.make("event:background-updates:pinned"),
     type: "thread.pinned",
     threadId,
     occurredAt: DateTime.add(createdAt, { minutes: 52 }),
-    payload: {
-      ...reordered.thread,
-      pinnedAt: DateTime.add(createdAt, { minutes: 52 }),
-      pinOrderKey: "m",
-    },
+    payload: legacyPin,
   });
   const pinned = yield* readActivity;
+  assert.notProperty(pinned.thread, "pinnedAt");
+  assert.notProperty(pinned.thread, "pinOrderKey");
   yield* assertShellIndexCoversShells();
 
-  // An already-unpinned thread keeps its activity time even when replay's envelope advances.
+  const legacyUnpin = { ...pinned.thread, pinnedAt: null, pinOrderKey: null };
   yield* store.apply({
     id: EventId.make("event:background-updates:already-unpinned"),
     type: "thread.unpinned",
     threadId,
     occurredAt: DateTime.add(createdAt, { minutes: 55 }),
-    payload: { ...pinned.thread, pinnedAt: null, pinOrderKey: null },
+    payload: legacyUnpin,
   });
   yield* readActivity;
 });
@@ -3471,7 +3464,6 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly delegated?: boolean;
       readonly workflowStep?: boolean;
       readonly archived?: boolean;
-      readonly snoozedUntilDay?: number;
     }) =>
       store.apply({
         id: EventId.make(`event:older:${input.name}`),
@@ -3512,7 +3504,6 @@ it.effect("SQL list older settled threads below a cursor", () =>
           archivedAt: input.archived === true ? now : null,
           settledOverride: input.settledDay === null ? null : "settled",
           settledAt: input.settledDay === null ? null : at(input.settledDay),
-          snoozedUntil: input.snoozedUntilDay === undefined ? null : at(input.snoozedUntilDay),
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -3521,7 +3512,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
     yield* createThread({ name: "b", settledDay: 4 });
     yield* createThread({ name: "c", settledDay: 4 });
     yield* createThread({ name: "d", settledDay: 3, project: "project:b" });
-    yield* createThread({ name: "snoozed", settledDay: 2, snoozedUntilDay: 30 });
+    yield* createThread({ name: "older", settledDay: 2 });
     yield* createThread({ name: "recent", settledDay: 20 });
     yield* createThread({ name: "unsettled", settledDay: null });
     yield* createThread({ name: "child", settledDay: 1, subagent: true });
@@ -3559,7 +3550,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
     );
     // The cursor is the last row: the tie on day 4 continues by id.
     const next = yield* list(first.nextCursor!, 10).pipe(Effect.withTracer(tracer));
-    assert.deepEqual(next.threadIds, [id("c"), id("d"), id("snoozed")]);
+    assert.deepEqual(next.threadIds, [id("c"), id("d"), id("older")]);
     const pageQueries = statements.filter((statement) =>
       statement.includes("ORDER BY older.settled_at"),
     );
@@ -3589,7 +3580,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       id("b"),
       id("c"),
       id("d"),
-      id("snoozed"),
+      id("older"),
     ]);
     yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{broken'
       WHERE thread_id = ${id("unsettled")}`;
@@ -3799,9 +3790,6 @@ it.effect(
             op.p4.startsWith("$.delegatedFrom") ||
             op.p4 === "$.settledOverride" ||
             op.p4 === "$.settledAt" ||
-            op.p4 === "$.pinnedAt" ||
-            op.p4 === "$.pinOrderKey" ||
-            op.p4 === "$.snoozedUntil" ||
             op.p4 === "$.pullRequests[0]"),
       );
       assert.deepEqual(evaluatedIndexedPaths, []);
@@ -9516,7 +9504,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const candidates = yield* store.getLimitRecoveryCandidates({
           now,
           autoResume: true,
-          snooze: false,
         });
         const candidate = candidates.find((row) => row.id === threadId);
         if (lastErrorClass === "usage_limit") {
@@ -9532,7 +9519,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             settledOverride: sqlShell.settledOverride,
             pendingRuntimeRequest: null,
             limitRecovery: sqlShell.limitRecovery,
-            snoozedUntil: sqlShell.snoozedUntil,
           });
         } else assert.isUndefined(candidate);
         assert.isUndefined(candidates.find((row) => row.id === otherThreadId));
@@ -9667,7 +9653,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           SET archived_at = ${archivedAt}
           WHERE thread_id = ${threadId}`;
         assert.strictEqual(
-          (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).some(
+          (yield* store.getLimitRecoveryCandidates({ now, autoResume: true })).some(
             (row) => row.id === threadId,
           ),
           archivedAt === null,
@@ -9677,7 +9663,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         SET payload_json = json_set(payload_json, '$.settledOverride', 'settled')
         WHERE thread_id = ${threadId}`;
       assert.isUndefined(
-        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).find(
+        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true })).find(
           (row) => row.id === threadId,
         ),
       );
@@ -9685,7 +9671,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         SET payload_json = ${originalRow!.payload_json} WHERE thread_id = ${threadId}`;
       yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${DateTime.formatIso(now)} WHERE thread_id = ${threadId}`;
       assert.isUndefined(
-        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).find(
+        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true })).find(
           (row) => row.id === threadId,
         ),
       );
@@ -9695,12 +9681,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         VALUES ('limit-shell:malformed-error', ${threadId}, ${original.id}, ${original.rootNodeId},
           99, 'error', 'failed', '2999-01-01T00:00:00.000Z', '{broken')`;
       assert.isUndefined(
-        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).find(
+        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true })).find(
           (row) => row.id === threadId,
         ),
       );
       yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'limit-shell:malformed-error'`;
-      const recoveryOptions = { now, autoResume: false, snooze: false };
+      const recoveryOptions = { now, autoResume: false };
       assert.isUndefined(
         (yield* store.getLimitRecoveryCandidates(recoveryOptions)).find(
           (row) => row.id === threadId,
@@ -9737,20 +9723,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ),
       );
       yield* sql`DELETE FROM orchestration_v2_projection_runtime_requests WHERE runtime_request_id = 'limit-shell:pending-request'`;
+      // A snooze stored before snoozing was removed no longer holds an armed resume.
       yield* sql`UPDATE orchestration_v2_projection_threads
         SET payload_json = json_set(payload_json, '$.snoozedUntil', ${DateTime.formatIso(DateTime.add(reset, { minutes: 1 }))})
         WHERE thread_id = ${threadId}`;
-      assert.isUndefined(
+      assert.strictEqual(
         (yield* store.getLimitRecoveryCandidates({ ...recoveryOptions, now: reset })).find(
           (row) => row.id === threadId,
-        ),
+        )?.id,
+        threadId,
       );
-      assert.strictEqual(
-        yield* store.getLimitRecoveryWakeAt(reset),
-        DateTime.toEpochMillis(DateTime.add(reset, { minutes: 1 })),
-      );
+      assert.isNull(yield* store.getLimitRecoveryWakeAt(reset));
       yield* sql`UPDATE orchestration_v2_projection_threads
-        SET payload_json = json_set(payload_json, '$.snoozedUntil', NULL, '$.limitRecovery.autoResume', json('false'))
+        SET payload_json = json_set(payload_json, '$.limitRecovery.autoResume', json('false'))
         WHERE thread_id = ${threadId}`;
       assert.isNull(yield* store.getLimitRecoveryWakeAt(now));
       assert.isUndefined(
@@ -9970,20 +9955,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         activeParentChild,
       ];
       for (const options of [
-        { now, autoResume: true, snooze: false },
-        { now, autoResume: false, snooze: true },
-        { now, autoResume: true, snooze: false, autoSwitch: true },
+        { now, autoResume: true },
+        { now, autoResume: true, autoSwitch: true },
       ]) {
         const armed = (yield* store.getLimitRecoveryCandidates(options))
           .filter((row) => children.includes(row.id))
           .filter(
             (row) =>
-              limitRecoveryCommand(
-                row,
-                options.autoResume,
-                DateTime.toEpochMillis(now),
-                options.snooze,
-              )?.type === "thread.metadata.update",
+              limitRecoveryCommand(row, options.autoResume, DateTime.toEpochMillis(now))?.type ===
+              "thread.metadata.update",
           )
           .map((row) => row.id);
         assert.deepEqual(
@@ -10014,7 +9994,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const resumed = (yield* store.getLimitRecoveryCandidates({
         now: afterReset,
         autoResume: true,
-        snooze: false,
         autoSwitch: true,
       })).find((row) => row.id === settledParentChild);
       assert.isUndefined(resumed);
@@ -10282,7 +10261,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         failure.message,
       );
       const candidates = yield* projectionStore
-        .getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })
+        .getLimitRecoveryCandidates({ now, autoResume: true })
         .pipe(Effect.withTracer(tracer));
       const candidate = candidates.find((row) => row.id === threadId);
       assert.isDefined(candidate);

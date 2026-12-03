@@ -16,7 +16,6 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
-import * as Schema from "effect/Schema";
 import { modelSelectionsEqual, withLegacyUltracodeEffort } from "@hobotnica/shared/model";
 import {
   applicableUsageWindows,
@@ -95,12 +94,8 @@ export const resolveQuotaBucketKeys = Effect.fn("QuotaRoutingService.resolveBuck
 export function capabilityQuotaHeadroom(
   provider: ServerProvider,
   models: ReadonlyArray<string>,
-  settings: Pick<ServerSettings, "quotaAccountPools">,
   now: number,
 ) {
-  const poolId = Object.entries(settings.quotaAccountPools).find(([, members]) =>
-    members.includes(provider.instanceId),
-  )?.[0];
   const limits = provider.usageLimits;
   const currentWindows = (model?: string) =>
     limits === undefined || limits.unavailable || limits.lastProbeFailed
@@ -151,7 +146,6 @@ export function capabilityQuotaHeadroom(
             return [{ model, blockedUntil }];
           });
   return {
-    ...(poolId === undefined ? {} : { poolId }),
     ...(remainingPercent === undefined ? {} : { remainingPercent }),
     ...(modelBlocks.length === 0 ? {} : { modelBlocks }),
   };
@@ -223,22 +217,6 @@ function quotaCandidate(
   return { selection, quota: usageHeadroom(provider, now, targetModel.slug) } as const;
 }
 
-type WavePoolContext = {
-  readonly settings: ServerSettings;
-  readonly providers: readonly ServerProvider[];
-  readonly projectId: ProjectId;
-  readonly now: number;
-  readonly policyFor: (
-    selection: ModelSelection,
-  ) => Effect.Effect<ProviderAdapterV2RuntimePolicy | undefined>;
-  readonly runtimeModeAvailable: (
-    instanceId: ProviderInstanceId,
-    policy: ProviderAdapterV2RuntimePolicy,
-  ) => Effect.Effect<boolean>;
-};
-
-const samePolicy = Schema.toEquivalence(ProviderAdapterV2RuntimePolicy);
-
 export function equivalentQuotaDrivers(
   source: ProviderDriverKind | undefined,
   target: ProviderDriverKind | undefined,
@@ -257,177 +235,6 @@ export function equivalentQuotaDrivers(
       policy.workspace === undefined)
   );
 }
-
-export const selectWavePoolCandidates = Effect.fn("QuotaRoutingService.selectWavePoolCandidates")(
-  function* (
-    input: WavePoolContext & {
-      readonly sourceSelection: ModelSelection;
-      readonly sameDriver: boolean;
-      readonly preserveSelection: boolean;
-      readonly allowCrossPoolFailover?: boolean;
-    },
-  ) {
-    const { sourceSelection, settings, projectId, now } = input;
-    const routes = Object.values(settings.quotaAccountPools)
-      .filter((members) => members.includes(sourceSelection.instanceId))
-      .map((members) => ({ members, selection: sourceSelection, failover: false }));
-    const chain = Object.hasOwn(settings.quotaFailoverChains, sourceSelection.instanceId)
-      ? settings.quotaFailoverChains[sourceSelection.instanceId]
-      : undefined;
-    if (input.allowCrossPoolFailover !== false && settings.quotaFailoverMode !== "manual") {
-      for (const entry of chain ?? []) {
-        if (!("poolId" in entry) || !Object.hasOwn(settings.quotaAccountPools, entry.poolId))
-          continue;
-        const members = settings.quotaAccountPools[entry.poolId];
-        if (members === undefined) continue;
-        const selection = {
-          instanceId: sourceSelection.instanceId,
-          model: entry.model,
-          ...(entry.options === undefined ? {} : { options: entry.options }),
-        };
-        if (!input.preserveSelection || modelSelectionsEqual(selection, sourceSelection))
-          routes.push({ members, selection, failover: true });
-      }
-    }
-    if (routes.length === 0) return undefined;
-
-    const policy = yield* input.policyFor(sourceSelection);
-    if (policy === undefined || !allowsQuotaRouting(policy)) return undefined;
-    const providers = withWorkspaceModels(input.providers, policy.cwd ?? undefined);
-    const byInstance = new Map(providers.map((provider) => [provider.instanceId, provider]));
-    const source = byInstance.get(sourceSelection.instanceId);
-    if (
-      source === undefined ||
-      !source.supportedRuntimeModes?.includes(policy.runtimeMode) ||
-      hasNativeModePick(source, sourceSelection, policy.cwd) ||
-      !(yield* input.runtimeModeAvailable(source.instanceId, policy))
-    )
-      return undefined;
-
-    const sourceModel =
-      advertisedModel(source, sourceSelection.model)?.slug ?? sourceSelection.model;
-    const sourceQuota = usageHeadroom(source, now, sourceModel);
-    const buckets = resolveProviderQuotaBuckets(providers);
-    const spentBucket = sourceQuota === "exhausted" ? buckets.get(source.instanceId) : undefined;
-    let matchedPool = false;
-    for (const { members, selection, failover } of routes) {
-      if (failover && sourceQuota !== "exhausted") continue;
-      const drivers = new Set(members.flatMap((id) => byInstance.get(id)?.driver ?? []));
-      const [driver] = drivers;
-      if (
-        drivers.size !== 1 ||
-        driver === undefined ||
-        ((input.sameDriver || settings.quotaFailoverMode !== "cross-provider") &&
-          driver !== source.driver)
-      )
-        continue;
-      matchedPool = true;
-      if (!equivalentQuotaDrivers(source.driver, driver, policy)) continue;
-      const seen = new Set<string>();
-      const candidates: ModelSelection[] = [];
-      for (const instanceId of members) {
-        const provider = byInstance.get(instanceId);
-        const bucket = buckets.get(instanceId);
-        if (
-          provider === undefined ||
-          bucket === undefined ||
-          seen.has(bucket) ||
-          bucket === spentBucket
-        )
-          continue;
-        const candidate = quotaCandidate(
-          provider,
-          { ...selection, instanceId },
-          policy,
-          settings,
-          projectId,
-          now,
-        );
-        if (candidate?.quota !== "available") continue;
-        const targetPolicy =
-          instanceId === source.instanceId ? policy : yield* input.policyFor(candidate.selection);
-        if (
-          targetPolicy === undefined ||
-          !samePolicy(policy, targetPolicy) ||
-          (instanceId !== source.instanceId &&
-            !(yield* input.runtimeModeAvailable(instanceId, policy)))
-        )
-          continue;
-        seen.add(bucket);
-        candidates.push(candidate.selection);
-      }
-      if (candidates.length > 0) return { candidates, driver };
-    }
-    return matchedPool && sourceQuota === "exhausted"
-      ? { candidates: [], driver: source.driver }
-      : undefined;
-  },
-);
-
-export const recheckWavePoolSelection = Effect.fn("QuotaRoutingService.recheckWavePoolSelection")(
-  function* (
-    input: WavePoolContext & {
-      readonly primary: ModelSelection;
-      readonly sourceSelection: ModelSelection;
-      readonly alternates: readonly ModelSelection[];
-      readonly driver: ProviderDriverKind | undefined;
-      readonly allowCrossPoolFailover?: boolean;
-    },
-  ) {
-    const { primary, sourceSelection, alternates, settings, projectId, now } = input;
-    const sourceOnly = input.allowCrossPoolFailover === false;
-    const pools = Object.values(settings.quotaAccountPools).filter((members) =>
-      members.includes(sourceOnly ? sourceSelection.instanceId : primary.instanceId),
-    );
-    const sourcePolicy = yield* input.policyFor(sourceSelection);
-    if (sourcePolicy === undefined || !allowsQuotaRouting(sourcePolicy)) return;
-    const providers = withWorkspaceModels(input.providers, sourcePolicy.cwd ?? undefined);
-    const source = providers.find(({ instanceId }) => instanceId === sourceSelection.instanceId);
-    if (
-      source === undefined ||
-      !source.supportedRuntimeModes?.includes(sourcePolicy.runtimeMode) ||
-      hasNativeModePick(source, sourceSelection, sourcePolicy.cwd) ||
-      !(yield* input.runtimeModeAvailable(sourceSelection.instanceId, sourcePolicy))
-    )
-      return;
-    const primaryPolicy =
-      sourceOnly || modelSelectionsEqual(primary, sourceSelection)
-        ? sourcePolicy
-        : yield* input.policyFor(primary);
-    if (primaryPolicy === undefined || !samePolicy(sourcePolicy, primaryPolicy)) return;
-    for (const selection of [
-      primary,
-      ...alternates,
-      ...(sourceOnly && pools.length > 0 ? [sourceSelection] : []),
-    ]) {
-      if (
-        (sourceOnly || selection !== primary) &&
-        !pools.some((members) => members.includes(selection.instanceId))
-      )
-        continue;
-      const policy = modelSelectionsEqual(selection, sourceSelection)
-        ? sourcePolicy
-        : selection === primary && !sourceOnly
-          ? primaryPolicy
-          : yield* input.policyFor(selection);
-      if (policy === undefined || !samePolicy(sourcePolicy, policy)) continue;
-      const provider = providers.find(({ instanceId }) => instanceId === selection.instanceId);
-      if (
-        provider === undefined ||
-        (input.driver !== undefined && provider.driver !== input.driver) ||
-        !equivalentQuotaDrivers(source.driver, provider.driver, policy)
-      )
-        continue;
-      const candidate = quotaCandidate(provider, selection, policy, settings, projectId, now);
-      if (
-        candidate?.quota === "available" &&
-        modelSelectionsEqual(candidate.selection, selection) &&
-        (yield* input.runtimeModeAvailable(selection.instanceId, policy))
-      )
-        return selection;
-    }
-  },
-);
 
 export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.selectCandidates")(
   function* (input: {
@@ -461,19 +268,20 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
       return [];
     }
 
-    const configured = Object.hasOwn(settings.quotaFailoverChains, source.instanceId)
-      ? settings.quotaFailoverChains[source.instanceId]
-      : settings.quotaFailoverChain.length > 0
-        ? settings.quotaFailoverChain
-        : undefined;
+    // Two layers: the global chain, then the legacy fallback for implicit launches only.
     const legacy =
-      purpose === "implicit-launch" && configured === undefined
+      purpose === "implicit-launch" && settings.quotaFailoverChain.length === 0
         ? settings.fallbackModelSelection
         : null;
     if (purpose !== "manual" && settings.quotaFailoverMode === "manual" && legacy === null) {
       return [];
     }
-    const chain = configured ?? (legacy === null ? [] : [legacy]);
+    const chain =
+      settings.quotaFailoverChain.length > 0
+        ? settings.quotaFailoverChain
+        : legacy === null
+          ? []
+          : [legacy];
     if (
       chain.length === 0 ||
       (input.runtimeModeAvailable && !(yield* input.runtimeModeAvailable(source.instanceId)))
@@ -494,67 +302,47 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
       quota: "available" | "unknown";
     }> = [];
 
-    for (const candidate of chain) {
-      const { model, options } = candidate;
-      const members =
-        "poolId" in candidate
-          ? Object.hasOwn(settings.quotaAccountPools, candidate.poolId)
-            ? settings.quotaAccountPools[candidate.poolId]
-            : undefined
-          : [candidate.instanceId];
-      if (members === undefined) continue;
-      const drivers = new Set(
-        members.flatMap((id) => {
-          const provider = byInstance.get(id);
-          return provider === undefined ? [] : [provider.driver];
-        }),
-      );
-      if (drivers.size !== 1) continue;
-      for (const instanceId of members) {
-        const provider = byInstance.get(instanceId);
-        const bucket = buckets.get(instanceId);
-        const sameInstanceOtherModel =
-          provider !== undefined &&
-          instanceId === source.instanceId &&
-          (advertisedModel(provider, model)?.slug ?? model) !== sourceModel &&
-          (provider.usageLimits?.windows.some((window) => window.modelIds !== undefined) ?? false);
-        if (
-          provider === undefined ||
-          bucket === undefined ||
-          (seen.has(bucket) && !sameInstanceOtherModel) ||
-          (settings.quotaFailoverMode === "same-driver" && provider.driver !== source.driver)
-        )
-          continue;
+    for (const { instanceId, model, options } of chain) {
+      const provider = byInstance.get(instanceId);
+      const bucket = buckets.get(instanceId);
+      const sameInstanceOtherModel =
+        provider !== undefined &&
+        instanceId === source.instanceId &&
+        (advertisedModel(provider, model)?.slug ?? model) !== sourceModel &&
+        (provider.usageLimits?.windows.some((window) => window.modelIds !== undefined) ?? false);
+      if (
+        provider === undefined ||
+        bucket === undefined ||
+        (seen.has(bucket) && !sameInstanceOtherModel) ||
+        (settings.quotaFailoverMode === "same-driver" && provider.driver !== source.driver)
+      )
+        continue;
 
-        const resolved = quotaCandidate(
-          provider,
-          { instanceId, model, ...(options === undefined ? {} : { options }) },
-          effectivePolicy,
-          settings,
-          projectId,
-          now,
-        );
-        if (
-          resolved === undefined ||
-          input.visitedSelections?.some((previous) =>
-            modelSelectionsEqual(previous, resolved.selection),
-          ) ||
-          candidates.some((existing) =>
-            modelSelectionsEqual(existing.selection, resolved.selection),
-          )
-        )
-          continue;
-        const { selection, quota } = resolved;
-        if (
-          quota === "exhausted" ||
-          (quota === "unknown" && (purpose !== "manual" || sameInstanceOtherModel))
-        )
-          continue;
-        if (input.runtimeModeAvailable && !(yield* input.runtimeModeAvailable(instanceId)))
-          continue;
-        candidates.push({ selection, bucket, sourceBucket, quota });
-        if (!sameInstanceOtherModel) seen.add(bucket);
-      }
+      const resolved = quotaCandidate(
+        provider,
+        { instanceId, model, ...(options === undefined ? {} : { options }) },
+        effectivePolicy,
+        settings,
+        projectId,
+        now,
+      );
+      if (
+        resolved === undefined ||
+        input.visitedSelections?.some((previous) =>
+          modelSelectionsEqual(previous, resolved.selection),
+        ) ||
+        candidates.some((existing) => modelSelectionsEqual(existing.selection, resolved.selection))
+      )
+        continue;
+      const { selection, quota } = resolved;
+      if (
+        quota === "exhausted" ||
+        (quota === "unknown" && (purpose !== "manual" || sameInstanceOtherModel))
+      )
+        continue;
+      if (input.runtimeModeAvailable && !(yield* input.runtimeModeAvailable(instanceId))) continue;
+      candidates.push({ selection, bucket, sourceBucket, quota });
+      if (!sameInstanceOtherModel) seen.add(bucket);
     }
     return candidates;
   },

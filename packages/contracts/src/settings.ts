@@ -91,44 +91,6 @@ export const SidebarAutoSettleAfterDays = Schema.Number.check(
 export type SidebarAutoSettleAfterDays = typeof SidebarAutoSettleAfterDays.Type;
 const DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS: SidebarAutoSettleAfterDays = 7;
 
-const MAX_SNOOZE_PRESET_MINUTES = 30 * 24 * 60;
-const MAX_SNOOZE_PRESETS = 8;
-export const SnoozePresetDay = Schema.Literals([
-  "today",
-  "tomorrow",
-  "monday",
-  "tuesday",
-  "wednesday",
-  "thursday",
-  "friday",
-  "saturday",
-  "sunday",
-]);
-export type SnoozePresetDay = typeof SnoozePresetDay.Type;
-/** `after` wakes a fixed time from now. `at` wakes at a local time; a weekday is its next occurrence after today. */
-export const SnoozePresetSetting = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("after"),
-    minutes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_SNOOZE_PRESET_MINUTES })),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("at"),
-    day: SnoozePresetDay,
-    time: Schema.String.check(Schema.isPattern(/^([01]\d|2[0-3]):[0-5]\d$/)),
-  }),
-]);
-export type SnoozePresetSetting = typeof SnoozePresetSetting.Type;
-export const SnoozePresetSettings = Schema.Array(SnoozePresetSetting).check(
-  Schema.isMaxLength(MAX_SNOOZE_PRESETS),
-);
-const DEFAULT_SNOOZE_PRESETS: ReadonlyArray<SnoozePresetSetting> = [
-  { kind: "after", minutes: 60 },
-  { kind: "after", minutes: 180 },
-  { kind: "at", day: "today", time: "18:00" },
-  { kind: "at", day: "tomorrow", time: "09:00" },
-  { kind: "at", day: "monday", time: "09:00" },
-];
-
 const MIN_GLASS_OPACITY = 40;
 const MAX_GLASS_OPACITY = 100;
 export const GlassOpacity = Schema.Int.check(
@@ -1341,31 +1303,12 @@ export const PersistedTeamRoster = TeamRosterFields.check(withinWaveSeats).pipe(
 export const ThemePreference = Schema.Literals(["obsidian", "caelestia"]);
 
 const QuotaFailoverMode = Schema.Literals(["manual", "same-driver", "cross-provider"]);
-const QuotaAccountPoolId = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(64),
-  Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9_-]*$/),
-);
-const QuotaFailoverModel = {
-  model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
-  options: Schema.optionalKey(Schema.Array(ProviderOptionSelection).check(Schema.isMaxLength(32))),
-};
 const QuotaFailoverChainEntry = Schema.Struct({
   instanceId: ProviderInstanceId,
-  ...QuotaFailoverModel,
+  model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  options: Schema.optionalKey(Schema.Array(ProviderOptionSelection).check(Schema.isMaxLength(32))),
 });
 const QuotaFailoverChain = Schema.Array(QuotaFailoverChainEntry).check(Schema.isMaxLength(3));
-const QuotaFailoverCandidate = Schema.Union([
-  QuotaFailoverChainEntry,
-  Schema.Struct({ poolId: QuotaAccountPoolId, ...QuotaFailoverModel }),
-]);
-const QuotaFailoverChains = Schema.Record(
-  ProviderInstanceId,
-  Schema.Array(QuotaFailoverCandidate).check(Schema.isMaxLength(16)),
-).check(Schema.isMaxProperties(64));
-const QuotaAccountPools = Schema.Record(
-  QuotaAccountPoolId,
-  Schema.Array(ProviderInstanceId).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
-).check(Schema.isMaxProperties(64));
 
 export const ServerSettings = Schema.Struct({
   waylandPresence: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1431,8 +1374,6 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("manual" as const)),
   ),
   quotaFailoverChain: QuotaFailoverChain.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
-  quotaFailoverChains: QuotaFailoverChains.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
-  quotaAccountPools: QuotaAccountPools.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
   ),
@@ -1459,11 +1400,7 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
-  snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  snoozePresets: SnoozePresetSettings.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
-  ),
   /** Clients hide threads with these tags while `hideTaggedThreads` is on. Bad entries drop alone, so a hand edit cannot reset settings. */
   hiddenThreadTags: Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(
@@ -1891,8 +1828,6 @@ export const ServerSettingsPatch = Schema.Struct({
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   quotaFailoverMode: Schema.optionalKey(QuotaFailoverMode),
   quotaFailoverChain: Schema.optionalKey(QuotaFailoverChain),
-  quotaFailoverChains: Schema.optionalKey(QuotaFailoverChains),
-  quotaAccountPools: Schema.optionalKey(QuotaAccountPools),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(
@@ -1916,8 +1851,6 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
-  snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
-  snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),

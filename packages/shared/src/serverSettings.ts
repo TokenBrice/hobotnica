@@ -595,12 +595,6 @@ export function applyServerSettingsPatch(
     ...(patch.quotaFailoverChain !== undefined
       ? { quotaFailoverChain: patch.quotaFailoverChain }
       : {}),
-    ...(patch.quotaFailoverChains !== undefined
-      ? { quotaFailoverChains: patch.quotaFailoverChains }
-      : {}),
-    ...(patch.quotaAccountPools !== undefined
-      ? { quotaAccountPools: patch.quotaAccountPools }
-      : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
       : {}),

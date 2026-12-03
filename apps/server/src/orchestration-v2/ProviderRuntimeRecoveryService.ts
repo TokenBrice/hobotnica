@@ -465,7 +465,7 @@ export const make = Effect.gen(function* () {
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of unattendedRuns) {
         if (
-          restartContinuationBlocked(projection, run, now, false) ||
+          restartContinuationBlocked(projection, run, false) ||
           (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
             Effect.mapError(
               (cause) =>
@@ -985,10 +985,10 @@ export const make = Effect.gen(function* () {
       }
       const continuationCandidate =
         continueAfterRestart && trigger === "startup"
-          ? restartContinuationRun(
-              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
-              now,
-            )
+          ? restartContinuationRun({
+              ...projection,
+              providerSessions: sessionsLiveAtStart(projection, stoppedThisPass),
+            })
           : undefined;
       const continuationRun =
         continuationCandidate === undefined ||
@@ -1218,10 +1218,7 @@ export const make = Effect.gen(function* () {
               .continueThreadsAfterServerUpdate
           )
             return;
-          const run = restartContinuationRun(
-            yield* rewindUnacceptedRuns(projection),
-            yield* DateTime.now,
-          );
+          const run = restartContinuationRun(yield* rewindUnacceptedRuns(projection));
           if (!run) return;
           const commandId = CommandId.make(`command:restart-prepare:${run.id}`);
           yield* eventSink.writeWithEffects({

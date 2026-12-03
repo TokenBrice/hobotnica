@@ -11,7 +11,6 @@ import * as DateTime from "effect/DateTime";
 import { listedThreadStatus } from "../../OrchestratorMcpService.ts";
 import * as Effect from "effect/Effect";
 import { modelSelectionCommandType } from "@hobotnica/shared/model";
-import { topOfPinnedRunOrderKey } from "@hobotnica/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -58,20 +57,6 @@ const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
     .dispatch(command({ commandId: yield* newCommandId(), threadId: projection.thread.id }))
     .pipe(Effect.mapError(dispatchFailure));
   return { sequence: result.sequence };
-});
-
-/**
- * Places an agent pin at the top of the Pinned section, as a client pin is placed.
- * Without a key the sidebar sorts the pin below every keyed pin. Ordering is
- * best effort: if the index cannot be read, the pin still lands, keyless.
- */
-const topOfPinnedRunKey = Effect.fn("mcp.topOfPinnedRunKey")(function* (
-  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "listActiveShellIndex">,
-) {
-  const index = yield* threads.listActiveShellIndex().pipe(Effect.orElseSucceed(() => null));
-  if (index === null) return undefined;
-  const pinnedKeys = index.flatMap((entry) => (entry.pinnedAt == null ? [] : [entry.pinOrderKey]));
-  return topOfPinnedRunOrderKey(pinnedKeys) ?? undefined;
 });
 
 const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
@@ -435,35 +420,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
           .pipe(Effect.mapError(dispatchFailure));
       }
-      let command: OrchestrationV2Command;
-      switch (input.action) {
-        case "snooze":
-          if (input.snoozedUntil === undefined) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "snooze requires snoozedUntil.",
-            });
-          }
-          command = { ...common, type: "thread.snooze", snoozedUntil: input.snoozedUntil };
-          break;
-        case "unsnooze":
-        case "unsettle":
-          command = { ...common, type: `thread.${input.action}`, reason: "user" };
-          break;
-        case "mark_unread":
-          command = { ...common, type: "thread.mark-unread" };
-          break;
-        case "pin": {
-          // Always send a key, as the client does: the reducer ignores it for a
-          // thread that is already pinned, and a projection read before this
-          // command can be stale if an unpin commits in between.
-          const orderKey = yield* topOfPinnedRunKey(threads);
-          command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
-          break;
-        }
-        default:
-          command = { ...common, type: `thread.${input.action}` };
-      }
+      const command: OrchestrationV2Command =
+        input.action === "unsettle"
+          ? { ...common, type: "thread.unsettle", reason: "user" }
+          : { ...common, type: "thread.mark-unread" };
       const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
     }),

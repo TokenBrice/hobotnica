@@ -276,8 +276,6 @@ it.effect("inherited history stops at a missing fork ancestor", () =>
         threadId: ThreadId.make("thread:missing-ancestor"),
         runId: RunId.make("run:missing-ancestor"),
       },
-      snoozedUntil: null,
-      snoozedAt: null,
     };
     const items = yield* ContextHandoffService.readInheritedHandoffItems(
       {
@@ -349,8 +347,6 @@ function clearThread(
     }),
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: clearAncestorId },
     forkedFrom,
-    snoozedUntil: null,
-    snoozedAt: null,
   };
 }
 

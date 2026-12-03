@@ -2,7 +2,6 @@ import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import {
   CommandId,
   isTerminalDelegatedTaskStatus,
-  MAX_WAVE_SEAT_ALTERNATES,
   NodeId,
   MessageId,
   type OrchestrationV2DelegatedCompletionDelivery,
@@ -13,7 +12,6 @@ import {
   ThreadId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Subagent,
-  type ProviderInstanceId,
   type WaveSynthesisStartPolicy,
   type WaveWakePolicy,
 } from "@hobotnica/contracts";
@@ -24,7 +22,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import { delegatedWakeDetail } from "./runOutput.ts";
-import type { selectWavePoolCandidates } from "./QuotaRoutingService.ts";
 
 type WaveStatus = "running" | "stopping" | "settled";
 type TerminalStatus = Extract<
@@ -81,46 +78,6 @@ export const waveSeatCommandId = (waveId: string, seatIndex: number) =>
 type WaveManifest = NonNullable<
   Extract<OrchestrationV2ServerCommand, { type: "wave.request" }>["manifest"]
 >;
-
-export const balanceSeats = Effect.fn("WaveCoordinator.balanceSeats")(function* <E>(
-  seats: WaveManifest["seats"],
-  select: (
-    seat: OrchestrationV2WaveSeat,
-    routing: NonNullable<WaveManifest["seats"][number]["quotaPoolRouting"]>,
-  ) => Effect.Effect<Effect.Success<ReturnType<typeof selectWavePoolCandidates>>, E>,
-) {
-  const assigned = new Map<ProviderInstanceId, number>();
-  return yield* Effect.forEach(seats, ({ quotaPoolRouting, ...seat }) =>
-    Effect.gen(function* () {
-      const pool =
-        quotaPoolRouting === undefined ? undefined : yield* select(seat, quotaPoolRouting);
-      const seatsAssigned = (instanceId: ProviderInstanceId) => assigned.get(instanceId) ?? 0;
-      const primary = pool?.candidates.reduce<
-        OrchestrationV2WaveSeat["modelSelection"] | undefined
-      >(
-        (best, candidate) =>
-          best === undefined || seatsAssigned(candidate.instanceId) < seatsAssigned(best.instanceId)
-            ? candidate
-            : best,
-        undefined,
-      );
-      const modelSelection = primary ?? seat.modelSelection;
-      assigned.set(modelSelection.instanceId, seatsAssigned(modelSelection.instanceId) + 1);
-      return pool === undefined
-        ? seat
-        : {
-            ...seat,
-            modelSelection,
-            quotaPoolSourceSelection: seat.modelSelection,
-            quotaPoolAllowCrossPoolFailover: quotaPoolRouting?.allowCrossPoolFailover ?? true,
-            quotaPoolDriver: pool.driver,
-            alternates: pool.candidates
-              .filter((candidate) => candidate !== primary)
-              .slice(0, MAX_WAVE_SEAT_ALTERNATES),
-          };
-    }),
-  );
-});
 
 function launchEffect(threadId: ThreadId, waveId: string, seatIndex: number, commandId: CommandId) {
   return {

@@ -246,7 +246,6 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "latestRunCompletedAt"
   | "updatedAt"
   | "limitRecovery"
-  | "snoozedUntil"
 > & {
   readonly modelSelection?: OrchestrationV2AppThread["modelSelection"];
   readonly selectionRevision?: OrchestrationV2AppThread["quotaSelectionRevision"];
@@ -272,10 +271,7 @@ export type ProjectionSettlementCandidate = Pick<
   | "updatedAt"
   | "archivedAt"
   | "settledOverride"
-  | "pinnedAt"
   | "autoSettleDisabledAt"
-  | "snoozedUntil"
-  | "snoozedAt"
   | "latestRunId"
   | "latestRunRequestedAt"
   | "latestRunStartedAt"
@@ -287,11 +283,10 @@ export type ProjectionSettlementCandidate = Pick<
   | "pendingRuntimeRequest"
   | "pendingBackgroundTasks"
   | "pendingGuestMessageCount"
-> &
-  Pick<OrchestrationV2AppThread, "lastSnoozeWakeAt"> & {
-    /** Latest user or MCP agent message; automatic server and provider wakes are excluded. */
-    readonly latestResumingMessageAt: DateTime.Utc | null;
-  };
+> & {
+  /** Latest user or MCP agent message; automatic server and provider wakes are excluded. */
+  readonly latestResumingMessageAt: DateTime.Utc | null;
+};
 
 const ProjectionCheckpointContext = Schema.Struct({
   runs: Schema.Array(
@@ -498,14 +493,7 @@ export interface ShellSnapshotOptions {
 /** What a shell subscriber's trims read from an active thread, without building its shell. */
 export interface ActiveShellIndexEntry extends Pick<
   OrchestrationV2ThreadShell,
-  | "id"
-  | "projectId"
-  | "lineage"
-  | "settledOverride"
-  | "settledAt"
-  | "pinnedAt"
-  | "pinOrderKey"
-  | "snoozedUntil"
+  "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
 > {
   /** Whether the thread carries a non-null `delegatedFrom` origin, read from the active-shell index. */
   readonly hasDelegatedFrom?: boolean | undefined;
@@ -525,7 +513,6 @@ export type ActiveThreadListEntry = Pick<
   | "delegatedFrom"
   | "settledOverride"
   | "settledAt"
-  | "snoozedUntil"
   | "updatedAt"
 >;
 
@@ -731,10 +718,9 @@ export interface ProjectionStoreV2Shape {
   readonly getLimitRecoveryCandidates: (options: {
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
-    readonly snooze: boolean;
     readonly autoSwitch?: boolean;
   }) => Effect.Effect<ReadonlyArray<ProjectionLimitRecoveryCandidate>, ProjectionStoreV2Error>;
-  /** Epoch ms of the next armed reset, snooze end, or quota-switch cooldown. */
+  /** Epoch ms of the next armed reset or quota-switch cooldown. */
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
     autoSwitch?: boolean,
@@ -1352,8 +1338,6 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     | "creationSource"
     | "latestRunCompletedAt"
     | "archivedAt"
-    | "snoozedUntil"
-    | "snoozedAt"
     | "pendingGuestMessageCount"
     | "activeRunId"
     | "latestRunId"
@@ -2305,12 +2289,7 @@ export function threadShellFromProjection(
     settledOverride: projection.thread.settledOverride,
     settledAt: projection.thread.settledAt,
     unsettledAt: projection.thread.unsettledAt ?? null,
-    snoozedUntil: projection.thread.snoozedUntil ?? null,
-    snoozedAt: projection.thread.snoozedAt ?? null,
-    pinnedAt: projection.thread.pinnedAt ?? null,
-
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
-    pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
     lastVisitedAt: projection.thread.lastVisitedAt,
     opens: projection.thread.opens ?? null,
@@ -2622,12 +2601,7 @@ function shellFromState(input: {
     settledOverride: input.state.thread.settledOverride,
     settledAt: input.state.thread.settledAt,
     unsettledAt: input.state.thread.unsettledAt ?? null,
-    snoozedUntil: input.state.thread.snoozedUntil ?? null,
-    snoozedAt: input.state.thread.snoozedAt ?? null,
-    pinnedAt: input.state.thread.pinnedAt ?? null,
-
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
-    pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
@@ -5446,20 +5420,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 AND ${displayJsonField("t.payload_json", "$.limitRecovery.resetAt")} IS ${displayJsonField("item.payload_json", "$.failure.resetAt")}
                 AND ${displayJsonField("t.payload_json", "$.limitRecovery.autoResume")} = 1
                 AND julianday(${displayJsonField("item.payload_json", "$.failure.resetAt")}) <= julianday(${DateTime.formatIso(options.now)})
-                AND (
-                  ${displayJsonField("t.payload_json", "$.snoozedUntil")} IS NULL
-                  OR julianday(${displayJsonField("t.payload_json", "$.snoozedUntil")}) <= julianday(${DateTime.formatIso(options.now)})
-                )
               )
               OR (
                 (
                   ${displayJsonField("t.payload_json", "$.limitRecovery.runId")} IS NOT r.run_id
                   OR ${displayJsonField("t.payload_json", "$.limitRecovery.resetAt")} IS NOT ${displayJsonField("item.payload_json", "$.failure.resetAt")}
                 )
-                AND (
-                  ${booleanInt(options.autoResume)}
-                  OR (${booleanInt(options.snooze)} AND julianday(${displayJsonField("item.payload_json", "$.failure.resetAt")}) > julianday(${DateTime.formatIso(options.now)}))
-                )
+                AND ${booleanInt(options.autoResume)}
               )
             )
               )
@@ -5503,7 +5470,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             settledOverride: thread.settledOverride,
             pendingRuntimeRequest: null,
             limitRecovery: thread.limitRecovery ?? null,
-            snoozedUntil: thread.snoozedUntil ?? null,
           });
         }
         return candidates;
@@ -5514,39 +5480,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const getLimitRecoveryWakeAt = Effect.fn("ProjectionStore.getLimitRecoveryWakeAt")(
       function* (now: DateTime.Utc, autoSwitch = true) {
         const nowIso = DateTime.formatIso(now);
-        const rows = yield* sql<{
-          readonly reset_ms: number | null;
-          readonly snooze_ms: number | null;
-        }>`
+        const rows = yield* sql<{ readonly reset_ms: number | null }>`
           SELECT
             MIN(CASE WHEN julianday(reset_at) > julianday(${nowIso})
-              THEN (julianday(reset_at) - 2440587.5) * 86400000 END) AS reset_ms,
-            MIN(CASE WHEN julianday(snoozed_until) > julianday(${nowIso})
-              THEN (julianday(snoozed_until) - 2440587.5) * 86400000 END) AS snooze_ms
+              THEN (julianday(reset_at) - 2440587.5) * 86400000 END) AS reset_ms
           FROM (
-            SELECT ${displayJsonField("payload_json", "$.limitRecovery.resetAt")} AS reset_at,
-              ${displayJsonField("payload_json", "$.snoozedUntil")} AS snoozed_until
+            SELECT ${displayJsonField("payload_json", "$.limitRecovery.resetAt")} AS reset_at
             FROM orchestration_v2_projection_threads
             WHERE deleted_at IS NULL
               AND ${displayJsonField("payload_json", "$.limitRecovery.autoResume")} = 1
           )
         `;
-        const wakes = [rows[0]?.reset_ms, rows[0]?.snooze_ms].filter(
-          (value): value is number => value != null,
-        );
+        const wakes = [rows[0]?.reset_ms].filter((value): value is number => value != null);
         if (autoSwitch) {
           const nowMs = DateTime.toEpochMillis(now);
           const candidates = yield* getLimitRecoveryCandidates({
             now,
             autoSwitch,
             autoResume: false,
-            snooze: false,
           });
           for (const candidate of candidates) {
-            const next = Math.max(
-              candidate.nextEligibleSwitchAt ?? 0,
-              candidate.snoozedUntil == null ? 0 : DateTime.toEpochMillis(candidate.snoozedUntil),
-            );
+            const next = candidate.nextEligibleSwitchAt ?? 0;
             if (next > nowMs) wakes.push(next);
           }
         }
@@ -10615,7 +10569,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}
               AND json_extract(t.payload_json, '$.archivedAt') IS NULL
               AND json_extract(t.payload_json, '$.settledOverride') IS NULL
-              AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
               AND (
                 json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
@@ -10626,7 +10579,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     AND json_extract(parent.payload_json, '$.archivedAt') IS NULL
                     AND json_extract(parent.payload_json, '$.settledOverride') IS NOT 'settled'
                 )
-                -- A pinned or long-lived parent may never settle, so a child also settles once
+                -- A long-lived parent may never settle, so a child also settles once
                 -- its own run has ended and its parent holds every result it produced. A
                 -- provider-native child has no run of its own; its task record carries its state.
                 OR (
@@ -10692,11 +10645,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   row.latest_run_id === null ? null : RunId.make(row.latest_run_id);
                 return {
                   ...thread,
-                  pinnedAt: thread.pinnedAt ?? null,
-
                   autoSettleDisabledAt: thread.autoSettleDisabledAt ?? null,
-                  snoozedUntil: thread.snoozedUntil ?? null,
-                  snoozedAt: thread.snoozedAt ?? null,
                   status,
                   latestRunId,
                   latestRunRequestedAt:
@@ -11268,8 +11217,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               projectId: state.thread.projectId,
               creationSource: state.thread.creationSource,
               archivedAt: state.thread.archivedAt,
-              snoozedUntil: state.thread.snoozedUntil ?? null,
-              snoozedAt: state.thread.snoozedAt ?? null,
               pendingGuestMessageCount: pendingGuestMessageCount(state.thread.guestShare),
               activeRunId: state.activeRunId,
               latestRunId: state.latestRunId,
@@ -11343,9 +11290,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly delegated_from_type: string | null;
         readonly settled_override: string | null;
         readonly settled_at: string | null;
-        readonly pinned_at: string | null;
-        readonly pin_order_key: string | null;
-        readonly snoozed_until: string | null;
         readonly may_be_live: number;
         readonly has_remote_tasks: number;
       }>`
@@ -11360,9 +11304,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ${indexedField("$.delegatedFrom", "json_type")} AS delegated_from_type,
           ${indexedField("$.settledOverride")} AS settled_override,
           ${indexedField("$.settledAt")} AS settled_at,
-          ${indexedField("$.pinnedAt")} AS pinned_at,
-          ${indexedField("$.pinOrderKey")} AS pin_order_key,
-          ${indexedField("$.snoozedUntil")} AS snoozed_until,
           -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
           -- and pending background work. Each source is one list for the whole read, found
           -- through its partial index, so finished threads cost no lookups.
@@ -11424,8 +11365,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         isolateDisplayRow(
           Effect.gen(function* () {
             const settledAt = yield* decodeNullableTimestamp(row.settled_at);
-            const pinnedAt = yield* decodeNullableTimestamp(row.pinned_at);
-            const snoozedUntil = yield* decodeNullableTimestamp(row.snoozed_until);
             return {
               id: yield* decodeThreadId(row.thread_id),
               projectId: yield* decodeProjectId(row.project_id),
@@ -11437,9 +11376,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   ? row.settled_override
                   : null,
               settledAt,
-              pinnedAt,
-              pinOrderKey: row.pin_order_key,
-              snoozedUntil,
               mayBeLive: row.may_be_live === 1,
               hasRemoteTasks: row.has_remote_tasks === 1,
             } satisfies ActiveShellIndexEntry;
@@ -11481,7 +11417,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly delegated_from_title: string | null;
         readonly settled_override: string | null;
         readonly settled_at: string | null;
-        readonly snoozed_until: string | null;
       }>`
         SELECT
           t.thread_id,
@@ -11497,8 +11432,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ${displayJsonField("t.payload_json", "$.delegatedFrom.threadId")} AS delegated_from_thread_id,
           ${displayJsonField("t.payload_json", "$.delegatedFrom.title")} AS delegated_from_title,
           ${displayJsonField("t.payload_json", "$.settledOverride")} AS settled_override,
-          ${displayJsonField("t.payload_json", "$.settledAt")} AS settled_at,
-          ${displayJsonField("t.payload_json", "$.snoozedUntil")} AS snoozed_until
+          ${displayJsonField("t.payload_json", "$.settledAt")} AS settled_at
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL${projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`}
@@ -11526,7 +11460,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   ? row.settled_override
                   : null,
               settledAt: yield* decodeNullableTimestamp(row.settled_at),
-              snoozedUntil: yield* decodeNullableTimestamp(row.snoozed_until),
               updatedAt: yield* decodeHistoryTimestamp(row.updated_at),
             } satisfies ActiveThreadListEntry;
           }),

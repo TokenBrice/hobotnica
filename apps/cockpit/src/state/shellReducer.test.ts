@@ -757,7 +757,7 @@ describe("shellReducer", () => {
     });
   });
 
-  it("selectFlatNavThreads keeps pinned/active threads in static order, filters by project and query, and never double-counts paged settled threads", () => {
+  it("selectFlatNavThreads keeps active threads in static order, filters by project and query, and never double-counts paged settled threads", () => {
     const projA = makeProject("proj-a", "Alpha");
     const projB = makeProject("proj-b", "Beta");
 
@@ -768,20 +768,6 @@ describe("shellReducer", () => {
         snapshotSequence: 50,
         projects: [projA, projB],
         threads: [
-          makeThread("pin-2", "proj-a", {
-            title: "Pinned Second",
-            pinnedAt: "2026-11-27T08:00:00.000Z",
-            pinOrderKey: "b",
-            createdAt: "2026-11-27T07:00:00.000Z",
-            updatedAt: "2026-11-27T11:00:00.000Z",
-          }),
-          makeThread("pin-1", "proj-b", {
-            title: "Pinned First",
-            pinnedAt: "2026-11-27T08:00:00.000Z",
-            pinOrderKey: "a",
-            createdAt: "2026-11-27T06:00:00.000Z",
-            updatedAt: "2026-11-27T09:00:00.000Z",
-          }),
           makeThread("act-old", "proj-a", {
             title: "Older Active",
             createdAt: "2026-11-27T09:00:00.000Z",
@@ -840,7 +826,6 @@ describe("shellReducer", () => {
     });
 
     const initialAll = selectFlatNavThreads(state);
-    expect(initialAll.pinned.map((item) => item.thread.id)).toEqual(["pin-1", "pin-2"]);
     // Active threads stay in static creation order even when act-old has newer activity and a child approval pending.
     expect(initialAll.active.map((item) => item.thread.id)).toEqual(["act-new", "act-old"]);
     expect(initialAll.active[1]?.childNeedsApproval).toBe(true);
@@ -854,7 +839,6 @@ describe("shellReducer", () => {
 
     // Scoped to proj-a: 1 loaded settled + 3 unloaded = 4 total.
     const projAOnly = selectFlatNavThreads(state, { projectFilterId: "proj-a" });
-    expect(projAOnly.pinned.map((item) => item.thread.id)).toEqual(["pin-2"]);
     expect(projAOnly.active.map((item) => item.thread.id)).toEqual(["act-old"]);
     expect(projAOnly.settled.map((item) => item.thread.id)).toEqual(["set-recent-a"]);
     expect(projAOnly.unloadedSettledCount).toBe(3);
@@ -901,7 +885,6 @@ describe("shellReducer", () => {
 
     // Query filters across both active and settled cleanly.
     const queried = selectFlatNavThreads(state, { query: "auth" });
-    expect(queried.pinned).toHaveLength(0);
     expect(queried.active.map((item) => item.thread.id)).toEqual(["act-new"]);
     expect(queried.settled.map((item) => item.thread.id)).toEqual(["set-recent-b"]);
     expect(queried.settledTotalCount).toBe(1);
@@ -1647,16 +1630,6 @@ describe("shellReducer", () => {
             createdAt: "2026-11-27T12:00:00.000Z",
             updatedAt: "2026-11-27T12:00:00.000Z",
           }),
-          makeThread("p-unkeyed", "proj-1", {
-            pinnedAt: "2026-11-27T10:00:00.000Z",
-            pinOrderKey: null,
-            updatedAt: "2026-11-27T23:00:00.000Z",
-          }),
-          makeThread("p-keyed", "proj-1", {
-            pinnedAt: "2026-11-27T09:00:00.000Z",
-            pinOrderKey: "m",
-            updatedAt: "2026-11-27T09:00:00.000Z",
-          }),
         ],
         archivedThreads: [],
       },
@@ -1667,10 +1640,6 @@ describe("shellReducer", () => {
       "t-new",
       "t-keyed-first",
       "t-keyed-second",
-    ]);
-    expect(selectFlatNavThreads(state).pinned.map((item) => item.thread.id)).toEqual([
-      "p-keyed",
-      "p-unkeyed",
     ]);
 
     // A new turn bumping updatedAt on t-keyed-second must not move it.
@@ -1695,7 +1664,7 @@ describe("shellReducer", () => {
     expect(
       selectFlatNavThreads(state, {
         orderKeyOverrides: {
-          "t-keyed-second": { section: "active", orderKey: "db" },
+          "t-keyed-second": "db",
         },
       }).active.map((item) => item.thread.id),
     ).toEqual(["t-unsettled", "t-new", "t-keyed-second", "t-keyed-first"]);

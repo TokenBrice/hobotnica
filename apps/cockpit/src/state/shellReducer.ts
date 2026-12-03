@@ -12,7 +12,7 @@ import type {
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { activeOrderTier, compareOrderKey, type ThreadOrderKeyOverride } from "./threadOrder.ts";
+import { activeOrderTier, compareOrderKey } from "./threadOrder.ts";
 
 export interface ShellState {
   readonly cursor: number | null;
@@ -904,35 +904,15 @@ export interface FlatNavThreadSummary extends NavThreadSummary {
 export interface SelectFlatNavThreadsOptions {
   readonly projectFilterId?: string | null;
   readonly query?: string;
-  readonly orderKeyOverrides?: Readonly<Record<string, ThreadOrderKeyOverride>>;
+  /** Pending active-order keys by thread id, shown before the server confirms a reorder. */
+  readonly orderKeyOverrides?: Readonly<Record<string, string>>;
 }
 
 export interface FlatNavThreadsResult {
-  readonly pinned: ReadonlyArray<FlatNavThreadSummary>;
   readonly active: ReadonlyArray<FlatNavThreadSummary>;
   readonly settled: ReadonlyArray<FlatNavThreadSummary>;
   readonly settledTotalCount: number;
   readonly unloadedSettledCount: number;
-}
-
-function comparePinnedFlatThreads(left: FlatNavThreadSummary, right: FlatNavThreadSummary): number {
-  const leftKey = left.thread.pinOrderKey || null;
-  const rightKey = right.thread.pinOrderKey || null;
-  if (leftKey !== null && rightKey !== null) {
-    const orderCmp = compareOrderKey(leftKey, rightKey);
-    if (orderCmp !== 0) return orderCmp;
-  } else if (leftKey !== null || rightKey !== null) {
-    return leftKey !== null ? -1 : 1;
-  }
-
-  const leftPinnedAt = left.thread.pinnedAt ?? left.thread.createdAt;
-  const rightPinnedAt = right.thread.pinnedAt ?? right.thread.createdAt;
-  const pinnedCmp = compareIsoDesc(leftPinnedAt, rightPinnedAt);
-  if (pinnedCmp !== 0) return pinnedCmp;
-
-  const createdCmp = compareIsoDesc(left.thread.createdAt, right.thread.createdAt);
-  if (createdCmp !== 0) return createdCmp;
-  return compareOrderKey(left.thread.id, right.thread.id);
 }
 
 function compareActiveFlatThreads(left: FlatNavThreadSummary, right: FlatNavThreadSummary): number {
@@ -1052,7 +1032,6 @@ export function selectFlatNavThreads(
     }
   }
 
-  const pinned: FlatNavThreadSummary[] = [];
   const active: FlatNavThreadSummary[] = [];
   const loadedSettledInScope: FlatNavThreadSummary[] = [];
   const settled: FlatNavThreadSummary[] = [];
@@ -1066,13 +1045,7 @@ export function selectFlatNavThreads(
     const isSettled = isThreadSettled(thread);
     const override = !isSettled ? orderKeyOverrides?.[thread.id] : undefined;
     const effectiveThread =
-      override === undefined
-        ? thread
-        : override.section === "pinned" && thread.pinnedAt != null
-          ? { ...thread, pinOrderKey: override.orderKey }
-          : override.section === "active" && thread.pinnedAt == null
-            ? { ...thread, activeOrderKey: override.orderKey }
-            : thread;
+      override === undefined ? thread : { ...thread, activeOrderKey: override };
     const pr = resolvePrimaryPullRequest(effectiveThread);
     const summary: FlatNavThreadSummary = {
       thread: effectiveThread,
@@ -1097,11 +1070,7 @@ export function selectFlatNavThreads(
     }
 
     if (!matchesFlatNavQuery(summary, normalizedQuery)) continue;
-    if (thread.pinnedAt != null) {
-      pinned.push(summary);
-    } else {
-      active.push(summary);
-    }
+    active.push(summary);
   }
 
   let unloadedSettledCount = 0;
@@ -1135,12 +1104,10 @@ export function selectFlatNavThreads(
     }
   }
 
-  const sortedPinned = pinned.toSorted(comparePinnedFlatThreads);
   const sortedActive = active.toSorted(compareActiveFlatThreads);
   const sortedSettled = settled.toSorted(compareSettledFlatThreads);
 
   return {
-    pinned: sortedPinned,
     active: sortedActive,
     settled: sortedSettled,
     settledTotalCount:

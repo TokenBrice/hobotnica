@@ -598,7 +598,7 @@ describe("rpcClient", () => {
     sockets[0]!.open();
 
     const command: WirePublicOrchestrationV2Command = {
-      type: "thread.pin",
+      type: "thread.settle",
       commandId: "cmd-idempotent-42",
       threadId: "thread-main-1",
     };
@@ -639,7 +639,7 @@ describe("rpcClient", () => {
 
     // Non-retryable domain Fail must not retry.
     const domainFailPromise = client.dispatchCommandWithRetry({
-      type: "thread.unpin",
+      type: "thread.settle",
       commandId: "cmd-fail-1",
       threadId: "thread-main-1",
     });

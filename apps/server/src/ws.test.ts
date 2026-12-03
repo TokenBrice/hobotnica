@@ -950,8 +950,6 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
             Effect.succeed(
               threads.map((thread) => ({
                 ...thread,
-                pinnedAt: null,
-                snoozedUntil: null,
                 mayBeLive: thread.activityRunStatus !== null,
                 hasRemoteTasks: thread.id.startsWith("remote-"),
               })),

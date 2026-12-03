@@ -1406,14 +1406,6 @@ function QuotasAndFailover({
           disabled={saving}
           onToggle={(checked) => void save({ autoResumeLimitedThreads: checked })}
         />
-        <SettingsSwitchRow
-          id="quota-snooze"
-          title="Snooze limited threads until reset"
-          description="Hide limited threads from active work until their next reset."
-          checked={settings.snoozeLimitedThreads}
-          disabled={saving}
-          onToggle={(checked) => void save({ snoozeLimitedThreads: checked })}
-        />
         <div className="space-y-2.5 border-t border-[var(--hairline-subtle)] pt-3">
           <div className="space-y-0.5">
             <h4 className="font-medium text-[var(--ink-primary)]">Failover chain</h4>

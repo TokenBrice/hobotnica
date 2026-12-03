@@ -77,8 +77,8 @@ describe("WebSocket RPC contracts", () => {
     expect(
       Exit.isSuccess(
         decode({
-          type: "thread.pin",
-          commandId: "pin-1",
+          type: "thread.active.reorder",
+          commandId: "reorder-1",
           threadId: "thread-1",
           orderKey: "a0",
         }),

@@ -1291,17 +1291,15 @@ export type WireOrchestrationV2ThreadForkSourcePoint =
 
 export interface WireOrchestrationV2LimitRecovery {
   readonly runId: string;
-  readonly autoResume: boolean;
   readonly resetAt: string;
+  readonly autoResume: boolean;
   readonly requestId?: string;
-  readonly snooze?: boolean;
 }
 
 export interface WireOrchestrationV2LimitRecoveryUpdate {
   readonly runId: string;
   readonly resetAt: string;
-  readonly autoResume?: boolean;
-  readonly snooze?: boolean;
+  readonly autoResume: boolean;
 }
 
 export interface WireOrchestrationV2ThreadOpens {
@@ -1523,13 +1521,11 @@ export interface WireOrchestrationV2ThreadShell {
   readonly visibleItemCount: number;
   readonly pullRequests?: ReadonlyArray<WireThreadPullRequestLink>;
   readonly issues?: ReadonlyArray<WireThreadIssueLink>;
-  readonly pinnedAt?: string | null;
   readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
   readonly delegatedFrom?: WireOrchestrationV2DelegatedFrom;
   readonly workflowRun?: WireOrchestrationV2WorkflowOrigin;
   readonly limitRecovery?: WireOrchestrationV2LimitRecovery | null;
   readonly linkedPullRequest?: WireThreadLinkedPullRequest | null;
-  readonly snoozedUntil?: string | null;
   readonly worktreeCleanupState?: WireWorktreeCleanupState;
   readonly branchPullRequest?: WireThreadLinkedPullRequest | null;
   readonly historyOrigin?: WireOrchestrationV2ThreadHistoryOrigin;
@@ -1538,9 +1534,7 @@ export interface WireOrchestrationV2ThreadShell {
     readonly runId: string;
   } | null;
   readonly unsettledAt?: string | null;
-  readonly snoozedAt?: string | null;
   readonly autoSettleDisabledAt?: string | null;
-  readonly pinOrderKey?: string | null;
   readonly activeOrderKey?: string | null;
   readonly tags?: ReadonlyArray<string>;
   readonly lastVisitedAt?: string | null;
@@ -1683,7 +1677,6 @@ export interface WireOrchestrationV2AppThread {
   readonly lineage: WireOrchestrationV2AppThreadLineage;
   readonly pullRequests?: ReadonlyArray<WireThreadPullRequestLink>;
   readonly issues?: ReadonlyArray<WireThreadIssueLink>;
-  readonly pinnedAt?: string | null;
   readonly titleRenamed?: boolean;
   readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
   readonly delegatedFrom?: WireOrchestrationV2DelegatedFrom;
@@ -1691,7 +1684,6 @@ export interface WireOrchestrationV2AppThread {
   readonly limitRecovery?: WireOrchestrationV2LimitRecovery | null;
   readonly linkedPullRequest?: WireThreadLinkedPullRequest | null;
   readonly settledAt: string | null;
-  readonly snoozedUntil?: string | null;
   readonly workspaceAccess?: "read_only";
   readonly delegatedAdmissionLimit?: number;
   readonly worktreeCleanupState?: WireWorktreeCleanupState;
@@ -1703,12 +1695,9 @@ export interface WireOrchestrationV2AppThread {
   } | null;
   readonly settledOverride: "active" | "settled" | null;
   readonly unsettledAt?: string | null;
-  readonly snoozedAt?: string | null;
-  readonly lastSnoozeWakeAt?: string | null;
   readonly quotaSelectionRevision?: string;
   readonly guestShare?: WireThreadGuestShare | null;
   readonly autoSettleDisabledAt?: string | null;
-  readonly pinOrderKey?: string | null;
   readonly activeOrderKey?: string | null;
   readonly tags?: ReadonlyArray<string>;
   readonly lastVisitedAt: string | null;
@@ -4181,10 +4170,6 @@ export type WireOrchestrationV2DomainEvent =
           } | null;
           readonly maxAutoContinuations?: number;
           readonly workspaceReservationDirectory?: string;
-          readonly alternates?: ReadonlyArray<WireModelSelection>;
-          readonly quotaPoolDriver?: string;
-          readonly quotaPoolSourceSelection?: WireModelSelection;
-          readonly quotaPoolAllowCrossPoolFailover?: boolean;
         }>;
         readonly title?: string;
         readonly rosterName?: string;
@@ -4714,26 +4699,6 @@ export interface WireThreadMetadataUpdateCommand {
   readonly linkedPullRequest?: WireThreadLinkedPullRequest | null;
 }
 
-export interface WireThreadPinCommand {
-  readonly type: "thread.pin";
-  readonly threadId: string;
-  readonly commandId: string;
-  readonly orderKey?: string;
-}
-
-export interface WireThreadUnpinCommand {
-  readonly type: "thread.unpin";
-  readonly threadId: string;
-  readonly commandId: string;
-}
-
-export interface WireThreadPinReorderCommand {
-  readonly type: "thread.pin.reorder";
-  readonly threadId: string;
-  readonly commandId: string;
-  readonly orderKey: string;
-}
-
 export interface WireThreadActiveReorderCommand {
   readonly type: "thread.active.reorder";
   readonly threadId: string;
@@ -4755,20 +4720,6 @@ export interface WireThreadUnsettleCommand {
   readonly threadId: string;
   readonly commandId: string;
   readonly restoreUnsettledAt?: string | null;
-}
-
-export interface WireThreadSnoozeCommand {
-  readonly type: "thread.snooze";
-  readonly threadId: string;
-  readonly commandId: string;
-  readonly snoozedUntil: string;
-}
-
-export interface WireThreadUnsnoozeCommand {
-  readonly type: "thread.unsnooze";
-  readonly reason: "user";
-  readonly threadId: string;
-  readonly commandId: string;
 }
 
 export interface WireThreadAutoSettleSetCommand {
@@ -4930,14 +4881,9 @@ export type WirePublicOrchestrationV2Command =
   | WireThreadInteractionModeSetCommand
   | WireThreadMetadataUpdateCommand
   | WireThreadModelSelectionSetCommand
-  | WireThreadPinCommand
-  | WireThreadPinReorderCommand
   | WireThreadRuntimeModeSetCommand
   | WireThreadSettleCommand
-  | WireThreadSnoozeCommand
-  | WireThreadUnpinCommand
   | WireThreadUnsettleCommand
-  | WireThreadUnsnoozeCommand
   | WireThreadUserInputDismissCommand
   | WireThreadVisitCommand
   | {
@@ -4970,14 +4916,9 @@ export type WirePublicOrchestrationV2CommandType =
   | "thread.interaction-mode.set"
   | "thread.metadata.update"
   | "thread.model-selection.set"
-  | "thread.pin"
-  | "thread.pin.reorder"
   | "thread.runtime-mode.set"
   | "thread.settle"
-  | "thread.snooze"
-  | "thread.unpin"
   | "thread.unsettle"
-  | "thread.unsnooze"
   | "thread.user-input.dismiss"
   | "thread.visit"
   | "wave.stop";
@@ -5436,7 +5377,6 @@ export interface WireExecutionEnvironmentCapabilities {
   readonly threadAutoSettlementScope?: boolean;
   readonly threadRestartContinuation?: boolean;
   readonly projectProviderInstanceOverrides?: boolean;
-  readonly threadSnooze?: boolean;
   readonly threadForceStop?: boolean;
   readonly environmentThemes?: boolean;
   readonly usageLimitSources?: boolean;
@@ -5645,28 +5585,6 @@ export type WireProviderModelPreferences = {
     readonly hiddenModels: ReadonlyArray<string>;
   };
 };
-
-export type WireSnoozePresetDay =
-  | "friday"
-  | "monday"
-  | "saturday"
-  | "sunday"
-  | "thursday"
-  | "today"
-  | "tomorrow"
-  | "tuesday"
-  | "wednesday";
-
-export type WireSnoozePresetSetting =
-  | {
-      readonly kind: "after";
-      readonly minutes: number;
-    }
-  | {
-      readonly kind: "at";
-      readonly day: WireSnoozePresetDay;
-      readonly time: string;
-    };
 
 export type WireWorktreeKeepWhen = "any-local-files" | "tracked-changes" | "uncommitted-changes";
 
@@ -5884,19 +5802,6 @@ export interface WireServerSettings {
   readonly defaultRuntimeMode: WireRuntimeMode;
   readonly fallbackModelSelection: WireModelSelection | null;
   readonly quotaFailoverMode: "cross-provider" | "manual" | "same-driver";
-  readonly quotaFailoverChains: {
-    readonly [key: string]: ReadonlyArray<
-      | WireModelSelection
-      | {
-          readonly model: string;
-          readonly poolId: string;
-          readonly options?: ReadonlyArray<WireProviderOptionSelection>;
-        }
-    >;
-  };
-  readonly quotaAccountPools: {
-    readonly [key: string]: ReadonlyArray<string>;
-  };
   readonly projectSettingsOverrides: {
     readonly [key: string]: WireProjectSettingsOverrides;
   };
@@ -5925,8 +5830,6 @@ export interface WireServerSettings {
   readonly compactIdleThreads: "off" | WireOrchestrationV2IdleCompaction | boolean;
   readonly idleCompaction?: "off" | WireOrchestrationV2IdleCompaction;
   readonly autoResumeLimitedThreads: boolean;
-  readonly snoozeLimitedThreads: boolean;
-  readonly snoozePresets: ReadonlyArray<WireSnoozePresetSetting>;
   readonly hiddenThreadTags: ReadonlyArray<string>;
   readonly hideTaggedThreads: boolean;
   readonly guestSharingEnabled: boolean;
@@ -6096,19 +5999,6 @@ export interface WireClientServerSettingsPatch {
   readonly fallbackModelSelection?: WireModelSelection | null;
   readonly quotaFailoverMode?: "cross-provider" | "manual" | "same-driver";
   readonly quotaFailoverChain?: ReadonlyArray<WireModelSelection>;
-  readonly quotaFailoverChains?: {
-    readonly [key: string]: ReadonlyArray<
-      | WireModelSelection
-      | {
-          readonly model: string;
-          readonly poolId: string;
-          readonly options?: ReadonlyArray<WireProviderOptionSelection>;
-        }
-    >;
-  };
-  readonly quotaAccountPools?: {
-    readonly [key: string]: ReadonlyArray<string>;
-  };
   readonly projectSettingsOverrides?: {
     readonly [key: string]: {
       readonly defaultThreadEnvMode?: WireThreadEnvMode;
@@ -6183,8 +6073,6 @@ export interface WireClientServerSettingsPatch {
   readonly compactIdleThreads?: "off" | WireOrchestrationV2IdleCompaction | boolean;
   readonly idleCompaction?: "off" | WireOrchestrationV2IdleCompaction;
   readonly autoResumeLimitedThreads?: boolean;
-  readonly snoozeLimitedThreads?: boolean;
-  readonly snoozePresets?: ReadonlyArray<WireSnoozePresetSetting>;
   readonly hiddenThreadTags?: ReadonlyArray<string>;
   readonly hideTaggedThreads?: boolean;
   readonly guestSharingEnabled?: boolean;

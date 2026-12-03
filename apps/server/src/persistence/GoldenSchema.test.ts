@@ -409,9 +409,6 @@ describe("GoldenSchema", () => {
             deletedAt: null,
             settledOverride: null,
             settledAt: null,
-            snoozedUntil: null,
-            snoozedAt: null,
-            pinnedAt: null,
             ...overrides,
           });
 

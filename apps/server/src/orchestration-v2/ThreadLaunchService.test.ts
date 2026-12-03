@@ -2312,9 +2312,7 @@ it.effect("routes web and MCP defaults under the effective policy and pins expli
         assert.equal(result.projection.thread.runtimeMode, "full-access");
       }
 
-      yield* settings.updateSettings({
-        quotaFailoverChains: { [modelSelection.instanceId]: [] },
-      });
+      yield* settings.updateSettings({});
       yield* TestClock.adjust("1 hour");
       assert.equal(yield* Clock.currentTimeMillis, Date.parse("2026-09-03T13:00:00.000Z"));
       const receipt = Option.getOrThrow(yield* receipts.getByCommandId(web.commandId));

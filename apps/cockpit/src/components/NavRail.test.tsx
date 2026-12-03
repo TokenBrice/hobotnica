@@ -186,12 +186,8 @@ function makePointerEvent(
   return event;
 }
 
-function mockSectionCardRects(
-  container: HTMLElement,
-  section: "pinned" | "active",
-  topStart: number,
-): ReadonlyArray<HTMLElement> {
-  const sectionEl = container.querySelector<HTMLElement>(`[data-thread-section="${section}"]`)!;
+function mockActiveCardRects(container: HTMLElement, topStart: number): ReadonlyArray<HTMLElement> {
+  const sectionEl = container.querySelector<HTMLElement>('[data-thread-section="active"]')!;
   const cards = Array.from(sectionEl.querySelectorAll<HTMLElement>("[data-thread-card]"));
   cards.forEach((card, index) => {
     const top = topStart + index * 60;
@@ -250,7 +246,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders flat statically ordered threads (Pinned -> divider -> Active) without jumping on updatedAt bumps", () => {
+  it("renders flat statically ordered active threads without jumping on updatedAt bumps", () => {
     const shell = {
       ...createInitialShellState(),
       synchronized: true,
@@ -261,20 +257,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-scratch": makeProject("proj-scratch", "No project"),
       },
       threadsById: {
-        "t-pin-2": makeThread("t-pin-2", "proj-beta", {
-          title: "Pinned Second",
-          pinnedAt: T0,
-          pinOrderKey: "b",
-          createdAt: T0,
-          updatedAt: T3,
-        }),
-        "t-pin-1": makeThread("t-pin-1", "proj-alpha", {
-          title: "Pinned First",
-          pinnedAt: T0,
-          pinOrderKey: "a",
-          createdAt: T0,
-          updatedAt: T1,
-        }),
         "t-act-old": makeThread("t-act-old", "proj-alpha", {
           title: "Older Active",
           createdAt: T1,
@@ -300,14 +282,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
 
     const cards = Array.from(container.querySelectorAll<HTMLElement>("[data-thread-card]"));
-    expect(cards.map((card) => card.dataset.threadCard)).toEqual([
-      "t-pin-1",
-      "t-pin-2",
-      "t-act-new",
-      "t-act-old",
-    ]);
+    expect(cards.map((card) => card.dataset.threadCard)).toEqual(["t-act-new", "t-act-old"]);
+    expect(container.querySelector('[data-thread-section="pinned"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Pin thread"]')).toBeNull();
 
-    expect(container.querySelector('[role="separator"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Empty Project");
     expect(container.textContent).not.toContain("No project");
     expect(container.querySelector('button[aria-label^="Needs You"]')).toBeNull();
@@ -323,12 +301,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(rowActions?.className).toContain("before:from-[var(--row-bg)]");
     // No translucent inner patch div sits behind the action buttons anymore.
     expect(rowActions?.querySelector(":scope > div")).toBeNull();
-
-    // Pinned cards drop the redundant pin glyph: the Pinned section header already says so.
-    const pinnedCardButton = container.querySelector<HTMLElement>(
-      '[data-thread-card="t-pin-1"] > button',
-    )!;
-    expect(pinnedCardButton.querySelector(".flex.h-5 > svg")).toBeNull();
   });
 
   it("renders Goal, Working, Approval, Input, Failed statuses with compact elapsed timers and active child counts", () => {
@@ -1570,7 +1542,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(settledToggle?.textContent).toContain("1");
   });
 
-  it("opens a custom context menu on thread right-click with rename, regenerate title, snooze, auto-settle, filter, and safe delete", () => {
+  it("opens a custom context menu on thread right-click with rename, regenerate title, auto-settle, filter, and safe delete", () => {
     const dispatchCommand = vi.fn().mockResolvedValue({});
     const onStartDraft = vi.fn();
     const openSettingsModal = vi.fn();
@@ -1684,10 +1656,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const primaryMenu = container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
     expect(primaryMenu).not.toBeNull();
     expect(primaryMenu.textContent).toContain("New thread in claude-ville");
-    expect(primaryMenu.textContent).toContain("Pin thread");
+    expect(primaryMenu.textContent).not.toContain("Pin thread");
     expect(primaryMenu.textContent).toContain("Settle");
     expect(primaryMenu.textContent).not.toContain("Settle thread");
-    expect(primaryMenu.textContent).toContain("Snooze");
+    expect(primaryMenu.textContent).not.toContain("Snooze");
     expect(primaryMenu.textContent).toContain("Rename thread");
     expect(primaryMenu.textContent).toContain("Regenerate title");
     expect(primaryMenu.textContent).toContain("Filter by claude-ville");
@@ -1718,30 +1690,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       }),
     );
 
-    // 2. Snooze > For 1 hour dispatches thread.snooze with a future ISO timestamp.
-    act(() => {
-      card.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 40,
-          clientY: 60,
-        }),
-      );
-    });
-    clickMenuItem("Snooze");
-    const snoozeSubmenu = container.querySelector<HTMLElement>('[data-context-menu="submenu"]')!;
-    expect(snoozeSubmenu).not.toBeNull();
-    clickMenuItem("For 1 hour", snoozeSubmenu);
-    expect(dispatchCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "thread.snooze",
-        threadId: "t-ctx",
-        snoozedUntil: expect.any(String),
-      }),
-    );
-
-    // 3. Auto-settle behavior > Keep active dispatches thread.auto-settle.set (enabled: false).
+    // 2. Auto-settle behavior > Keep active dispatches thread.auto-settle.set (enabled: false).
     act(() => {
       card.dispatchEvent(
         new MouseEvent("contextmenu", {
@@ -1770,7 +1719,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       }),
     );
 
-    // 4. Rename thread opens inline input outside <button> and commits on form submit.
+    // 3. Rename thread opens inline input outside <button> and commits on form submit.
     act(() => {
       card.dispatchEvent(
         new MouseEvent("contextmenu", {
@@ -1800,7 +1749,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       }),
     );
 
-    // 5. Delete opens safe inline confirmation without immediately dispatching thread.delete.
+    // 4. Delete opens safe inline confirmation without immediately dispatching thread.delete.
     const deleteCallsBefore = dispatchCommand.mock.calls.filter(
       (call) => (call[0] as { type?: string }).type === "thread.delete",
     ).length;
@@ -1824,70 +1773,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     closeContextMenu();
   });
 
-  it("displays Snoozed badge and Unsnooze menu item for actively snoozed threads", () => {
-    const dispatchCommand = vi.fn().mockResolvedValue({});
-    const futureSnooze = "2099-01-01T00:00:00.000Z";
-    const snoozedThread = makeThread("t-snoozed", "proj-1", {
-      title: "Waiting on CI",
-      snoozedUntil: futureSnooze,
-      updatedAt: T2,
-    });
-
-    useCockpitStore.setState({
-      shell: {
-        ...createInitialShellState(),
-        synchronized: true,
-        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
-        threadsById: { "t-snoozed": snoozedThread },
-      },
-      dispatchCommand,
-    });
-
-    const searchRef = createRef<HTMLInputElement>();
-    act(() => {
-      root.render(<NavRailWithContextMenu searchInputRef={searchRef} onStartDraft={vi.fn()} />);
-    });
-
-    const card = container.querySelector<HTMLElement>('[data-thread-card="t-snoozed"]')!;
-    expect(card.textContent).toContain("Snoozed");
-
-    act(() => {
-      card.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 30,
-          clientY: 30,
-        }),
-      );
-    });
-    const snoozedTrigger = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent?.trim() === "Snoozed");
-    expect(snoozedTrigger).toBeDefined();
-    act(() => {
-      snoozedTrigger!.click();
-    });
-
-    const submenu = container.querySelector<HTMLElement>('[data-context-menu="submenu"]')!;
-    const unsnoozeBtn = Array.from(
-      submenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent?.trim() === "Unsnooze");
-    expect(unsnoozeBtn).toBeDefined();
-    act(() => {
-      unsnoozeBtn!.click();
-    });
-
-    expect(dispatchCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "thread.unsnooze",
-        threadId: "t-snoozed",
-        reason: "user",
-      }),
-    );
-    closeContextMenu();
-  });
-
   it("restores inset focus rings, supports search keyboard flow, left-aligned project filter chip, merged PR +N badge, and accessible overlay drawer", () => {
     const selectThread = vi.fn();
     const onStartDraft = vi.fn();
@@ -1902,9 +1787,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-beta": makeProject("proj-beta", "Beta Repo"),
       },
       threadsById: {
-        "t-pinned": makeThread("t-pinned", "proj-alpha", {
-          title: "Pinned Merged PR",
-          pinnedAt: T0,
+        "t-merged": makeThread("t-merged", "proj-alpha", {
+          title: "Merged PR Thread",
+          createdAt: T3,
           updatedAt: T3,
           pullRequests: [
             {
@@ -1971,11 +1856,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={onStartDraft} />);
     });
 
-    // Pinned micro-heading and merged PR +N suffix with --status-merged color.
-    const pinnedSection = container.querySelector<HTMLElement>('[data-thread-section="pinned"]')!;
-    expect(pinnedSection.textContent).toContain("Pinned");
-    expect(pinnedSection.textContent).toContain("#42 +1");
-    expect(pinnedSection.innerHTML).toContain("text-[var(--status-merged)]");
+    // Merged PR +N suffix with --status-merged color.
+    const mergedCard = container.querySelector<HTMLElement>('[data-thread-card="t-merged"]')!;
+    expect(mergedCard.textContent).toContain("#42 +1");
+    expect(mergedCard.innerHTML).toContain("text-[var(--status-merged)]");
 
     // Failed card has 2px urgency left bar.
     const failedCard = container.querySelector<HTMLElement>(
@@ -1985,11 +1869,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(failedCard.className).toContain("border-l-[var(--status-failed)]");
 
     // Interactive thread buttons restore :focus-visible via data-focus-inset and no focus:outline-none.
-    const pinnedBtn = pinnedSection.querySelector<HTMLButtonElement>(
-      "[data-thread-card] > button",
-    )!;
-    expect(pinnedBtn.dataset.focusInset).toBe("true");
-    expect(pinnedBtn.className).not.toContain("focus:outline-none");
+    const mergedBtn = mergedCard.querySelector<HTMLButtonElement>(":scope > button")!;
+    expect(mergedBtn.dataset.focusInset).toBe("true");
+    expect(mergedBtn.className).not.toContain("focus:outline-none");
 
     const settledBtn = container.querySelector<HTMLButtonElement>(
       '[data-settled-thread-row="t-settled"] > button',
@@ -2014,7 +1896,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
       );
     });
-    expect(document.activeElement).toBe(pinnedBtn);
+    expect(document.activeElement).toBe(mergedBtn);
 
     act(() => {
       searchInput.focus();
@@ -2430,7 +2312,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(setCommandPaletteOpen).toHaveBeenCalledWith(false);
   });
 
-  it("reorders active and pinned threads via mouse drag-and-drop without switching active thread, and supports Escape cancel", async () => {
+  it("reorders active threads via mouse drag-and-drop without switching active thread, and supports Escape cancel", async () => {
     const dispatched: Array<unknown> = [];
     const dispatchCommand = vi.fn(async (command: unknown) => {
       dispatched.push(command);
@@ -2438,8 +2320,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
     const selectThread = vi.fn();
 
-    const mockCardRects = (section: "pinned" | "active", topStart: number) =>
-      mockSectionCardRects(container, section, topStart);
+    const mockCardRects = (topStart: number) => mockActiveCardRects(container, topStart);
 
     const shell = {
       ...createInitialShellState(),
@@ -2448,18 +2329,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-1": makeProject("proj-1", "Hobotnica"),
       },
       threadsById: {
-        "t-pin-1": makeThread("t-pin-1", "proj-1", {
-          title: "Pinned 1",
-          pinnedAt: T0,
-          pinOrderKey: "hb",
-          createdAt: T0,
-        }),
-        "t-pin-2": makeThread("t-pin-2", "proj-1", {
-          title: "Pinned 2",
-          pinnedAt: T1,
-          pinOrderKey: "rb",
-          createdAt: T1,
-        }),
         "t-act-1": makeThread("t-act-1", "proj-1", {
           title: "Active 1",
           activeOrderKey: "eb",
@@ -2491,7 +2360,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
 
     // 1. Drag Active 3 above Active 1.
-    const activeCards = mockCardRects("active", 200);
+    const activeCards = mockCardRects(200);
     const act3Card = activeCards[2]!;
     expect(act3Card.dataset.threadCard).toBe("t-act-3");
 
@@ -2527,27 +2396,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ),
     ).toEqual(["t-act-3", "t-act-1", "t-act-2"]);
 
-    // 2. Drag Pinned 2 above Pinned 1.
+    // 2. Pressing Escape mid-drag cancels without dispatching commands.
     dispatched.length = 0;
-    const pinnedCards = mockCardRects("pinned", 20);
-    const pin2Card = pinnedCards[1]!;
-    await act(async () => {
-      pin2Card.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 110 }));
-      window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 30 }));
-      window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 30 }));
-      await Promise.resolve();
-    });
-
-    expect(dispatched).toHaveLength(1);
-    expect(dispatched[0]).toMatchObject({
-      type: "thread.pin.reorder",
-      threadId: "t-pin-2",
-    });
-    expect((dispatched[0] as { readonly orderKey: string }).orderKey < "hb").toBe(true);
-
-    // 3. Pressing Escape mid-drag cancels without dispatching commands.
-    dispatched.length = 0;
-    const activeCardsAfter = mockCardRects("active", 200);
+    const activeCardsAfter = mockCardRects(200);
     act(() => {
       activeCardsAfter[2]!.dispatchEvent(
         makePointerEvent("pointerdown", { clientX: 80, clientY: 350 }),
@@ -2558,7 +2409,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
     expect(dispatched).toEqual([]);
 
-    // 4. Normal click (< 5px movement) selects the thread; row Pin button sends a top-of-pinned orderKey.
+    // 3. Normal click (< 5px movement) selects the thread; rows offer no Pin button.
     act(() => {
       const btn = activeCardsAfter[1]!.querySelector<HTMLButtonElement>("button")!;
       btn.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 270 }));
@@ -2566,19 +2417,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       btn.click();
     });
     expect(selectThread).toHaveBeenCalledWith("t-act-1");
-
-    const pinButton = activeCardsAfter[1]!.querySelector<HTMLButtonElement>(
-      'button[aria-label="Pin thread"]',
-    )!;
-    act(() => {
-      pinButton.click();
-    });
-    expect(dispatched).toHaveLength(1);
-    expect(dispatched[0]).toMatchObject({
-      type: "thread.pin",
-      threadId: "t-act-1",
-    });
-    expect(typeof (dispatched[0] as { readonly orderKey?: string }).orderKey).toBe("string");
+    expect(activeCardsAfter[1]!.querySelector('button[aria-label="Pin thread"]')).toBeNull();
+    expect(dispatched).toEqual([]);
   });
 
   it("drops dead chrome: no empty meta row on bare portrait cards and no project labels inside a project scope", async () => {
@@ -2696,7 +2536,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(lastLabels).toEqual(expect.arrayContaining(["Move to top", "Move up"]));
     expect(lastLabels).not.toContain("Move down");
 
-    // Settled rows never offer Pin; they offer Move to active instead.
+    // Settled rows offer Move to active instead of reorder actions.
     const settledLabels = openRowMenu('[data-settled-thread-row="t-settled"]');
     expect(settledLabels).not.toContain("Pin thread");
     expect(settledLabels).toContain("Move to active");
@@ -2761,7 +2601,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
     });
 
-    const cards = mockSectionCardRects(container, "active", 200);
+    const cards = mockActiveCardRects(container, 200);
     act(() => {
       cards[2]!.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 410 }));
       window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 300 }));
@@ -2780,7 +2620,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         },
       });
     });
-    const freshCards = mockSectionCardRects(container, "active", 200);
+    const freshCards = mockActiveCardRects(container, 200);
     expect(freshCards.map((card) => card.dataset.threadCard)).toEqual(["t-a", "t-b", "t-x", "t-c"]);
 
     await act(async () => {
@@ -2821,7 +2661,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
 
     // Hovering C's own upper half is a no-op target against [A, B, C].
-    const cards = mockSectionCardRects(container, "active", 200);
+    const cards = mockActiveCardRects(container, 200);
     act(() => {
       cards[2]!.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 410 }));
       window.dispatchEvent(makePointerEvent("pointermove", { clientX: 80, clientY: 300 }));
@@ -2839,7 +2679,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         },
       });
     });
-    mockSectionCardRects(container, "active", 200);
+    mockActiveCardRects(container, 200);
 
     // The pointer never moved again: the drop must still land "before X" under the cursor.
     await act(async () => {
@@ -2872,7 +2712,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     act(() => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
     });
-    const cards = mockSectionCardRects(container, "active", 200);
+    const cards = mockActiveCardRects(container, 200);
     const removeSpy = vi.spyOn(window, "removeEventListener");
     act(() => {
       cards[1]!.dispatchEvent(makePointerEvent("pointerdown", { clientX: 80, clientY: 290 }));

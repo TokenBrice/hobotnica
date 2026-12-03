@@ -23,6 +23,5 @@ When a provider hits a rate or subscription limit mid-turn:
 
 **Settings → Providers & Auth → Quotas & Failover** controls what happens when a thread hits a limit:
 
-- **Automatic failover**: **Manual only** (the default), **Same provider driver**, or **Across eligible providers**. When enabled, a limited run continues on the next eligible instance from the failover chain in `settings.json` (`quotaFailoverChain`, or a per-instance `quotaFailoverChains` entry). Hobotnica only picks a candidate that supports the run's permission mode, interaction mode, and workspace, and never retries the same exhausted quota under another instance name.
+- **Automatic failover**: **Manual only** (the default), **Same provider driver**, or **Across eligible providers**. When enabled, a limited run continues on the next eligible instance from the **Failover chain** (`quotaFailoverChain` in `settings.json`). Hobotnica only picks a candidate that supports the run's permission mode, interaction mode, and workspace, and never retries the same exhausted quota under another instance name.
 - **Resume limited threads after reset**: continues automatically when the provider reports a reset time (`autoResumeLimitedThreads`).
-- **Snooze limited threads until reset**: hides limited threads from active work until their next reset (`snoozeLimitedThreads`).

@@ -4,19 +4,12 @@ import {
   generateSpreadPinOrderKeys,
   LEADING_ORDER_TIER,
   pinOrderKeyBetween,
-  topOfPinnedRunOrderKey,
 } from "@hobotnica/shared/pinOrderKey";
 
-export type ReorderableThreadSection = "pinned" | "active";
 export type ThreadDropPlacement = "before" | "after";
 
 export interface ThreadOrderKeyUpdate {
   readonly threadId: string;
-  readonly orderKey: string;
-}
-
-export interface ThreadOrderKeyOverride {
-  readonly section: ReorderableThreadSection;
   readonly orderKey: string;
 }
 
@@ -31,16 +24,6 @@ export function compareOrderKey(left: string, right: string): number {
 export function activeOrderTier(key: string | null | undefined): 0 | 1 | 2 {
   if (!key) return 1;
   return key.startsWith(LEADING_ORDER_TIER) ? 0 : 2;
-}
-
-export function topOfPinnedOrderKey(
-  threads: Iterable<Pick<WireOrchestrationV2ThreadShell, "pinnedAt" | "pinOrderKey">>,
-): string | null {
-  const keys: string[] = [];
-  for (const thread of threads) {
-    if (thread.pinnedAt != null && thread.pinOrderKey) keys.push(thread.pinOrderKey);
-  }
-  return topOfPinnedRunOrderKey(keys);
 }
 
 export function isNoOpVisibleReorder(
@@ -59,30 +42,22 @@ export function isNoOpVisibleReorder(
   return insertIndex === fromIndex;
 }
 
-type OrderableThread = Pick<
-  WireOrchestrationV2ThreadShell,
-  "id" | "pinOrderKey" | "activeOrderKey"
->;
+type OrderableThread = Pick<WireOrchestrationV2ThreadShell, "id" | "activeOrderKey">;
 
-function readSectionKey(
-  thread: OrderableThread | undefined,
-  section: ReorderableThreadSection,
-): string | null {
-  if (!thread) return null;
-  const key = section === "pinned" ? thread.pinOrderKey : thread.activeOrderKey;
+function readOrderKey(thread: OrderableThread | undefined): string | null {
+  const key = thread?.activeOrderKey;
   return typeof key === "string" && key.length > 0 ? key : null;
 }
 
 function buildSpreadUpdates(
   orderedThreads: ReadonlyArray<OrderableThread>,
-  section: ReorderableThreadSection,
 ): ReadonlyArray<ThreadOrderKeyUpdate> {
   const spreadKeys = generateSpreadPinOrderKeys(orderedThreads.length);
   const updates: ThreadOrderKeyUpdate[] = [];
   for (let idx = 0; idx < orderedThreads.length; idx += 1) {
     const thread = orderedThreads[idx]!;
     const nextKey = spreadKeys[idx]!;
-    if (readSectionKey(thread, section) !== nextKey) {
+    if (readOrderKey(thread) !== nextKey) {
       updates.push({ threadId: thread.id, orderKey: nextKey });
     }
   }
@@ -90,14 +65,13 @@ function buildSpreadUpdates(
 }
 
 export function planThreadReorder(input: {
-  readonly section: ReorderableThreadSection;
   readonly fullOrderedThreads: ReadonlyArray<OrderableThread>;
   readonly visibleOrderedIds: ReadonlyArray<string>;
   readonly draggedId: string;
   readonly targetId: string;
   readonly placement: ThreadDropPlacement;
 }): ReadonlyArray<ThreadOrderKeyUpdate> {
-  const { section, fullOrderedThreads, visibleOrderedIds, draggedId, targetId, placement } = input;
+  const { fullOrderedThreads, visibleOrderedIds, draggedId, targetId, placement } = input;
   if (isNoOpVisibleReorder(visibleOrderedIds, draggedId, targetId, placement)) {
     return [];
   }
@@ -121,20 +95,10 @@ export function planThreadReorder(input: {
 
   const prev = nextOrder[insertIndex - 1];
   const next = nextOrder[insertIndex + 1];
-  const prevKey = readSectionKey(prev, section);
-  const nextKey = readSectionKey(next, section);
+  const prevKey = readOrderKey(prev);
+  const nextKey = readOrderKey(next);
 
-  if (section === "pinned") {
-    if (!prev || prevKey !== null) {
-      const candidate = pinOrderKeyBetween(prevKey, nextKey);
-      if (candidate !== null) {
-        return [{ threadId: draggedId, orderKey: candidate }];
-      }
-    }
-    return buildSpreadUpdates(nextOrder, section);
-  }
-
-  // Active section: try a single-thread key update whenever neighbors already bracket a valid tier.
+  // Try a single-thread key update whenever neighbors already bracket a valid tier.
   const prevTier = prev ? activeOrderTier(prevKey) : null;
   const nextTier = next ? activeOrderTier(nextKey) : null;
 
@@ -144,7 +108,7 @@ export function planThreadReorder(input: {
     if (candidate !== null) {
       return [{ threadId: draggedId, orderKey: candidate }];
     }
-    return buildSpreadUpdates(nextOrder, section);
+    return buildSpreadUpdates(nextOrder);
   }
 
   if (nextTier !== 1) {
@@ -173,5 +137,5 @@ export function planThreadReorder(input: {
     }
   }
 
-  return buildSpreadUpdates(nextOrder, section);
+  return buildSpreadUpdates(nextOrder);
 }

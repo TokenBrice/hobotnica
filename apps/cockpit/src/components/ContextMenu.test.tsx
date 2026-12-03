@@ -14,11 +14,7 @@ import {
   type ContextMenuItem,
 } from "../state/contextMenu.ts";
 import { ContextMenu } from "./ContextMenu.tsx";
-import {
-  computeSnoozePresets,
-  normalizeContextMenuItems,
-  resolveContextMenuContent,
-} from "./contextMenuBuilders.ts";
+import { normalizeContextMenuItems, resolveContextMenuContent } from "./contextMenuBuilders.ts";
 
 function ContextMenuHost() {
   const menu = useContextMenuState();
@@ -57,17 +53,6 @@ describe("contextMenu helpers", () => {
     if (submenu?.kind === "submenu") {
       expect(submenu.items.map((item) => item.id)).toEqual(["sub-a"]);
     }
-  });
-
-  it("computes strictly future snooze presets from a fixed timestamp", () => {
-    const fixedNow = Date.parse("2026-11-28T10:30:00.000Z");
-    const presets = computeSnoozePresets(fixedNow);
-    expect(presets.map((preset) => preset.id)).toEqual(["1h", "4h", "tomorrow", "next-week"]);
-    for (const preset of presets) {
-      expect(Date.parse(preset.snoozedUntil)).toBeGreaterThan(fixedNow);
-    }
-    expect(Date.parse(presets[0]!.snoozedUntil)).toBe(fixedNow + 60 * 60 * 1_000);
-    expect(Date.parse(presets[1]!.snoozedUntil)).toBe(fixedNow + 4 * 60 * 60 * 1_000);
   });
 
   it("identifies editable targets so native spellcheck/edit menus stay available in inputs", () => {
@@ -191,15 +176,15 @@ describe("ContextMenu component", () => {
   });
 
   it("opens submenus on hover/click, invokes submenu actions, and closes on Escape or outside mousedown", () => {
-    const onSnooze1h = vi.fn();
+    const onCopyId = vi.fn();
     const items: ReadonlyArray<ContextMenuItem> = [
       {
         kind: "submenu",
-        id: "snooze",
-        label: "Snooze",
+        id: "copy",
+        label: "Copy",
         items: [
-          { kind: "action", id: "1h", label: "For 1 hour", onSelect: onSnooze1h },
-          { kind: "action", id: "4h", label: "For 4 hours", onSelect: vi.fn() },
+          { kind: "action", id: "copy-id", label: "Thread ID", onSelect: onCopyId },
+          { kind: "action", id: "copy-title", label: "Thread title", onSelect: vi.fn() },
         ],
       },
     ];
@@ -221,14 +206,14 @@ describe("ContextMenu component", () => {
 
     const oneHourButton = Array.from(
       submenu!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ).find((btn) => btn.textContent?.includes("For 1 hour"));
+    ).find((btn) => btn.textContent?.includes("Thread ID"));
     expect(oneHourButton).toBeDefined();
 
     act(() => {
       oneHourButton!.click();
     });
 
-    expect(onSnooze1h).toHaveBeenCalledTimes(1);
+    expect(onCopyId).toHaveBeenCalledTimes(1);
     expect(getContextMenuState()).toBeNull();
 
     act(() => {

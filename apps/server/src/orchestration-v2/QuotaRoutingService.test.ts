@@ -13,9 +13,7 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   capabilityQuotaHeadroom,
   providerQuotaBlockedUntil,
-  recheckWavePoolSelection,
   selectQuotaFailoverCandidates,
-  selectWavePoolCandidates,
 } from "./QuotaRoutingService.ts";
 import { providerRuntimeMode } from "./RuntimePolicy.ts";
 
@@ -82,7 +80,7 @@ const select = (overrides: Partial<Parameters<typeof selectQuotaFailoverCandidat
     ...overrides,
   });
 
-it("reports only configured pool IDs and numeric headroom from quota telemetry", () => {
+it("reports only numeric headroom from quota telemetry", () => {
   const providerWithQuota = provider(codex, 0, {
     usageLimits: {
       checkedAt: start,
@@ -110,14 +108,8 @@ it("reports only configured pool IDs and numeric headroom from quota telemetry",
     },
   });
   assert.deepEqual(
-    capabilityQuotaHeadroom(
-      providerWithQuota,
-      ["model", "another-model"],
-      { quotaAccountPools: { team: [codex] } },
-      Date.parse(start),
-    ),
+    capabilityQuotaHeadroom(providerWithQuota, ["model", "another-model"], Date.parse(start)),
     {
-      poolId: "team",
       remainingPercent: 81,
       modelBlocks: [{ model: "model", blockedUntil: reset }],
     },
@@ -136,7 +128,7 @@ it("reports an exhausted OpenCode Go window only for Go models", () => {
     },
   });
   assert.deepEqual(
-    capabilityQuotaHeadroom(openCode, [model, "other/big-pickle"], settings, Date.parse(start)),
+    capabilityQuotaHeadroom(openCode, [model, "other/big-pickle"], Date.parse(start)),
     { modelBlocks: [{ model, blockedUntil: reset }] },
   );
 });
@@ -202,12 +194,7 @@ it("reports Cursor split allowances per model in capabilities", () => {
       },
     });
   assert.deepEqual(
-    capabilityQuotaHeadroom(
-      split(20, 100),
-      ["composer-1", "claude-sonnet-4-6"],
-      settings,
-      Date.parse(start),
-    ),
+    capabilityQuotaHeadroom(split(20, 100), ["composer-1", "claude-sonnet-4-6"], Date.parse(start)),
     {
       remainingPercent: 80,
       modelBlocks: [{ model: "claude-sonnet-4-6", blockedUntil: reset }],
@@ -217,18 +204,12 @@ it("reports Cursor split allowances per model in capabilities", () => {
     capabilityQuotaHeadroom(
       split(100, 100),
       ["composer-1", "claude-sonnet-4-6"],
-      settings,
       Date.parse(start),
     ),
     { remainingPercent: 0 },
   );
   assert.deepEqual(
-    capabilityQuotaHeadroom(
-      split(100, 20),
-      ["composer-1", "claude-sonnet-4-6"],
-      settings,
-      Date.parse(start),
-    ),
+    capabilityQuotaHeadroom(split(100, 20), ["composer-1", "claude-sonnet-4-6"], Date.parse(start)),
     { remainingPercent: 80 },
   );
 });
@@ -251,8 +232,7 @@ it.effect("only offers expired and failed quota observations for manual routing"
       settings: {
         ...settings,
         quotaFailoverMode: "same-driver" as const,
-        quotaFailoverChains: { [codex]: [{ poolId: "backup", model: "model" }] },
-        quotaAccountPools: { backup: [personal] },
+        quotaFailoverChain: [{ instanceId: personal, model: "model" }],
       },
     };
     assert.deepEqual(
@@ -286,33 +266,38 @@ it.effect("only offers expired and failed quota observations for manual routing"
   }),
 );
 
-it.effect("honors the legacy launch fallback, explicit empty chains and zero spend caps", () =>
-  Effect.gen(function* () {
-    assert.deepEqual(
-      (yield* select()).map(({ selection }) => selection),
-      [fallback],
-    );
-    assert.isEmpty(yield* select({ purpose: "automatic" }));
-    assert.isEmpty(
-      yield* select({ settings: { ...settings, quotaFailoverChains: { [codex]: [] } } }),
-    );
-    const capped = { checkedAt: start, windows: [], zeroSpendCap: true };
-    const source = provider(codex, 0, { usageLimits: capped });
-    assert.deepEqual(
-      (yield* select({ providers: [source, provider(claude, 0)] })).map(
-        ({ selection }) => selection,
-      ),
-      [fallback],
-    );
-    assert.isEmpty(
-      yield* select({
-        providers: [provider(codex, 100), provider(claude, 0, { usageLimits: capped })],
-      }),
-    );
-  }),
+it.effect(
+  "honors the legacy launch fallback only without a global chain, and zero spend caps",
+  () =>
+    Effect.gen(function* () {
+      assert.deepEqual(
+        (yield* select()).map(({ selection }) => selection),
+        [fallback],
+      );
+      assert.isEmpty(yield* select({ purpose: "automatic" }));
+      assert.isEmpty(
+        yield* select({
+          settings: { ...settings, quotaFailoverChain: [{ instanceId: personal, model: "model" }] },
+          providers: [provider(codex, 100), provider(personal, 100), provider(claude, 0)],
+        }),
+      );
+      const capped = { checkedAt: start, windows: [], zeroSpendCap: true };
+      const source = provider(codex, 0, { usageLimits: capped });
+      assert.deepEqual(
+        (yield* select({ providers: [source, provider(claude, 0)] })).map(
+          ({ selection }) => selection,
+        ),
+        [fallback],
+      );
+      assert.isEmpty(
+        yield* select({
+          providers: [provider(codex, 100), provider(claude, 0, { usageLimits: capped })],
+        }),
+      );
+    }),
 );
 
-it.effect("skips aliases of the source and deduplicates target quota buckets in pool order", () =>
+it.effect("skips aliases of the source and deduplicates target quota buckets in chain order", () =>
   Effect.gen(function* () {
     const source = provider(codex, 100, {
       auth: { status: "authenticated", email: "User@example.com" },
@@ -333,8 +318,10 @@ it.effect("skips aliases of the source and deduplicates target quota buckets in 
     const poolSettings: ServerSettings = {
       ...settings,
       quotaFailoverMode: "same-driver",
-      quotaFailoverChains: { [codex]: [{ poolId: "backup", model: "model" }] },
-      quotaAccountPools: { backup: [alias, personal, backupAlias] },
+      quotaFailoverChain: [alias, personal, backupAlias].map((instanceId) => ({
+        instanceId,
+        model: "model",
+      })),
     };
     const result = yield* select({ settings: poolSettings, providers });
     assert.deepEqual(
@@ -364,7 +351,7 @@ it.effect("skips an alias of an earlier blocked bucket even when it reports head
       settings: {
         ...settings,
         quotaFailoverMode: "same-driver",
-        quotaFailoverChains: { [codex]: [{ instanceId: personal, model: "model" }] },
+        quotaFailoverChain: [{ instanceId: personal, model: "model" }],
       },
       providers: [original, provider(personal, 10)],
     });
@@ -381,7 +368,7 @@ it.effect("skips an alias of an earlier blocked bucket even when it reports head
         settings: {
           ...settings,
           quotaFailoverMode: "same-driver",
-          quotaFailoverChains: { [personal]: [{ instanceId: alias, model: "model" }] },
+          quotaFailoverChain: [{ instanceId: alias, model: "model" }],
         },
         providers: [provider(personal, 100), aliasWithFingerprint],
         visitedBuckets: new Set([first[0]!.sourceBucket!]),
@@ -420,128 +407,6 @@ it.effect("requires affirmative support for the source's effective policy", () =
 );
 
 it.effect(
-  "uses a configured wave failover pool only within the seat's driver and policy constraints",
-  () =>
-    Effect.gen(function* () {
-      const policy = {
-        runtimeMode: "approval-required",
-        interactionMode: "default",
-        cwd: "/repo",
-      } as const;
-      const modes = { supportedRuntimeModes: ["approval-required", "full-access"] } as const;
-      const onClaude = provider(claude, 50, modes);
-      const input = {
-        sourceSelection,
-        sameDriver: false,
-        preserveSelection: false,
-        settings: {
-          ...settings,
-          quotaFailoverMode: "cross-provider" as const,
-          quotaFailoverChains: { [codex]: [{ poolId: "claude", model: "model" }] },
-          quotaAccountPools: { claude: [claude] },
-        },
-        providers: [provider(codex, 100, modes), onClaude],
-        projectId,
-        now: Date.parse(start),
-        policyFor: () => Effect.succeed(policy),
-        runtimeModeAvailable: () => Effect.succeed(true),
-      };
-      const launch = {
-        ...input,
-        primary: fallback,
-        alternates: [],
-        driver: onClaude.driver,
-      };
-      assert.deepEqual((yield* selectWavePoolCandidates(input))?.candidates, []);
-      assert.isUndefined(yield* recheckWavePoolSelection(launch));
-      const fullAccess = { ...policy, runtimeMode: "full-access" } as const;
-      const unrestricted = { ...input, policyFor: () => Effect.succeed(fullAccess) };
-      assert.deepEqual((yield* selectWavePoolCandidates(unrestricted))?.candidates, [fallback]);
-      assert.deepEqual(
-        (yield* selectWavePoolCandidates({
-          ...unrestricted,
-          allowCrossPoolFailover: false,
-          settings: {
-            ...unrestricted.settings,
-            quotaAccountPools: { ...unrestricted.settings.quotaAccountPools, original: [codex] },
-          },
-        }))?.candidates,
-        [],
-      );
-      assert.deepEqual(
-        yield* recheckWavePoolSelection({ ...launch, policyFor: unrestricted.policyFor }),
-        fallback,
-      );
-      assert.isUndefined(yield* selectWavePoolCandidates({ ...input, sameDriver: true }));
-      const differentPolicy = yield* selectWavePoolCandidates({
-        ...unrestricted,
-        policyFor: ({ instanceId }) =>
-          Effect.succeed(
-            instanceId === claude ? { ...fullAccess, sandboxPolicy: "override" } : fullAccess,
-          ),
-      });
-      assert.isEmpty(differentPolicy?.candidates ?? []);
-      const projectDisabled = yield* selectWavePoolCandidates({
-        ...unrestricted,
-        settings: {
-          ...input.settings,
-          projectSettingsOverrides: {
-            [projectId]: { providerInstances: { [claude]: { enabled: false } } },
-          },
-        },
-      });
-      assert.deepEqual(projectDisabled?.candidates, []);
-    }),
-);
-
-it.effect(
-  "refuses an alternate if either the original or balanced primary policy is unresolved",
-  () =>
-    Effect.gen(function* () {
-      const policy = {
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: "/repo",
-      } as const;
-      const mode = { supportedRuntimeModes: ["full-access"] } as const;
-      const primary = { ...sourceSelection, instanceId: personal };
-      const alternate = { ...sourceSelection, instanceId: alias };
-      const input = {
-        sourceSelection,
-        primary,
-        alternates: [alternate],
-        driver,
-        settings: { ...settings, quotaAccountPools: { backup: [codex, personal, alias] } },
-        providers: [
-          provider(codex, 50, mode),
-          provider(personal, 100, mode),
-          provider(alias, 50, mode),
-        ],
-        projectId,
-        now: Date.parse(start),
-        policyFor: () => Effect.succeed(policy),
-        runtimeModeAvailable: () => Effect.succeed(true),
-      };
-      assert.deepEqual(yield* recheckWavePoolSelection(input), alternate);
-      for (const unavailable of [sourceSelection, primary]) {
-        assert.isUndefined(
-          yield* recheckWavePoolSelection({
-            ...input,
-            policyFor: ({ instanceId }) =>
-              Effect.succeed(instanceId === unavailable.instanceId ? undefined : policy),
-          }),
-        );
-      }
-      assert.isUndefined(
-        yield* recheckWavePoolSelection({
-          ...input,
-          runtimeModeAvailable: (instanceId) => Effect.succeed(instanceId !== codex),
-        }),
-      );
-    }),
-);
-
-it.effect(
   "checks target enablement, workspace options, and local runtime restrictions in order",
   () =>
     Effect.gen(function* () {
@@ -572,7 +437,7 @@ it.effect(
       const routingSettings: ServerSettings = {
         ...settings,
         quotaFailoverMode: "cross-provider",
-        quotaFailoverChains: { [codex]: [candidate, fallback] },
+        quotaFailoverChain: [candidate, fallback],
       };
       const input = {
         providers: [provider(codex, 100), available, provider(claude, 10)],
@@ -607,28 +472,26 @@ it.effect(
     }),
 );
 
-it.effect(
-  "uses the global 3-layer failover chain in order when no per-instance override exists",
-  () =>
-    Effect.gen(function* () {
-      const first = { instanceId: personal, model: "model" };
-      const second = { instanceId: claude, model: "model" };
-      const globalSettings: ServerSettings = {
-        ...settings,
-        quotaFailoverMode: "cross-provider",
-        quotaFailoverChain: [sourceSelection, first, second],
-      };
-      const providers = [provider(codex, 100), provider(personal, 10), provider(claude, 20)];
-      assert.deepEqual(
-        (yield* select({ providers, settings: globalSettings })).map(({ selection }) => selection),
-        [first, second],
-      );
-      assert.deepEqual(
-        (yield* select({
-          providers: [provider(codex, 100), provider(personal, 100), provider(claude, 20)],
-          settings: globalSettings,
-        })).map(({ selection }) => selection),
-        [second],
-      );
-    }),
+it.effect("uses the global failover chain in order", () =>
+  Effect.gen(function* () {
+    const first = { instanceId: personal, model: "model" };
+    const second = { instanceId: claude, model: "model" };
+    const globalSettings: ServerSettings = {
+      ...settings,
+      quotaFailoverMode: "cross-provider",
+      quotaFailoverChain: [sourceSelection, first, second],
+    };
+    const providers = [provider(codex, 100), provider(personal, 10), provider(claude, 20)];
+    assert.deepEqual(
+      (yield* select({ providers, settings: globalSettings })).map(({ selection }) => selection),
+      [first, second],
+    );
+    assert.deepEqual(
+      (yield* select({
+        providers: [provider(codex, 100), provider(personal, 100), provider(claude, 20)],
+        settings: globalSettings,
+      })).map(({ selection }) => selection),
+      [second],
+    );
+  }),
 );

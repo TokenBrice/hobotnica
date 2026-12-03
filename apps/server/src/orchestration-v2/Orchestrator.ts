@@ -74,7 +74,6 @@ import {
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
-  type OrchestrationV2WaveSeat,
   isTerminalDelegatedTaskStatus,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
@@ -125,7 +124,6 @@ import {
   pendingBackgroundTurnItems,
 } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
-import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -182,7 +180,6 @@ import {
 } from "./NotificationMailbox.ts";
 import { EventSinkV2, isEventSinkStreamOverflow } from "./EventSink.ts";
 import * as WaveCoordinator from "./WaveCoordinator.ts";
-import { recheckWavePoolSelection, selectWavePoolCandidates } from "./QuotaRoutingService.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -771,12 +768,7 @@ function commandThreadId(
     case "thread.settle":
     case "thread.auto-settle":
     case "thread.unsettle":
-    case "thread.snooze":
-    case "thread.unsnooze":
     case "thread.auto-settle.set":
-    case "thread.pin":
-    case "thread.unpin":
-    case "thread.pin.reorder":
     case "thread.active.reorder":
     case "thread.tag.set":
     case "thread.visit":
@@ -1092,31 +1084,6 @@ function legacyPullRequestLink(
       ...(existing?.endedWatch && { endedWatch: existing.endedWatch }),
     },
     existing?.watch,
-  );
-}
-
-type DelegationQuotaPreflight = {
-  readonly thread: OrchestrationV2AppThread;
-} & (
-  | { readonly type: "selection"; readonly selection: ModelSelection | undefined }
-  | { readonly type: "wave"; readonly seats: ReadonlyArray<OrchestrationV2WaveSeat> }
-);
-
-const CurrentDelegationQuota = Context.Reference<DelegationQuotaPreflight | undefined>(
-  "hobotnica/orchestration-v2/CurrentDelegationQuota",
-  { defaultValue: () => undefined },
-);
-
-function matchesDelegationQuotaWorkspace(
-  quota: DelegationQuotaPreflight,
-  thread: OrchestrationV2AppThread,
-) {
-  return (
-    quota.thread.id === thread.id &&
-    quota.thread.projectId === thread.projectId &&
-    quota.thread.worktreePath === thread.worktreePath &&
-    quota.thread.runtimeMode === thread.runtimeMode &&
-    quota.thread.interactionMode === thread.interactionMode
   );
 }
 
@@ -2878,11 +2845,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           modelSelectionsEqual(projection.thread.modelSelection, limited.modelSelection)
         ) {
           const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-          if (
-            settings.quotaFailoverMode !== "manual" &&
-            ((settings.quotaFailoverChains[limited.providerInstanceId]?.length ?? 0) > 0 ||
-              settings.quotaFailoverChain.length > 0)
-          )
+          if (settings.quotaFailoverMode !== "manual" && settings.quotaFailoverChain.length > 0)
             return;
         }
       }
@@ -4493,8 +4456,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       archivedAt: null,
       settledOverride: null,
       settledAt: null,
-      snoozedUntil: null,
-      snoozedAt: null,
       lastVisitedAt: null,
       deletedAt: null,
     };
@@ -4803,12 +4764,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly type:
           | "thread.settle"
           | "thread.unsettle"
-          | "thread.snooze"
-          | "thread.unsnooze"
           | "thread.auto-settle.set"
-          | "thread.pin"
-          | "thread.unpin"
-          | "thread.pin.reorder"
           | "thread.tag.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
@@ -4951,12 +4907,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       (command.type === "thread.settle" ||
         command.type === "thread.unsettle" ||
-        command.type === "thread.snooze" ||
-        command.type === "thread.unsnooze" ||
         command.type === "thread.auto-settle.set" ||
-        command.type === "thread.pin" ||
-        command.type === "thread.unpin" ||
-        command.type === "thread.pin.reorder" ||
         command.type === "thread.active.reorder" ||
         command.type === "thread.pull-request.sync") &&
       thread.archivedAt !== null
@@ -4967,18 +4918,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is archived.`,
       });
     }
-    // Reject reorder after unpin so a raced request cannot restore a cleared pin.
-    if (command.type === "thread.pin.reorder" && thread.pinnedAt == null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is not pinned and cannot be reordered.`,
-      });
-    }
-    if (
-      command.type === "thread.active.reorder" &&
-      (thread.pinnedAt != null || thread.settledOverride === "settled")
-    ) {
+    if (command.type === "thread.active.reorder" && thread.settledOverride === "settled") {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -5240,13 +5180,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const resetMs = Date.parse(command.limitRecovery.resetAt);
-      if (command.limitRecovery.snooze === true && resetMs <= DateTime.toEpochMillis(now)) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The reset time has passed. Retry the thread manually.",
-        });
-      }
       if (thread.settledOverride === "settled") {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -5285,72 +5218,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       restoredUnsettledAt = parsed.value;
     }
-    let snoozedUntil: DateTime.Utc | null = null;
-    if (command.type === "thread.snooze") {
-      const projection = yield* loadProjectionForCommand(command, ["runs", "runtimeRequests"], {
-        turnItemTypes: [],
-      });
-      const parsedSnoozedUntil = DateTime.make(command.snoozedUntil);
-      if (
-        Option.isNone(parsedSnoozedUntil) ||
-        DateTime.toEpochMillis(parsedSnoozedUntil.value) <= DateTime.toEpochMillis(now)
-      ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} snooze wake time ${command.snoozedUntil} is not in the future.`,
-        });
-      }
-      if (
-        projection.runtimeRequests.some(
-          (request) => request.status === "pending" && request.kind !== "user_input",
-        )
-      ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} has a pending approval and cannot be snoozed.`,
-        });
-      }
-      const queuedRuns = projection.runs.filter((run) => run.status === "queued");
-      const queuedMessages =
-        queuedRuns.length === 0
-          ? []
-          : (yield* loadProjectionForCommand(command, ["messages"], {
-              messageIds: queuedRuns.map((run) => run.userMessageId),
-            })).messages;
-      const automaticMessageIds = new Set(
-        queuedMessages
-          .filter(
-            (message) =>
-              message.notification !== undefined || message.delegatedCompletion !== undefined,
-          )
-          .map((message) => message.id),
-      );
-      const userRuns = queuedRuns.filter((run) => !automaticMessageIds.has(run.userMessageId));
-      // User work waiting behind a usage limit cannot start until the reset or the user acts.
-      const latest = latestExecutedRun(projection.runs);
-      const limitRecords =
-        userRuns.length === 0 || latest?.status !== "failed"
-          ? null
-          : yield* loadProjectionForCommand(command, ["turnItems", "providerSessions"], {
-              turnItemTypes: ["error"],
-              turnItemRunIds: [latest.id],
-            });
-      const heldBehindLimit =
-        limitRecords !== null &&
-        userRuns.every((run) =>
-          usageLimitHoldsQueue({ ...limitRecords, runs: projection.runs }, run.providerInstanceId),
-        );
-      if (userRuns.length > 0 && !heldBehindLimit) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} has a queued run and cannot be snoozed.`,
-        });
-      }
-      snoozedUntil = parsedSnoozedUntil.value;
-    }
     let markUnreadVisitedAt: DateTime.Utc | null = null;
     if (command.type === "thread.mark-unread") {
       const shell = yield* projectionStore
@@ -5373,28 +5240,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.settle": {
-          const wasPinned = thread.pinnedAt != null;
-          const alreadySettled =
-            thread.settledOverride === "settled" && thread.settledAt !== null && !wasPinned;
+          const alreadySettled = thread.settledOverride === "settled" && thread.settledAt !== null;
           return {
             ...thread,
             settledOverride: "settled",
             settledAt: alreadySettled ? thread.settledAt : (command.settledAt ?? now),
             // Settled threads refuse recovery, so an armed resume would stay hidden until un-settled.
             limitRecovery: thread.limitRecovery
-              ? { ...thread.limitRecovery, autoResume: false, snooze: false }
+              ? { ...thread.limitRecovery, autoResume: false }
               : thread.limitRecovery,
             pullRequests: thread.pullRequests?.map((link) => withPullRequestWatch(link, undefined)),
             unsettledAt: null,
-            pinnedAt: null,
-            pinOrderKey: null,
             activeOrderKey: null,
-            snoozedUntil: null,
-            snoozedAt: null,
-            updatedAt:
-              alreadySettled && thread.snoozedUntil == null && thread.snoozedAt == null
-                ? thread.updatedAt
-                : now,
+            updatedAt: alreadySettled ? thread.updatedAt : now,
           };
         }
         case "thread.unsettle": {
@@ -5411,68 +5269,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             updatedAt: alreadyPinnedActive ? thread.updatedAt : now,
           };
         }
-        case "thread.snooze": {
-          // Re-snoozing acknowledges the latest wake even at the same time; commandId deduplicates retries.
-          return {
-            ...thread,
-            snoozedUntil,
-            limitRecovery: thread.limitRecovery ? { ...thread.limitRecovery, snooze: false } : null,
-            snoozedAt: now,
-            updatedAt: now,
-          };
-        }
-        case "thread.unsnooze": {
-          const alreadyAwake = thread.snoozedUntil == null;
-          return {
-            ...thread,
-            snoozedUntil: null,
-            snoozedAt: null,
-            lastSnoozeWakeAt: alreadyAwake ? thread.lastSnoozeWakeAt : now,
-            updatedAt: alreadyAwake ? thread.updatedAt : now,
-          };
-        }
         case "thread.auto-settle.set": {
           const unchanged = command.enabled === (thread.autoSettleDisabledAt == null);
           return {
             ...thread,
             autoSettleDisabledAt: command.enabled ? null : (thread.autoSettleDisabledAt ?? now),
             updatedAt: unchanged ? thread.updatedAt : now,
-          };
-        }
-        case "thread.pin": {
-          const alreadyPinned = thread.pinnedAt != null;
-          const promotes = thread.settledOverride === "settled" || thread.snoozedUntil != null;
-          return {
-            ...thread,
-            pinnedAt: alreadyPinned ? thread.pinnedAt : now,
-            ...(alreadyPinned || command.orderKey === undefined
-              ? {}
-              : { pinOrderKey: command.orderKey }),
-            settledOverride:
-              thread.settledOverride === "settled" ? "active" : thread.settledOverride,
-            settledAt: thread.settledOverride === "settled" ? null : thread.settledAt,
-            ...(thread.settledOverride === "settled" ? { unsettledAt: now } : {}),
-            snoozedUntil: null,
-            snoozedAt: null,
-            lastSnoozeWakeAt: thread.snoozedUntil == null ? thread.lastSnoozeWakeAt : now,
-            updatedAt: alreadyPinned && !promotes ? thread.updatedAt : now,
-          };
-        }
-        case "thread.unpin": {
-          const alreadyUnpinned = thread.pinnedAt == null;
-          return {
-            ...thread,
-            pinnedAt: null,
-            pinOrderKey: null,
-            updatedAt: alreadyUnpinned ? thread.updatedAt : now,
-          };
-        }
-        case "thread.pin.reorder": {
-          const keyUnchanged = thread.pinOrderKey === command.orderKey;
-          return {
-            ...thread,
-            pinOrderKey: command.orderKey,
-            updatedAt: keyUnchanged ? thread.updatedAt : now,
           };
         }
         case "thread.active.reorder": {
@@ -5493,56 +5295,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : current.filter((tag) => tag !== command.tag),
           };
         }
-        case "thread.mark-unread": {
-          // Retire the wake before rewinding the visit, preserving its settlement timer.
-          const snoozeExpired =
-            thread.snoozedUntil != null &&
-            DateTime.toEpochMillis(thread.snoozedUntil) <= DateTime.toEpochMillis(now);
-          return {
-            ...thread,
-            lastVisitedAt: markUnreadVisitedAt,
-            ...(snoozeExpired
-              ? { snoozedUntil: null, snoozedAt: null, lastSnoozeWakeAt: thread.snoozedUntil }
-              : {}),
-          };
-        }
+        case "thread.mark-unread":
+          return { ...thread, lastVisitedAt: markUnreadVisitedAt };
         case "thread.metadata.update": {
-          const previousRecovery =
-            thread.limitRecovery?.runId === command.limitRecovery?.runId &&
-            thread.limitRecovery?.resetAt === command.limitRecovery?.resetAt
-              ? thread.limitRecovery
-              : null;
           const limitRecovery =
             command.limitRecovery === undefined
               ? thread.limitRecovery
               : command.limitRecovery === null
                 ? null
-                : {
-                    ...command.limitRecovery,
-                    autoResume:
-                      command.limitRecovery.autoResume ?? previousRecovery?.autoResume ?? false,
-                    snooze: command.limitRecovery.snooze ?? previousRecovery?.snooze ?? false,
-                    requestId: command.commandId,
-                  };
+                : { ...command.limitRecovery, requestId: command.commandId };
           return {
             ...thread,
             ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
-            ...(command.limitRecovery !== undefined &&
-            limitRecovery?.snooze === true &&
-            Date.parse(limitRecovery.resetAt) > DateTime.toEpochMillis(now)
-              ? {
-                  snoozedUntil: DateTime.makeUnsafe(limitRecovery.resetAt),
-                  // Recovery updates acknowledge the same stopped run; their timestamps must not trigger fresh failure wakes.
-                  snoozedAt: now,
-                }
-              : command.limitRecovery !== undefined &&
-                  thread.limitRecovery?.snooze &&
-                  thread.snoozedUntil != null &&
-                  DateTime.toEpochMillis(thread.snoozedUntil) ===
-                    Date.parse(thread.limitRecovery.resetAt)
-                ? { snoozedUntil: null, snoozedAt: null, lastSnoozeWakeAt: now }
-                : {}),
             ...(command.branch === undefined ? {} : { branch: command.branch }),
             ...(command.worktreePath === undefined ? {} : { worktreePath: command.worktreePath }),
             ...(command.linkedPullRequest === undefined
@@ -5949,18 +5714,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.settled" as const;
         case "thread.unsettle":
           return "thread.unsettled" as const;
-        case "thread.snooze":
-          return "thread.snoozed" as const;
-        case "thread.unsnooze":
-          return "thread.unsnoozed" as const;
         case "thread.auto-settle.set":
           return "thread.auto-settle-set" as const;
-        case "thread.pin":
-          return "thread.pinned" as const;
-        case "thread.unpin":
-          return "thread.unpinned" as const;
-        case "thread.pin.reorder":
-          return "thread.pin-reordered" as const;
         case "thread.active.reorder":
           return "thread.active-reordered" as const;
         case "thread.tag.set":
@@ -7372,7 +7127,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       thread.archivedAt !== null ||
       thread.deletedAt !== null ||
       thread.settledOverride === "settled" ||
-      (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > now) ||
       isProviderNativeSubagentThread(thread) ||
       (automatic &&
         isDelegatedAppThread(thread) &&
@@ -7744,8 +7498,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             candidate.status === "queued" && candidate.usageLimitContinuationOfRunId === run.id,
         ) ||
         projection.runtimeRequests.some((request) => request.status === "pending") ||
-        (projection.thread.snoozedUntil != null &&
-          DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now)) ||
         !(yield* limitRecoveryParentIsOpen(projection.thread))
       ) {
         yield* emit(
@@ -7755,16 +7507,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           type: "thread.metadata-updated",
           threadId: command.threadId,
           occurredAt: now,
-          payload: {
-            ...projection.thread,
-            ...(recovery?.autoResume &&
-            recovery.requestId === command.usageLimitRecoveryRequestId &&
-            recovery.runId === command.usageLimitContinuationOfRunId &&
-            projection.thread.snoozedUntil != null &&
-            DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now)
-              ? { limitRecovery: { ...recovery, requestId: command.commandId } }
-              : {}),
-          },
+          payload: projection.thread,
         });
         return;
       }
@@ -7901,32 +7644,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command,
       )({
         type: "thread.unsettled",
-        threadId: command.threadId,
-        providerInstanceId: thread.providerInstanceId,
-        occurredAt: now,
-        payload: thread,
-      });
-      projection = applyToProjection(projection, event);
-    }
-    // Background wakes, delegated completions and scheduled-task runs continue work the user
-    // already snoozed, so only a message someone actually sent ends the snooze.
-    const automaticWake =
-      command.notification !== undefined ||
-      command.delegatedCompletion !== undefined ||
-      command.scheduledTaskId !== undefined;
-    if (projection.thread.snoozedUntil != null && !automaticWake) {
-      const now = yield* DateTime.now;
-      const thread: OrchestrationV2AppThread = {
-        ...projection.thread,
-        snoozedUntil: null,
-        snoozedAt: null,
-        updatedAt: now,
-      };
-      const event = yield* emit(
-        events,
-        command,
-      )({
-        type: "thread.unsnoozed",
         threadId: command.threadId,
         providerInstanceId: thread.providerInstanceId,
         occurredAt: now,
@@ -10599,26 +10316,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? contextForkPin
           : { threadId: contextForkPin.threadId, runId: contextForkPin.runId };
 
-      const quota = yield* CurrentDelegationQuota;
-      if (wave === undefined && quota?.type === "selection") {
-        if (
-          !matchesDelegationQuotaWorkspace(quota, parentProjection.thread) ||
-          quota.selection === undefined ||
-          !resolveProjectProviderInstanceEnabled(
-            yield* serverSettings.getSettings.pipe(mapDispatchError(command)),
-            parentProjection.thread.projectId,
-            quota.selection.instanceId,
-          )
-        ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "No eligible provider with confirmed quota headroom for this delegated task.",
-          });
-        }
-        command = { ...command, modelSelection: quota.selection };
-      }
-
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
           (cause) =>
@@ -11100,55 +10797,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  const waveQuotaContext = Effect.fn("Orchestrator.waveQuotaContext")(function* (
-    parent: OrchestrationV2AppThread,
-  ) {
-    const adapters = new Set(yield* providerAdapters.list());
-    const providers =
-      quotaProviders === undefined
-        ? []
-        : (yield* quotaProviders.getProviders).filter(({ instanceId }) => adapters.has(instanceId));
-    const now = yield* Clock.currentTimeMillis;
-    return (seat: OrchestrationV2WaveSeat) => ({
-      providers,
-      now,
-      projectId: parent.projectId,
-      policyFor: Effect.fn("Orchestrator.waveSeatPolicy")(function* (
-        modelSelection: ModelSelection,
-      ) {
-        const policy = yield* runtimePolicy
-          .resolve({
-            thread: {
-              ...parent,
-              modelSelection,
-              runtimeMode: seat.runtimeMode,
-              interactionMode: seat.interactionMode,
-            },
-            modelSelection,
-          })
-          .pipe(Effect.orElseSucceed(() => undefined));
-        if (
-          policy?.runtimeMode === seat.runtimeMode &&
-          policy.interactionMode === seat.interactionMode
-        )
-          return policy;
-      }),
-      runtimeModeAvailable: (
-        instanceId: ProviderInstanceId,
-        { cwd, runtimeMode }: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-      ) =>
-        cwd === null || quotaProviders === undefined
-          ? Effect.succeed(false)
-          : quotaProviders
-              .runtimeModeLimits({ instanceId, scanCwd: cwd })
-              .pipe(
-                Effect.map(
-                  (limits) => limits !== null && !limits.some(({ mode }) => mode === runtimeMode),
-                ),
-              ),
-    });
-  });
-
   const dispatchWaveRequest = Effect.fn("Orchestrator.dispatchWaveRequest")(function* (
     command: Extract<OrchestrationV2ServerCommand, { type: "wave.request" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -11197,18 +10845,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `A wave can hold at most ${MAX_WAVE_SEATS} seats whose briefs total at most ${MAX_WAVE_TOTAL_BRIEF_BYTES} UTF-8 bytes.`,
       });
     }
-    const quota = yield* CurrentDelegationQuota;
-    if (quota?.type === "wave" && !matchesDelegationQuotaWorkspace(quota, parent.thread)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "The parent workspace or mode changed while resolving wave quota.",
-      });
-    }
-    const seats =
-      quota?.type === "wave"
-        ? quota.seats
-        : yield* WaveCoordinator.balanceSeats(manifest.seats, () => Effect.undefined);
     const { forkLatestStable, ...resolvedManifest } = manifest;
     const contextForkPin =
       forkLatestStable === true
@@ -11221,7 +10857,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       {
         ...resolvedManifest,
         ...(contextForkPin === undefined ? {} : { contextForkPin }),
-        seats,
       },
       yield* DateTime.now,
     );
@@ -11341,32 +10976,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             )
               return { refusal: "A wave seat exceeds the parent thread's current mode." };
             const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
-            const { modelSelection, alternates } = seat.target;
-            if (alternates !== undefined) {
-              const quota = yield* CurrentDelegationQuota;
-              const selected =
-                quota?.type === "selection" && matchesDelegationQuotaWorkspace(quota, parent)
-                  ? quota.selection
-                  : undefined;
-              const sourceId = seat.target.quotaPoolSourceSelection?.instanceId;
-              return selected === undefined ||
-                (seat.target.quotaPoolAllowCrossPoolFailover !== true &&
-                  (sourceId === undefined ||
-                    !Object.values(settings.quotaAccountPools).some(
-                      (members) =>
-                        members.includes(sourceId) && members.includes(selected.instanceId),
-                    ))) ||
-                !resolveProjectProviderInstanceEnabled(
-                  settings,
-                  parent.projectId,
-                  selected.instanceId,
-                )
-                ? {
-                    refusal:
-                      "No eligible provider with confirmed quota headroom for this wave seat.",
-                  }
-                : { modelSelection: selected };
-            }
+            const { modelSelection } = seat.target;
             if (
               !resolveProjectProviderInstanceEnabled(
                 settings,
@@ -11388,16 +10998,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (seat !== undefined && selection?.modelSelection !== undefined) {
       const seatEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const seatEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
-      const {
-        brief,
-        label,
-        contextForkPin,
-        alternates: _alternates,
-        quotaPoolDriver: _poolDriver,
-        quotaPoolSourceSelection: _poolSourceSelection,
-        quotaPoolAllowCrossPoolFailover: _allowCrossPoolFailover,
-        ...target
-      } = seat.target;
+      const { brief, label, contextForkPin, ...target } = seat.target;
       const result = yield* Effect.exit(
         dispatchDelegatedTaskRequest(
           {
@@ -12637,18 +12238,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         secretStatus: command.secretStatus,
         ...(answerGeneration === undefined ? {} : { answerGeneration }),
       };
-      if (command.secretStatus === "saved" && projection.thread.snoozedUntil != null) {
-        yield* emit(
-          events,
-          command,
-        )({
-          type: "thread.unsnoozed",
-          threadId: command.threadId,
-          providerInstanceId: projection.thread.providerInstanceId,
-          occurredAt: now,
-          payload: { ...projection.thread, snoozedUntil: null, snoozedAt: null, updatedAt: now },
-        });
-      }
       yield* emit(
         events,
         command,
@@ -12864,18 +12453,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             updatedAt: now,
             type: "link_request",
           };
-      if (!unchanged && command.linkStatus === "linked" && projection.thread.snoozedUntil != null) {
-        yield* emit(
-          events,
-          command,
-        )({
-          type: "thread.unsnoozed",
-          threadId: command.threadId,
-          providerInstanceId: projection.thread.providerInstanceId,
-          occurredAt: now,
-          payload: { ...projection.thread, snoozedUntil: null, snoozedAt: null, updatedAt: now },
-        });
-      }
       yield* emit(
         events,
         command,
@@ -13434,20 +13011,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
       }
       if (providerSessionId === null) return;
-      if (runtimeRequest.kind === "user_input" && resolvedNodeStatus === "completed") {
-        const thread = yield* projectionStore
-          .getThread(command.threadId)
-          .pipe(mapDispatchError(command));
-        if (thread.snoozedUntil != null) {
-          yield* emitEvent({
-            type: "thread.unsnoozed",
-            threadId: command.threadId,
-            providerInstanceId: thread.providerInstanceId,
-            occurredAt: now,
-            payload: { ...thread, snoozedUntil: null, snoozedAt: null, updatedAt: now },
-          });
-        }
-      }
       yield* Ref.update(effects, (existing) => [
         ...existing,
         {
@@ -15122,7 +14685,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runId: latest.id,
           resetAt: failure.resetAt,
           autoResume: false,
-          snooze: false,
         };
       }
     }
@@ -17865,7 +17427,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
         if (
           thread.settledOverride !== null ||
-          thread.pinnedAt != null ||
           thread.autoSettleDisabledAt != null ||
           DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt) ||
           (command.observedSequence !== undefined &&
@@ -17974,12 +17535,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       case "thread.settle":
       case "thread.unsettle":
-      case "thread.snooze":
-      case "thread.unsnooze":
       case "thread.auto-settle.set":
-      case "thread.pin":
-      case "thread.unpin":
-      case "thread.pin.reorder":
       case "thread.active.reorder":
       case "thread.tag.set":
       case "thread.mark-unread":
@@ -18900,91 +18456,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
-  const preflightDelegationQuota = Effect.fn("Orchestrator.preflightDelegationQuota")(function* (
-    command: OrchestratorDispatchCommand,
-  ): Effect.fn.Return<DelegationQuotaPreflight | undefined, OrchestratorV2Error> {
-    if (
-      command.type !== "delegated_task.request" &&
-      command.type !== "wave.request" &&
-      command.type !== "wave.member.launch"
-    )
-      return undefined;
-    if (command.type === "delegated_task.request" && command.quotaPoolRouting === undefined)
-      return undefined;
-    if (
-      command.type === "wave.request" &&
-      (command.manifest === undefined ||
-        command.manifest.seats.every((seat) => seat.quotaPoolRouting === undefined))
-    )
-      return undefined;
-    if (command.type === "wave.member.launch" && command.launchFailed === true) return undefined;
-    const receipt = yield* commandReceipts
-      .getByCommandId(command.commandId)
-      .pipe(mapDispatchError(command));
-    if (Option.isSome(receipt)) return undefined;
-    const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
-    if (
-      command.type !== "wave.member.launch" &&
-      Object.keys(settings.quotaAccountPools).length === 0
-    )
-      return undefined;
-    const seat =
-      command.type === "wave.member.launch"
-        ? yield* (
-            eventSink.waves?.seat(command.waveId, command.seatIndex) ?? Effect.undefined
-          ).pipe(mapDispatchError(command))
-        : undefined;
-    if (command.type === "wave.member.launch" && seat?.target.alternates === undefined)
-      return undefined;
-    const thread = yield* projectionStore
-      .getThread(command.parentThreadId)
-      .pipe(mapDispatchError(command));
-    const context = yield* waveQuotaContext(thread).pipe(mapDispatchError(command));
-    if (command.type === "wave.request" && command.manifest !== undefined) {
-      const balanced = yield* WaveCoordinator.balanceSeats(
-        command.manifest.seats,
-        (target, routing) =>
-          selectWavePoolCandidates({
-            ...context(target),
-            ...routing,
-            sourceSelection: target.modelSelection,
-            settings,
-          }),
-      ).pipe(mapDispatchError(command));
-      return { thread, type: "wave", seats: balanced };
-    }
-    if (command.type === "delegated_task.request" && command.quotaPoolRouting !== undefined) {
-      const pool = yield* selectWavePoolCandidates({
-        ...context({ ...command, brief: command.task }),
-        ...command.quotaPoolRouting,
-        sourceSelection: command.modelSelection,
-        settings,
-      }).pipe(mapDispatchError(command));
-      return pool === undefined
-        ? undefined
-        : { thread, type: "selection", selection: pool.candidates[0] };
-    }
-    if (seat?.target.alternates === undefined || seat.target.quotaPoolSourceSelection === undefined)
-      return undefined;
-    const selection = yield* recheckWavePoolSelection({
-      ...context(seat.target),
-      settings,
-      primary: seat.target.modelSelection,
-      sourceSelection: seat.target.quotaPoolSourceSelection,
-      alternates: seat.target.alternates,
-      driver: seat.target.quotaPoolDriver,
-      // Older seats did not record whether cross-pool routing was allowed.
-      allowCrossPoolFailover: seat.target.quotaPoolAllowCrossPoolFailover === true,
-    }).pipe(mapDispatchError(command));
-    return { thread, type: "selection", selection };
-  });
-
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestratorDispatchCommand) {
-    const quota = yield* preflightDelegationQuota(command);
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      dispatchWithReceiptEffect(command).pipe(Effect.provideService(CurrentDelegationQuota, quota)),
+      dispatchWithReceiptEffect(command),
     );
     // A fork holds its source's lock, so a source deletion and its fork never interleave. A
     // parent's lock comes before its side chats' locks. A side chat fork from a side chat or a
@@ -19995,7 +19471,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               stopped
                 ? {
                     ...command,
-                    limitRecovery: { ...input.limitRecovery, autoResume: false, snooze: false },
+                    limitRecovery: { ...input.limitRecovery, autoResume: false },
                   }
                 : command,
             );

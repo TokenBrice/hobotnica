@@ -7,8 +7,8 @@
         "id": "req-unary-1",
         "tag": "orchestration.dispatchCommand",
         "payload": {
-          "type": "thread.pin",
-          "commandId": "cmd-pin-1",
+          "type": "thread.active.reorder",
+          "commandId": "cmd-reorder-1",
           "threadId": "thread-main-1",
           "orderKey": "a0"
         },
@@ -153,8 +153,6 @@
                 "archivedAt": null,
                 "settledOverride": null,
                 "settledAt": null,
-                "pinnedAt": "2026-06-20T12:00:00.000Z",
-                "pinOrderKey": "a0",
                 "activeOrderKey": "b0",
                 "lastVisitedAt": "2026-06-20T12:01:00.000Z",
                 "opens": {
@@ -302,8 +300,8 @@
               "_tag": "Fail",
               "error": {
                 "_tag": "OrchestrationV2DispatchCommandError",
-                "commandId": "cmd-pin-fail",
-                "commandType": "thread.pin",
+                "commandId": "cmd-reorder-fail",
+                "commandType": "thread.active.reorder",
                 "message": "Thread not found."
               }
             }
@@ -515,8 +513,6 @@
             "archivedAt": null,
             "settledOverride": null,
             "settledAt": null,
-            "pinnedAt": "2026-06-20T12:00:00.000Z",
-            "pinOrderKey": "a0",
             "activeOrderKey": "b0",
             "lastVisitedAt": "2026-06-20T12:01:00.000Z",
             "opens": {
@@ -577,7 +573,6 @@
             "archivedAt": null,
             "settledOverride": "settled",
             "settledAt": "2026-06-20T12:00:00.000Z",
-            "pinnedAt": null,
             "lastVisitedAt": "2026-06-20T12:00:00.000Z",
             "deletedAt": null
           },
@@ -938,8 +933,6 @@
         "archivedAt": null,
         "settledOverride": null,
         "settledAt": null,
-        "pinnedAt": "2026-06-20T12:00:00.000Z",
-        "pinOrderKey": "a0",
         "activeOrderKey": "b0",
         "lastVisitedAt": "2026-06-20T12:01:00.000Z",
         "opens": {
@@ -1130,8 +1123,6 @@
           "archivedAt": null,
           "settledOverride": null,
           "settledAt": null,
-          "pinnedAt": "2026-06-20T12:00:00.000Z",
-          "pinOrderKey": "a0",
           "activeOrderKey": "b0",
           "lastVisitedAt": "2026-06-20T12:01:00.000Z",
           "opens": {
@@ -1192,7 +1183,6 @@
           "archivedAt": null,
           "settledOverride": "settled",
           "settledAt": "2026-06-20T12:00:00.000Z",
-          "pinnedAt": null,
           "lastVisitedAt": "2026-06-20T12:00:00.000Z",
           "deletedAt": null
         },
@@ -1459,8 +1449,6 @@
           "archivedAt": null,
           "settledOverride": null,
           "settledAt": null,
-          "pinnedAt": "2026-06-20T12:00:00.000Z",
-          "pinOrderKey": "a0",
           "activeOrderKey": "b0",
           "lastVisitedAt": "2026-06-20T12:01:00.000Z",
           "opens": {
@@ -2112,8 +2100,6 @@
           "archivedAt": null,
           "settledOverride": null,
           "settledAt": null,
-          "pinnedAt": "2026-06-20T12:00:00.000Z",
-          "pinOrderKey": "a0",
           "activeOrderKey": "b0",
           "lastVisitedAt": "2026-06-20T12:01:00.000Z",
           "opens": {
@@ -2701,8 +2687,6 @@
           "archivedAt": null,
           "settledOverride": null,
           "settledAt": null,
-          "pinnedAt": "2026-06-20T12:00:00.000Z",
-          "pinOrderKey": "a0",
           "activeOrderKey": "b0",
           "lastVisitedAt": "2026-06-20T12:01:00.000Z",
           "opens": {
@@ -3319,8 +3303,6 @@
             "archivedAt": null,
             "settledOverride": null,
             "settledAt": null,
-            "pinnedAt": "2026-06-20T12:00:00.000Z",
-            "pinOrderKey": "a0",
             "activeOrderKey": "b0",
             "lastVisitedAt": "2026-06-20T12:01:00.000Z",
             "opens": {
@@ -5416,8 +5398,6 @@
             "archivedAt": null,
             "settledOverride": null,
             "settledAt": null,
-            "pinnedAt": "2026-06-20T12:00:00.000Z",
-            "pinOrderKey": "a0",
             "activeOrderKey": "b0",
             "lastVisitedAt": "2026-06-20T12:01:00.000Z",
             "opens": {
@@ -6634,8 +6614,6 @@
           "fallbackModelSelection": null,
           "quotaFailoverMode": "manual",
           "quotaFailoverChain": [],
-          "quotaFailoverChains": {},
-          "quotaAccountPools": {},
           "defaultRuntimeMode": "full-access",
           "defaultInteractionMode": "default",
           "projectSettingsOverrides": {},
@@ -6645,33 +6623,7 @@
           "deviceOnboardingCompleted": false,
           "sidebarAutoSettleAfterDays": 7,
           "compactIdleThreads": false,
-          "snoozeLimitedThreads": false,
           "autoResumeLimitedThreads": false,
-          "snoozePresets": [
-            {
-              "kind": "after",
-              "minutes": 60
-            },
-            {
-              "kind": "after",
-              "minutes": 180
-            },
-            {
-              "kind": "at",
-              "day": "today",
-              "time": "18:00"
-            },
-            {
-              "kind": "at",
-              "day": "tomorrow",
-              "time": "09:00"
-            },
-            {
-              "kind": "at",
-              "day": "monday",
-              "time": "09:00"
-            }
-          ],
           "hiddenThreadTags": [],
           "hideTaggedThreads": false,
           "guestSharingEnabled": false,
@@ -6849,8 +6801,6 @@
           "fallbackModelSelection": null,
           "quotaFailoverMode": "manual",
           "quotaFailoverChain": [],
-          "quotaFailoverChains": {},
-          "quotaAccountPools": {},
           "defaultRuntimeMode": "full-access",
           "defaultInteractionMode": "default",
           "projectSettingsOverrides": {},
@@ -6860,33 +6810,7 @@
           "deviceOnboardingCompleted": false,
           "sidebarAutoSettleAfterDays": 7,
           "compactIdleThreads": false,
-          "snoozeLimitedThreads": false,
           "autoResumeLimitedThreads": false,
-          "snoozePresets": [
-            {
-              "kind": "after",
-              "minutes": 60
-            },
-            {
-              "kind": "after",
-              "minutes": 180
-            },
-            {
-              "kind": "at",
-              "day": "today",
-              "time": "18:00"
-            },
-            {
-              "kind": "at",
-              "day": "tomorrow",
-              "time": "09:00"
-            },
-            {
-              "kind": "at",
-              "day": "monday",
-              "time": "09:00"
-            }
-          ],
           "hiddenThreadTags": [],
           "hideTaggedThreads": false,
           "guestSharingEnabled": false,
@@ -7187,8 +7111,6 @@
           "archivedAt": null,
           "settledOverride": null,
           "settledAt": null,
-          "pinnedAt": "2026-06-20T12:00:00.000Z",
-          "pinOrderKey": "a0",
           "activeOrderKey": "b0",
           "lastVisitedAt": "2026-06-20T12:01:00.000Z",
           "opens": {
@@ -7473,8 +7395,6 @@
           "archivedAt": null,
           "settledOverride": null,
           "settledAt": null,
-          "pinnedAt": "2026-06-20T12:00:00.000Z",
-          "pinOrderKey": "a0",
           "activeOrderKey": "b0",
           "lastVisitedAt": "2026-06-20T12:01:00.000Z",
           "opens": {

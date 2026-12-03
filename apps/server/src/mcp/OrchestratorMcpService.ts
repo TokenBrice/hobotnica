@@ -142,7 +142,6 @@ import { isStoredEventStreamOverflow } from "../orchestration-v2/Orchestrator.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import { findBusyCheckoutThreads } from "../git/sharedCheckoutGuard.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -925,24 +924,9 @@ function mergeRosterSeatTarget(
         ? {}
         : { environmentId: overrideTarget.environmentId }),
       ...(overrideTarget.projectId === undefined ? {} : { projectId: overrideTarget.projectId }),
-      ...(overrideTarget.pinInstance === undefined
-        ? {}
-        : { pinInstance: overrideTarget.pinInstance }),
     },
     inheritParentOptions: !clearedBySeat,
   };
-}
-
-function delegatedQuotaRouting(target: OrchestratorMcpTarget | undefined) {
-  return target?.pinInstance === true
-    ? {}
-    : {
-        quotaPoolRouting: {
-          sameDriver: target?.driverKind !== undefined,
-          preserveSelection: target?.model !== undefined || target?.options !== undefined,
-          allowCrossPoolFailover: target?.providerInstanceId === undefined,
-        },
-      };
 }
 
 function waveRequestFingerprint(input: OrchestratorMcpDelegateWaveInput) {
@@ -1002,18 +986,6 @@ function threadSettlement(
   return {
     settled,
     settledAt: settled && thread.settledAt !== null ? DateTime.formatIso(thread.settledAt) : null,
-  };
-}
-
-function threadSnooze(
-  thread: Parameters<typeof isSnoozed>[0],
-  nowMs: number,
-): Pick<OrchestratorMcpThreadListItem, "snoozed" | "snoozedUntil"> {
-  const snoozed = isSnoozed(thread, nowMs);
-  return {
-    snoozed,
-    snoozedUntil:
-      snoozed && thread.snoozedUntil != null ? DateTime.formatIso(thread.snoozedUntil) : null,
   };
 }
 
@@ -1096,7 +1068,6 @@ export function listedThreadStatus(shell: OrchestrationV2ThreadShell) {
 function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
-  nowMs: number,
 ): OrchestratorMcpThreadListItem {
   return {
     threadId: shell.id,
@@ -1114,8 +1085,6 @@ function listItemFromShell(
     linkedPullRequest: shell.linkedPullRequest ?? null,
     ...threadPullRequests(shell.pullRequests),
     ...threadSettlement(shell),
-    ...threadSnooze(shell, nowMs),
-    pinned: shell.pinnedAt != null,
     ...threadBackgroundWork(shell),
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
@@ -1132,7 +1101,6 @@ function threadDetail(
   runCount: number,
   itemCount: number,
   shell: OrchestrationV2ThreadShell,
-  nowMs: number,
   firstPage: boolean,
 ): OrchestratorMcpThreadDetail {
   const latest = ThreadManagementService.latestRun(projection);
@@ -1182,8 +1150,6 @@ function threadDetail(
     ).length,
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
-    ...threadSnooze(shell, nowMs),
-    pinned: shell.pinnedAt != null,
     ...threadBackgroundWork(shell),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
@@ -3423,7 +3389,6 @@ const make = Effect.gen(function* () {
               ? capabilityQuotaHeadroom(
                   provider,
                   listed.map(({ slug }) => slug),
-                  settings,
                   now,
                 )
               : {}),
@@ -3717,7 +3682,6 @@ const make = Effect.gen(function* () {
               : { maxAutoContinuations: input.maxAutoContinuations }),
             ...(task.title === undefined ? {} : { label: task.title }),
             modelSelection: target.modelSelection,
-            ...delegatedQuotaRouting(task.target),
             runtimeMode,
             interactionMode,
             ...(readOnlyRole(task.role) ? { workspaceAccess: "read_only" as const } : {}),
@@ -3909,7 +3873,6 @@ const make = Effect.gen(function* () {
               parentNodeId,
               task: digest === "" ? brief : `${brief}\n\nParent conversation digest:\n${digest}`,
               ...(input.contextMode === "fork_latest_stable" ? { forkLatestStable: true } : {}),
-              ...delegatedQuotaRouting(input.target),
               ...(input.wakeGroup === undefined ? {} : { wakeGroup: input.wakeGroup }),
               ...(input.executionTimeoutMs === undefined
                 ? {}
@@ -4223,7 +4186,6 @@ const make = Effect.gen(function* () {
           includeSubagents: input.includeSubagents === true,
         })
         .pipe(Effect.mapError(listFailure));
-      const nowMs = yield* Clock.currentTimeMillis;
       // An empty list is no filter: clients that fill every optional field send `[]`.
       const statuses =
         input.statuses === undefined || input.statuses.length === 0
@@ -4252,12 +4214,6 @@ const make = Effect.gen(function* () {
         .filter(
           (thread) =>
             titleContains === undefined || thread.title.toLocaleLowerCase().includes(titleContains),
-        )
-        // Only a snooze that ends later can hold, so the rest skip building a shell.
-        .filter(
-          (thread) =>
-            input.snoozed !== true ||
-            (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs),
         );
       // Shells are the costly part, so build them only for the threads the page needs.
       const shellsOf = (threads: ReadonlyArray<{ readonly id: ThreadId }>) =>
@@ -4276,16 +4232,14 @@ const make = Effect.gen(function* () {
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
       let page: ReadonlyArray<OrchestrationV2ThreadShell>;
       let total: number;
-      if (statuses === null && input.snoozed === undefined) {
+      if (statuses === null) {
         total = candidates.length;
         page = yield* shellsOf(candidates.slice(cursor, cursor + limit));
       } else {
-        // Status and snooze state are derived from the shell.
-        const filtered = (yield* shellsOf(candidates))
-          .filter((thread) => statuses === null || statuses.has(listedThreadStatus(thread)))
-          .filter(
-            (thread) => input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed,
-          );
+        // Status is derived from the shell.
+        const filtered = (yield* shellsOf(candidates)).filter((thread) =>
+          statuses.has(listedThreadStatus(thread)),
+        );
         total = filtered.length;
         page = filtered.slice(cursor, cursor + limit);
       }
@@ -4293,7 +4247,7 @@ const make = Effect.gen(function* () {
       return {
         projectId,
         currentThreadId: parent?.thread.id ?? null,
-        threads: page.map((shell) => listItemFromShell(scope, shell, nowMs)),
+        threads: page.map((shell) => listItemFromShell(scope, shell)),
         nextCursor,
         total,
       } satisfies OrchestratorMcpThreadListResult;
@@ -4344,7 +4298,6 @@ const make = Effect.gen(function* () {
         runCount,
         timeline.totalItems,
         shell,
-        yield* Clock.currentTimeMillis,
         input.afterPosition === undefined &&
           input.itemId === undefined &&
           (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),

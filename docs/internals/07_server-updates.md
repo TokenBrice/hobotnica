@@ -54,5 +54,5 @@ reconciles in-flight orchestration work on shutdown and startup:
 - On activation, reconcile queued runs held by a drain even if the previous process already cleared
   the restart intent.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
-- Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a
+- Never auto-continue a turn that is archived, settled, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).

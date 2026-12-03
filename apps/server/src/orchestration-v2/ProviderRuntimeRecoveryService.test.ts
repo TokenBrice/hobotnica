@@ -439,7 +439,7 @@ it.effect.each([
   "running",
   "running-delegated",
   "running-delegated-capped",
-  "running-delegated-snoozed",
+  "running-delegated-legacy-snooze",
   "running-delegated-stopped",
   "running-resume",
 ] as const)("recovers $0 work after restart", (scenario) => {
@@ -449,14 +449,17 @@ it.effect.each([
       ? "running"
       : scenario;
   const fenced = scenario === "starting-scheduled-fenced";
-  const resent = scenario === "starting-scheduled" || scenario === "running-delegated";
+  // A snooze persisted before snoozing was removed no longer holds a restart continuation.
+  const resent =
+    scenario === "starting-scheduled" ||
+    scenario === "running-delegated" ||
+    scenario === "running-delegated-legacy-snooze";
   const terminalized =
     fenced ||
     status === "preparing" ||
     scenario === "starting-own-request" ||
     scenario === "starting-steered" ||
     scenario === "running-delegated-capped" ||
-    scenario === "running-delegated-snoozed" ||
     scenario === "running-delegated-stopped" ||
     scenario === "running-resume";
   const startedAt =
@@ -477,10 +480,9 @@ it.effect.each([
       archivedAt: null,
       deletedAt: null,
       settledOverride: null,
-      snoozedUntil:
-        scenario === "running-delegated-snoozed"
-          ? DateTime.makeUnsafe("2099-07-25T09:00:00.000Z")
-          : null,
+      ...(scenario === "running-delegated-legacy-snooze"
+        ? { snoozedUntil: DateTime.makeUnsafe("2099-07-25T09:00:00.000Z") }
+        : {}),
       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
       forkedFrom: null,
       ...(scenario === "running-resume"

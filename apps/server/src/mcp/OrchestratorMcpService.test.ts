@@ -5276,18 +5276,10 @@ describe("OrchestratorMcpService thread list", () => {
     capabilities: new Set(["orchestration"]),
     issuedAt: 1,
   };
-  const shell = (
-    id: string,
-    projectId: string,
-    snoozed: boolean,
-    waiting = false,
-    pinned = false,
-  ) => ({
+  const shell = (id: string, projectId: string, waiting = false) => ({
     ...liveThreadShell(ThreadId.make(id)),
     projectId: ProjectId.make(projectId),
     status: "completed" as const,
-    snoozedUntil: snoozed ? DateTime.makeUnsafe("2099-01-01T00:00:00Z") : null,
-    pinnedAt: pinned ? DateTime.makeUnsafe("2026-01-01T00:00:00Z") : null,
     blockedOnThreadWait: waiting,
     pendingBackgroundTasks: waiting
       ? [
@@ -5304,23 +5296,23 @@ describe("OrchestratorMcpService thread list", () => {
       : [],
   });
   const shells = [
-    shell("thread:a-snoozed", "project:a", true),
-    shell("thread:a-awake", "project:a", false),
-    shell("thread:b-snoozed", "project:b", true, true, true),
+    shell("thread:a-first", "project:a"),
+    shell("thread:a-second", "project:a"),
+    shell("thread:b-waiting", "project:b", true),
     {
-      ...shell("thread:a-awaiting-command", "project:a", false),
+      ...shell("thread:a-awaiting-command", "project:a"),
       activityRunStatus: null,
       pendingBackgroundTasks: [
         { taskId: "sleep-600", kind: "command" as const, awaited: true as const },
       ],
     },
     {
-      ...shell("thread:c-settled", "project:c", false),
+      ...shell("thread:c-settled", "project:c"),
       settledOverride: "settled" as const,
       settledAt: DateTime.makeUnsafe("2026-01-02T00:00:00Z"),
     },
     {
-      ...shell("thread:c-awaiting-command", "project:c", false),
+      ...shell("thread:c-awaiting-command", "project:c"),
       activityRunStatus: null,
       pendingBackgroundTasks: [
         { taskId: "sleep-600", kind: "command" as const, awaited: true as const },
@@ -5381,28 +5373,24 @@ describe("OrchestratorMcpService thread list", () => {
     ),
   );
 
-  it.effect("lists snoozed threads across every project with allProjects", () =>
+  it.effect("lists threads across every project with allProjects", () =>
     Effect.gen(function* () {
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
       const listed = yield* mcp.listThreads(client, {
         allProjects: true,
         projectId: ProjectId.make("project:a"),
-        snoozed: true,
       });
       assert.equal(listed.projectId, null);
-      assert.deepStrictEqual(
-        listed.threads.map((thread) => [thread.threadId, thread.projectId]),
-        [
-          ["thread:a-snoozed", "project:a"],
-          ["thread:b-snoozed", "project:b"],
-        ],
+      assert.includeMembers(
+        listed.threads.map((thread) => thread.projectId),
+        ["project:a", "project:b"],
       );
+      const listedById = new Map(listed.threads.map((thread) => [thread.threadId, thread]));
       assert.deepStrictEqual(
-        listed.threads.map((thread) => thread.pinned),
-        [false, true],
-      );
-      assert.deepStrictEqual(
-        listed.threads.map((thread) => [thread.blockedOnThreadWait, thread.pendingBackgroundTasks]),
+        ["thread:a-first", "thread:b-waiting"].map((id) => {
+          const thread = listedById.get(ThreadId.make(id));
+          return [thread?.blockedOnThreadWait, thread?.pendingBackgroundTasks];
+        }),
         [
           [false, []],
           [
@@ -5476,9 +5464,9 @@ describe("OrchestratorMcpService thread list", () => {
       });
       assert.deepStrictEqual(
         [listed.threads.map((thread) => thread.threadId), listed.total, listed.nextCursor],
-        [["thread:a-snoozed"], 3, 1],
+        [["thread:a-first"], 3, 1],
       );
-      assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-snoozed")]]);
+      assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-first")]]);
     }).pipe(Effect.provide(service)),
   );
 

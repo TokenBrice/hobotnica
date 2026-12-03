@@ -1,7 +1,6 @@
 /**
- * Fractional order keys for the sidebar's Pinned section. Keys are lowercase
- * digit strings compared as plain strings; a smaller key sorts higher. Shared
- * so the server places an agent-issued pin the same way a client pin is placed.
+ * Fractional order keys for the sidebar's manual thread order. Keys are lowercase
+ * digit strings compared as plain strings; a smaller key sorts higher.
  */
 const PIN_ORDER_DIGITS = "abcdefghijklmnopqrstuvwxyz";
 /** Prefix of a tier that sorts before every plain key (see `activeThreadSortKey`). */
@@ -37,7 +36,7 @@ function pinOrderMidpoint(a: string, b: string): string {
 }
 
 /** Key that sorts strictly between two neighbors; null bounds mean "top of
-    the pinned block" / "bottom of the keyed run". Returns null instead of
+    the keyed run" / "bottom of the keyed run". Returns null instead of
     throwing when existing keys are corrupt or out of order — callers fall
     back to rewriting the section. */
 export function pinOrderKeyBetween(before: string | null, after: string | null): string | null {
@@ -51,24 +50,6 @@ export function pinOrderKeyBetween(before: string | null, after: string | null):
     return tier + pinOrderMidpoint(a.slice(tier.length), b.slice(tier.length));
   if (a.startsWith(tier)) return tier + pinOrderMidpoint(a.slice(tier.length), "");
   return pinOrderMidpoint(a, b);
-}
-
-/** Key for a newly pinned thread at the top of the pinned run: before the
-    smallest existing key, or a fresh key when there is none. Null only when
-    no key sorts before a corrupt smallest key; callers then send no key. */
-export function topOfPinnedRunOrderKey(
-  existingKeys: Iterable<string | null | undefined>,
-): string | null {
-  let firstKey: string | null = null;
-  for (const key of existingKeys) {
-    if (key == null) continue;
-    if (firstKey === null || key < firstKey) firstKey = key;
-  }
-  const between = pinOrderKeyBetween(null, firstKey);
-  if (between !== null || firstKey === null) return between;
-  // Nothing fits below a corrupt minimum like "a"; the leading tier still sorts ahead of plain keys.
-  const leadingKey = LEADING_ORDER_TIER + pinOrderMidpoint("", "");
-  return leadingKey < firstKey ? leadingKey : null;
 }
 
 export function generateSpreadPinOrderKeys(count: number): string[] {
