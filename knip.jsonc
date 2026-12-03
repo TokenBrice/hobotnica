@@ -16,7 +16,7 @@
       "project": ["*.{js,mjs,cjs,ts,mts,cts}", ".github/**/*.cjs"],
     },
     "scripts": {
-      "entry": ["setup-worktree.ts"],
+      "entry": ["setup-worktree.ts", "knip-contracts.config.ts"],
       // Repository tooling, never shipped: no `!` suffix keeps it out of production.
       "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}"],
     },
@@ -56,7 +56,7 @@
     "packages/contracts": {
       "includeEntryExports": true,
       // Read by path from scripts/generate-cockpit-wire-types.ts, never imported.
-      "entry": ["scripts/cockpitWireTypes.source.ts"],
+      "entry": ["scripts/cockpitWireTypes.source.ts!"],
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
         "!{scripts,test}/**!",

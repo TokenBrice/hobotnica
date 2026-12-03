@@ -1,7 +1,13 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  checkKnipProduction,
   compareToBaseline,
   findingsFromReport,
   KnipReport,
@@ -20,7 +26,27 @@ const report = Schema.decodeSync(KnipReport)(
         dependencies: [{ name: "stream-json" }, { name: "stream-chain" }],
         files: [],
       },
-      { file: "apps/server/src/Scope.ts", binaries: [{ name: "systemd-run" }] },
+      {
+        file: "apps/server/src/Scope.ts",
+        binaries: [{ name: "systemd-run" }],
+        exports: [{ name: "Zebra" }, { name: "Apple" }],
+      },
+      {
+        file: "packages/contracts/src/rpc.ts",
+        exports: [{ name: "UnusedRpc" }],
+      },
+      {
+        file: "packages/shared/src/testing/fixture.ts",
+        exports: [{ name: "TestFixture" }],
+      },
+      {
+        file: "apps/server/src/testUtils/fixture.ts",
+        exports: [{ name: "TestFixture" }],
+      },
+      {
+        file: "apps/server/src/Scope.testkit.ts",
+        exports: [{ name: "TestFixture" }],
+      },
     ],
   }),
 );
@@ -29,11 +55,25 @@ const baseline: Findings = {
   files: ["apps/server/src/a.ts", "apps/server/src/b.ts"],
   dependencies: ["apps/server/package.json:stream-chain", "apps/server/package.json:stream-json"],
   binaries: ["apps/server/src/Scope.ts:systemd-run"],
+  exports: [
+    "apps/server/src/Scope.ts:Apple",
+    "apps/server/src/Scope.ts:Zebra",
+    "packages/contracts/src/rpc.ts:UnusedRpc",
+  ],
 };
 
 describe("check-knip-production", () => {
-  it("keys files by path and dependencies and binaries by their file, sorted", () => {
+  it("sorts findings by file and name and excludes test harness exports", () => {
     expect(findingsFromReport(report)).toEqual(baseline);
+  });
+
+  it("scopes the contracts report to contract exports", () => {
+    expect(findingsFromReport(report, true)).toEqual({
+      files: [],
+      dependencies: [],
+      binaries: [],
+      exports: ["packages/contracts/src/rpc.ts:UnusedRpc"],
+    });
   });
 
   it("passes when Knip reports exactly the baseline", () => {
@@ -41,18 +81,25 @@ describe("check-knip-production", () => {
   });
 
   it("fails on a finding the baseline does not list", () => {
-    const current = { ...baseline, files: [...baseline.files, "apps/server/src/c.ts"] };
-    expect(compareToBaseline(baseline, current).added.files).toEqual(["apps/server/src/c.ts"]);
-    expect(ratchetFailure(baseline, current, 1)).toContain("files: apps/server/src/c.ts");
+    const current = {
+      ...baseline,
+      exports: [...baseline.exports, "packages/contracts/src/rpc.ts:NewRpc"],
+    };
+    expect(compareToBaseline(baseline, current).added.exports).toEqual([
+      "packages/contracts/src/rpc.ts:NewRpc",
+    ]);
+    expect(ratchetFailure(baseline, current, 0)).toContain(
+      "exports: packages/contracts/src/rpc.ts:NewRpc",
+    );
   });
 
   it("fails on a baseline entry Knip no longer reports, so the baseline shrinks", () => {
-    const current = { ...baseline, dependencies: ["apps/server/package.json:stream-json"] };
-    expect(compareToBaseline(baseline, current).stale.dependencies).toEqual([
-      "apps/server/package.json:stream-chain",
+    const current = { ...baseline, exports: baseline.exports.slice(1) };
+    expect(compareToBaseline(baseline, current).stale.exports).toEqual([
+      "apps/server/src/Scope.ts:Apple",
     ]);
     expect(ratchetFailure(baseline, current, 0)).toContain(
-      "no longer reports. Remove them:\n  dependencies: apps/server/package.json:stream-chain",
+      "no longer reports. Remove them:\n  exports: apps/server/src/Scope.ts:Apple",
     );
   });
 
@@ -61,7 +108,7 @@ describe("check-knip-production", () => {
   });
 
   it("passes on an empty baseline once every orphan is gone", () => {
-    const empty: Findings = { files: [], dependencies: [], binaries: [] };
+    const empty: Findings = { files: [], dependencies: [], binaries: [], exports: [] };
     expect(ratchetFailure(empty, empty, 0)).toBeUndefined();
   });
 
@@ -72,7 +119,92 @@ describe("check-knip-production", () => {
         files: ["b.ts", "a.ts"],
         dependencies: ["x:y", "x:y"],
         binaries: [],
+        exports: ["src/z.ts:Zebra", "src/a.ts:Apple", "src/a.ts:Apple"],
       }),
-    ).toEqual(["files", "dependencies"]);
+    ).toEqual(["files", "dependencies", "exports"]);
   });
 });
+
+effectIt.live("ratchets schemas against actual Knip results across production workspaces", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "knip-contracts-test-" });
+    const write = Effect.fnUntraced(function* (file: string, contents: string) {
+      const target = path.join(root, file);
+      yield* fs.makeDirectory(path.dirname(target), { recursive: true });
+      yield* fs.writeFileString(target, contents);
+    });
+
+    yield* write(
+      "package.json",
+      JSON.stringify({ name: "fixture", workspaces: ["apps/*", "packages/*"] }),
+    );
+    yield* write(
+      "packages/contracts/package.json",
+      JSON.stringify({
+        name: "@hobotnica/contracts",
+        exports: "./src/index.ts",
+        dependencies: { effect: "*" },
+      }),
+    );
+    yield* write(
+      "packages/contracts/src/index.ts",
+      `
+      import * as Schema from "effect/Schema";
+      export const ServerSchema = Schema.String;
+      export const CockpitSchema = Schema.Number;
+      export const SharedSchema = Schema.Boolean;
+      export const GeneratedSchema = Schema.Literal("generator");
+      export const DeadSchema = Schema.Literal("unused");
+    `,
+    );
+    yield* write(
+      "packages/contracts/scripts/cockpitWireTypes.source.ts",
+      'import type { GeneratedSchema } from "../src/index.ts"; export type Wire = typeof GeneratedSchema;',
+    );
+    const consumers = [
+      ["apps/server", "src/bin.ts", "ServerSchema"],
+      ["apps/cockpit", "src/index.ts", "CockpitSchema"],
+      ["packages/shared", "src/index.ts", "SharedSchema"],
+    ] as const;
+    for (const [dir, entry, schema] of consumers) {
+      yield* write(
+        `${dir}/package.json`,
+        JSON.stringify({
+          name: `@fixture/${path.basename(dir)}`,
+          exports: `./${entry}`,
+          dependencies: { "@hobotnica/contracts": "*" },
+        }),
+      );
+      yield* write(
+        `${dir}/${entry}`,
+        `
+        import { ${schema} } from "@hobotnica/contracts";
+        console.log(${schema});
+        export const UnusedOutsideContracts = true;
+      `,
+      );
+    }
+    yield* fs.makeDirectory(path.join(root, "node_modules/@hobotnica"), { recursive: true });
+    yield* fs.symlink(
+      path.join(root, "packages/contracts"),
+      path.join(root, "node_modules/@hobotnica/contracts"),
+    );
+    yield* fs.symlink(
+      path.dirname(yield* path.fromFileUrl(new URL(import.meta.resolve("effect/package.json")))),
+      path.join(root, "node_modules/effect"),
+    );
+    yield* write(
+      "scripts/knip-contracts-baseline.json",
+      JSON.stringify({
+        files: [],
+        dependencies: [],
+        binaries: [],
+        exports: ["packages/contracts/src/index.ts:DeadSchema"],
+      }),
+    );
+
+    yield* checkKnipProduction(root, true);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

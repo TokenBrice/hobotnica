@@ -30,7 +30,12 @@ export default defineConfig({
     tasks: {
       "knip:check:all": {
         command: 'node -e ""',
-        dependsOn: ["knip:check:files", "knip:check:exports", "knip:check:production"],
+        dependsOn: [
+          "knip:check:files",
+          "knip:check:exports",
+          "knip:check:production",
+          "knip:check:contracts",
+        ],
         cache: false,
       },
     },

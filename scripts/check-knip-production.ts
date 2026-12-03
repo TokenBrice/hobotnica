@@ -8,26 +8,22 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Command } from "effect/cli";
+import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 // Ratchets `knip --production`: production code that no production entry reaches.
 // Known orphans stay in the baseline until they are deleted. A new finding fails, and
 // so does a baseline entry Knip no longer reports, so the baseline only shrinks.
 
-export const issueTypes = ["files", "dependencies", "binaries"] as const;
+export const issueTypes = ["files", "dependencies", "binaries", "exports"] as const;
 type IssueType = (typeof issueTypes)[number];
 export type Findings = { readonly [Type in IssueType]: ReadonlyArray<string> };
 
-export const baselineFile = "scripts/knip-production-baseline.json";
-export const knipArgs = [
-  "--production",
-  "--include",
-  issueTypes.join(","),
-  "--treat-config-hints-as-errors",
-  "--reporter",
-  "json",
-];
+const productionBaselineFile = "scripts/knip-production-baseline.json";
+const contractsBaselineFile = "scripts/knip-contracts-baseline.json";
+const contractsConfig = new URL("./knip-contracts.config.ts", import.meta.url);
+const testSource =
+  /(?:[./](?:testkit|testFixtures|testing)\.ts$|\/(?:testkit|testUtils|testing|testFixtures|fixtures)\/)/;
 
 const Named = Schema.Array(Schema.Struct({ name: Schema.String }));
 export const KnipReport = Schema.fromJsonString(
@@ -38,6 +34,7 @@ export const KnipReport = Schema.fromJsonString(
         files: Schema.optional(Named),
         dependencies: Schema.optional(Named),
         binaries: Schema.optional(Named),
+        exports: Schema.optional(Named),
       }),
     ),
   }),
@@ -47,6 +44,7 @@ const Baseline = Schema.fromJsonString(
     files: Schema.Array(Schema.String),
     dependencies: Schema.Array(Schema.String),
     binaries: Schema.Array(Schema.String),
+    exports: Schema.Array(Schema.String),
   }),
 );
 
@@ -62,17 +60,38 @@ export class KnipProductionError extends Schema.TaggedError<KnipProductionError>
   }
 }
 
-// Files are keyed by path; dependencies and binaries by `<manifest or source>:<name>`.
-export function findingsFromReport(report: typeof KnipReport.Type): Findings {
+// Key files by path and named issues by `<manifest or source>:<name>`.
+export function findingsFromReport(report: typeof KnipReport.Type, contracts = false): Findings {
   const keys = (type: IssueType) =>
     [
       ...new Set(
-        report.issues.flatMap((row) =>
-          (row[type] ?? []).map(({ name }) => (type === "files" ? name : `${row.file}:${name}`)),
-        ),
+        report.issues.flatMap((row) => {
+          if (
+            contracts &&
+            (type !== "exports" || !row.file.startsWith("packages/contracts/src/"))
+          ) {
+            return [];
+          }
+          if (
+            type === "exports" &&
+            (!/^(apps|packages)\//.test(row.file) ||
+              /^packages\/[^/]+-testing\//.test(row.file) ||
+              testSource.test(row.file))
+          ) {
+            return [];
+          }
+          return (row[type] ?? []).map(({ name }) =>
+            type === "files" ? name : `${row.file}:${name}`,
+          );
+        }),
       ),
     ].sort();
-  return { files: keys("files"), dependencies: keys("dependencies"), binaries: keys("binaries") };
+  return {
+    files: keys("files"),
+    dependencies: keys("dependencies"),
+    binaries: keys("binaries"),
+    exports: keys("exports"),
+  };
 }
 
 // Sorted and unique, so deleting an orphan is a one-line diff.
@@ -89,6 +108,7 @@ export function compareToBaseline(baseline: Findings, current: Findings) {
     files: from.files.filter((entry) => !other.files.includes(entry)),
     dependencies: from.dependencies.filter((entry) => !other.dependencies.includes(entry)),
     binaries: from.binaries.filter((entry) => !other.binaries.includes(entry)),
+    exports: from.exports.filter((entry) => !other.exports.includes(entry)),
   });
   return { added: without(current, baseline), stale: without(baseline, current) };
 }
@@ -100,7 +120,12 @@ const listFindings = (findings: Findings) =>
   issueTypes.flatMap((type) => findings[type].map((entry) => `  ${type}: ${entry}`)).join("\n");
 
 // Returns the failure report, or undefined when the ratchet holds.
-export function ratchetFailure(baseline: Findings, current: Findings, knipExitCode: number) {
+export function ratchetFailure(
+  baseline: Findings,
+  current: Findings,
+  knipExitCode: number,
+  baselineFile = productionBaselineFile,
+) {
   const { added, stale } = compareToBaseline(baseline, current);
   const problems = [
     ...(countFindings(added) > 0
@@ -118,9 +143,7 @@ export function ratchetFailure(baseline: Findings, current: Findings, knipExitCo
       : []),
   ];
   if (problems.length === 0 && knipExitCode !== 0) {
-    problems.push(
-      `knip exited with ${knipExitCode} on a report matching the baseline. Run \`vp run knip:production\` for details.`,
-    );
+    problems.push(`knip exited with ${knipExitCode} on a report matching ${baselineFile}.`);
   }
   return problems.length > 0 ? problems.join("\n\n") : undefined;
 }
@@ -134,7 +157,11 @@ const collectText = <E>(stream: Stream.Stream<Uint8Array, E>) =>
     ),
   );
 
-export const checkKnipProduction = Effect.fn("checkKnipProduction")(function* (root: string) {
+export const checkKnipProduction = Effect.fn("checkKnipProduction")(function* (
+  root: string,
+  contracts = false,
+) {
+  const baselineFile = contracts ? contractsBaselineFile : productionBaselineFile;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -150,13 +177,17 @@ export const checkKnipProduction = Effect.fn("checkKnipProduction")(function* (r
 
   // knip exports no bin subpath; its CLI sits beside the main entry.
   const knipMain = yield* path.fromFileUrl(new URL(import.meta.resolve("knip")));
-  // --max-issues lets Knip pass on the baseline alone, so a failing exit on a report
-  // that matches the baseline means Knip itself failed, such as on a config error.
+  // The ratchet checks scoped findings. Knip still exits nonzero on analysis errors.
   const args = [
     path.join(path.dirname(knipMain), "cli.js"),
-    ...knipArgs,
-    "--max-issues",
-    String(countFindings(baseline)),
+    "--production",
+    "--include",
+    contracts ? "exports" : issueTypes.join(","),
+    "--treat-config-hints-as-errors",
+    "--reporter",
+    "json",
+    "--no-exit-code",
+    ...(contracts ? ["--config", yield* path.fromFileUrl(contractsConfig)] : []),
   ];
   const [stdout, stderr, exitCode] = yield* Effect.scoped(
     Effect.gen(function* () {
@@ -175,19 +206,20 @@ export const checkKnipProduction = Effect.fn("checkKnipProduction")(function* (r
   if (stdout.trim() === "") {
     return yield* fail(`knip exited with ${exitCode} and no report:\n${stderr.trim()}`);
   }
-  const current = findingsFromReport(yield* decodeKnipReport(stdout));
-  const failure = ratchetFailure(baseline, current, exitCode);
+  const current = findingsFromReport(yield* decodeKnipReport(stdout), contracts);
+  const failure = ratchetFailure(baseline, current, exitCode, baselineFile);
   if (failure !== undefined) return yield* fail(failure);
-  yield* Console.log(
-    `knip --production: nothing new; ${countFindings(current)} baseline entries left to delete.`,
-  );
+  yield* Console.log(`${baselineFile}: ${countFindings(current)} findings match the baseline.`);
 });
 
-const command = Command.make("check-knip-production", {}, () =>
-  Effect.gen(function* () {
-    const path = yield* Path.Path;
-    yield* checkKnipProduction(path.join(import.meta.dirname, ".."));
-  }),
+const command = Command.make(
+  "check-knip-production",
+  { contracts: Flag.Boolean("contracts").pipe(Flag.withDefault(false)) },
+  ({ contracts }) =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      yield* checkKnipProduction(path.join(import.meta.dirname, ".."), contracts);
+    }),
 ).pipe(Command.withDescription("Fail on new or stale knip --production findings."));
 
 if (import.meta.main) {

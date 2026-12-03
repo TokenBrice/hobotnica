@@ -25,12 +25,14 @@ dependencies with `knip:check:files`, and for unused exports with `knip:check:ex
 tests as entries, so code only tests reach passes. `knip:check:production`
 ([`scripts/check-knip-production.ts`](../../scripts/check-knip-production.ts)) runs `knip --production`,
 where the `!`-suffixed `project` negations in `knip.jsonc` drop tests, testkits, and tooling, and
-ratchets its unused files, dependencies, and binaries against
-[`scripts/knip-production-baseline.json`](../../scripts/knip-production-baseline.json). A new finding
-fails, and so does a baseline entry that is gone, so delete the entry with the orphan it names. It
-covers `apps/server`, `apps/cockpit`, and package internals no `exports` entry reaches; every
-package export, `./testing/*` included, is an entry, so it never flags test-harness packages or
-their testing exports.
+ratchets unused files, dependencies, binaries, and production exports against
+[`scripts/knip-production-baseline.json`](../../scripts/knip-production-baseline.json). Test harness
+exports are excluded. `knip:check:contracts` uses the full production graph, including the cockpit
+wire type generator's source, and checks exports under `packages/contracts/src/` with schema
+filtering disabled. It uses
+[`scripts/knip-contracts-baseline.json`](../../scripts/knip-contracts-baseline.json). Both checks
+fail on new findings and stale baseline entries. Remove the entry when you delete or use the
+orphan it names.
 Changes under `apps/desktop/` also run the desktop Cargo test, clippy, and rustfmt checks in `check:changed`.
 
 Generated files are checked, not trusted. Each generator takes `--check`, which exits non-zero

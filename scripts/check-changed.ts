@@ -622,9 +622,10 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
     (file) =>
       CODE.test(file) ||
       path.basename(file) === "package.json" ||
-      file === "knip.jsonc" ||
-      file === "scripts/knip-production-baseline.json",
+      /^knip.*\.jsonc$/.test(path.basename(file)) ||
+      /^scripts\/knip-.*-baseline\.json$/.test(file),
   );
+  const runKnipContracts = runKnip || files.some((file) => file.startsWith("packages/contracts/"));
 
   // A version bump can leave a patch unused, causing pnpm to reject the install.
   const runPatchCheck = files.some(
@@ -668,6 +669,9 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
           { name: "knip exports", args: ["run", "knip:check:exports"] },
           { name: "knip production", args: ["run", "knip:check:production"] },
         ]
+      : []),
+    ...(runKnipContracts
+      ? [{ name: "knip contracts", args: ["run", "knip:check:contracts"] }]
       : []),
     ...graphql.map((dir) => ({
       name: `graphql (${dir})`,
