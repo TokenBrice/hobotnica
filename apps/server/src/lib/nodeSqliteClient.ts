@@ -196,7 +196,7 @@ const hasLargeBinding = (params: ReadonlyArray<unknown>): boolean => {
 // A reader refuses a database outside WAL mode with this code; retrying cannot change that.
 const NOT_WAL = "ERR_SQLITE_NOT_WAL";
 
-// Inline worker source also runs in bundles and single-executable builds without module files.
+// Keep the worker source inline so the bundle needs no separate worker file.
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
 const { DatabaseSync } = require("node:sqlite");

@@ -7,7 +7,6 @@ import { assert, it } from "@effect/vitest";
 import * as NetService from "@hobotnica/shared/Net";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { Command } from "effect/cli";
@@ -17,20 +16,11 @@ import { cli } from "../binCli.ts";
 
 const hooks = vi.hoisted(() => ({
   importsAttempted: [] as string[],
-  historyImportStarted: Promise.withResolvers<void>(),
-  releaseHistoryImport: Promise.withResolvers<void>(),
-  runClaudeHistoryWorker: vi.fn(async () => {}),
 }));
 
 vi.mock("../server.ts", () => {
   hooks.importsAttempted.push("server");
   throw new Error("server import failed");
-});
-vi.mock("../claudeHistoryWorker.ts", async () => {
-  hooks.importsAttempted.push("claudeHistoryWorker");
-  hooks.historyImportStarted.resolve();
-  await hooks.releaseHistoryImport.promise;
-  return { runClaudeHistoryWorker: hooks.runClaudeHistoryWorker };
 });
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NetService.layer);
@@ -60,26 +50,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("CLI deferred imp
       }
 
       assert.isFalse(yield* fs.exists(baseDir));
-    }),
-  );
-
-  it.effect("never starts the history worker after an interrupted import", () =>
-    Effect.gen(function* () {
-      const history = yield* runCli(["__claude-history", "getSessionMessages", "session"]).pipe(
-        Effect.forkChild,
-      );
-      yield* Effect.promise(() => hooks.historyImportStarted.promise);
-      yield* Fiber.interrupt(history);
-      hooks.releaseHistoryImport.resolve();
-      yield* Effect.promise(() => import("../claudeHistoryWorker.ts"));
-      assert.equal(hooks.runClaudeHistoryWorker.mock.calls.length, 0);
-
-      yield* runCli(["__claude-history", "getSessionMessages", "session"]);
-      yield* runCli(["__claude-history", "forkSession", "session", '{"dir":"/repo"}']);
-      assert.deepEqual(hooks.runClaudeHistoryWorker.mock.calls, [
-        ["getSessionMessages", "session", undefined],
-        ["forkSession", "session", '{"dir":"/repo"}'],
-      ]);
     }),
   );
 });

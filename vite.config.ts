@@ -213,13 +213,9 @@ export default defineConfig({
                     "react/*",
                     "react-*",
                     "lucide-react",
-                    "../client/*",
                     "../server/*",
-                    "../../client/*",
                     "../../server/*",
-                    "../../../client/*",
                     "../../../server/*",
-                    "@hobotnica/source-control-*/client/*",
                     "@hobotnica/source-control-*/server/*",
                   ],
                   message:

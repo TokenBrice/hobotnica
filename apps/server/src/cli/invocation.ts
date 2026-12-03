@@ -59,7 +59,6 @@ const resolveEntryPath = Effect.gen(function* () {
       return npmLauncher;
     }
   }
-  if (yield* HostProcess.IsExecutable) return yield* HostProcess.ExecutablePath;
   return (yield* HostProcess.Arguments)[1] ?? "";
 });
 
@@ -139,7 +138,6 @@ const isSafeLauncherPath = (candidate: string) =>
     Effect.catchTags({ StockT3HomeForbiddenError: () => Effect.succeed(false) }),
   );
 
-/** Script installs have no single launcher; desktop shims and standalone binaries do. */
 const resolveInstallLauncher = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const shim = (yield* HostProcess.Environment).HOBOTNICA_CLI_PATH?.trim();
@@ -149,12 +147,6 @@ const resolveInstallLauncher = Effect.gen(function* () {
     (yield* fs.exists(shim).pipe(Effect.orElseSucceed(() => false)))
   ) {
     return Option.some(shim);
-  }
-  if (yield* HostProcess.IsExecutable) {
-    const executablePath = yield* HostProcess.ExecutablePath;
-    if (yield* isSafeLauncherPath(executablePath)) {
-      return Option.some(executablePath);
-    }
   }
   return Option.none<string>();
 });
@@ -179,16 +171,7 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
     const shim = rawShim && (yield* isSafeLauncherPath(rawShim)) ? rawShim : undefined;
     const fs = yield* FileSystem.FileSystem;
     const real = (file: string) => fs.realPath(file).pipe(Effect.orElseSucceed(() => null));
-    // Windows `hobotnica.cmd` shims are text files that never realpath to the executable they run.
-    const own = shim
-      ? yield* real(shim)
-      : platform !== "win32" && (yield* HostProcess.IsExecutable)
-        ? yield* resolveEntryPath.pipe(
-            Effect.flatMap((entry) =>
-              real(entry).pipe(Effect.map((resolved) => resolved ?? entry)),
-            ),
-          )
-        : null;
+    const own = shim ? yield* real(shim) : null;
     if (own === null || own === (yield* real(onPath))) {
       const path = yield* Path.Path;
       const searchPath = (yield* HostProcess.Environment).PATH ?? "";

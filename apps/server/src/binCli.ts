@@ -17,7 +17,6 @@ import { focusCommand } from "./cli/focus.ts";
 import { openCommand } from "./cli/open.ts";
 import { runDefaultServerCommand, serveCommand, startCommand } from "./cli/server.ts";
 import { updateCommand } from "./cli/update.ts";
-import { claudeHistoryCommand } from "./cli/claudeHistory.ts";
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
 
@@ -39,7 +38,6 @@ export const makeCli = () =>
       openCommand,
       focusCommand,
       browserCommand,
-      claudeHistoryCommand,
       doctorCommand,
       updateCommand,
     ]),

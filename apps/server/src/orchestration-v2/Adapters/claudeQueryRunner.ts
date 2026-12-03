@@ -591,18 +591,15 @@ const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
 }) {
   const path = yield* Path.Path;
   const fromSource = import.meta.url.endsWith(".ts");
-  // A single executable hosts the worker itself; it has no sibling script.
-  const workerArguments = (yield* HostProcess.IsExecutable)
-    ? ["__claude-history"]
-    : [
-        ...(fromSource ? ["--experimental-strip-types"] : []),
-        yield* path.fromFileUrl(
-          new URL(
-            fromSource ? "../../claude-history-worker.ts" : "./claude-history-worker.mjs",
-            import.meta.url,
-          ),
-        ),
-      ];
+  const workerArguments = [
+    ...(fromSource ? ["--experimental-strip-types"] : []),
+    yield* path.fromFileUrl(
+      new URL(
+        fromSource ? "../../claude-history-worker.ts" : "./claude-history-worker.mjs",
+        import.meta.url,
+      ),
+    ),
+  ];
   const executablePath = yield* HostProcess.ExecutablePath;
   const result = yield* spawnAndCollect(
     executablePath,

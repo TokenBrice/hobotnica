@@ -141,8 +141,6 @@ const killGroup = (pid: number) => {
 };
 
 const launcherArguments = Effect.fn("ProcessLauncher.launcherArguments")(function* () {
-  // A single executable has no sibling script, so it hosts the launcher as a hidden subcommand.
-  if (yield* HostProcess.IsExecutable) return ["__process-launcher"];
   const path = yield* Path.Path;
   const fromSource = import.meta.url.endsWith(".ts");
   return [

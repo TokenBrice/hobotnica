@@ -11,7 +11,7 @@ import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 import { ANTI_PHONE_HOME_CHROMIUM_ARGS } from "./PreviewBrowser.ts";
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
 
-// Playwright needs its files on disk. createRequire also resolves it from a Node SEA executable.
+// Playwright needs its files on disk.
 const requirePlaywright = NodeModule.createRequire(import.meta.url);
 export const loadPlaywright = () =>
   requirePlaywright("playwright-core") as typeof import("playwright-core");

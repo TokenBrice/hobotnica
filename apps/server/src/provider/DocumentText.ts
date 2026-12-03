@@ -46,7 +46,6 @@ export class DocumentText extends Context.Service<
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const executable = yield* HostProcess.ExecutablePath;
-  const isExecutable = yield* HostProcess.IsExecutable;
   const environment = yield* HostProcess.Environment;
   const clock = yield* Clock.Clock;
   // A large DOCX worker peaks near 270 MiB RSS, so two slots bound parser memory near 540 MiB.
@@ -70,7 +69,7 @@ const make = Effect.gen(function* () {
         new Promise<string>((resolve, reject) => {
           NodeChildProcess.execFile(
             executable,
-            [...(isExecutable ? [] : [entry]), "__document-text", path, `.${extension}`],
+            [entry, "__document-text", path, `.${extension}`],
             {
               signal,
               timeout: 15_000,

@@ -457,7 +457,7 @@ describe("question answer paths", () => {
     }).pipe(Effect.provide(layer)),
   );
 
-  it.effect.each([false, true])("limits the child heap for standalone=%s", (standalone) =>
+  it.effect("limits the child heap", () =>
     Effect.acquireUseRelease(
       Effect.promise(async () => {
         const { execFile } = await vi.importActual<typeof NodeChildProcess>("node:child_process");
@@ -492,7 +492,6 @@ describe("question answer paths", () => {
             return yield* (yield* DocumentText.DocumentText).ensure(path);
           }).pipe(
             Effect.provide(Layer.fresh(DocumentText.layer)),
-            Effect.provideService(HostProcess.IsExecutable, standalone),
             Effect.provideService(HostProcess.Environment, {
               ...process.env,
               NODE_OPTIONS: "--max-old-space-size=1024",

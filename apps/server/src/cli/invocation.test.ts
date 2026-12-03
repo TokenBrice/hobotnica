@@ -19,13 +19,11 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
     readonly entry: string;
     readonly path?: string;
     readonly env?: Record<string, string>;
-    readonly executable?: boolean;
     readonly args?: ReadonlyArray<string>;
   }) =>
     resolveRootCliCommand("browser setup", input.args).pipe(
       Effect.provideService(HostProcess.ExecutablePath, input.node),
       Effect.provideService(HostProcess.Arguments, [input.node, input.entry]),
-      Effect.provideService(HostProcess.IsExecutable, input.executable ?? false),
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.Environment, { PATH: input.path ?? "", ...input.env }),
     );
@@ -68,14 +66,6 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
           args,
         }),
       ).toBe(`sudo env "PATH=$PATH" hobotnica browser setup --base-dir '/srv/hobotnica home'`);
-      expect(
-        yield* rootCommand({
-          node: "/opt/hobotnica/hobotnica",
-          entry: "/opt/hobotnica/hobotnica",
-          executable: true,
-          args,
-        }),
-      ).toBe("sudo /opt/hobotnica/hobotnica browser setup --base-dir '/srv/hobotnica home'");
     }),
   );
 
@@ -106,45 +96,6 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
       expect(yield* rootCommand({ ...desktop, path: linked })).toBe(
         'sudo env "PATH=$PATH" hobotnica browser setup',
       );
-
-      expect(
-        yield* rootCommand({
-          node: "/opt/hobotnica/hobotnica",
-          entry: "/opt/hobotnica/hobotnica",
-          executable: true,
-        }),
-      ).toBe("sudo /opt/hobotnica/hobotnica browser setup");
-
-      // A standalone executable started directly (systemd, no launcher) is still this install.
-      expect(
-        yield* rootCommand({
-          node: "/opt/hobotnica/hobotnica",
-          entry: "/opt/hobotnica/hobotnica",
-          executable: true,
-          path: yield* pathWithHobotnica,
-        }),
-      ).toBe("sudo /opt/hobotnica/hobotnica browser setup");
-
-      // A global npm launcher runs the downloaded executable; PATH's `hobotnica` is that launcher.
-      const prefix = path.join(home, "npm");
-      const npmLauncher = path.join(prefix, "lib/node_modules/hobotnica/bin/hobotnica.mjs");
-      yield* fs.makeDirectory(path.dirname(npmLauncher), { recursive: true });
-      yield* fs.makeDirectory(path.join(prefix, "bin"));
-      yield* fs.writeFileString(npmLauncher, "", { mode: 0o755 });
-      yield* fs.writeFileString(
-        path.join(prefix, "lib/node_modules/hobotnica/package.json"),
-        `{"name":"hobotnica","version":"${packageJson.version}"}`,
-      );
-      yield* fs.symlink(npmLauncher, path.join(prefix, "bin/hobotnica"));
-      expect(
-        yield* rootCommand({
-          node: "/home/theo/.local/share/hobotnica/runtime/versions/1.0.0/hobotnica",
-          entry: "/home/theo/.local/share/hobotnica/runtime/versions/1.0.0/hobotnica",
-          executable: true,
-          path: path.join(prefix, "bin"),
-          env: { HOBOTNICA_NPM_LAUNCHER_PATH: npmLauncher },
-        }),
-      ).toBe('sudo env "PATH=$PATH" hobotnica browser setup');
 
       expect(
         yield* rootCommand({ ...desktop, env: { HOBOTNICA_CLI_PATH: path.join(home, "gone") } }),
@@ -188,15 +139,6 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
           Effect.provideService(HostProcess.HomeDirectory, fakeHome),
         ),
       ).toBe('sudo env "PATH=$PATH" hobotnica browser setup');
-
-      // A standalone executable inside ~/.t3 is never emitted as a launcher either.
-      expect(
-        yield* rootCommand({
-          node: stockShim,
-          entry: stockShim,
-          executable: true,
-        }).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome)),
-      ).toBe('sudo env "PATH=$PATH" hobotnica browser setup');
     }),
   );
 });
@@ -219,7 +161,6 @@ it.layer(NodeServices.layer)("host CLI commands", (it) => {
             "C:\\Program Files\\Hobotnica\\hobotnica.exe",
             "C:\\Program Files\\Hobotnica\\resources\\app.asar\\apps\\server\\dist\\bin.mjs",
           ]),
-          Effect.provideService(HostProcess.IsExecutable, false),
           Effect.provideService(HostProcess.Platform, platform),
           Effect.provideService(HostProcess.Environment, { PATH: "", ...env }),
         );
@@ -238,7 +179,6 @@ it.layer(NodeServices.layer)("host CLI commands", (it) => {
           Effect.provideService(HostProcess.Environment, { PATH: "" }),
           Effect.provideService(HostProcess.ExecutablePath, "C:\\hobotnica.exe"),
           Effect.provideService(HostProcess.Arguments, ["C:\\hobotnica.exe", "C:\\bin.mjs"]),
-          Effect.provideService(HostProcess.IsExecutable, false),
         )).command,
       ).toBe('hobotnica doctor "--base-dir" "C:\\Hobotnica\\\u201C\u201CArchive\u201D\u201D"');
       expect((yield* hostCommand("linux", { HOBOTNICA_CLI_PATH: shim })).command).toMatch(
@@ -262,7 +202,6 @@ it.layer(NodeServices.layer)("host CLI commands", (it) => {
               "/usr/bin/node",
               "/opt/hobotnica/lib/node_modules/hobotnica/dist/bin.mjs",
             ]),
-            Effect.provideService(HostProcess.IsExecutable, false),
             Effect.provideService(HostProcess.Platform, "linux"),
             Effect.provideService(HostProcess.Environment, { PATH: searchPath }),
           );
@@ -288,9 +227,9 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped();
-      const executable = path.join(root, ".local/share/hobotnica/runtime/versions/1.0.0/hobotnica");
-      yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
-      yield* fs.writeFileString(executable, "");
+      const script = path.join(root, "dist/bin.mjs");
+      yield* fs.makeDirectory(path.dirname(script), { recursive: true });
+      yield* fs.writeFileString(script, "");
       for (const [relative, kind] of [
         ["npm/_npx/hash/node_modules/hobotnica/dist/bin.mjs", "npx"],
         ["npm/_npx/hash/node_modules/hobotnica/bin/hobotnica.mjs", "npx"],
@@ -304,14 +243,12 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
           path.join(path.dirname(entry), "../package.json"),
           `{"name":"hobotnica","version":"${packageJson.version}","bin":{"hobotnica":"./bin/hobotnica.mjs"}}`,
         );
-        const launchedBy = entry.endsWith("hobotnica.mjs");
+        const hasLauncher = entry.endsWith("hobotnica.mjs");
         const installation = yield* resolveServerInstallation.pipe(
-          Effect.provideService(HostProcess.Arguments, [launchedBy ? executable : "node", entry]),
-          Effect.provideService(HostProcess.ExecutablePath, executable),
-          Effect.provideService(HostProcess.IsExecutable, launchedBy),
+          Effect.provideService(HostProcess.Arguments, ["node", hasLauncher ? script : entry]),
           Effect.provideService(
             HostProcess.Environment,
-            launchedBy ? { HOBOTNICA_NPM_LAUNCHER_PATH: entry } : {},
+            hasLauncher ? { HOBOTNICA_NPM_LAUNCHER_PATH: entry } : {},
           ),
         );
         expect(installation).toEqual({ kind });
@@ -337,7 +274,6 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
       );
       const resolve = resolveServerInstallation.pipe(
         Effect.provideService(HostProcess.Arguments, ["node", entry]),
-        Effect.provideService(HostProcess.IsExecutable, false),
         Effect.provideService(HostProcess.Platform, "linux"),
       );
       expect(yield* resolve).toBeNull();
@@ -350,7 +286,7 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
     }),
   );
 
-  it.effect("proves the downloaded executable was started by a global npm launcher", () =>
+  it.effect("accepts a global npm launcher hint only when its package version matches", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -358,17 +294,15 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
       const prefix = path.join(root, "bunx-tools");
       const packageRoot = path.join(prefix, "lib/node_modules/hobotnica");
       const launcher = path.join(packageRoot, "bin/hobotnica.mjs");
-      const executable = path.join(root, ".local/share/hobotnica/runtime/versions/1.0.0/hobotnica");
+      const script = path.join(root, "dist/bin.mjs");
       yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
-      yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
+      yield* fs.makeDirectory(path.dirname(script), { recursive: true });
       yield* fs.makeDirectory(path.join(prefix, "bin"));
       yield* fs.writeFileString(launcher, "");
-      yield* fs.writeFileString(executable, "");
+      yield* fs.writeFileString(script, "");
       yield* fs.symlink(launcher, path.join(prefix, "bin/hobotnica"));
       const resolve = resolveServerInstallation.pipe(
-        Effect.provideService(HostProcess.ExecutablePath, executable),
-        Effect.provideService(HostProcess.Arguments, [executable, executable]),
-        Effect.provideService(HostProcess.IsExecutable, true),
+        Effect.provideService(HostProcess.Arguments, ["node", script]),
         Effect.provideService(HostProcess.Platform, "linux"),
         Effect.provideService(HostProcess.Environment, { HOBOTNICA_NPM_LAUNCHER_PATH: launcher }),
       );
@@ -385,7 +319,7 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
     }),
   );
 
-  it.effect("leaves local, standalone, missing and unreadable installs unknown", () =>
+  it.effect("leaves local and missing installs unknown", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -393,7 +327,7 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
       for (const relative of [
         "project/node_modules/hobotnica/dist/bin.mjs",
         "project/apps/server/dist/bin.mjs",
-        ".local/share/hobotnica/runtime/0.0.45/hobotnica",
+        ".local/share/hobotnica/runtime/0.0.45/dist/bin.mjs",
         "missing/dist/bin.mjs",
       ]) {
         const entry = path.join(root, relative);
@@ -404,7 +338,6 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
         expect(
           yield* resolveServerInstallation.pipe(
             Effect.provideService(HostProcess.Arguments, ["node", entry]),
-            Effect.provideService(HostProcess.IsExecutable, false),
           ),
         ).toBeNull();
       }

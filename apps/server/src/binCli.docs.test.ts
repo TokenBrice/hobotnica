@@ -14,7 +14,6 @@ const DOCUMENTED_UNLISTED = new Set(["start"]);
 const INTERNAL_UNLISTED = new Set([
   "acp-mcp-bridge",
   "acp-mcp-call",
-  "__claude-history",
   "update check-handoff",
   "update recover-handoff",
 ]);
