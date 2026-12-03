@@ -171,4 +171,40 @@ describe("VcsDriverRegistry", () => {
       assert.equal(fallbackFailure._tag, "VcsProcessExitError");
     }),
   );
+
+  it.effect("refuses colocated checkouts configured for an unsupported VCS kind", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-vcs-jj-" });
+      const repoDir = path.join(rootDir, "repo");
+      const subDir = path.join(repoDir, "nested");
+      yield* fs.makeDirectory(path.join(repoDir, ".git"), { recursive: true });
+      yield* fs.makeDirectory(subDir, { recursive: true });
+
+      const calls: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
+        // Prime cache as git first, then add explicit jj config and confirm refusal.
+        assert.equal((yield* registry.detect({ cwd: subDir }))?.repository.rootPath, repoDir);
+
+        yield* fs.makeDirectory(path.join(repoDir, ".hobotnica"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(repoDir, ".hobotnica", "vcs.json"),
+          JSON.stringify({ vcs: { kind: "jj" } }),
+        );
+        const detectErr = yield* registry.detect({ cwd: subDir }).pipe(Effect.flip);
+        assert.equal(detectErr._tag, "VcsUnsupportedOperationError");
+        const resolveErr = yield* registry.resolve({ cwd: subDir }).pipe(Effect.flip);
+        assert.equal(resolveErr._tag, "VcsUnsupportedOperationError");
+
+        // Explicit git config remains accepted.
+        yield* fs.writeFileString(
+          path.join(repoDir, ".hobotnica", "vcs.json"),
+          JSON.stringify({ vcsKind: "git" }),
+        );
+        assert.equal((yield* registry.detect({ cwd: subDir }))?.repository.rootPath, repoDir);
+      }).pipe(Effect.provide(makeDiskBackedLayer(repoDir, calls)));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

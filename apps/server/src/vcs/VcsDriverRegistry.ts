@@ -6,11 +6,23 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import type { VcsError, VcsRepositoryIdentity } from "@hobotnica/contracts";
 import { VcsUnsupportedOperationError } from "@hobotnica/contracts";
+import { fromLenientJson } from "@hobotnica/shared/schemaJson";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsDriver from "./VcsDriver.ts";
+
+const ExplicitVcsConfig = Schema.Struct({
+  vcs: Schema.optional(
+    Schema.Struct({
+      kind: Schema.optional(Schema.String),
+    }),
+  ),
+  vcsKind: Schema.optional(Schema.String),
+});
+const decodeExplicitVcsConfig = Schema.decodeUnknownEffect(fromLenientJson(ExplicitVcsConfig));
 
 const DETECTION_CACHE_CAPACITY = 2_048;
 // Detection costs three git processes per cwd; cached hits still stat disk, so TTL bounds only undetectable changes.
@@ -45,7 +57,38 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const driver = yield* GitVcsDriver.makeVcsDriver;
 
+  // Refuse colocated non-Git checkouts that explicitly select another VCS in `.hobotnica/vcs.json`.
+  const assertNotExplicitUnsupportedVcs = Effect.fn(
+    "VcsDriverRegistry.assertNotExplicitUnsupportedVcs",
+  )(function* (cwd: string) {
+    let current = path.resolve(cwd);
+    while (true) {
+      const candidate = path.join(current, ".hobotnica", "vcs.json");
+      const exists = yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false));
+      if (exists) {
+        const raw = yield* fileSystem
+          .readFileString(candidate)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (raw === null) return;
+        const parsed = yield* decodeExplicitVcsConfig(raw).pipe(Effect.orElseSucceed(() => null));
+        const configuredKind = parsed?.vcs?.kind ?? parsed?.vcsKind;
+        if (configuredKind !== undefined && configuredKind !== "git") {
+          return yield* new VcsUnsupportedOperationError({
+            operation: "VcsDriverRegistry.detect",
+            kind: "git",
+            detail: `Unsupported VCS kind "${configuredKind}" configured in ${candidate}; Hobotnica supports only git.`,
+          });
+        }
+        return;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return;
+      current = parent;
+    }
+  });
+
   const detectHandle = Effect.fn("VcsDriverRegistry.detectHandle")(function* (cwd: string) {
+    yield* assertNotExplicitUnsupportedVcs(cwd);
     // Status, review and source control show a repository Git cannot read as none at all.
     // Callers that need the failure ask the driver directly.
     const repository = yield* driver.detectRepository(cwd).pipe(
@@ -106,6 +149,7 @@ export const make = Effect.gen(function* () {
 
   const detect: VcsDriverRegistry["Service"]["detect"] = Effect.fn("VcsDriverRegistry.detect")(
     function* (input) {
+      yield* assertNotExplicitUnsupportedVcs(input.cwd);
       const cached = yield* Cache.get(detectionCache, input.cwd);
       if (cached === null) return null;
       const disk = yield* readDiskState(input.cwd, cached.handle.repository);
