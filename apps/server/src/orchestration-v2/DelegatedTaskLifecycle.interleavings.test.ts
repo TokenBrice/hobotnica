@@ -653,89 +653,98 @@ describe("delegated task lifecycle interleavings", () => {
     ),
   );
 
-  it.effect.each(["live", "ended", "marker first", "Stop worker done", "replacement"] as const)(
-    "A7 settles a child as parent-stopped with the timeout cut at %s",
-    (cut) =>
-      audited((runtime) =>
-        Effect.gen(function* () {
-          const fixture = yield* startFixture({});
-          const { child, runId, orchestrator, endChild, settle, timeouts } = fixture;
-          const markerFirst = cut === "marker first" || cut === "Stop worker done";
-          if (!markerFirst) yield* stopParent(fixture);
-          yield* TestClock.adjust(timeoutMs);
-          yield* claim(fixture, true);
-          if (markerFirst) {
-            yield* orchestrator.startTaskTimeouts;
-            yield* check(fixture, {
-              lifecycle: stopping(runId),
-              claim: (yield* timeouts.claimed)[0]!,
-              interrupts: 1,
-            });
-            yield* stopParent(fixture);
-          }
-          if (cut === "Stop worker done") {
-            yield* runParentStopDuringInterrupt(child);
-            const { turnItems } = yield* orchestrator.getThreadRecords(child, ["turnItems"], {
-              turnItemRunIds: [runId],
-              turnItemTypes: ["run_interrupt_request"],
-            });
-            assert.deepInclude(turnItems[0], {
-              message: "Stop the parent and its delegated work.",
-            });
-          }
-          const interrupt = cut === "live" || markerFirst;
-          if (cut === "live") {
-            yield* orchestrator.startTaskTimeouts;
-            const [effect] = yield* EffectOutbox.EffectOutboxV2.use((outbox) =>
-              outbox.listByCommandId(timeoutCommandId(fixture)),
-            );
-            assert.equal(effect?.request.type, "provider-turn.interrupt");
-            assert.deepStrictEqual(yield* timeouts.claimed, []);
-          }
-          let replacement: RunId | undefined;
-          if (cut === "replacement") {
-            yield* orchestrator.dispatch(
-              commands.messageDispatch({
-                commandId: CommandId.make("race:replace"),
-                threadId: child,
-                messageId: MessageId.make("race:replace"),
-                text: "New user work",
-                dispatchMode: { type: "queue_after_active" },
-              }),
-            );
-            replacement = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs.find(
-              (run) => run.id !== runId,
-            )!.id;
-            yield* fixture.setChildRun(child, "running", replacement);
-          }
-          yield* endChild(markerFirst ? "interrupted" : "completed");
-          if (!interrupt) yield* orchestrator.startTaskTimeouts;
-          yield* settle(child, runId);
-          yield* checkParentStop(
-            fixture,
-            cut === "Stop worker done" ? 2 : Number(interrupt),
-            cut === "Stop worker done" ? "succeeded" : "pending",
+  it.effect.each([
+    "provider fails after Stop",
+    "ended",
+    "marker first",
+    "Stop worker done",
+    "replacement",
+    "replacement after Stop",
+  ] as const)("A7 settles a child as parent-stopped with the timeout cut at %s", (cut) =>
+    audited((runtime) =>
+      Effect.gen(function* () {
+        const fixture = yield* startFixture({});
+        const { child, runId, orchestrator, endChild, settle, timeouts } = fixture;
+        const markerFirst = cut === "marker first" || cut === "Stop worker done";
+        if (!markerFirst) yield* stopParent(fixture);
+        yield* TestClock.adjust(timeoutMs);
+        yield* claim(fixture, true);
+        if (markerFirst) {
+          yield* orchestrator.startTaskTimeouts;
+          yield* check(fixture, {
+            lifecycle: stopping(runId),
+            claim: (yield* timeouts.claimed)[0]!,
+            interrupts: 1,
+          });
+          yield* stopParent(fixture);
+        }
+        if (cut === "Stop worker done") {
+          yield* runParentStopDuringInterrupt(child);
+          const { turnItems } = yield* orchestrator.getThreadRecords(child, ["turnItems"], {
+            turnItemRunIds: [runId],
+            turnItemTypes: ["run_interrupt_request"],
+          });
+          assert.deepInclude(turnItems[0], {
+            message: "Stop the parent and its delegated work.",
+          });
+        }
+        const a7Stop = cut === "provider fails after Stop" || cut === "replacement after Stop";
+        const interrupt = a7Stop || markerFirst;
+        if (a7Stop) {
+          yield* orchestrator.startTaskTimeouts;
+          const [effect] = yield* EffectOutbox.EffectOutboxV2.use((outbox) =>
+            outbox.listByCommandId(timeoutCommandId(fixture)),
           );
-          if (!markerFirst) {
-            const timeoutEvents = yield* fixture.sink
-              .readByCommandId({
-                commandId: timeoutCommandId(fixture),
-              })
-              .pipe(Stream.runCollect);
-            assert.isFalse(
-              timeoutEvents.some(
-                ({ event }) =>
-                  event.type === "subagent.updated" &&
-                  event.payload.id === fixture.task.id &&
-                  (event.payload.cancelledRunId !== undefined ||
-                    event.payload.cancellationReason !== undefined),
-              ),
-            );
-          }
-          if (replacement !== undefined)
-            assert.equal((yield* fixture.projection.getRun(child, replacement))?.status, "running");
-        }).pipe(Effect.provide(runtime)),
-      ),
+          assert.equal(effect?.request.type, "provider-turn.interrupt");
+          assert.deepStrictEqual(
+            (yield* timeouts.claimed).map((claim) => claim.child_run_id),
+            [runId],
+          );
+        }
+        let replacement: RunId | undefined;
+        if (cut === "replacement" || cut === "replacement after Stop") {
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("race:replace"),
+              threadId: child,
+              messageId: MessageId.make("race:replace"),
+              text: "New user work",
+              dispatchMode: { type: "queue_after_active" },
+            }),
+          );
+          replacement = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs.find(
+            (run) => run.id !== runId,
+          )!.id;
+          yield* fixture.setChildRun(child, "running", replacement);
+        }
+        yield* endChild(a7Stop ? "failed" : markerFirst ? "interrupted" : "completed");
+        if (!interrupt) yield* orchestrator.startTaskTimeouts;
+        yield* settle(child, runId);
+        yield* checkParentStop(
+          fixture,
+          cut === "Stop worker done" ? 2 : Number(interrupt),
+          cut === "Stop worker done" ? "succeeded" : "pending",
+        );
+        if (!markerFirst) {
+          const timeoutEvents = yield* fixture.sink
+            .readByCommandId({
+              commandId: timeoutCommandId(fixture),
+            })
+            .pipe(Stream.runCollect);
+          assert.isFalse(
+            timeoutEvents.some(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === fixture.task.id &&
+                (event.payload.cancelledRunId !== undefined ||
+                  event.payload.cancellationReason !== undefined),
+            ),
+          );
+        }
+        if (replacement !== undefined)
+          assert.equal((yield* fixture.projection.getRun(child, replacement))?.status, "running");
+      }).pipe(Effect.provide(runtime)),
+    ),
   );
 
   it.effect.each(["claim", "child Stop receipt"] as const)(
@@ -750,20 +759,9 @@ describe("delegated task lifecycle interleavings", () => {
             yield* TestClock.adjust(timeoutMs);
             yield* claim(fixture, true);
             if (cut === "child Stop receipt") {
-              const paused = yield* Deferred.make<void>();
-              const spy = vi
-                .spyOn(timeouts, "disarm")
-                .mockImplementation(() =>
-                  Deferred.succeed(paused, undefined).pipe(
-                    Effect.andThen(Effect.interruptible(Effect.never)),
-                  ),
-                );
-              yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
-              yield* Effect.raceFirst(
-                Deferred.await(paused),
-                orchestrator.startTaskTimeouts.pipe(
-                  Effect.andThen(Effect.die("timeout exited without disarming the A7 claim")),
-                ),
+              yield* orchestrator.startTaskTimeouts;
+              assert.isTrue(
+                yield* fixture.projection.hasRunInterruptRequest(fixture.child, fixture.runId),
               );
               assert.lengthOf(yield* timeouts.claimed, 1);
             }
@@ -783,7 +781,7 @@ describe("delegated task lifecycle interleavings", () => {
             if (cut === "child Stop receipt")
               assert.isTrue(read.mock.calls.some(([query]) => query.commandId === commandId));
             const timeouts = yield* projection.taskTimeouts;
-            assert.deepStrictEqual(yield* timeouts.claimed, []);
+            assert.lengthOf(yield* timeouts.claimed, 1);
             const run = (yield* projection.getRun(child, runId))!;
             const now = yield* DateTime.now;
             yield* sink.write({
@@ -804,9 +802,14 @@ describe("delegated task lifecycle interleavings", () => {
       ),
   );
 
-  it.effect.each(["run interrupt", "Stop without children"] as const)(
-    "enforces a live child's execution timeout after parent %s",
+  const independentInterrupts = (["run interrupt", "Stop without children"] as const).flatMap(
     (disposal) =>
+      [false, true].map((independentChildInterrupt) => ({ disposal, independentChildInterrupt })),
+  );
+
+  it.effect.each(independentInterrupts)(
+    "enforces a live child's execution timeout after parent $disposal (independent interrupt: $independentChildInterrupt)",
+    ({ disposal, independentChildInterrupt }) =>
       audited((runtime) =>
         Effect.gen(function* () {
           const fixture = yield* startFixture({});
@@ -856,6 +859,15 @@ describe("delegated task lifecycle interleavings", () => {
           );
           yield* TestClock.adjust(timeoutMs);
           yield* claim(fixture, true);
+          if (independentChildInterrupt) {
+            yield* orchestrator.dispatch({
+              type: "run.interrupt",
+              commandId: CommandId.make("race:independent-child-interrupt"),
+              threadId: child,
+              runId,
+            });
+            assert.isTrue(yield* fixture.projection.hasRunInterruptRequest(child, runId));
+          }
           yield* orchestrator.startTaskTimeouts;
           const { turnItems } = yield* orchestrator.getThreadRecords(child, ["turnItems"], {
             turnItemTypes: ["run_interrupt_request"],
@@ -868,7 +880,7 @@ describe("delegated task lifecycle interleavings", () => {
           yield* settle(child, runId);
           yield* check(fixture, {
             lifecycle: settled("cancelled", runId, disposed, "execution_timeout"),
-            interrupts: 1,
+            interrupts: independentChildInterrupt ? 2 : 1,
           });
         }).pipe(Effect.provide(runtime)),
       ),
@@ -995,9 +1007,14 @@ describe("delegated task lifecycle interleavings", () => {
   );
 
   const crashCases = (["running", "interrupted"] as const).flatMap((childAtCrash) =>
-    (["R5 recover claim", "R6 stop recovered pause", "R7 continue direct user turn"] as const).map(
-      (afterRestart) => ({ childAtCrash, afterRestart }),
-    ),
+    (
+      [
+        "R5 recover claim",
+        "R6 stop recovered pause",
+        "R7 continue direct user turn",
+        "R7 legacy cancelled pause",
+      ] as const
+    ).map((afterRestart) => ({ childAtCrash, afterRestart })),
   );
 
   const restart = (threadId: ThreadId, runId: RunId, cut: string) =>
@@ -1112,11 +1129,30 @@ describe("delegated task lifecycle interleavings", () => {
                 ...handledContinuation,
               });
             }
+            const legacyPause = afterRestart === "R7 legacy cancelled pause";
+            if (legacyPause) {
+              const sql = yield* SqlClient.SqlClient;
+              const at = DateTime.formatIso(yield* DateTime.now);
+              yield* sql`
+                UPDATE orchestration_v2_projection_subagents
+                SET status = 'cancelled', payload_json = json_set(
+                  payload_json, '$.status', 'cancelled', '$.completedAt', ${at})
+                WHERE subagent_id = ${fixture.task.id}
+              `;
+              const parent = yield* orchestrator.getThreadRecords(fixture.parentThreadId, [
+                "subagents",
+              ]);
+              const row = parent.subagents.find(({ id }) => id === fixture.task.id)!;
+              assert.equal(decodeDelegatedTaskLifecycle(row)._tag, "Unrecognized");
+              assert.equal(row.status, "cancelled");
+              assert.equal(row.workState, "paused");
+              assert.equal(row.pause?.sourceRunId, runId);
+            }
             assert.isTrue(yield* restartBlocked(child, runId));
             yield* restart(child, runId, "after-timeout-replay");
             assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
 
-            if (afterRestart === "R7 continue direct user turn") {
+            if (afterRestart === "R7 continue direct user turn" || legacyPause) {
               yield* orchestrator.dispatch(
                 commands.messageDispatch({
                   commandId: CommandId.make("race:direct-user"),
@@ -1150,11 +1186,12 @@ describe("delegated task lifecycle interleavings", () => {
               )!;
               assert.equal(continued.restartContinuationOfRunId, user.id);
               assert.isUndefined(continued.delegatedTaskId);
-              yield* check(fixture, {
-                lifecycle: paused("execution_timeout", runId),
-                ...handledContinuation,
-                pendingStarts: [user.id, continued.id],
-              });
+              if (!legacyPause)
+                yield* check(fixture, {
+                  lifecycle: paused("execution_timeout", runId),
+                  ...handledContinuation,
+                  pendingStarts: [user.id, continued.id],
+                });
             }
           }).pipe(Effect.provide(Layer.fresh(runtime)));
         }),

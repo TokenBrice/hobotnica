@@ -6,6 +6,7 @@ import type {
 import { act } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { resolveFocusTarget } from "../state/store/subagentsSlice.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { LiveChildInspector } from "./LiveChildInspector.tsx";
 import {
@@ -16,6 +17,7 @@ import {
   makeActiveRun,
   makeCodexProjection,
   makeFleetTelemetry,
+  makeSubagentRecord,
   setNativeValue,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
@@ -28,6 +30,95 @@ describe("LiveChildInspector", () => {
     hidePortraits: true,
     restoreWindowWidth: true,
   });
+
+  it.each(["running", "paused"] as const)(
+    "uses the %s follow-up task when two tasks share a child thread",
+    async (phase) => {
+      const owningThreadId = "parent";
+      const childThreadId = "shared-child";
+      const stopSubagent = vi.fn().mockResolvedValue(undefined);
+      const original = makeSubagentRecord({
+        id: "original",
+        threadId: owningThreadId,
+        childThreadId,
+        runId: "original-parent-run",
+        title: "Original task",
+      });
+      const at = new Date(T0_MS + 10_000).toISOString();
+      const followUp = makeSubagentRecord({
+        id: "follow-up",
+        threadId: owningThreadId,
+        childThreadId,
+        runId: "follow-up-parent-run",
+        title: "Follow-up task",
+        status: phase === "paused" ? "waiting" : "running",
+        startedAt: at,
+        updatedAt: at,
+        completedAt: null,
+        ...(phase === "paused"
+          ? {
+              workState: "paused",
+              pause: {
+                reason: "execution_timeout",
+                sourceRunId: "follow-up-child-run",
+                partialSummary: "Follow-up progress",
+                canContinueInSession: true,
+                remainingContinuations: 1,
+                requiredNativeSessionId: null,
+              },
+            }
+          : {}),
+      });
+      useCockpitStore.setState({
+        activeThreadId: owningThreadId,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: owningThreadId,
+          projection: makeCodexProjection(owningThreadId, { subagents: [original, followUp] }),
+        },
+        stopSubagent,
+      });
+      const state = useCockpitStore.getState();
+      const { target, resolved } = resolveFocusTarget(
+        state,
+        owningThreadId,
+        followUp.id,
+        childThreadId,
+      );
+      expect(resolved).toBe(true);
+      expect(target.key).toBe("follow-up");
+      expect(resolveFocusTarget(state, owningThreadId, null, childThreadId).target).toEqual(target);
+      useCockpitStore.setState({
+        inspectedChild: {
+          ...state.inspectedChild,
+          target: {
+            ...target,
+            key: childThreadId,
+            ...(phase === "paused" ? { subagentId: childThreadId } : {}),
+          },
+        },
+      });
+      act(() => root.render(<LiveChildInspector />));
+
+      const status = container.querySelector("[data-inspector-status-pill]");
+      const banner = container.querySelector("[data-inspector-paused-banner]");
+      expect(status?.textContent).toBe(phase === "paused" ? "Paused" : "Thinking");
+      if (phase === "paused") {
+        expect(banner?.textContent).toContain("Paused · Timed out");
+        expect(banner?.textContent).toContain("Follow-up progress");
+      } else {
+        expect(banner).toBeNull();
+      }
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Stop agent"]')!.click();
+      });
+      expect(stopSubagent).toHaveBeenCalledWith(owningThreadId, {
+        subagentId: followUp.id,
+        childThreadId,
+        runId: followUp.runId,
+      });
+    },
+  );
 
   it("LiveChildInspector renders app_owned tabs + Direct Steer dispatch AND provider_native snapshot refresh without extra thread subscriptions", async () => {
     const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 22 });

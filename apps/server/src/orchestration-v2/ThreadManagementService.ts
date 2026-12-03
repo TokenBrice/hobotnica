@@ -1,4 +1,5 @@
 import { isDelegatedTaskLifecyclePaused } from "@hobotnica/shared/delegatedTaskLifecycle";
+import { delegatedChildStopCommandId } from "./orchestrator/helpers.ts";
 import {
   decodeDelegatedTaskRow,
   lifecycleHasActiveWork,
@@ -1855,7 +1856,7 @@ const make = Effect.gen(function* () {
         if (shouldStop) {
           yield* dispatch({
             type: "thread.stop",
-            commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
+            commandId: delegatedChildStopCommandId(input.commandId, threadId),
             threadId,
             stopDelegatedTasks: false,
             ...(waveStop ? { cancelQueuedTaskIds: tasks.map((task) => task.id) } : {}),

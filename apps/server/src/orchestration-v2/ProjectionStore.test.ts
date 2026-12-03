@@ -160,7 +160,7 @@ it.effect("A10 SQL task reads follow lifecycle, parent status, and window member
       ["live-handed", runs.live, null, "completed", "acknowledged"],
       ["cohort-run", runs.cohort, null, "completed", "delivered"],
       ["cohort-node", runs.ended, cohortParentNodeId, "completed", "delivered"],
-      ["outside-idle", runs.ended, null, "idle", undefined],
+      ["held-follow-up", runs.ended, null, "idle", undefined],
       ["outside-running", runs.ended, null, "running", undefined],
     ] as const;
     const tasks = cases.map(([name, runId, parentNodeId, status, delivery]) =>
@@ -175,11 +175,39 @@ it.effect("A10 SQL task reads follow lifecycle, parent status, and window member
         providerInstanceId,
         prompt: name,
         status,
+        ...(status === "idle"
+          ? { childThreadId: ThreadId.make("thread:lifecycle-window:child") }
+          : {}),
         completedAt: status === "idle" || status === "running" ? null : now,
         updatedAt: now,
         ...(delivery === undefined
           ? {}
           : { completionDelivery: { state: delivery, observedByRunId: null } }),
+      }),
+    );
+    const heldFollowUp = tasks.find(({ prompt }) => prompt === "held-follow-up")!;
+    const heldParentNodeId = heldFollowUp.parentNodeId;
+    yield* store.apply(
+      testEvents.nodeUpdated({
+        id: "event:lifecycle-window:held-parent",
+        occurredAt: now,
+        payload: {
+          id: heldParentNodeId,
+          threadId,
+          runId: runs.ended,
+          rootNodeId: heldParentNodeId,
+          parentNodeId: null,
+          kind: "root_turn",
+          status: "completed",
+          countsForRun: true,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: now,
+          completedAt: now,
+        },
       }),
     );
     for (const task of tasks) {
@@ -214,9 +242,11 @@ it.effect("A10 SQL task reads follow lifecycle, parent status, and window member
         task.parentNodeId === cohortParentNodeId
       );
     });
-    assert.deepEqual(
-      names((yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 1 })).projection.subagents),
-      names(windowTasks),
+    const { projection } = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 1 });
+    assert.deepEqual(names(projection.subagents), names(windowTasks));
+    assert.include(
+      projection.nodes.map(({ id }) => id),
+      heldParentNodeId,
     );
   }).pipe(Effect.provide(layerTest)),
 );

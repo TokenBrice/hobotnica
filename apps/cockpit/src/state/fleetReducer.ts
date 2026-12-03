@@ -274,6 +274,27 @@ export function selectDelegatedTaskObservation(
 
 const EMPTY_FLEET_INPUT: readonly never[] = [];
 const EMPTY_FLEET_AGENTS: ReadonlyArray<FleetAgentEntry> = [];
+
+export function findFleetTask(
+  entries: ReadonlyArray<FleetAgentEntry>,
+  taskId: string | null | undefined,
+  childThreadId: string | null | undefined,
+): FleetAgentEntry | undefined {
+  const task =
+    entries.find((entry) => entry.subagentId === taskId) ??
+    entries.find((entry) => entry.key === taskId);
+  if (task !== undefined || childThreadId == null) return task;
+  let latest: FleetAgentEntry | undefined;
+  for (const entry of entries) {
+    if (
+      entry.childThreadId === childThreadId &&
+      (latest === undefined || entry.startedAtMs > latest.startedAtMs)
+    )
+      latest = entry;
+  }
+  return latest;
+}
+
 type TelemetryByKey = Readonly<Record<string, WireSubagentTelemetryEntry>>;
 
 const telemetryIndex = new WeakMap<TelemetryByKey, Map<string, WireSubagentTelemetryEntry[]>>();

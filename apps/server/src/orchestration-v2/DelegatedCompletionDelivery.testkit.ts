@@ -118,9 +118,10 @@ export function layerOrchestratorOverSql(
   const layerLifecycleOracle = Layer.effectDiscard(
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
-      Object.assign(store, lifecycleOracle.wrapProjectionStore(store));
+      const sink = yield* EventSink.EventSinkV2;
+      Object.assign(store, lifecycleOracle.wrapProjectionStore(store, sink.waves));
     }),
-  ).pipe(Layer.provide(ProjectionStore.layer));
+  ).pipe(Layer.provide(Layer.merge(ProjectionStore.layer, RuntimeLayer.layerEventSink)));
 
   return Layer.mergeAll(
     RuntimeLayer.layer,

@@ -27,21 +27,29 @@ export function lifecycleHasSettledResult(lifecycle: Decoded): boolean {
 }
 
 export function lifecycleBlocksRestart(
-  lifecycle: Decoded,
+  lifecycle: Lifecycle,
   input: {
     readonly ownsRun: boolean;
     readonly sourceRunId: RunId;
     readonly timeoutClaimed: boolean;
   },
 ): boolean {
+  if (!input.ownsRun) return false;
+  if (input.timeoutClaimed) return true;
+  if (lifecycle._tag === "Unrecognized") {
+    const { status, workState, cancelledRunId, cancellationReason, result } = lifecycle.raw;
+    return (
+      workState === "paused" ||
+      cancelledRunId === input.sourceRunId ||
+      (cancellationReason === "execution_timeout" && (status === "cancelled" || result === null))
+    );
+  }
   return (
-    input.ownsRun &&
-    (input.timeoutClaimed ||
-      lifecycle._tag === "Paused" ||
-      lifecycle._tag === "StoppingForTimeout" ||
-      (lifecycle._tag === "Cancelling" &&
-        (lifecycle.wasPaused || lifecycle.cancelledRunId === input.sourceRunId)) ||
-      (lifecycle._tag === "Settled" && lifecycle.cancelledRunId === input.sourceRunId))
+    lifecycle._tag === "Paused" ||
+    lifecycle._tag === "StoppingForTimeout" ||
+    (lifecycle._tag === "Cancelling" &&
+      (lifecycle.wasPaused || lifecycle.cancelledRunId === input.sourceRunId)) ||
+    (lifecycle._tag === "Settled" && lifecycle.cancelledRunId === input.sourceRunId)
   );
 }
 

@@ -2327,7 +2327,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (
           timeout !== undefined &&
           task !== undefined &&
-          (yield* parentStopIsStoppingChild(task, timeout.child_run_id).pipe(
+          (yield* parentStopIsStoppingChild(task, timeout.child_run_id, timeout).pipe(
             mapDispatchError(command),
           ))
         ) {
@@ -2336,7 +2336,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             stopTarget.activeAttemptId === timeout.attempt_id
           ) {
             // Keep the receipt key while recording why this Stop reached the child.
-            yield* dispatchWithReceiptEffect({ ...command, reason: "Stopped with its parent." });
+            yield* dispatchWithReceiptEffect({
+              ...command,
+              reason: TaskTimeouts.PARENT_STOP_TIMEOUT_INTERRUPT_REASON,
+            });
           }
           return timeout;
         }
@@ -2386,10 +2389,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.threadId,
       parentStoppedTimeout === undefined ? undefined : { parentStoppedTimeout },
     ).pipe(mapDispatchError(command));
-    if (parentStoppedTimeout !== undefined)
-      yield* taskTimeouts
-        .disarm(parentStoppedTimeout, yield* DateTime.now)
-        .pipe(mapDispatchError(command));
+    // The terminal task projection clears the claim even if the provider settles later.
     yield* readCommandProjection(input.parentThreadId).pipe(
       Effect.flatMap(cancelStaleTaskWakes),
       mapDispatchError(command),
@@ -2414,9 +2414,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (!(yield* taskTimeouts.isClaimed(taskId, task))) return;
         const command = {
           type: "thread.stop" as const,
-          commandId: CommandId.make(
-            `command:system:execution-timeout:${taskId}:${task.attempt_id}`,
-          ),
+          commandId: TaskTimeouts.timeoutStopCommandId(task),
           threadId,
           cancelQueuedTaskIds: [taskId],
           reason: TaskTimeouts.EXECUTION_TIMEOUT_INTERRUPT_REASON,

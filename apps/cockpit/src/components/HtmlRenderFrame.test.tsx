@@ -15,6 +15,7 @@ import {
   readPersistedBoardSelections,
 } from "../state/localPersistence.ts";
 import { BOARD_CLICKJACK_GUARD_MS, HtmlRenderFrame } from "./HtmlRenderFrame.tsx";
+import { makeFleetTelemetry } from "../testUtils/cockpitFixtures.ts";
 
 const META = { attachmentId: "att-1", title: "Logo board", height: 300 };
 const BOARD_KEY = "thread-1::att-1";
@@ -441,6 +442,47 @@ describe("HtmlRenderFrame interactive boards", () => {
     expect(unbound.insertDisabledReason).toBe(
       "This child has not started its thread yet; steering opens once it binds",
     );
+  });
+
+  it("routes a shared child's board feedback to the newest task draft", async () => {
+    const childThreadId = "shared-child";
+    const owningThreadId = "thread-1";
+    const routing = { threadId: owningThreadId, insert: vi.fn() };
+    useCockpitStore.setState({
+      subagentTelemetryByKey: {
+        original: makeFleetTelemetry({
+          key: "original",
+          subagentId: "original",
+          owningThreadId,
+          childThreadId,
+          phase: "completed",
+          startedAtMs: 1,
+        }),
+        "follow-up": makeFleetTelemetry({
+          key: "follow-up",
+          subagentId: "follow-up",
+          owningThreadId,
+          childThreadId,
+          phase: "thinking",
+          startedAtMs: 2,
+        }),
+      },
+    });
+    useCockpitStore
+      .getState()
+      .setBoardSelection(`${childThreadId}::att-1`, [{ id: "a", state: "pick" }]);
+    vi.advanceTimersByTime(BOARD_CLICKJACK_GUARD_MS);
+    await mount({ routing, producingThreadId: childThreadId });
+    await bindDocument(createFakePort());
+    await boardReady();
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    act(() => button("Insert into draft")!.click());
+    expect(useCockpitStore.getState().inspectorSteerDraftsByChildKey).toEqual({
+      "follow-up": expect.stringContaining("Interactive board feedback"),
+    });
+    expect(routing.insert).not.toHaveBeenCalled();
   });
 
   it("never routes a child-produced board through the parent thread's routing", async () => {

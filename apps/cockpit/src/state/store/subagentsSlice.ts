@@ -1,6 +1,10 @@
 import { isDelegatedTaskObservationPaused } from "@hobotnica/shared/delegatedTaskLifecycle";
 import { newClientId } from "../cockpitHelpers.ts";
-import { selectDelegatedTaskObservation, selectThreadFleet } from "../fleetReducer.ts";
+import {
+  findFleetTask,
+  selectDelegatedTaskObservation,
+  selectThreadFleet,
+} from "../fleetReducer.ts";
 import { selectActiveRun } from "../threadSync.ts";
 import type { StoreContext } from "./context.ts";
 import {
@@ -45,15 +49,21 @@ export function resolveFocusTarget(
   childThreadId: string | null | undefined,
 ): { readonly target: InspectedChildTarget; readonly resolved: boolean } {
   const refs = knownSubagents(state, threadId);
+  const fleet = selectThreadFleet(state, threadId);
+  const task = findFleetTask(fleet, subagentId, null);
+  const exact = refs.find((ref) => ref.subagentId === subagentId);
+  const fleetMatch =
+    task ?? (exact === undefined ? findFleetTask(fleet, null, childThreadId) : undefined);
   const match =
-    refs.find((ref) => ref.subagentId === subagentId) ??
+    fleetMatch ??
+    exact ??
     refs.find((ref) => childThreadId != null && ref.childThreadId === childThreadId);
   if (match !== undefined) {
     const resolvedChildId = match.childThreadId ?? childThreadId ?? null;
     return {
       resolved: true,
       target: {
-        key: resolvedChildId ?? match.subagentId,
+        key: fleetMatch?.key ?? resolvedChildId ?? match.subagentId,
         owningThreadId: threadId,
         subagentId: match.subagentId,
         childThreadId: resolvedChildId,
@@ -301,15 +311,7 @@ export function createSubagentsSlice(
       let resolvedSubagentId = requestedId;
       if (projSub === undefined && summary === undefined && telemetry === undefined) {
         const child = explicitChildThreadId ?? requestedId;
-        const resolved = selectThreadFleet(state, threadId)
-          .filter((candidate) => candidate.childThreadId === child || candidate.key === requestedId)
-          .reduce<ReturnType<typeof selectThreadFleet>[number] | undefined>(
-            (latest, candidate) =>
-              latest === undefined || candidate.startedAtMs > latest.startedAtMs
-                ? candidate
-                : latest,
-            undefined,
-          );
+        const resolved = findFleetTask(selectThreadFleet(state, threadId), requestedId, child);
         resolvedSubagentId = resolved?.subagentId ?? requestedId;
         projSub = projectedTasks?.find((candidate) => candidate.id === resolvedSubagentId);
         summary = summaries?.find((candidate) => candidate.subagentId === resolvedSubagentId);

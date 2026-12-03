@@ -3,6 +3,7 @@ import { assert } from "@effect/vitest";
 import type { OrchestrationV2DomainEvent, OrchestrationV2Subagent } from "@hobotnica/contracts";
 import { auditDelegatedTaskLifecycle } from "@hobotnica/shared/testing/delegatedTaskLifecycleAudit";
 import * as Effect from "effect/Effect";
+import type { EventSinkV2Shape } from "../EventSink.ts";
 import type { ProjectionStoreV2Shape } from "../ProjectionStore.ts";
 import { cohortWasStopped } from "../RestartBackgroundNote.ts";
 
@@ -155,7 +156,6 @@ export function assertDelegatedTaskEventPayloads(
 function makeHistory() {
   return {
     rows: new Map<OrchestrationV2Subagent["id"], OrchestrationV2Subagent>(),
-    closedWaves: new Set<string>(),
     childOutcomes: new Map<string, LifecycleOutcome>(),
     stoppedOwners: new Set<string>(),
   };
@@ -170,8 +170,11 @@ export function makeDelegatedTaskLifecycleOracle(options?: {
 
   const history = options?.preserveHistoryAcrossStores ? makeHistory() : undefined;
 
-  const wrapProjectionStore = (store: ProjectionStoreV2Shape): ProjectionStoreV2Shape => {
-    const { rows, closedWaves, childOutcomes, stoppedOwners } = history ?? makeHistory();
+  const wrapProjectionStore = (
+    store: ProjectionStoreV2Shape,
+    waves?: EventSinkV2Shape["waves"],
+  ): ProjectionStoreV2Shape => {
+    const { rows, childOutcomes, stoppedOwners } = history ?? makeHistory();
     const apply = store.apply;
     return {
       ...store,
@@ -181,8 +184,6 @@ export function makeDelegatedTaskLifecycleOracle(options?: {
           return apply(event).pipe(
             Effect.tap(() =>
               Effect.sync(() => {
-                if (event.type === "wave.stopping" || event.type === "wave.settled")
-                  closedWaves.add(event.payload.waveId);
                 if (event.type === "run.updated") {
                   const { id, status } = event.payload;
                   if (cohortWasStopped(event.payload)) stoppedOwners.add(id);
@@ -206,8 +207,8 @@ export function makeDelegatedTaskLifecycleOracle(options?: {
         return Effect.suspend(() => {
           for (const rule of inspectRow(raw).rules) errors.push(`${label} writer: ${rule}`);
           return apply(event).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
+            Effect.tap(
+              Effect.fnUntraced(function* () {
                 observed++;
                 const prev = rows.get(raw.id);
                 // Match the projection upsert's COALESCE for omitted completion delivery.
@@ -247,10 +248,14 @@ export function makeDelegatedTaskLifecycleOracle(options?: {
                 edges++;
                 const sourceOutcome =
                   next.pause === undefined ? undefined : childOutcomes.get(next.pause.sourceRunId);
+                const wave =
+                  waves === undefined || next.waveId === undefined
+                    ? undefined
+                    : yield* waves.find(next.threadId, { waveId: next.waveId }).pipe(Effect.orDie);
                 if (
                   !legalEdge(previous, lifecycle, {
                     ...(sourceOutcome === undefined ? {} : { sourceOutcome }),
-                    waveClosed: next.waveId !== undefined && closedWaves.has(next.waveId),
+                    waveClosed: wave?.status === "stopping" || wave?.status === "settled",
                     ownerWasStopped: next.runId !== null && stoppedOwners.has(next.runId),
                     pauseSourceRolledBack:
                       (next.completionWake === "wave_barrier" ||

@@ -1,9 +1,10 @@
-import type {
-  NodeId,
-  OrchestrationV2DomainEvent,
-  RunAttemptId,
-  RunId,
-  ThreadId,
+import {
+  CommandId,
+  type NodeId,
+  type OrchestrationV2DomainEvent,
+  type RunAttemptId,
+  type RunId,
+  type ThreadId,
 } from "@hobotnica/contracts";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as DateTime from "effect/DateTime";
@@ -12,6 +13,7 @@ import * as FiberMap from "effect/FiberMap";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 export const EXECUTION_TIMEOUT_INTERRUPT_REASON = "Delegated task execution timed out.";
+export const PARENT_STOP_TIMEOUT_INTERRUPT_REASON = "Stopped with its parent.";
 
 export interface TaskTimeoutAttempt {
   readonly task_id: NodeId;
@@ -24,6 +26,9 @@ export interface TaskTimeoutAttempt {
 interface TaskTimeoutDeadline extends TaskTimeoutAttempt {
   readonly timeout_at: number;
 }
+
+export const timeoutStopCommandId = (task: TaskTimeoutAttempt) =>
+  CommandId.make(`command:system:execution-timeout:${task.task_id}:${task.attempt_id}`);
 
 export const make = (sql: SqlClient.SqlClient) => {
   const runnable = sql`('idle', 'pending', 'running', 'waiting')`;
@@ -288,13 +293,14 @@ export const make = (sql: SqlClient.SqlClient) => {
         NodeSqliteClient.readOnly,
         Effect.map((rows) => rows.length > 0),
       ),
-    claimedRunId: (taskId: NodeId) =>
-      sql<{ readonly child_run_id: RunId }>`
-        SELECT child_run_id FROM orchestration_v2_projection_task_timeouts
+    getClaim: (taskId: NodeId) =>
+      sql<TaskTimeoutAttempt>`
+        SELECT task_id, parent_thread_id, child_thread_id, child_run_id, claimed_attempt_id AS attempt_id
+        FROM orchestration_v2_projection_task_timeouts
         WHERE task_id = ${taskId} AND claimed_attempt_id IS NOT NULL
       `.pipe(
         NodeSqliteClient.readOnly,
-        Effect.map((rows) => rows[0]?.child_run_id),
+        Effect.map((rows) => rows[0]),
       ),
     deadlines: sql<TaskTimeoutDeadline>`
       SELECT task_id, parent_thread_id, child_thread_id, child_run_id, attempt_id, timeout_at

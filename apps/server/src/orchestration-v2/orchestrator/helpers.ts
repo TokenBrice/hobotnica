@@ -240,6 +240,9 @@ export function hasTitleSetBeforeFirstMessage(
   );
 }
 
+export const delegatedChildStopCommandId = (parentCommandId: CommandId, childThreadId: ThreadId) =>
+  CommandId.make(`${parentCommandId}:stop:${childThreadId}`);
+
 export function delegatedTasksStopEffect(command: {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;

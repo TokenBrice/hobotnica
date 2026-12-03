@@ -57,7 +57,7 @@ import {
   isEditableElement,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
-import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
+import { findFleetTask, selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import {
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
@@ -538,12 +538,10 @@ function LiveChildInspectorBody({
 
   const currentSiblingIndex = useMemo(() => {
     if (target === null) return -1;
-    return siblingEntries.findIndex(
-      (entry) =>
-        entry.key === target.key ||
-        entry.subagentId === target.subagentId ||
-        (target.childThreadId !== null && entry.childThreadId === target.childThreadId),
-    );
+    const entry =
+      findFleetTask(siblingEntries, target.subagentId, null) ??
+      findFleetTask(siblingEntries, target.key, target.childThreadId);
+    return entry === undefined ? -1 : siblingEntries.indexOf(entry);
   }, [siblingEntries, target]);
 
   const matchedEntry =
@@ -935,7 +933,7 @@ function LiveChildInspectorBody({
     setStopError(null);
     try {
       await stopSubagent(target.owningThreadId, {
-        subagentId: target.subagentId,
+        subagentId: matchedEntry?.subagentId ?? target.subagentId,
         childThreadId: target.childThreadId,
         runId: resolveStopRunId(),
       });

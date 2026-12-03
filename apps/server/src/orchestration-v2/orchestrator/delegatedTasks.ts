@@ -33,6 +33,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import { capSubagentForStorage, capTurnItemForStorage } from "../storageCaps.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
 import { pinDelegatedFork } from "../ContextHandoffService.ts";
@@ -44,7 +45,11 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../RestartBackgroundNote.ts";
-import { EXECUTION_TIMEOUT_INTERRUPT_REASON, type TaskTimeoutAttempt } from "../TaskTimeouts.ts";
+import {
+  PARENT_STOP_TIMEOUT_INTERRUPT_REASON,
+  timeoutStopCommandId,
+  type TaskTimeoutAttempt,
+} from "../TaskTimeouts.ts";
 import * as WaveCoordinator from "../WaveCoordinator.ts";
 import { RUN_TOOL_ITEM_TYPES } from "../RunLedger.ts";
 import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
@@ -81,6 +86,7 @@ import {
   type DelegatedChildControls,
   type OrchestratorDispatchCommand,
   contextSourcePointForRun,
+  delegatedChildStopCommandId,
   delegatedTaskTerminalStatus,
   delegatedTasksStopEffect,
   encodePausedTaskWake,
@@ -113,6 +119,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     advanceDelegatedCompletionDelivery,
     backgroundSubagentOutlivesRun,
     childAwaitsRestartContinuation,
+    commandReceipts,
     delegatedCompletionPlanEvents,
     dispatchMessage,
     dispatchWithReceipt,
@@ -154,22 +161,54 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
   const parentStopIsStoppingChild = Effect.fn("Orchestrator.parentStopIsStoppingChild")(function* (
     task: OrchestrationV2Subagent,
     childRunId: RunId,
+    timeout: TaskTimeoutAttempt | undefined,
   ) {
     if (task.runId === null || task.childThreadId === null) return false;
+    const childThreadId = task.childThreadId;
     const owner = yield* projectionStore.getRun(task.threadId, task.runId);
     if (owner === undefined || !cohortWasStopped(owner)) return false;
-    const { turnItems } = yield* projectionStore.getThreadRecords(
-      task.childThreadId,
-      ["turnItems"],
-      { turnItemRunIds: [childRunId], turnItemTypes: ["run_interrupt_request"] },
+    const stopReachedChild = Effect.fn("Orchestrator.delegatedStopReachedChild")(function* (
+      commandId: CommandId,
+      reason?: string,
+    ) {
+      const receipt = yield* commandReceipts.getByCommandId(commandId);
+      if (
+        Option.isNone(receipt) ||
+        receipt.value.status !== "accepted" ||
+        receipt.value.threadId !== childThreadId ||
+        receipt.value.commandType !== "thread.stop"
+      )
+        return false;
+      const interrupt = yield* eventSink.readByCommandId({ commandId }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "turn-item.updated" &&
+            event.threadId === childThreadId &&
+            event.payload.type === "run_interrupt_request" &&
+            event.payload.runId === childRunId &&
+            (reason === undefined || event.payload.message === reason),
+        ),
+        Stream.runHead,
+      );
+      return Option.isSome(interrupt);
+    });
+    const stops = yield* effectOutbox.listDelegatedStopCommands(
+      task.threadId,
+      task.runId,
+      task.waveId,
     );
-    return (
-      turnItems.some(
-        (item) =>
-          item.type === "run_interrupt_request" &&
-          item.message !== EXECUTION_TIMEOUT_INTERRUPT_REASON,
-      ) || (yield* effectOutbox.hasUnsettledDelegatedStop(task.threadId, task.runId, task.waveId))
-    );
+    if (stops.some(({ unsettled }) => unsettled)) return true;
+    // The timeout Stop may have carried out the parent's intent before its worker ran.
+    if (
+      timeout?.child_run_id === childRunId &&
+      (yield* stopReachedChild(timeoutStopCommandId(timeout), PARENT_STOP_TIMEOUT_INTERRUPT_REASON))
+    )
+      return true;
+    for (const { commandId } of stops) {
+      if (yield* stopReachedChild(delegatedChildStopCommandId(commandId, childThreadId)))
+        return true;
+    }
+    return false;
   });
 
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
@@ -2572,14 +2611,14 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     );
     const cancelAwaitsWork = progress.state === "working" && !progress.onlyAwaitsUserRun;
     for (const { task, lifecycle } of openTasks) {
+      const timeout =
+        (lifecycle._tag === "Active" || lifecycle._tag === "StoppingForTimeout") &&
+        lifecycle.delivery._tag === "Disposed" &&
+        task.executionTimeoutMs !== undefined
+          ? yield* taskTimeouts.getClaim(task.id)
+          : undefined;
       const timeoutRunId =
-        lifecycle._tag === "StoppingForTimeout"
-          ? lifecycle.cancelledRunId
-          : lifecycle._tag === "Active" &&
-              lifecycle.delivery._tag === "Disposed" &&
-              task.executionTimeoutMs !== undefined
-            ? yield* taskTimeouts.claimedRunId(task.id)
-            : undefined;
+        lifecycle._tag === "StoppingForTimeout" ? lifecycle.cancelledRunId : timeout?.child_run_id;
       const parentStoppingChild =
         timeoutRunId !== undefined &&
         lifecycle.delivery._tag === "Disposed" &&
@@ -2587,7 +2626,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           options.parentStoppedTimeout.child_run_id === timeoutRunId) ||
           (yield* threadDispatch.withLock(
             childThreadId,
-            parentStopIsStoppingChild(task, timeoutRunId),
+            parentStopIsStoppingChild(task, timeoutRunId, timeout),
           )));
       if (
         timeoutRunId !== undefined &&

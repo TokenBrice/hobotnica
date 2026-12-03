@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 
 import { useCockpitStore, type InspectedChildTarget } from "./cockpitStore.ts";
-import { selectThreadFleet } from "./fleetReducer.ts";
+import { findFleetTask, selectThreadFleet } from "./fleetReducer.ts";
 
 export interface BoardFeedbackRouting {
   /** Thread whose boards this routing may target; feedback for any other producer is not routed here. */
@@ -72,9 +72,7 @@ export function useBoardFeedbackRouting(
     parentThreadId !== pinnedToThreadId;
   const childSignature = useCockpitStore((state) => {
     if (!mismatched || parentThreadId === null) return null;
-    const entry = selectThreadFleet(state, parentThreadId).find(
-      (candidate) => candidate.childThreadId === producingThreadId,
-    );
+    const entry = findFleetTask(selectThreadFleet(state, parentThreadId), null, producingThreadId);
     return entry ? JSON.stringify([entry.key, entry.subagentId, entry.origin]) : null;
   });
   if (!mismatched) return routing;

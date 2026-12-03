@@ -844,7 +844,7 @@ export const makeProjectionReads = (ctx: ProjectionReadsDeps) => {
               WHERE thread_id = ${threadId} AND status IN ('pending','waiting')
               UNION
               SELECT parent_node_id FROM orchestration_v2_projection_subagents
-              WHERE thread_id = ${threadId} AND status IN ('pending','starting','running','waiting', 'paused')
+              WHERE thread_id = ${threadId} AND status IN ('idle','pending','starting','running','waiting')
               UNION
               SELECT node_id FROM orchestration_v2_projection_provider_turns
               WHERE thread_id = ${threadId} AND status IN ('starting','running','waiting')
