@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   GitCommandError,
   MessageId,
+  type ModelSelection,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   OrchestratorMcpCapabilitiesResult,
@@ -13,7 +14,13 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
+  RuntimeRequestId,
+  TurnItemId,
   ThreadId,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -51,14 +58,21 @@ import { buildUnavailableProviderSnapshot } from "../provider/unavailableProvide
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
-import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { layerTestSubagentActivity } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import { commands as testCommands } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import {
+  commands as testCommands,
+  turnItemFixture,
+} from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { makeDelegatedTaskLifecycleOracle } from "../orchestration-v2/testkit/delegatedTaskLifecycleOracle.ts";
-import { layerOrchestratorService } from "./OrchestratorMcpService.testkit.ts";
+import {
+  layerOrchestratorService,
+  makeScope,
+  makeThreadProjection,
+  type SubagentInput,
+} from "./OrchestratorMcpService.testkit.ts";
 
 const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
 
@@ -78,7 +92,7 @@ describe("OrchestratorMcpService provider resolution", () => {
   const codexInstanceId = ProviderInstanceId.make("codex");
   const antigravityInstanceId = ProviderInstanceId.make("antigravity");
 
-  const scope: McpInvocationScope = {
+  const scope = makeScope({
     environmentId: EnvironmentId.make("environment:mcp-providers"),
     requestNamespace: "provider-session:mcp-providers",
     thread: {
@@ -86,10 +100,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       providerSessionId: "provider-session:mcp-providers",
       providerInstanceId: codexInstanceId,
     },
-    client: undefined,
-    capabilities: new Set(["orchestration"]),
-    issuedAt: 1,
-  };
+  });
 
   const providerSnapshot = (input: {
     readonly instanceId: ProviderInstanceId;
@@ -137,14 +148,10 @@ describe("OrchestratorMcpService provider resolution", () => {
     );
 
   const parentProjection = (
-    subagents: ReadonlyArray<unknown>,
-    modelSelection: {
-      readonly instanceId: ProviderInstanceId;
-      readonly model: string;
-      readonly options?: ReadonlyArray<{ readonly id: string; readonly value: unknown }>;
-    } = { instanceId: codexInstanceId, model: "gpt-5.4" },
+    subagents: ReadonlyArray<SubagentInput>,
+    modelSelection: ModelSelection = { instanceId: codexInstanceId, model: "gpt-5.4" },
   ): OrchestrationV2ThreadProjection =>
-    ({
+    makeThreadProjection({
       thread: {
         id: parentThreadId,
         projectId,
@@ -165,21 +172,12 @@ describe("OrchestratorMcpService provider resolution", () => {
           modelSelection,
         },
       ],
-      contextTransfers: [],
       subagents,
-    }) as unknown as OrchestrationV2ThreadProjection;
+    });
 
-  const childProjection = {
+  const childProjection = makeThreadProjection({
     thread: { id: childThreadId, title: "Child" },
-    runs: [],
-    contextTransfers: [],
-    messages: [],
-    subagents: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    turnItems: [],
-  } as unknown as OrchestrationV2ThreadProjection;
+  });
 
   it.effect.each([
     "parent completion",
@@ -228,14 +226,14 @@ describe("OrchestratorMcpService provider resolution", () => {
             : "subagent.updated";
       const terminal = parentCompletion || wake.endsWith("completion");
       let ready = false;
-      const task = () => ({
+      const task = (): SubagentInput => ({
         id: taskId,
         threadId: parentThreadId,
         runId: parentRunId,
         parentNodeId,
         origin: "app_owned",
         providerInstanceId: codexInstanceId,
-        driver: "codex",
+        driver: ProviderDriverKind.make("codex"),
         childThreadId,
         model: "gpt-5.4",
         status: ready && terminal ? "completed" : ready && turnCap ? "waiting" : "running",
@@ -261,7 +259,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         result: ready && parentCompletion ? "done" : null,
       });
       const child = () =>
-        ({
+        makeThreadProjection({
           ...childProjection,
           runs: [
             {
@@ -285,34 +283,68 @@ describe("OrchestratorMcpService provider resolution", () => {
             wake === "nested child completion"
               ? [{ id: nestedId, status: ready ? "completed" : "running" }]
               : [],
-          nodes: [{ id: childRootId, runId: childRunId }],
+          nodes: [
+            {
+              id: childRootId,
+              threadId: childThreadId,
+              runId: childRunId,
+              rootNodeId: childRootId,
+              parentNodeId: null,
+              kind: "root_turn",
+              status: "running",
+              countsForRun: true,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: null,
+              checkpointScopeId: null,
+              startedAt: null,
+              completedAt: null,
+            },
+          ],
           turnItems:
             turnCap && !timeoutPause
               ? [
-                  {
+                  turnItemFixture({
                     type: "error",
+                    id: TurnItemId.make("item:mcp-wait-turn-cap"),
+                    threadId: childThreadId,
                     runId: childRunId,
                     nodeId: childRootId,
                     ordinal: 1,
                     status: "failed",
-                    failure: { class: "turn_limit_reached", message: "Reached the turn cap" },
-                  },
+                    startedAt: null,
+                    completedAt: null,
+                    updatedAt: DateTime.makeUnsafe(0),
+                    failure: {
+                      class: "turn_limit_reached",
+                      message: "Reached the turn cap",
+                      code: null,
+                      retryable: null,
+                    },
+                  }),
                 ]
               : [],
           runtimeRequests:
             ready && !terminal && !turnCap
               ? [
                   {
-                    id: "request:mcp-wait-answer",
+                    id: RuntimeRequestId.make("request:mcp-wait-answer"),
                     nodeId: childRootId,
                     kind: wake === "child question" ? "user_input" : "command",
                     status: "pending",
-                    responseCapability: { type: "live" },
+                    providerTurnId: null,
+                    nativeRequestRef: null,
+                    responseCapability: {
+                      type: "live",
+                      providerSessionId: ProviderSessionId.make("mcp-wait-child"),
+                    },
+                    resolvedAt: null,
                     createdAt: DateTime.makeUnsafe(0),
                   },
                 ]
               : [],
-        }) as unknown as OrchestrationV2ThreadProjection;
+        });
       const dependencies = Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
@@ -504,14 +536,14 @@ describe("OrchestratorMcpService provider resolution", () => {
       const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const threadWaitBudgets = yield* Ref.make<ReadonlyArray<number | undefined>>([]);
       let checkedRejectedWake = false;
-      const task = {
+      const task: SubagentInput = {
         id: taskId,
         threadId: parentThreadId,
         runId: parentRunId,
         parentNodeId,
         origin: "app_owned",
         providerInstanceId: codexInstanceId,
-        driver: "codex",
+        driver: ProviderDriverKind.make("codex"),
         childThreadId,
         model: "gpt-5.4",
         status: "running",
@@ -618,14 +650,14 @@ describe("OrchestratorMcpService provider resolution", () => {
       const upgrading = yield* Deferred.make<void>();
       const finishUpgrade = yield* Deferred.make<void>();
       const dispatched = yield* Ref.make<ReadonlyArray<{ readonly type: string }>>([]);
-      let task: Record<string, unknown> = {
+      let task: SubagentInput = {
         id: taskId,
         threadId: parentThreadId,
         runId: parentRunId,
         parentNodeId,
         origin: "app_owned",
         providerInstanceId: codexInstanceId,
-        driver: "codex",
+        driver: ProviderDriverKind.make("codex"),
         childThreadId,
         model: "gpt-5.4",
         status: "running",
@@ -1538,8 +1570,9 @@ describe("OrchestratorMcpService provider resolution", () => {
             model: advertisedModel,
           });
         const commands: Array<unknown> = [];
+        let child = childProjection;
         const refreshedInstances: Array<ProviderInstanceId> = [];
-        const task = {
+        const task: SubagentInput = {
           id: taskId,
           threadId: parentThreadId,
           origin: "app_owned",
@@ -1558,11 +1591,20 @@ describe("OrchestratorMcpService provider resolution", () => {
               Effect.succeed(
                 threadId === parentThreadId
                   ? parentProjection(commands.length > 0 ? [task] : [])
-                  : childProjection,
+                  : child,
               ),
             dispatch: (command) =>
               Effect.sync(() => {
                 commands.push(command);
+                if (command.type === "delegated_task.request") {
+                  child = makeThreadProjection({
+                    thread: {
+                      id: childThreadId,
+                      title: "Child",
+                      modelSelection: command.modelSelection,
+                    },
+                  });
+                }
                 return {
                   sequence: 1,
                   storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
@@ -1641,7 +1683,8 @@ describe("OrchestratorMcpService provider resolution", () => {
         ],
       };
       const commands: Array<unknown> = [];
-      const task = {
+      let child = childProjection;
+      const task: SubagentInput = {
         id: taskId,
         threadId: parentThreadId,
         origin: "app_owned",
@@ -1660,11 +1703,20 @@ describe("OrchestratorMcpService provider resolution", () => {
             Effect.succeed(
               threadId === parentThreadId
                 ? parentProjection(commands.length > 0 ? [task] : [])
-                : childProjection,
+                : child,
             ),
           dispatch: (command) =>
             Effect.sync(() => {
               commands.push(command);
+              if (command.type === "delegated_task.request") {
+                child = makeThreadProjection({
+                  thread: {
+                    id: childThreadId,
+                    title: "Child",
+                    modelSelection: command.modelSelection,
+                  },
+                });
+              }
               return {
                 sequence: 1,
                 storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
@@ -1712,7 +1764,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       // A plain project folder: Git finds no repository at its root, only in a/ and b/.
       const workspaceRoot = "/work/several-repos";
       const commands: Array<unknown> = [];
-      const task = {
+      const task: SubagentInput = {
         id: taskId,
         threadId: parentThreadId,
         origin: "app_owned",
@@ -1826,7 +1878,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         yield* git.execute({ operation: "delegate-base-test", cwd: workspaceRoot, args });
       }
       const commands: Array<unknown> = [];
-      const task = {
+      const task: SubagentInput = {
         id: taskId,
         threadId: parentThreadId,
         origin: "app_owned",
@@ -2130,7 +2182,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");
       const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
-      const task = {
+      const task: SubagentInput = {
         id: taskId,
         threadId: parentThreadId,
         runId: parentRunId,
@@ -2237,7 +2289,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const wakePolicies = yield* Ref.make<ReadonlyArray<string>>([]);
         const finishDispatch = yield* Deferred.make<void>();
         const childRunId = RunId.make("run:mcp-delegate-caller-gone");
-        const task = {
+        const task: SubagentInput = {
           id: taskId,
           threadId: parentThreadId,
           runId: parentRunId,
@@ -2340,7 +2392,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
         const accepted = yield* Ref.make(false);
         const everyCandidateDisabled = yield* Ref.make(false);
-        const task = {
+        const task: SubagentInput = {
           id: taskId,
           threadId: parentThreadId,
           runId: parentRunId,
@@ -2573,7 +2625,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           model: "gpt-5.4",
           options: [{ id: "reasoningEffort", value: "high" }],
         } as const;
-        const task = {
+        const task: SubagentInput = {
           id: taskId,
           threadId: parentThreadId,
           runId: parentRunId,
@@ -2812,7 +2864,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           options: [{ id: "reasoningEffort", value: "high" }],
         } as const;
         let hasRun = true;
-        const task = {
+        const task: SubagentInput = {
           id: taskId,
           threadId: parentThreadId,
           origin: "app_owned",
@@ -2830,7 +2882,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               Effect.succeed(
                 threadId === parentThreadId
                   ? parentProjection([task])
-                  : ({
+                  : makeThreadProjection({
                       ...childProjection,
                       thread: { ...childProjection.thread, modelSelection: threadSelection },
                       runs: hasRun
@@ -2840,19 +2892,28 @@ describe("OrchestratorMcpService provider resolution", () => {
                               ordinal: 1,
                               status: "running",
                               modelSelection: runSelection,
-                              activeAttemptId: "attempt:mcp-restarted-child",
+                              activeAttemptId: RunAttemptId.make("attempt:mcp-restarted-child"),
                             },
                           ]
                         : [],
                       // Claude ran the requested Opus on Sonnet.
                       providerTurns: [
                         {
-                          runAttemptId: "attempt:mcp-restarted-child",
+                          id: ProviderTurnId.make("provider-turn:mcp-restarted-child"),
+                          providerThreadId: ProviderThreadId.make(
+                            "provider-thread:mcp-restarted-child",
+                          ),
+                          nodeId: parentNodeId,
+                          runAttemptId: RunAttemptId.make("attempt:mcp-restarted-child"),
+                          nativeTurnRef: null,
+                          status: "running",
+                          startedAt: null,
+                          completedAt: null,
                           ordinal: 1,
                           model: "claude-sonnet-4-6",
                         },
                       ],
-                    } as unknown as OrchestrationV2ThreadProjection),
+                    }),
               ),
           }),
           ServerSettings.layerTest(),
@@ -2973,7 +3034,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         ] as const;
         for (const testCase of cases) {
           const commands: Array<unknown> = [];
-          const task = {
+          const task: SubagentInput = {
             id: taskId,
             threadId: parentThreadId,
             origin: "app_owned",
@@ -3103,10 +3164,10 @@ describe("OrchestratorMcpService provider resolution", () => {
       const mode = [{ id: "_t3/session-mode", value: "yolo" }] as const;
       const delegateFrom = (
         runtimeMode: "approval-required" | "full-access",
-        held: ReadonlyArray<{ readonly id: string; readonly value: unknown }> | undefined,
+        held: ModelSelection["options"],
       ) => {
         const commands: Array<unknown> = [];
-        const task = {
+        const task: SubagentInput = {
           id: taskId,
           threadId: parentThreadId,
           origin: "app_owned",
@@ -3223,7 +3284,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         ],
       } as const;
       const commands: Array<{ readonly modelSelection?: unknown }> = [];
-      const task = {
+      const task: SubagentInput = {
         id: taskId,
         threadId: parentThreadId,
         origin: "app_owned",

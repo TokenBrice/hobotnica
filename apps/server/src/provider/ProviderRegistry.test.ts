@@ -130,6 +130,63 @@ const layerBackgroundPolicyAlwaysRun = Layer.mock(BackgroundPolicy.BackgroundPol
   shouldRunScopeWork: () => Effect.succeed(true),
 });
 
+type Snapshot = ProviderInstance["snapshot"];
+
+function makeProviderInstance(
+  instanceId: ProviderInstanceId,
+  driverKind: ProviderDriverKind,
+  continuationKey: string,
+  getSnapshot: Snapshot["getSnapshot"],
+  {
+    snapshot,
+    ...overrides
+  }: Partial<
+    Pick<
+      ProviderInstance,
+      | "afterUpdate"
+      | "enabled"
+      | "invalidateCaches"
+      | "snapshotForCwd"
+      | "workspaceRescans"
+      | "displayName"
+    >
+  > & { readonly snapshot?: Partial<Snapshot> } = {},
+): ProviderInstance {
+  return {
+    instanceId,
+    driverKind,
+    continuationIdentity: { driverKind, continuationKey },
+    displayName: undefined,
+    enabled: true,
+    snapshot: {
+      resolveMaintenance: () =>
+        Effect.succeed(
+          makeManualOnlyProviderMaintenanceCapabilities({
+            provider: driverKind,
+            packageName: null,
+          }),
+        ),
+      getSnapshot,
+      refresh: getSnapshot,
+      streamChanges: Stream.empty,
+      applyUsageLimits: () => Effect.void,
+      ...snapshot,
+    },
+    orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+    textGeneration: {} as ProviderInstance["textGeneration"],
+    ...overrides,
+  };
+}
+
+const layerStaticInstanceRegistry = (instances: ReadonlyArray<ProviderInstance>) =>
+  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+    getInstance: (id) => Effect.succeed(instances.find((instance) => instance.instanceId === id)),
+    listInstances: Effect.succeed(instances),
+    listUnavailable: Effect.succeed([]),
+    streamChanges: Stream.empty,
+    subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+  });
+
 const makeWorkspaceRescanHarness = Effect.gen(function* () {
   const instanceId = ProviderInstanceId.make("claude");
   const driver = ProviderDriverKind.make("claudeCode");
@@ -153,38 +210,24 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
   const makeInstance = Effect.gen(function* () {
     const rescans = yield* Queue.unbounded<string>();
     const reports = yield* Queue.unbounded<string>();
-    const instance: ProviderInstance = {
+    const instance: ProviderInstance = makeProviderInstance(
       instanceId,
-      driverKind: driver,
-      continuationIdentity: { driverKind: driver, continuationKey: "claude:rescan-test" },
-      displayName: undefined,
-      enabled: true,
-      snapshot: {
-        resolveMaintenance: () =>
-          Effect.succeed(
-            makeManualOnlyProviderMaintenanceCapabilities({
-              provider: driver,
-              packageName: null,
-            }),
-          ),
-        getSnapshot: Effect.succeed(provider),
-        refresh: Effect.succeed(provider),
-        streamChanges: Stream.empty,
-        applyUsageLimits: () => Effect.void,
+      driver,
+      "claude:rescan-test",
+      Effect.succeed(provider),
+      {
+        // A pull-based stream pulls the next report only after the registry queued the last.
+        workspaceRescans: Stream.fromQueue(rescans).pipe(
+          Stream.tap((cwd) => Queue.offer(reports, cwd)),
+        ),
+        snapshotForCwd: (cwd) =>
+          Effect.gen(function* () {
+            const result = yield* Deferred.make<ProviderWorkspaceSnapshot>();
+            yield* Queue.offer(scans, { cwd, result });
+            return yield* Deferred.await(result);
+          }),
       },
-      // A pull-based stream pulls the next report only after the registry queued the last.
-      workspaceRescans: Stream.fromQueue(rescans).pipe(
-        Stream.tap((cwd) => Queue.offer(reports, cwd)),
-      ),
-      snapshotForCwd: (cwd) =>
-        Effect.gen(function* () {
-          const result = yield* Deferred.make<ProviderWorkspaceSnapshot>();
-          yield* Queue.offer(scans, { cwd, result });
-          return yield* Deferred.await(result);
-        }),
-      orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-      textGeneration: {} as ProviderInstance["textGeneration"],
-    };
+    );
     return { instance, rescans, reports };
   });
   const first = yield* makeInstance;
@@ -488,33 +531,13 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
   snapshot: Ref.Ref<ServerProvider>,
 ) {
   const driver = ProviderDriverKind.make("codex");
-  const instance = {
-    instanceId: ProviderInstanceId.make("codex"),
-    driverKind: driver,
-    continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
-    displayName: undefined,
-    enabled: true,
-    snapshot: {
-      resolveMaintenance: () =>
-        Effect.succeed(
-          makeManualOnlyProviderMaintenanceCapabilities({ provider: driver, packageName: null }),
-        ),
-      getSnapshot: Ref.get(snapshot),
-      refresh: Ref.get(snapshot),
-      streamChanges: Stream.empty,
-      applyUsageLimits: () => Effect.void,
-    },
-    orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-    textGeneration: {} as ProviderInstance["textGeneration"],
-  } satisfies ProviderInstance;
-  const layerInstanceRegistry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-    getInstance: (instanceId) =>
-      Effect.succeed(instanceId === instance.instanceId ? instance : undefined),
-    listInstances: Effect.succeed([instance]),
-    listUnavailable: Effect.succeed([]),
-    streamChanges: Stream.empty,
-    subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
-  });
+  const instance = makeProviderInstance(
+    ProviderInstanceId.make("codex"),
+    driver,
+    "codex:instance:codex",
+    Ref.get(snapshot),
+  );
+  const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
   const scope = yield* Scope.make();
   yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
   return yield* Layer.build(
@@ -1617,47 +1640,23 @@ it.layer(
           yield* writeProviderStatusCache({ filePath, provider: cachedProvider });
           const nextProvider = yield* Ref.make<ServerProvider>(refreshedProvider);
           const currentProvider = yield* Ref.make<ServerProvider>(pendingProvider);
-          const instance = {
-            instanceId: cachedProvider.instanceId,
-            driverKind: cachedProvider.driver,
-            continuationIdentity: {
-              driverKind: cachedProvider.driver,
-              continuationKey: "codex:instance:codex-personal",
-            },
-            displayName: undefined,
-            enabled: true,
-            snapshot: {
-              resolveMaintenance: () =>
-                Effect.succeed(
-                  makeManualOnlyProviderMaintenanceCapabilities({
-                    provider: cachedProvider.driver,
-                    packageName: null,
-                  }),
-                ),
-              getSnapshot: Ref.get(currentProvider),
-              isAwaitingFirstCheck: Ref.get(currentProvider).pipe(
-                Effect.map((provider) => provider === pendingProvider),
-              ),
-              refresh: Ref.get(nextProvider).pipe(
-                Effect.tap((provider) => Ref.set(currentProvider, provider)),
-              ),
-              streamChanges: Stream.empty,
-              applyUsageLimits: () => Effect.void,
-            },
-            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-            textGeneration: {} as ProviderInstance["textGeneration"],
-          } satisfies ProviderInstance;
-          const layerInstanceRegistry = Layer.succeed(
-            ProviderInstanceRegistry.ProviderInstanceRegistry,
+          const instance = makeProviderInstance(
+            cachedProvider.instanceId,
+            cachedProvider.driver,
+            "codex:instance:codex-personal",
+            Ref.get(currentProvider),
             {
-              getInstance: (id) =>
-                Effect.succeed(id === instance.instanceId ? instance : undefined),
-              listInstances: Effect.succeed([instance]),
-              listUnavailable: Effect.succeed([]),
-              streamChanges: Stream.empty,
-              subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+              snapshot: {
+                isAwaitingFirstCheck: Ref.get(currentProvider).pipe(
+                  Effect.map((provider) => provider === pendingProvider),
+                ),
+                refresh: Ref.get(nextProvider).pipe(
+                  Effect.tap((provider) => Ref.set(currentProvider, provider)),
+                ),
+              },
             },
           );
+          const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
           const retainedModels = [
             customModel,
             ...refreshedProvider.models.filter((model) => !model.isCustom),
@@ -1727,43 +1726,14 @@ it.layer(
             cacheDir: config.providerStatusCacheDir,
             instanceId: cachedProvider.instanceId,
           });
-          const instance = {
-            instanceId: cachedProvider.instanceId,
-            driverKind: cachedProvider.driver,
-            continuationIdentity: {
-              driverKind: cachedProvider.driver,
-              continuationKey: "codex:instance:codex-personal",
-            },
-            displayName: undefined,
-            enabled: true,
-            snapshot: {
-              resolveMaintenance: () =>
-                Effect.succeed(
-                  makeManualOnlyProviderMaintenanceCapabilities({
-                    provider: cachedProvider.driver,
-                    packageName: null,
-                  }),
-                ),
-              getSnapshot: Effect.succeed(failedProvider),
-              isAwaitingFirstCheck: Effect.succeed(false),
-              refresh: Effect.succeed(failedProvider),
-              streamChanges: Stream.empty,
-              applyUsageLimits: () => Effect.void,
-            },
-            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-            textGeneration: {} as ProviderInstance["textGeneration"],
-          } satisfies ProviderInstance;
-          const layerInstanceRegistry = Layer.succeed(
-            ProviderInstanceRegistry.ProviderInstanceRegistry,
-            {
-              getInstance: (id) =>
-                Effect.succeed(id === instance.instanceId ? instance : undefined),
-              listInstances: Effect.succeed([instance]),
-              listUnavailable: Effect.succeed([]),
-              streamChanges: Stream.empty,
-              subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
-            },
+          const instance = makeProviderInstance(
+            cachedProvider.instanceId,
+            cachedProvider.driver,
+            "codex:instance:codex-personal",
+            Effect.succeed(failedProvider),
+            { snapshot: { isAwaitingFirstCheck: Effect.succeed(false) } },
           );
+          const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
 
           // First boot has no cache file; the second has a stale ready one.
           for (const hasCache of [false, true]) {
@@ -2110,69 +2080,55 @@ it.layer(
             const invalidations = yield* Ref.make(0);
             const probes = yield* Ref.make(0);
             const maintenanceReads = yield* Ref.make<ReadonlyArray<boolean | "afterUpdate">>([]);
-            const instance = {
+            const instance = makeProviderInstance(
               instanceId,
-              driverKind: driver,
-              continuationIdentity: {
-                driverKind: driver,
-                continuationKey: `codex:instance:${name}`,
-              },
-              displayName: undefined,
-              enabled: true,
-              snapshot: {
-                resolveMaintenance: (options) =>
-                  Ref.update(maintenanceReads, (reads) => [...reads, options?.fresh === true]).pipe(
-                    Effect.as(
-                      makeManualOnlyProviderMaintenanceCapabilities({
-                        provider: driver,
-                        packageName: `${name}-package`,
-                      }),
-                    ),
+              driver,
+              `codex:instance:${name}`,
+              Effect.succeed(provider),
+              {
+                invalidateCaches: Ref.update(invalidations, (count) => count + 1).pipe(
+                  Effect.andThen(
+                    Ref.update(updateEvents, (events) => [...events, `invalidate:${name}`]),
                   ),
-                getSnapshot: Effect.succeed(provider),
-                refresh: Ref.update(probes, (count) => count + 1).pipe(Effect.as(provider)),
-                streamChanges: Stream.empty,
-                applyUsageLimits: () => Effect.void,
+                ),
+                afterUpdate: Ref.update(maintenanceReads, (reads) => [
+                  ...reads,
+                  "afterUpdate" as const,
+                ]).pipe(
+                  Effect.andThen(
+                    Ref.update(updateEvents, (events) => [...events, `afterUpdate:${name}`]),
+                  ),
+                  Effect.andThen(Ref.get(hookFails)),
+                  Effect.flatMap((fails) =>
+                    fails
+                      ? Effect.fail(new ProviderDriverError({ driver, instanceId, detail: "hook" }))
+                      : Effect.void,
+                  ),
+                ),
+                snapshot: {
+                  resolveMaintenance: (options) =>
+                    Ref.update(maintenanceReads, (reads) => [
+                      ...reads,
+                      options?.fresh === true,
+                    ]).pipe(
+                      Effect.as(
+                        makeManualOnlyProviderMaintenanceCapabilities({
+                          provider: driver,
+                          packageName: `${name}-package`,
+                        }),
+                      ),
+                    ),
+                  refresh: Ref.update(probes, (count) => count + 1).pipe(Effect.as(provider)),
+                },
               },
-              invalidateCaches: Ref.update(invalidations, (count) => count + 1).pipe(
-                Effect.andThen(
-                  Ref.update(updateEvents, (events) => [...events, `invalidate:${name}`]),
-                ),
-              ),
-              afterUpdate: Ref.update(maintenanceReads, (reads) => [
-                ...reads,
-                "afterUpdate" as const,
-              ]).pipe(
-                Effect.andThen(
-                  Ref.update(updateEvents, (events) => [...events, `afterUpdate:${name}`]),
-                ),
-                Effect.andThen(Ref.get(hookFails)),
-                Effect.flatMap((fails) =>
-                  fails
-                    ? Effect.fail(new ProviderDriverError({ driver, instanceId, detail: "hook" }))
-                    : Effect.void,
-                ),
-              ),
-              orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-              textGeneration: {} as ProviderInstance["textGeneration"],
-            } satisfies ProviderInstance;
+            );
             const takeMaintenanceReads = Ref.getAndSet(maintenanceReads, []);
             return { instance, invalidations, probes, takeMaintenanceReads };
           });
         const first = yield* makeInstance("codex_first");
         const second = yield* makeInstance("codex_second");
         const instances = [first.instance, second.instance];
-        const layerInstanceRegistry = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
-          {
-            getInstance: (instanceId) =>
-              Effect.succeed(instances.find((instance) => instance.instanceId === instanceId)),
-            listInstances: Effect.succeed(instances),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
-          },
-        );
+        const layerInstanceRegistry = layerStaticInstanceRegistry(instances);
         const cachedVersions = new Map<string, string | null>([
           ["codex_first-package", "1.0.0"],
           ["codex_second-package", "1.0.0"],
@@ -2285,45 +2241,21 @@ it.layer(
           const scanStarted = yield* Deferred.make<void>();
           const releaseScan = yield* Deferred.make<void>();
           const scans = yield* Ref.make(0);
-          const instance: ProviderInstance = {
+          const instance: ProviderInstance = makeProviderInstance(
             instanceId,
-            driverKind: driver,
-            continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
-            displayName: undefined,
-            enabled: true,
-            snapshot: {
-              resolveMaintenance: () =>
-                Effect.succeed(
-                  makeManualOnlyProviderMaintenanceCapabilities({
-                    provider: driver,
-                    packageName: null,
-                  }),
-                ),
-              getSnapshot: Effect.succeed(provider),
-              refresh: Effect.succeed(provider),
-              streamChanges: Stream.empty,
-              applyUsageLimits: () => Effect.void,
-            },
-            snapshotForCwd: () =>
-              Ref.update(scans, (count) => count + 1).pipe(
-                Effect.andThen(Deferred.succeed(scanStarted, undefined)),
-                Effect.andThen(Deferred.await(releaseScan)),
-                Effect.as(provider),
-              ),
-            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-            textGeneration: {} as ProviderInstance["textGeneration"],
-          };
-          const layerInstanceRegistry = Layer.succeed(
-            ProviderInstanceRegistry.ProviderInstanceRegistry,
+            driver,
+            "codex:instance:codex",
+            Effect.succeed(provider),
             {
-              getInstance: (requestedId) =>
-                Effect.succeed(requestedId === instanceId ? instance : undefined),
-              listInstances: Effect.succeed([instance]),
-              listUnavailable: Effect.succeed([]),
-              streamChanges: Stream.empty,
-              subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+              snapshotForCwd: () =>
+                Ref.update(scans, (count) => count + 1).pipe(
+                  Effect.andThen(Deferred.succeed(scanStarted, undefined)),
+                  Effect.andThen(Deferred.await(releaseScan)),
+                  Effect.as(provider),
+                ),
             },
           );
+          const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
           const scope = yield* Scope.make();
           yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
           const runtimeServices = yield* Layer.build(
@@ -2404,28 +2336,12 @@ it.layer(
               slashCommands: [],
               skills: [],
             } as const satisfies ServerProvider;
-            return {
+            return makeProviderInstance(
               instanceId,
-              driverKind: driver,
-              continuationIdentity: { driverKind: driver, continuationKey: `codex:${id}` },
-              displayName: undefined,
-              enabled: true,
-              snapshot: {
-                resolveMaintenance: () =>
-                  Effect.succeed(
-                    makeManualOnlyProviderMaintenanceCapabilities({
-                      provider: driver,
-                      packageName: null,
-                    }),
-                  ),
-                getSnapshot: Effect.succeed(provider),
-                refresh: Effect.succeed(provider),
-                streamChanges: Stream.empty,
-                applyUsageLimits: () => Effect.void,
-              },
-              orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-              textGeneration: {} as ProviderInstance["textGeneration"],
-            };
+              driver,
+              `codex:${id}`,
+              Effect.succeed(provider),
+            );
           };
           const instances = [makeInstance("present", true), makeInstance("missing", false)];
           const rebuilt: Array<ReadonlyArray<ProviderInstanceId>> = [];
@@ -2477,22 +2393,11 @@ it.layer(
         const instanceId = ProviderInstanceId.make("account-a");
         let displayName = "Account A";
         const instance: ProviderInstance = {
-          instanceId,
-          driverKind: driver,
-          continuationIdentity: { driverKind: driver, continuationKey: "antigravity:account-a" },
-          get displayName() {
-            return displayName;
-          },
-          enabled: true,
-          snapshot: {
-            resolveMaintenance: () =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({
-                  provider: driver,
-                  packageName: null,
-                }),
-              ),
-            getSnapshot: Effect.sync(() => ({
+          ...makeProviderInstance(
+            instanceId,
+            driver,
+            "antigravity:account-a",
+            Effect.sync(() => ({
               instanceId,
               driver,
               displayName,
@@ -2506,12 +2411,11 @@ it.layer(
               slashCommands: [],
               skills: [],
             })),
-            refresh: Effect.die("unused"),
-            streamChanges: Stream.empty,
-            applyUsageLimits: () => Effect.void,
+            { snapshot: { refresh: Effect.die("unused") } },
+          ),
+          get displayName() {
+            return displayName;
           },
-          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-          textGeneration: {} as ProviderInstance["textGeneration"],
         };
         const changes = yield* PubSub.unbounded<void>();
         const scope = yield* Scope.make();
@@ -2748,46 +2652,22 @@ it.layer(
           skills: [],
         } as const satisfies ServerProvider;
         const scannedDirectories = yield* Ref.make<ReadonlyArray<string>>([]);
-        const instance: ProviderInstance = {
+        const instance: ProviderInstance = makeProviderInstance(
           instanceId,
-          driverKind: driver,
-          continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
-          displayName: undefined,
-          enabled: true,
-          snapshot: {
-            resolveMaintenance: () =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({
-                  provider: driver,
-                  packageName: null,
+          driver,
+          "codex:instance:codex",
+          Effect.succeed(provider),
+          {
+            snapshotForCwd: (directory) =>
+              Ref.update(scannedDirectories, (directories) => [...directories, directory]).pipe(
+                Effect.as({
+                  ...provider,
+                  skills: [{ name: "finalize", path: `${directory}/finalize`, enabled: true }],
                 }),
               ),
-            getSnapshot: Effect.succeed(provider),
-            refresh: Effect.succeed(provider),
-            streamChanges: Stream.empty,
-            applyUsageLimits: () => Effect.void,
-          },
-          snapshotForCwd: (directory) =>
-            Ref.update(scannedDirectories, (directories) => [...directories, directory]).pipe(
-              Effect.as({
-                ...provider,
-                skills: [{ name: "finalize", path: `${directory}/finalize`, enabled: true }],
-              }),
-            ),
-          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-          textGeneration: {} as ProviderInstance["textGeneration"],
-        };
-        const layerInstanceRegistry = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
-          {
-            getInstance: (requestedId) =>
-              Effect.succeed(requestedId === instanceId ? instance : undefined),
-            listInstances: Effect.succeed([instance]),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
           },
         );
+        const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const runtimeServices = yield* Layer.build(
@@ -2851,40 +2731,14 @@ it.layer(
           ...healthyProvider,
           skills: firstSkills,
         });
-        const instance: ProviderInstance = {
+        const instance: ProviderInstance = makeProviderInstance(
           instanceId,
-          driverKind: driver,
-          continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
-          displayName: undefined,
-          enabled: true,
-          snapshot: {
-            resolveMaintenance: () =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({
-                  provider: driver,
-                  packageName: null,
-                }),
-              ),
-            getSnapshot: Effect.succeed(unhealthyProvider),
-            refresh: Effect.succeed(unhealthyProvider),
-            streamChanges: Stream.empty,
-            applyUsageLimits: () => Effect.void,
-          },
-          snapshotForCwd: () => Ref.get(scanResult),
-          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-          textGeneration: {} as ProviderInstance["textGeneration"],
-        };
-        const layerInstanceRegistry = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
-          {
-            getInstance: (requestedId) =>
-              Effect.succeed(requestedId === instanceId ? instance : undefined),
-            listInstances: Effect.succeed([instance]),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
-          },
+          driver,
+          "codex:instance:codex",
+          Effect.succeed(unhealthyProvider),
+          { snapshotForCwd: () => Ref.get(scanResult) },
         );
+        const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const runtimeServices = yield* Layer.build(
@@ -2976,43 +2830,14 @@ it.layer(
           slashCommandsPending: false,
           workspaceModelsPending: true,
         });
-        const instance: ProviderInstance = {
+        const instance: ProviderInstance = makeProviderInstance(
           instanceId,
-          driverKind: driver,
-          continuationIdentity: {
-            driverKind: driver,
-            continuationKey: "opencode:instance:opencode",
-          },
-          displayName: undefined,
-          enabled: true,
-          snapshot: {
-            resolveMaintenance: () =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({
-                  provider: driver,
-                  packageName: null,
-                }),
-              ),
-            getSnapshot: Ref.get(machineProvider),
-            refresh: Ref.get(machineProvider),
-            streamChanges: Stream.empty,
-            applyUsageLimits: () => Effect.void,
-          },
-          snapshotForCwd: () => Ref.get(scanResult),
-          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-          textGeneration: {} as ProviderInstance["textGeneration"],
-        };
-        const layerInstanceRegistry = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
-          {
-            getInstance: (requestedId) =>
-              Effect.succeed(requestedId === instanceId ? instance : undefined),
-            listInstances: Effect.succeed([instance]),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
-          },
+          driver,
+          "opencode:instance:opencode",
+          Ref.get(machineProvider),
+          { snapshotForCwd: () => Ref.get(scanResult) },
         );
+        const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const runtimeServices = yield* Layer.build(
@@ -3084,45 +2909,24 @@ it.layer(
         const probeStarted = yield* Deferred.make<void>();
         const releaseProbe = yield* Deferred.make<void>();
         const instances = [
-          {
+          makeProviderInstance(
             instanceId,
-            driverKind: driver,
-            continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
-            displayName: undefined,
-            enabled: true,
-            snapshot: {
-              resolveMaintenance: () =>
-                Effect.succeed(
-                  makeManualOnlyProviderMaintenanceCapabilities({
-                    provider: driver,
-                    packageName: null,
-                  }),
-                ),
-              getSnapshot: Effect.succeed(provider),
-              refresh: Effect.gen(function* () {
-                yield* Ref.update(refreshCalls, (count) => count + 1);
-                yield* Deferred.succeed(probeStarted, undefined);
-                yield* Deferred.await(releaseProbe);
-                return provider;
-              }),
-              streamChanges: Stream.empty,
-              applyUsageLimits: () => Effect.void,
+            driver,
+            "codex:instance:codex",
+            Effect.succeed(provider),
+            {
+              snapshot: {
+                refresh: Effect.gen(function* () {
+                  yield* Ref.update(refreshCalls, (count) => count + 1);
+                  yield* Deferred.succeed(probeStarted, undefined);
+                  yield* Deferred.await(releaseProbe);
+                  return provider;
+                }),
+              },
             },
-            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-            textGeneration: {} as ProviderInstance["textGeneration"],
-          },
+          ),
         ] satisfies ReadonlyArray<ProviderInstance>;
-        const instanceRegistryLayer = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
-          {
-            getInstance: (requestedId) =>
-              Effect.succeed(instances.find((instance) => instance.instanceId === requestedId)),
-            listInstances: Effect.succeed(instances),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
-          },
-        );
+        const instanceRegistryLayer = layerStaticInstanceRegistry(instances);
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const runtimeServices = yield* Layer.build(
@@ -3189,28 +2993,13 @@ it.layer(
           const probeStarted = yield* Deferred.make<void>();
           const releaseProbe = yield* Deferred.make<void>();
           const makeInstance = (snapshot: ServerProvider, refresh: Effect.Effect<void>) =>
-            ({
+            makeProviderInstance(
               instanceId,
-              driverKind: driver,
-              continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
-              displayName: undefined,
-              enabled: true,
-              snapshot: {
-                resolveMaintenance: () =>
-                  Effect.succeed(
-                    makeManualOnlyProviderMaintenanceCapabilities({
-                      provider: driver,
-                      packageName: null,
-                    }),
-                  ),
-                getSnapshot: Effect.succeed(snapshot),
-                refresh: Effect.as(refresh, snapshot),
-                streamChanges: Stream.empty,
-                applyUsageLimits: () => Effect.void,
-              },
-              orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-              textGeneration: {} as ProviderInstance["textGeneration"],
-            }) satisfies ProviderInstance;
+              driver,
+              "codex:instance:codex",
+              Effect.succeed(snapshot),
+              { snapshot: { refresh: Effect.as(refresh, snapshot) } },
+            );
           const retiredInstance = makeInstance(
             retiredProbe,
             Deferred.succeed(probeStarted, undefined).pipe(
@@ -3325,46 +3114,26 @@ it.layer(
         const publishSnapshot = (provider: ServerProvider) =>
           Ref.set(snapshotRef, provider).pipe(Effect.andThen(PubSub.publish(changes, provider)));
         const releaseRefresh = yield* Deferred.make<void>();
-        const instance = {
+        const instance = makeProviderInstance(
           instanceId,
-          driverKind: driver,
-          continuationIdentity: { driverKind: driver, continuationKey: "acpRegistry:gemini" },
-          displayName: undefined,
-          enabled: true,
-          snapshot: {
-            resolveMaintenance: () =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({
-                  provider: driver,
-                  packageName: null,
-                }),
-              ),
-            getSnapshot: Ref.get(snapshotRef),
-            // Like a managed provider: publish the probe, let enrichment publish its result,
-            // then return the probe after a slow tail such as ACP's refreshMethods.
-            refresh: Effect.gen(function* () {
-              yield* publishSnapshot(pendingProvider);
-              yield* publishSnapshot(enrichedProvider);
-              yield* Deferred.await(releaseRefresh);
-              return pendingProvider;
-            }),
-            streamChanges: Stream.fromPubSub(changes),
-            applyUsageLimits: () => Effect.void,
-          },
-          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-          textGeneration: {} as ProviderInstance["textGeneration"],
-        } satisfies ProviderInstance;
-        const instanceRegistryLayer = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          driver,
+          "acpRegistry:gemini",
+          Ref.get(snapshotRef),
           {
-            getInstance: (requestedId) =>
-              Effect.succeed(requestedId === instanceId ? instance : undefined),
-            listInstances: Effect.succeed([instance]),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+            snapshot: {
+              // Like a managed provider: publish the probe, let enrichment publish its result,
+              // then return the probe after a slow tail such as ACP's refreshMethods.
+              refresh: Effect.gen(function* () {
+                yield* publishSnapshot(pendingProvider);
+                yield* publishSnapshot(enrichedProvider);
+                yield* Deferred.await(releaseRefresh);
+                return pendingProvider;
+              }),
+              streamChanges: Stream.fromPubSub(changes),
+            },
           },
         );
+        const instanceRegistryLayer = layerStaticInstanceRegistry([instance]);
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const runtimeServices = yield* Layer.build(
@@ -3453,44 +3222,19 @@ it.layer(
           models: [],
         } satisfies ServerProvider;
         const changes = yield* PubSub.unbounded<ServerProvider>();
-        const instance = {
-          instanceId: cursorInstanceId,
-          driverKind: cursorDriver,
-          continuationIdentity: {
-            driverKind: cursorDriver,
-            continuationKey: "cursor:instance:cursor",
-          },
-          displayName: undefined,
-          enabled: true,
-          snapshot: {
-            resolveMaintenance: () =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({
-                  provider: cursorDriver,
-                  packageName: null,
-                }),
-              ),
-            getSnapshot: Effect.succeed(initialProvider),
-            refresh: Effect.succeed(refreshedProvider),
-            streamChanges: Stream.fromPubSub(changes),
-            applyUsageLimits: () => Effect.void,
-          },
-          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-          textGeneration: {} as ProviderInstance["textGeneration"],
-        } satisfies ProviderInstance;
-        const layerInstanceRegistry = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
+        const instance = makeProviderInstance(
+          cursorInstanceId,
+          cursorDriver,
+          "cursor:instance:cursor",
+          Effect.succeed(initialProvider),
           {
-            getInstance: (instanceId) =>
-              Effect.succeed(instanceId === cursorInstanceId ? instance : undefined),
-            listInstances: Effect.succeed([instance]),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
-              PubSub.subscribe(pubsub),
-            ),
+            snapshot: {
+              refresh: Effect.succeed(refreshedProvider),
+              streamChanges: Stream.fromPubSub(changes),
+            },
           },
         );
+        const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const runtimeServices = yield* Layer.build(
@@ -3555,44 +3299,14 @@ it.layer(
         const verifyingProvider = { ...initialProvider, checkedAt: "2026-04-14T00:01:00.000Z" };
         const laterProvider = { ...initialProvider, checkedAt: "2026-04-14T00:02:00.000Z" };
         const changes = yield* PubSub.unbounded<ServerProvider>();
-        const instance = {
-          instanceId: claudeInstanceId,
-          driverKind: claudeDriver,
-          continuationIdentity: {
-            driverKind: claudeDriver,
-            continuationKey: "claude:instance:claude",
-          },
-          displayName: undefined,
-          enabled: true,
-          snapshot: {
-            resolveMaintenance: () =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({
-                  provider: claudeDriver,
-                  packageName: null,
-                }),
-              ),
-            getSnapshot: Effect.succeed(initialProvider),
-            refresh: Effect.succeed(initialProvider),
-            streamChanges: Stream.fromPubSub(changes),
-            applyUsageLimits: () => Effect.void,
-          },
-          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-          textGeneration: {} as ProviderInstance["textGeneration"],
-        } satisfies ProviderInstance;
-        const layerInstanceRegistry = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
-          {
-            getInstance: (instanceId) =>
-              Effect.succeed(instanceId === claudeInstanceId ? instance : undefined),
-            listInstances: Effect.succeed([instance]),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
-              PubSub.subscribe(pubsub),
-            ),
-          },
+        const instance = makeProviderInstance(
+          claudeInstanceId,
+          claudeDriver,
+          "claude:instance:claude",
+          Effect.succeed(initialProvider),
+          { snapshot: { streamChanges: Stream.fromPubSub(changes) } },
         );
+        const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
         const writeStarted = yield* Deferred.make<void>();
         const releaseWrite = yield* Deferred.make<void>();
         const gatedCachePath = yield* Ref.make<string | undefined>(undefined);
@@ -3744,44 +3458,19 @@ it.layer(
             message: "Failed to refresh OpenCode models.",
           } satisfies ServerProvider;
           const changes = yield* PubSub.unbounded<ServerProvider>();
-          const instance = {
-            instanceId: openCodeInstanceId,
-            driverKind: openCodeDriver,
-            continuationIdentity: {
-              driverKind: openCodeDriver,
-              continuationKey: "opencode:instance:opencode",
-            },
-            displayName: undefined,
-            enabled: true,
-            snapshot: {
-              resolveMaintenance: () =>
-                Effect.succeed(
-                  makeManualOnlyProviderMaintenanceCapabilities({
-                    provider: openCodeDriver,
-                    packageName: null,
-                  }),
-                ),
-              getSnapshot: Effect.succeed(initialProvider),
-              refresh: Effect.succeed(authoritativeProvider),
-              streamChanges: Stream.fromPubSub(changes),
-              applyUsageLimits: () => Effect.void,
-            },
-            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-            textGeneration: {} as ProviderInstance["textGeneration"],
-          } satisfies ProviderInstance;
-          const layerInstanceRegistry = Layer.succeed(
-            ProviderInstanceRegistry.ProviderInstanceRegistry,
+          const instance = makeProviderInstance(
+            openCodeInstanceId,
+            openCodeDriver,
+            "opencode:instance:opencode",
+            Effect.succeed(initialProvider),
             {
-              getInstance: (instanceId) =>
-                Effect.succeed(instanceId === openCodeInstanceId ? instance : undefined),
-              listInstances: Effect.succeed([instance]),
-              listUnavailable: Effect.succeed([]),
-              streamChanges: Stream.empty,
-              subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
-                PubSub.subscribe(pubsub),
-              ),
+              snapshot: {
+                refresh: Effect.succeed(authoritativeProvider),
+                streamChanges: Stream.fromPubSub(changes),
+              },
             },
           );
+          const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
           const scope = yield* Scope.make();
           yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
           const runtimeServices = yield* Layer.build(
@@ -3848,44 +3537,14 @@ it.layer(
           slashCommands: [],
           skills: [],
         } as const satisfies ServerProvider;
-        const instance = {
-          instanceId: codexInstanceId,
-          driverKind: codexDriver,
-          continuationIdentity: {
-            driverKind: codexDriver,
-            continuationKey: "codex:instance:codex",
-          },
-          displayName: undefined,
-          enabled: true,
-          snapshot: {
-            resolveMaintenance: () =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({
-                  provider: codexDriver,
-                  packageName: null,
-                }),
-              ),
-            getSnapshot: Effect.succeed(cachedProvider),
-            refresh: Effect.die(new Error("simulated refresh failure")),
-            streamChanges: Stream.empty,
-            applyUsageLimits: () => Effect.void,
-          },
-          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-          textGeneration: {} as ProviderInstance["textGeneration"],
-        } satisfies ProviderInstance;
-        const layerInstanceRegistry = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
-          {
-            getInstance: (instanceId) =>
-              Effect.succeed(instanceId === codexInstanceId ? instance : undefined),
-            listInstances: Effect.succeed([instance]),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
-              PubSub.subscribe(pubsub),
-            ),
-          },
+        const instance = makeProviderInstance(
+          codexInstanceId,
+          codexDriver,
+          "codex:instance:codex",
+          Effect.succeed(cachedProvider),
+          { snapshot: { refresh: Effect.die(new Error("simulated refresh failure")) } },
         );
+        const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const runtimeServices = yield* Layer.build(

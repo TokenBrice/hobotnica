@@ -47,7 +47,7 @@ import {
   providerThreadFixture,
 } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { makeDelegatedTaskLifecycleOracle } from "../orchestration-v2/testkit/delegatedTaskLifecycleOracle.ts";
-import { layerOrchestratorService } from "./OrchestratorMcpService.testkit.ts";
+import { layerOrchestratorService, makeScope } from "./OrchestratorMcpService.testkit.ts";
 
 const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
 
@@ -57,14 +57,12 @@ describe("OrchestratorMcpService thread lookup", () => {
   const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
   const launched = liveThreadShell(ThreadId.make(`mcp:${bareId}`));
   const deletedLaunched = { ...launched, deletedAt: DateTime.makeUnsafe("2026-10-05T00:00:00Z") };
-  const client: McpInvocationScope = {
+  const client = makeScope({
     environmentId: EnvironmentId.make("environment:thread-lookup"),
     requestNamespace: "client:thread-lookup",
     thread: undefined,
     client: { sessionId: "thread-lookup", label: "Claude Code", access: "full-access" },
-    capabilities: new Set(["orchestration"]),
-    issuedAt: 1,
-  };
+  });
   const service = (
     shells: ReadonlyArray<OrchestrationV2ThreadShell>,
     sent: Ref.Ref<number>,
@@ -423,14 +421,12 @@ describe("OrchestratorMcpService thread lookup", () => {
 });
 
 describe("OrchestratorMcpService thread list", () => {
-  const client: McpInvocationScope = {
+  const client = makeScope({
     environmentId: EnvironmentId.make("environment:thread-list"),
     requestNamespace: "client:thread-list",
     thread: undefined,
     client: { sessionId: "thread-list", label: "Claude Code", access: "full-access" },
-    capabilities: new Set(["orchestration"]),
-    issuedAt: 1,
-  };
+  });
   const shell = (id: string, projectId: string, waiting = false) => ({
     ...liveThreadShell(ThreadId.make(id)),
     projectId: ProjectId.make(projectId),
@@ -640,14 +636,12 @@ describe("OrchestratorMcpService thread stop", () => {
   const instanceId = ProviderInstanceId.make("codex");
   const modelSelection = { instanceId, model: "gpt-5.4" };
   const threadId = ThreadId.make("thread:mcp-stop");
-  const client: McpInvocationScope = {
+  const client = makeScope({
     environmentId: EnvironmentId.make("environment:mcp-stop"),
     requestNamespace: "client:mcp-stop",
     thread: undefined,
     client: { sessionId: "mcp-stop", label: "Claude Code", access: "full-access" },
-    capabilities: new Set(["orchestration"]),
-    issuedAt: 1,
-  };
+  });
 
   // A provider whose turns run until they are interrupted.
   const liveAdapter = (cwd: string): ProviderAdapter.ProviderAdapterV2["Service"] => ({

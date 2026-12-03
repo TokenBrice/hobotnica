@@ -16,18 +16,14 @@ import {
   type OrchestrationV2InternalCommand,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
-  type OrchestrationProjectShell,
   type PullRequestRef,
   type PullRequestStack,
   type PullRequestSummary,
   type ThreadPullRequestKey,
-  type ThreadPullRequestLink,
-  type ThreadPullRequestSnapshot,
 } from "@hobotnica/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -42,7 +38,6 @@ import { TestClock } from "effect/testing";
 import * as GitManager from "../git/GitManager.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
-import * as ServerActivation from "../serverActivation.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -53,6 +48,14 @@ import {
   runFixture,
   threadFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+
+import {
+  layerPullRequestActivation,
+  makePullRequestLink as makeLink,
+  makePullRequestSnapshot as makeSnapshot,
+  makePullRequestSummary as makeSummary,
+  makePullRequestThread,
+} from "./PullRequestServices.testkit.ts";
 
 const NOW = "2026-08-28T12:00:00.000Z";
 const PROJECT_ID = ProjectId.make("sync-project");
@@ -67,114 +70,10 @@ type ChecksReopenCommand = Extract<
   { readonly type: "thread.pull-request-watch.checks-reopen" }
 >;
 
-const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
+const makeThread = (id: string, overrides?: Partial<PullRequestTestThread>) =>
+  makePullRequestThread(id, PROJECT_ID, overrides);
 
-function makeProject(id: ProjectId = PROJECT_ID): OrchestrationProjectShell {
-  return {
-    id,
-    title: `Project ${id}`,
-    workspaceRoot: "/workspace/project",
-    defaultModelSelection: null,
-    scripts: [],
-    createdAt: "2026-08-01T00:00:00.000Z",
-    updatedAt: NOW,
-  };
-}
-
-function makeThread(
-  id: string,
-  overrides: Partial<PullRequestTestThread> = {},
-): PullRequestTestThread {
-  return {
-    id: ThreadId.make(id),
-    projectId: PROJECT_ID,
-    title: id,
-    modelSelection: {
-      instanceId: ProviderInstanceId.make("codex"),
-      model: "gpt-5",
-    },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    pullRequests: [],
-    createdAt: "2026-08-01T00:00:00.000Z",
-    updatedAt: "2026-08-20T00:00:00.000Z",
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    latestUserMessageAt: "2026-08-20T00:00:00.000Z",
-    ...overrides,
-  };
-}
-
-function makeLink(
-  number: number,
-  snapshot: Partial<ThreadPullRequestSnapshot> | null = null,
-  overrides: Partial<ThreadPullRequestLink> = {},
-): ThreadPullRequestLink {
-  return {
-    host: "github.com",
-    repository: "owner/repository",
-    number,
-    url: `https://github.com/owner/repository/pull/${number}`,
-    source: "manual",
-    linkedAt: "2026-08-10T00:00:00.000Z",
-    snapshot:
-      snapshot === null
-        ? null
-        : {
-            state: "open",
-            title: "Pull request",
-            headBranch: "feature",
-            baseBranch: "main",
-            isDraft: false,
-            updatedAt: "2026-08-27T00:00:00.000Z",
-            syncedAt: "2026-08-27T00:00:00.000Z",
-            ...snapshot,
-          },
-    stack: null,
-    ...overrides,
-  };
-}
-
-interface TestShellSnapshot {
-  readonly snapshotSequence: number;
-  readonly projects: ReadonlyArray<OrchestrationProjectShell>;
-  readonly threads: ReadonlyArray<PullRequestTestThread>;
-  readonly updatedAt: string;
-}
-
-function makeSnapshot(
-  threads: ReadonlyArray<PullRequestTestThread>,
-  snapshotSequence = 1,
-): TestShellSnapshot {
-  return {
-    snapshotSequence,
-    projects: [makeProject()],
-    threads,
-    updatedAt: NOW,
-  };
-}
-
-function makeSummary(
-  input: PullRequestRef,
-  overrides: Partial<PullRequestSummary> = {},
-): PullRequestSummary {
-  return {
-    provider: SourceControlProviderKind.make("github"),
-    projectId: input.projectId,
-    repository: input.repository,
-    number: input.number,
-    title: "Pull request",
-    url: `https://github.com/${input.repository}/pull/${input.number}`,
-    state: "open",
-    headBranch: "feature",
-    baseBranch: "main",
-    updatedAt: "2026-08-27T00:00:00.000Z",
-    ...overrides,
-  };
-}
+type TestShellSnapshot = ReturnType<typeof makeSnapshot<PullRequestTestThread>>;
 
 const missingSummary = Effect.fail(
   new PullRequestOperationError({
@@ -294,8 +193,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
       dispatch,
       streamDomainEvents: Stream.fromQueue(domainEvents),
     }),
-    Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
-    Layer.succeed(SecureRandom.SecureRandom, testCrypto),
+    layerPullRequestActivation(Deferred.await(activation)),
   );
 
   return {
