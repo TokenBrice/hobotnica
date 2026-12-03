@@ -145,15 +145,25 @@ export function assertDelegatedTaskEventPayloads(
   return observed;
 }
 
-export function makeDelegatedTaskLifecycleOracle() {
+function makeHistory() {
+  return {
+    rows: new Map<OrchestrationV2Subagent["id"], OrchestrationV2Subagent>(),
+    closedWaves: new Set<string>(),
+    childOutcomes: new Map<string, LifecycleOutcome>(),
+  };
+}
+
+export function makeDelegatedTaskLifecycleOracle(options?: {
+  readonly preserveHistoryAcrossStores: boolean;
+}) {
   let observed = 0;
   let edges = 0;
   const errors: string[] = [];
 
+  const history = options?.preserveHistoryAcrossStores ? makeHistory() : undefined;
+
   const wrapProjectionStore = (store: ProjectionStoreV2Shape): ProjectionStoreV2Shape => {
-    const rows = new Map<OrchestrationV2Subagent["id"], OrchestrationV2Subagent>();
-    const closedWaves = new Set<string>();
-    const childOutcomes = new Map<string, LifecycleOutcome>();
+    const { rows, closedWaves, childOutcomes } = history ?? makeHistory();
     const apply = store.apply;
     return {
       ...store,
