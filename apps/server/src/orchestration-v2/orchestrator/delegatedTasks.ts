@@ -570,7 +570,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     status: OrchestrationV2Run["status"] | undefined,
   ) =>
     reason === "execution_timeout"
-      ? status === "interrupted" || status === "cancelled" || status === "completed"
+      ? status === "interrupted" || status === "cancelled"
       : status === "failed";
 
   const resolveResumablePauseSession = Effect.fn("Orchestrator.resolveResumablePauseSession")(
@@ -2096,11 +2096,23 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       const now = yield* DateTime.now;
       const failure = latestRootProviderFailure(childRun, childResult.turnItems);
       const capped = failure?.class === "turn_limit_reached";
-      const startupFailed = isUndeliveredCapContinuationFailure(
-        { ...childRun, status: outcome },
-        task,
-        childResult.providerTurns,
+      const interruptedByStop = childResult.turnItems.some(
+        (item) => item.runId === childRun.id && item.type === "run_interrupt_request",
       );
+      const startupFailed =
+        !interruptedByStop &&
+        isUndeliveredCapContinuationFailure(
+          { ...childRun, status: outcome },
+          task,
+          childResult.providerTurns,
+        );
+      const owningWaveStopping =
+        task.waveId === undefined || eventSink.waves === undefined
+          ? false
+          : yield* eventSink.waves.find(parentThreadId, { waveId: task.waveId }).pipe(
+              Effect.map((wave) => wave?.status === "stopping" || wave?.status === "settled"),
+              Effect.orElseSucceed(() => false),
+            );
       const previous = task.pause;
       const remainingContinuations =
         previous?.remainingContinuations ?? MAX_DELEGATED_TASK_CONTINUATIONS;
@@ -2109,6 +2121,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       );
       const timeoutSessionId =
         timedOut &&
+        !owningWaveStopping &&
         !rolledBackBarrierMember &&
         task.workState !== "paused" &&
         task.completionDelivery?.state !== "disposed" &&
@@ -2129,7 +2142,10 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           null);
       if (
         timeoutPause ||
-        (!rolledBackBarrierMember && task.cancelledRunId === undefined && (capped || startupFailed))
+        (!owningWaveStopping &&
+          !rolledBackBarrierMember &&
+          task.cancelledRunId === undefined &&
+          (capped || startupFailed))
       ) {
         const evidence = failure?.turnLimit;
         const output =

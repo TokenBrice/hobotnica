@@ -1599,16 +1599,20 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
   }).pipe(Effect.provide(layer));
 });
 
-it.effect(
-  "marks starting delegated continuation runs as interrupted during startup recovery",
-  () => {
-    const threadId = ThreadId.make("thread_recovery_continuation_start");
-    const sourceRunId = RunId.make("run_recovery_continuation_source");
-    const continuationRunId = RunId.make("run_recovery_continuation_next");
-    const attemptId = RunAttemptId.make("attempt_recovery_continuation_next");
-    const providerThreadId = ProviderThreadId.make("provider_thread_recovery_continuation");
+it.effect.each(["starting", "running_unaccepted", "running_delivered"] as const)(
+  "handles %s delegated continuation runs during startup recovery without emitting a quota notice",
+  (scenario) => {
+    const threadId = ThreadId.make(`thread_recovery_continuation_${scenario}`);
+    const sourceRunId = RunId.make(`run_recovery_continuation_source_${scenario}`);
+    const continuationRunId = RunId.make(`run_recovery_continuation_next_${scenario}`);
+    const attemptId = RunAttemptId.make(`attempt_recovery_continuation_next_${scenario}`);
+    const providerThreadId = ProviderThreadId.make(
+      `provider_thread_recovery_continuation_${scenario}`,
+    );
     const claudeInstanceId = ProviderInstanceId.make("claude");
     const driver = ProviderDriverKind.make("claude");
+    const isRunning = scenario !== "starting";
+    const delivered = scenario === "running_delivered";
     let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
       null;
     const projection = {
@@ -1621,16 +1625,26 @@ it.effect(
           driver,
           providerInstanceId: claudeInstanceId,
           ownerNodeId: null,
-          status: "idle",
+          status: isRunning ? "active" : "idle",
           pendingBackgroundTasks: [],
         },
       ],
-      providerTurns: [],
+      providerTurns: delivered
+        ? [
+            {
+              id: ProviderTurnId.make(`provider_turn_recovery_continuation_${scenario}`),
+              providerThreadId,
+              runAttemptId: attemptId,
+              status: "running",
+            },
+          ]
+        : [],
       runs: [
         {
           id: continuationRunId,
           ordinal: 2,
-          status: "starting",
+          status: isRunning ? "running" : "starting",
+          startedAt: isRunning ? DateTime.makeUnsafe("2026-10-03T10:00:00Z") : null,
           activeAttemptId: attemptId,
           providerThreadId,
           providerInstanceId: claudeInstanceId,
@@ -1641,8 +1655,8 @@ it.effect(
         {
           id: attemptId,
           runId: continuationRunId,
-          rootNodeId: NodeId.make("node_recovery_continuation_next"),
-          status: "pending",
+          rootNodeId: NodeId.make(`node_recovery_continuation_next_${scenario}`),
+          status: isRunning ? "running" : "pending",
         },
       ],
       nodes: [],
@@ -1679,6 +1693,7 @@ it.effect(
       ),
     );
 
+    const expectedStatus = delivered ? "cancelled" : "interrupted";
     return Effect.gen(function* () {
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
       const events = committedInput?.events ?? [];
@@ -1687,7 +1702,7 @@ it.effect(
           (event) =>
             event.type === "run.updated" &&
             event.payload.id === continuationRunId &&
-            event.payload.status === "interrupted",
+            event.payload.status === expectedStatus,
         ),
       );
       assert.isTrue(
@@ -1695,7 +1710,15 @@ it.effect(
           (event) =>
             event.type === "run-attempt.updated" &&
             event.payload.id === attemptId &&
-            event.payload.status === "interrupted",
+            event.payload.status === expectedStatus,
+        ),
+      );
+      assert.isFalse(
+        events.some(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "system_notice" &&
+            event.payload.message.includes("quota continuation"),
         ),
       );
     }).pipe(Effect.provide(layer));

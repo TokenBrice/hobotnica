@@ -1959,4 +1959,46 @@ it("propagates execution_timeout metadata and formats Timed out status across pa
     label: "Interrupted",
     detail: null,
   });
+
+  // Older interrupted timeout telemetry must not override a newer running durable summary.
+  const resumedOverStaleTelemetry = selectFleetAgentsForThread({
+    threadId: root,
+    telemetryByKey: {
+      "child-resumed": makeTelemetry({
+        key: "child-resumed",
+        subagentId: "sub-resumed",
+        owningThreadId: root,
+        childThreadId: "child-resumed",
+        title: "Resumed task",
+        phase: "interrupted",
+        cancellationReason: "execution_timeout",
+        executionTimeoutMs: 1_200_000,
+        updatedAtMs: T0_MS + 5_000,
+        completedAtMs: T0_MS + 5_000,
+      }),
+    },
+    summaries: [
+      makeSummary({
+        key: "child-resumed",
+        subagentId: "sub-resumed",
+        threadId: root,
+        childThreadId: "child-resumed",
+        title: "Resumed task",
+        status: "running",
+        phase: "thinking",
+        executionTimeoutMs: 1_200_000,
+        updatedAtMs: T0_MS + 10_000,
+        completedAtMs: null,
+      }),
+    ],
+    projection: makeProjection(root, []),
+  });
+  const resumedAgent = resumedOverStaleTelemetry.find((agent) => agent.key === "child-resumed")!;
+  expect(resumedAgent.status).toBe("running");
+  expect(resumedAgent.isActive).toBe(true);
+  expect(resumedAgent.cancellationReason).toBeUndefined();
+  expect(describeAgentStatus(resumedAgent)).toMatchObject({
+    kind: "thinking",
+    isActive: true,
+  });
 });

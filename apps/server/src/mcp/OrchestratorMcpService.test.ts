@@ -447,6 +447,98 @@ describe("OrchestratorMcpService", () => {
     }),
   );
 
+  it.effect(
+    "holds provisional interrupted timeout status while a timed-out child still has active grandchildren",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-timeout-grandchild-parent");
+        const childThreadId = ThreadId.make("thread:mcp-timeout-grandchild-child");
+        const childRunId = RunId.make("run:mcp-timeout-grandchild-child");
+        const taskId = NodeId.make("node:mcp-timeout-grandchild-task");
+        const parentProjection = {
+          thread: { id: parentThreadId },
+          runs: [],
+          contextTransfers: [],
+          subagents: [
+            {
+              id: taskId,
+              threadId: parentThreadId,
+              origin: "app_owned",
+              childThreadId,
+              driver: "codex",
+              model: "gpt-5.6-terra",
+              status: "running",
+              workState: "waiting_for_children",
+              cancelledRunId: childRunId,
+              cancellationReason: "execution_timeout",
+              executionTimeoutMs: 1_000,
+              result: null,
+              completionDelivery: { state: "pending" },
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const childProjection = {
+          thread: { id: childThreadId, title: "Child" },
+          runs: [{ id: childRunId, ordinal: 1, status: "interrupted", delegatedTaskId: taskId }],
+          contextTransfers: [],
+          messages: [],
+          subagents: [
+            {
+              id: NodeId.make("node:mcp-timeout-grandchild-leaf"),
+              threadId: childThreadId,
+              origin: "app_owned",
+              status: "running",
+              result: null,
+              completionDelivery: { state: "pending" },
+            },
+          ],
+          providerThreads: [],
+          providerTurns: [],
+          runtimeRequests: [],
+          turnItems: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: (threadId) =>
+              Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+            listAppOwnedChildThreadIds: () => Effect.succeed([]),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-timeout-grandchild"),
+          requestNamespace: "provider-session:mcp-timeout-grandchild",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-timeout-grandchild",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.taskStatus(scope, { taskId });
+          assert.equal(result.status, "running");
+          assert.equal(result.workState, "working");
+          assert.isNull(result.latestTerminalRunId);
+          assert.isNull(result.latestTerminalStatus);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
+  );
+
   it.effect("reports a child run the provider has not started yet as starting", () =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-starting-parent");
@@ -1067,6 +1159,100 @@ describe("OrchestratorMcpService", () => {
         );
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
+  );
+
+  it.effect(
+    "cancels a timeout-marked bound task whose child run already ended instead of rejecting as not cancellable",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-cancel-held-timeout-parent");
+        const childThreadId = ThreadId.make("thread:mcp-cancel-held-timeout-child");
+        const childRunId = RunId.make("run:mcp-cancel-held-timeout-child");
+        const taskId = NodeId.make("node:mcp-cancel-held-timeout-task");
+        const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const parentProjection = {
+          thread: { id: parentThreadId },
+          runs: [],
+          contextTransfers: [],
+          subagents: [
+            {
+              id: taskId,
+              threadId: parentThreadId,
+              origin: "app_owned",
+              childThreadId,
+              driver: "codex",
+              model: "gpt-5.6-terra",
+              status: "running",
+              cancelledRunId: childRunId,
+              cancellationReason: "execution_timeout",
+              executionTimeoutMs: 1_000,
+              result: null,
+              completionDelivery: { state: "pending" },
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const childProjection = {
+          thread: { id: childThreadId, title: "Child" },
+          runs: [{ id: childRunId, ordinal: 1, status: "interrupted", delegatedTaskId: taskId }],
+          contextTransfers: [],
+          messages: [],
+          subagents: [],
+          providerThreads: [],
+          providerTurns: [],
+          runtimeRequests: [],
+          turnItems: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: (threadId) =>
+              Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+            listAppOwnedChildThreadIds: () => Effect.succeed([]),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            stopDelegatedTasks: () => Effect.void,
+            cancelDelegatedTask: ({ command }) =>
+              Ref.update(dispatched, (commands) => [...commands, command]),
+            dispatch: (command) =>
+              Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                Effect.as({} as never),
+              ),
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-cancel-held-timeout"),
+          requestNamespace: "provider-session:mcp-cancel-held-timeout",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-cancel-held-timeout",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.cancelTask(scope, {
+            taskId,
+            clientRequestId: "cancel-held-timeout-task",
+          });
+          assert.deepEqual(result, { taskId, status: "cancel_requested" });
+          assert.deepEqual(
+            (yield* Ref.get(dispatched)).map((command) => (command as { type: string }).type),
+            ["thread.stop", "delegated_task.completion-delivery.dispose"],
+          );
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
   );
 
   it.effect("returns cancel requested when post-stop disposal fails", () =>
@@ -1700,12 +1886,13 @@ describe("OrchestratorMcpService provider resolution", () => {
       let acknowledgements = 0;
       const upgrades: Array<RunId | undefined> = [];
       let holdAcknowledgement = wake === "interrupted completion delivery";
-      const parentCompletion = wake === "parent completion" || holdAcknowledgement;
-      const interruptedPause = wake === "interrupted pause delivery";
-      const timeoutPause =
-        wake === "parent commit after a child execution timeout" ||
+      const parentCompletion =
+        wake === "parent completion" ||
+        holdAcknowledgement ||
         wake === "parent commit after a budgeted child completes";
       const budgetedChildCompleted = wake === "parent commit after a budgeted child completes";
+      const interruptedPause = wake === "interrupted pause delivery";
+      const timeoutPause = wake === "parent commit after a child execution timeout";
       const turnCap =
         wake === "parent commit after a child turn cap" || timeoutPause || interruptedPause;
       const releasedPauses: RunId[] = [];
@@ -1735,7 +1922,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         model: "gpt-5.4",
         status: ready && terminal ? "completed" : ready && turnCap ? "waiting" : "running",
         ...(budgetedChildCompleted ? { executionTimeoutMs: 1_000 } : {}),
-        ...(!ready && timeoutPause && !budgetedChildCompleted
+        ...(!ready && timeoutPause
           ? { cancelledRunId: childRunId, cancellationReason: "execution_timeout" as const }
           : {}),
         ...(ready && turnCap

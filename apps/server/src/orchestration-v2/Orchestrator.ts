@@ -2243,7 +2243,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       timeout !== undefined &&
       (task === undefined ||
-        task.completionDelivery?.state === "disposed" ||
         (task.cancelledRunId !== undefined && task.cancellationReason !== "execution_timeout"))
     ) {
       yield* taskTimeouts.disarm(timeout, yield* DateTime.now).pipe(mapDispatchError(command));
@@ -2257,9 +2256,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const followUpRun = child.runs
       .filter((run) => run.delegatedTaskId === input.taskId)
       .toSorted((a, b) => b.ordinal - a.ordinal)[0];
+    const hasInFlightTimeout =
+      task !== undefined &&
+      (task.cancellationReason === "execution_timeout" ||
+        (task.executionTimeoutMs !== undefined &&
+          (yield* taskTimeouts.isClaimed(task.id).pipe(mapDispatchError(command)))));
     const unsettled =
       timeout !== undefined ||
       task?.workState === "paused" ||
+      hasInFlightTimeout ||
       (followUpRun === undefined
         ? child.thread.forkedFrom?.type === "node" &&
           child.thread.forkedFrom.nodeId === input.taskId &&

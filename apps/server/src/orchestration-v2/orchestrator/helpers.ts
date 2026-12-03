@@ -266,6 +266,55 @@ export function withoutPreparationResult(
   return rest;
 }
 
+export function delegatedTaskOwnsRun(
+  task: Pick<OrchestrationV2Subagent, "id" | "cancelledRunId" | "pause">,
+  source: Pick<
+    OrchestrationV2Run,
+    | "id"
+    | "ordinal"
+    | "delegatedTaskId"
+    | "restartContinuationOfRunId"
+    | "usageLimitContinuationOfRunId"
+    | "manualContinuationOfRunId"
+    | "turnLimitContinuationOfRunId"
+  >,
+  runs: ReadonlyArray<
+    Pick<
+      OrchestrationV2Run,
+      | "id"
+      | "ordinal"
+      | "delegatedTaskId"
+      | "restartContinuationOfRunId"
+      | "usageLimitContinuationOfRunId"
+      | "manualContinuationOfRunId"
+      | "turnLimitContinuationOfRunId"
+    >
+  > = [],
+): boolean {
+  let rootRun = source;
+  const seen = new Set<RunId>([rootRun.id]);
+  while (true) {
+    const priorId =
+      rootRun.restartContinuationOfRunId ??
+      rootRun.usageLimitContinuationOfRunId ??
+      rootRun.manualContinuationOfRunId ??
+      rootRun.turnLimitContinuationOfRunId;
+    if (priorId === undefined || seen.has(priorId)) break;
+    const prior = runs.find((candidate) => candidate.id === priorId);
+    if (prior === undefined) break;
+    seen.add(prior.id);
+    rootRun = prior;
+  }
+  return (
+    source.delegatedTaskId === task.id ||
+    rootRun.delegatedTaskId === task.id ||
+    source.id === task.cancelledRunId ||
+    source.id === task.pause?.sourceRunId ||
+    source.id === task.pause?.occurrenceRunId ||
+    (rootRun.delegatedTaskId === undefined && rootRun.ordinal === 1)
+  );
+}
+
 /** Stop ended this task, so its result is not delivered to the parent agent. */
 export function cancelledAppOwnedTask(
   task: OrchestrationV2Subagent,
@@ -275,14 +324,18 @@ export function cancelledAppOwnedTask(
     pause: _pause,
     workState: _workState,
     autoResumePending: _autoResumePending,
+    cancellationReason: _cancellationReason,
     ...rest
   } = task;
+  const pausedForTimeout =
+    task.workState === "paused" && task.pause?.reason === "execution_timeout";
+  const cancelledRunId =
+    task.cancelledRunId ?? (task.workState === "paused" ? task.pause?.sourceRunId : undefined);
   return {
     ...rest,
     status: "cancelled",
-    ...(task.workState === "paused" && task.pause?.reason === "execution_timeout"
-      ? { cancellationReason: "execution_timeout" as const }
-      : {}),
+    ...(cancelledRunId === undefined ? {} : { cancelledRunId }),
+    ...(pausedForTimeout ? { cancellationReason: "execution_timeout" as const } : {}),
     completedAt: now,
     updatedAt: now,
     completionDelivery: { state: "disposed", observedByRunId: null },

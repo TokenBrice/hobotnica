@@ -21,6 +21,7 @@ import type {
 
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { delegatedTaskOwnsRun } from "./orchestrator/helpers.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
   type BackgroundWorkLossCause,
@@ -98,7 +99,28 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
       filter: ProjectionRecordFilter,
     ) => Effect.Effect<ProjectionRecords<K>, E>,
     thread: Pick<ProjectionRuntimeRecoveryState["thread"], "id" | "lineage" | "forkedFrom">,
-    source: Pick<OrchestrationV2Run, "id" | "delegatedTaskId">,
+    source: Pick<
+      OrchestrationV2Run,
+      | "id"
+      | "ordinal"
+      | "delegatedTaskId"
+      | "restartContinuationOfRunId"
+      | "usageLimitContinuationOfRunId"
+      | "manualContinuationOfRunId"
+      | "turnLimitContinuationOfRunId"
+    >,
+    runs: ReadonlyArray<
+      Pick<
+        OrchestrationV2Run,
+        | "id"
+        | "ordinal"
+        | "delegatedTaskId"
+        | "restartContinuationOfRunId"
+        | "usageLimitContinuationOfRunId"
+        | "manualContinuationOfRunId"
+        | "turnLimitContinuationOfRunId"
+      >
+    > = [],
   ) {
     const { turnItems } = yield* getThreadRecords(thread.id, ["turnItems"], {
       turnItemRunIds: [source.id],
@@ -119,6 +141,7 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
       subagentIds: [taskId],
     })).subagents.find((candidate) => candidate.id === taskId);
     if (task === undefined) return false;
+    if (!delegatedTaskOwnsRun(task, source, runs)) return false;
     // Never auto-restart a paused task or a run already marked cancelled/timed out.
     if (
       task.workState === "paused" ||
@@ -311,7 +334,15 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       });
       return;
     }
-    if (yield* restartStopRequested(threads.getThreadRecords, projection.thread, source)) return;
+    if (
+      yield* restartStopRequested(
+        threads.getThreadRecords,
+        projection.thread,
+        source,
+        projection.runs,
+      )
+    )
+      return;
     const sourceMessage = (yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [source.userMessageId],
     })).messages.find((message) => message.id === source.userMessageId);

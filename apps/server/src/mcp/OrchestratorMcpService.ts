@@ -2242,19 +2242,20 @@ const make = Effect.gen(function* () {
     const heldForPause =
       task.workState !== "paused" &&
       !settledTask &&
-      taskWorkState === "result_available" &&
-      taskResultRun !== undefined &&
-      (((task.executionTimeoutMs !== undefined ||
-        task.cancellationReason === "execution_timeout") &&
-        isOrchestrationV2WorkActive(task.status)) ||
-        (task.cancelledRunId === undefined &&
-          (latestRootProviderFailure(taskResultRun, resultRecords.turnItems)?.class ===
-            "turn_limit_reached" ||
-            isUndeliveredCapContinuationFailure(
-              taskResultRun,
-              task,
-              childControls.providerTurns,
-            ))));
+      ((task.cancellationReason === "execution_timeout" &&
+        isOrchestrationV2WorkActive(task.status) &&
+        (taskWorkState === "result_available" || taskWorkState === "waiting_for_children")) ||
+        (taskWorkState === "result_available" &&
+          taskResultRun !== undefined &&
+          ((task.executionTimeoutMs !== undefined && isOrchestrationV2WorkActive(task.status)) ||
+            (task.cancelledRunId === undefined &&
+              (latestRootProviderFailure(taskResultRun, resultRecords.turnItems)?.class ===
+                "turn_limit_reached" ||
+                isUndeliveredCapContinuationFailure(
+                  taskResultRun,
+                  task,
+                  childControls.providerTurns,
+                ))))));
     const heldForWorkspace =
       !settledTask &&
       taskWorkState === "result_available" &&
@@ -4146,8 +4147,23 @@ const make = Effect.gen(function* () {
         } satisfies OrchestratorMcpTaskCancelResult;
       }
       const child = yield* loadThreadRecords(childThreadId, ["runs"]);
+      const hasBoundChildRun = child.runs.some(
+        (run) =>
+          run.delegatedTaskId === taskId ||
+          (child.thread.forkedFrom?.type === "node" &&
+            child.thread.forkedFrom.nodeId === taskId &&
+            run.ordinal === 1),
+      );
+      const heldBoundTask =
+        hasBoundChildRun &&
+        parentTask !== undefined &&
+        isOrchestrationV2WorkActive(parentTask.status) &&
+        parentTask.workState !== "paused" &&
+        (parentTask.cancellationReason === "execution_timeout" ||
+          parentTask.executionTimeoutMs !== undefined);
       if (
         current.workState !== "waiting_for_children" &&
+        !heldBoundTask &&
         ThreadManagementService.latestActiveRun(child) === undefined &&
         !child.runs.some(
           (run) =>

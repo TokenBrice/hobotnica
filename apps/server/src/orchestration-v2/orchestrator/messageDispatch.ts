@@ -121,6 +121,7 @@ import {
   isHandoffSourceRun,
   isLiveRun,
   lastDeliveredRunForProviderThread,
+  delegatedTaskOwnsRun,
   monitorPullRequestStamps,
   nextQueuedRun,
   nextRunOrdinal,
@@ -1491,18 +1492,19 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         source === undefined || owningParentThreadId === null || owningTaskId === undefined
           ? false
           : yield* Effect.gen(function* () {
-              if (yield* taskTimeouts.isClaimed(owningTaskId)) return true;
               const { subagents } = yield* projectionStore.getThreadRecords(
                 owningParentThreadId,
                 ["subagents"],
                 { subagentIds: [owningTaskId] },
               );
               const task = subagents.find((candidate) => candidate.id === owningTaskId);
+              if (task === undefined) return false;
+              if (!delegatedTaskOwnsRun(task, source, projection.runs)) return false;
+              if (yield* taskTimeouts.isClaimed(owningTaskId)) return true;
               return (
-                task !== undefined &&
-                (task.workState === "paused" ||
-                  task.cancelledRunId === source.id ||
-                  (task.cancellationReason === "execution_timeout" && task.result === null))
+                task.workState === "paused" ||
+                task.cancelledRunId === source.id ||
+                (task.cancellationReason === "execution_timeout" && task.result === null)
               );
             }).pipe(mapDispatchError(command));
       if (

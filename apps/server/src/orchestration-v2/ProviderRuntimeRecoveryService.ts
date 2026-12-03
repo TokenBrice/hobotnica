@@ -460,7 +460,12 @@ export const make = Effect.gen(function* () {
       for (const run of unattendedRuns) {
         if (
           restartContinuationBlocked(projection, run, false) ||
-          (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
+          (yield* restartStopRequested(
+            projections.getThreadRecords,
+            projection.thread,
+            run,
+            projection.runs,
+          ).pipe(
             Effect.mapError(
               (cause) =>
                 new ProviderRuntimeRecoveryError({
@@ -650,10 +655,13 @@ export const make = Effect.gen(function* () {
         });
       }
       for (const run of runs) {
+        const usageContinuationInterrupted =
+          run.usageLimitContinuationOfRunId !== undefined && run.status !== "queued";
         const interrupted =
-          (run.usageLimitContinuationOfRunId !== undefined ||
-            run.turnLimitContinuationOfRunId !== undefined) &&
-          run.status !== "queued";
+          usageContinuationInterrupted ||
+          (run.turnLimitContinuationOfRunId !== undefined &&
+            run.status !== "queued" &&
+            neverStarted(run));
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -802,7 +810,7 @@ export const make = Effect.gen(function* () {
             completedAt: now,
             updatedAt: now,
             type: "system_notice",
-            message: interrupted
+            message: usageContinuationInterrupted
               ? "The provider may have received the quota continuation. Review the thread before continuing."
               : detail,
           },

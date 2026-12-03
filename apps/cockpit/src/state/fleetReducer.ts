@@ -649,7 +649,9 @@ function deriveFleetAgents(
         durableUpdatedAtMs > telemetry.updatedAtMs &&
         (TERMINAL_STATUSES.has(durableStatus)
           ? !TERMINAL_PHASES.has(telemetry.phase) || telemetry.workState === "paused"
-          : telemetry.workState === "paused" || pauseSourcePaused)
+          : TERMINAL_PHASES.has(telemetry.phase) ||
+            telemetry.workState === "paused" ||
+            pauseSourcePaused)
       ) {
         status = durableStatus;
         phase = phaseFromStatus(durableStatus);
