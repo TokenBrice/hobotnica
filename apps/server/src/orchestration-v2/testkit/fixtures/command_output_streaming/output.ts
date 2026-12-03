@@ -1,4 +1,3 @@
-import * as NodeUtil from "node:util";
 import { assert } from "@effect/vitest";
 import type { ProviderReplayTranscript } from "@hobotnica/contracts";
 import { normalizeTerminalOutput } from "@hobotnica/shared/terminalOutput";
@@ -12,6 +11,8 @@ import {
   COMMAND_OUTPUT_STREAMING_PROMPT,
   projectionFor,
 } from "../shared.ts";
+
+const stripSgr = (value: string): string => value.replaceAll(/\u001b\[[0-9;]*m/g, "");
 
 export function assertCommandOutputStreamingOutput(
   result: OrchestratorV2ScenarioResult,
@@ -34,7 +35,7 @@ export function assertCommandOutputStreamingOutput(
   assert.isDefined(streamed, "the running command must stream its output");
   assert.isAbove(streamed?.chunks ?? 0, 0);
   const liveText = streamed?.output.text ?? "";
-  const live = NodeUtil.stripVTControlCharacters(liveText);
+  const live = stripSgr(liveText);
   // Codex omits pre-yield command output; the recording has no delta or aggregatedOutput for line 1.
   for (const line of ["stream line 2", "stream line 3", "stream line 4", "progress 100%"]) {
     assert.include(live, line);
@@ -42,9 +43,7 @@ export function assertCommandOutputStreamingOutput(
   assert.include(liveText, "\u001b[0;32mstream line 2\u001b[0m");
   assert.notInclude(live, "\u001b");
   assert.notInclude(live, "progress 50%");
-  const final = NodeUtil.stripVTControlCharacters(
-    normalizeTerminalOutput(command.output ?? "").text,
-  );
+  const final = stripSgr(normalizeTerminalOutput(command.output ?? "").text);
   assert.isTrue(
     final.trimEnd().endsWith(live.trimEnd()),
     `the live tail must agree with the persisted final output: ${JSON.stringify({ final, live })}`,

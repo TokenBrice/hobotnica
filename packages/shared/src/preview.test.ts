@@ -5,6 +5,7 @@ import { normalizePreviewUrl, PreviewUrlNormalizationError } from "./preview.ts"
 describe("normalizePreviewUrl", () => {
   it.each([
     ["127.0.0.2:3000/path", "http://127.0.0.2:3000/path"],
+    ["localhost.:3000/path", "http://localhost.:3000/path"],
     ["127.255.255.254:443/path", "http://127.255.255.254:443/path"],
     ["0x7f.0.0.2:3000", "http://127.0.0.2:3000/"],
     ["127.0.0.2.example.com:3000", "https://127.0.0.2.example.com:3000/"],

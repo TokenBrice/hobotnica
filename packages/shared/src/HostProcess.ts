@@ -77,13 +77,6 @@ export const Arguments = Context.Reference<ReadonlyArray<string>>(
   },
 );
 
-export const IsExecutable = Context.Reference<boolean>(
-  "@hobotnica/shared/HostProcess/IsExecutable",
-  {
-    defaultValue: () => false,
-  },
-);
-
 export class HostnameLookupError extends Schema.TaggedError<HostnameLookupError>()(
   "HostnameLookupError",
   { hostname: Schema.String, cause: Schema.Defect() },
