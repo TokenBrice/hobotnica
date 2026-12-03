@@ -180,7 +180,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
   const dispatchNotification = (
     notification: CodexProtocol.CodexAppServerIncomingNotification,
   ): Effect.Effect<void, never> => {
-    const schema =
+    const schema: Schema.Codec<unknown> | undefined =
       notification.method in CodexRpc.SERVER_NOTIFICATION_PARAMS
         ? CodexRpc.SERVER_NOTIFICATION_PARAMS[
             notification.method as CodexRpc.ServerNotificationMethod
