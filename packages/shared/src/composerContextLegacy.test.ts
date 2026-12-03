@@ -28,9 +28,25 @@ describe("stripLegacyContextMarkers", () => {
     "<review_comment>literal</review_comment>",
     review + "\n```diff\n+ unclosed fence\n</review_comment>",
     `${terminal}\nLiteral prose after the tag`,
+    "Prompt\n<terminal_context>\nneedle\n</terminal_context>",
+    "Prompt\n<element_context>\nneedle\n</element_context>",
     "Literal private-use character \uE000",
   ])("keeps ordinary text and incomplete attachments", (text) => {
     expect(stripLegacyContextMarkers(text)).toBe(text);
+  });
+
+  it("keeps an unclosed review opener as prose while still stripping trailing attachments", () => {
+    expect(stripLegacyContextMarkers(`Intro ${review}unclosed\n${terminal}`)).toBe(
+      `Intro ${review}unclosed`,
+    );
+  });
+
+  it("normalizes single-line ranges so @label:N chips stay hidden", () => {
+    const singleLineRange =
+      "<terminal_context>\n- Build lines 7-7:\n  7 | hidden terminal output\n</terminal_context>";
+    expect(stripLegacyContextMarkers(`See @build:7\n${singleLineRange}`)).toMatch(
+      /^See \[context\]\(t3-context:\/\/[^)]+\)$/,
+    );
   });
 
   it("keeps terminal references embedded in other text and hides matching chips", () => {

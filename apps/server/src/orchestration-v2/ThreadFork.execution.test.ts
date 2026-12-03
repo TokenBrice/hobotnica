@@ -686,7 +686,7 @@ const writeParentRun = (input: {
     });
   });
 
-/** Marks `threadId` as imported from V1 and gives it one runless imported user message. */
+/** Creates a parent thread for side-chat fork tests. */
 const createParent = (threadId: ThreadId) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

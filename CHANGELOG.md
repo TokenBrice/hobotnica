@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 > SQLite migration `016_DropRetiredStorage` is one-way. It removes retired tables and unused projection columns. Back up `userdata/statev2.sqlite*` before upgrading.
+> Retired `v1_import` runtime paths: historical `v1_import` threads still decode and replay, while forks, handoffs, title regeneration, and side-chat digests no longer carry run-less imported history.
 
 ## [0.3.0] - 2026-12-03
 
