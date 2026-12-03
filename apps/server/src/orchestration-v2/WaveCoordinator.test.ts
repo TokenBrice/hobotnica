@@ -57,7 +57,6 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { callToolResultBytes } from "../mcp/orchestrator/resultFormat.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
-import * as ThreadMetadataMcpService from "../mcp/ThreadMetadataMcpService.ts";
 import * as OrchestratorHandlers from "../mcp/toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import * as ThreadMcpHandlers from "../mcp/toolkits/thread/handlers.ts";
@@ -4181,7 +4180,6 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           McpHttpServer.toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer).pipe(
             Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
             Layer.provide(makeMcpLayer(orchestrator)),
-            Layer.provide(Layer.mock(ThreadMetadataMcpService.ThreadMetadataMcpService)({})),
             Layer.provide(
               Layer.mock(ThreadManagementService.ThreadManagementService)({
                 getThreadRecords: orchestrator.getThreadRecords,

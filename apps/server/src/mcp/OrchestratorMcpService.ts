@@ -27,6 +27,8 @@ import {
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
+  type ThreadMetadataMcpUpdateInput,
+  type ThreadMetadataMcpUpdateResult,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -101,6 +103,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadReadInput,
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
+  readonly updateThread: (
+    scope: McpInvocationScope,
+    input: ThreadMetadataMcpUpdateInput,
+  ) => Effect.Effect<ThreadMetadataMcpUpdateResult, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
@@ -170,6 +176,7 @@ const make = Effect.gen(function* () {
     cancelTask: taskStatus.cancelTask,
     listThreads: threads.listThreads,
     readThread: threads.readThread,
+    updateThread: threads.updateThread,
     sendToThread: threads.sendToThread,
     waitForThread: threads.waitForThread,
     interruptThread: threads.interruptThread,

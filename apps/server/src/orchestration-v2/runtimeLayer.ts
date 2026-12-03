@@ -2,7 +2,6 @@ import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Layer from "effect/Layer";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -52,10 +51,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 
-export const layerEventInfrastructure = Layer.mergeAll(
-  OrchestrationEventStore.layer,
-  OrchestrationCommandReceipts.layer,
-);
+export const layerEventInfrastructure = OrchestrationEventStore.layer;
 
 const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
   Layer.provide(Layer.merge(ProjectStore.layer, TaskFolderStore.layer)),
@@ -70,16 +66,13 @@ const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
   Layer.provide(layerEventInfrastructure),
 );
-const layerCommandReceiptStoreProvided = CommandReceiptStore.layerFromApplicationReceipts.pipe(
-  Layer.provide(layerEventInfrastructure),
-);
 
 const layerStores = Layer.mergeAll(
   layerEventInfrastructure,
   layerEventStoreProvided,
   ProjectionStore.layer,
   ProjectStore.layer,
-  layerCommandReceiptStoreProvided,
+  CommandReceiptStore.layer,
   EffectOutbox.layer,
   TurnItemPositionStore.layer,
 );
@@ -195,7 +188,6 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       CommandPolicy.layer,
       layerStores,
       layerEventSink,
-      layerCommandReceiptStoreProvided,
       layerContextHandoffServiceProvided,
       IdAllocator.layer,
       ProjectStore.layer,
@@ -217,7 +209,7 @@ const layerThreadManagementProvided = ThreadManagementService.layerWithWorktreeR
   Layer.provide(
     Layer.mergeAll(
       layerOrchestratorProvided,
-      layerCommandReceiptStoreProvided,
+      CommandReceiptStore.layer,
       layerProviderSessionManagerProvided,
       layerThreadWorktreeRestore,
     ),
@@ -238,7 +230,7 @@ const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
       layerWorktreeSetupRunner,
       layerManagedProjectFoldersProvided,
       layerThreadManagementProvided,
-      layerCommandReceiptStoreProvided,
+      CommandReceiptStore.layer,
       layerEventSink,
       ProjectionStore.layer,
       IdAllocator.layer,

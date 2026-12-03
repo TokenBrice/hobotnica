@@ -78,9 +78,6 @@ export interface McpSessionRegistryOptions {
  */
 const DEFAULT_LIVENESS_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
-const bytesToHex = (bytes: Uint8Array): string =>
-  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-
 const tokenFromBytes = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64url");
 
 // The larger elapsed reading wins: stepping the wall clock back cannot extend a token,
@@ -121,9 +118,10 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
   const state = yield* SynchronizedRef.make<RegistryState>({ records: new Map() });
 
   const hashToken = (token: string) =>
-    digest
-      .digest(Digest.sha256, new TextEncoder().encode(token))
-      .pipe(Effect.map(bytesToHex), Effect.orDie);
+    digest.digest(Digest.sha256, new TextEncoder().encode(token)).pipe(
+      Effect.map((bytes) => bytes.toHex()),
+      Effect.orDie,
+    );
 
   const issue: McpSessionRegistryShape["issue"] = Effect.fn("McpSessionRegistry.issue")(
     function* (request) {

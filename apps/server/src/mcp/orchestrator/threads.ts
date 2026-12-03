@@ -1,4 +1,5 @@
 import {
+  CommandId,
   MessageId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestrationV2ThreadShell,
@@ -9,13 +10,14 @@ import {
   type OrchestratorMcpThreadWaitResult,
   type ThreadId,
 } from "@hobotnica/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { SUBAGENT_RESULT_TURN_ITEM_TYPES } from "@hobotnica/provider-core/server/subagentProjection";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import { type McpThreadInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
-import { assertTargetWithinLimits } from "../threadAccess.ts";
+import { assertTargetWithinLimits, callerTargetRequired, threadNotFound } from "../threadAccess.ts";
 import {
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
@@ -27,6 +29,7 @@ import {
   isThreadManagementError,
   stableCommandId,
   stableOperationMessageId,
+  stablePart,
   threadManagementFailure,
 } from "./access.ts";
 import {
@@ -66,11 +69,99 @@ export const makeThreads = (
     loadScopedThread,
     loadTasks,
     requestKey,
+    requireCapability,
     requireProject,
     resolveProjectTarget,
   } = access;
 
   const { readTask } = taskResults;
+
+  const updateThread: OrchestratorMcpServiceShape["updateThread"] = Effect.fn(
+    "OrchestratorMcpService.updateThread",
+  )(function* (scope, input) {
+    yield* requireCapability(scope);
+    const threadId = input.threadId ?? scope.thread?.threadId;
+    if (threadId === undefined) return yield* callerTargetRequired("threadId");
+
+    const shell = yield* threadManagement
+      .getThreadShell(threadId)
+      .pipe(
+        Effect.mapError((error) =>
+          failure(
+            "orchestration_error",
+            `Unable to locate thread ${threadId}: ${errorMessage(error)}`,
+          ),
+        ),
+      );
+    if (shell === null || shell.deletedAt !== null) {
+      return yield* threadNotFound(
+        threadManagement,
+        scope,
+        threadId,
+        `Thread ${threadId} was not found.`,
+      );
+    }
+
+    const key = yield* requestKey(input.clientRequestId);
+    const commandId = CommandId.make(
+      [
+        "command",
+        "mcp",
+        stablePart(scope.requestNamespace),
+        "thread-update",
+        stablePart(threadId),
+        stablePart(input.action),
+        stablePart(key),
+      ].join(":"),
+    );
+    const dispatched = yield* threadManagement
+      .dispatch({
+        type: "thread.metadata.update",
+        commandId,
+        threadId,
+        ...(input.action === "rename" ? { title: input.title! } : { regenerateTitle: true }),
+      })
+      .pipe(
+        Effect.mapError((error) =>
+          failure(
+            "orchestration_error",
+            `Unable to ${input.action} for thread ${threadId}: ${errorMessage(error)}`,
+          ),
+        ),
+      );
+    const metadataEvent = dispatched.storedEvents.find(
+      (stored) => stored.event.type === "thread.metadata-updated",
+    );
+    // Retries may find stored events compacted away; answer from the projection.
+    const thread =
+      metadataEvent?.event.type === "thread.metadata-updated"
+        ? metadataEvent.event.payload
+        : yield* threadManagement
+            .getThreadShell(threadId)
+            .pipe(Effect.mapError((error) => failure("orchestration_error", errorMessage(error))));
+    if (thread === null) {
+      return yield* failure(
+        "orchestration_error",
+        `Thread ${threadId} metadata update completed without a resultant state.`,
+      );
+    }
+    return {
+      threadId: thread.id,
+      action: input.action,
+      commandId,
+      sequence: dispatched.sequence,
+      title: thread.title,
+      titleRegeneration:
+        thread.titleRegeneration == null
+          ? null
+          : {
+              requestId: thread.titleRegeneration.requestId,
+              startedAt: DateTime.formatIso(thread.titleRegeneration.startedAt),
+            },
+      linkedPullRequest: thread.linkedPullRequest ?? null,
+      updatedAt: DateTime.formatIso(thread.updatedAt),
+    };
+  });
 
   const listThreads: OrchestratorMcpServiceShape["listThreads"] = Effect.fn(
     "OrchestratorMcpService.listThreads",
@@ -526,5 +617,5 @@ export const makeThreads = (
     } satisfies OrchestratorMcpThreadInterruptResult;
   });
 
-  return { interruptThread, listThreads, readThread, sendToThread, waitForThread };
+  return { interruptThread, listThreads, readThread, sendToThread, updateThread, waitForThread };
 };

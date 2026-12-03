@@ -125,9 +125,12 @@ export interface Caller {
   readonly limits: CallerLimits;
 }
 
+export const hasOrchestrationCapability = (scope: McpInvocationContext.McpInvocationScope) =>
+  scope.capabilities.has("orchestration");
+
 export const readCaller = Effect.fn("mcp.readCaller")(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
-  if (!scope.capabilities.has("orchestration")) {
+  if (!hasOrchestrationCapability(scope)) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: "This credential cannot control threads.",
@@ -180,6 +183,18 @@ export const assertTargetWithinLimits = (
     ),
   );
 
+export const callerOwnsRun = (
+  archivedAt: OrchestrationV2ThreadShell["archivedAt"],
+  runProviderInstanceId: ProviderInstanceId,
+  callerProviderInstanceId: ProviderInstanceId | undefined,
+) => archivedAt === null && runProviderInstanceId === callerProviderInstanceId;
+
+export const callerNotActive = () =>
+  new OrchestratorMcpFailure({
+    code: "parent_not_active",
+    message: "The calling provider no longer owns an active thread run.",
+  });
+
 /** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */
 export const isLiveCallerShell = (
   shell: Pick<
@@ -189,8 +204,7 @@ export const isLiveCallerShell = (
   providerInstanceId: ProviderInstanceId | undefined,
 ) =>
   shell !== null &&
-  shell.archivedAt === null &&
-  shell.providerInstanceId === providerInstanceId &&
+  callerOwnsRun(shell.archivedAt, shell.providerInstanceId, providerInstanceId) &&
   (shell.activeRunId !== null ||
     hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, providerInstanceId));
 
@@ -199,12 +213,7 @@ export function assertLiveCaller({ caller, scope }: Caller) {
   if (caller === undefined) return Effect.void;
   return isLiveCallerShell(caller, scope.thread?.providerInstanceId)
     ? Effect.void
-    : Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "parent_not_active",
-          message: "The calling provider no longer owns an active thread run.",
-        }),
-      );
+    : Effect.fail(callerNotActive());
 }
 
 export const assertFullAccess = (context: Caller, message: string) =>
@@ -212,29 +221,24 @@ export const assertFullAccess = (context: Caller, message: string) =>
     ? Effect.void
     : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
 
+export const callerTargetRequired = (
+  target: "threadId" | "projectId",
+  message = `Pass ${target}: this MCP client is not running inside a Hobotnica thread.`,
+) => new OrchestratorMcpFailure({ code: "target_required", message });
+
 export const resolveProjectId = (context: Caller, projectId: ProjectId | undefined) =>
   projectId !== undefined
     ? Effect.succeed(projectId)
     : context.caller !== undefined
       ? Effect.succeed(context.caller.projectId)
-      : Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "target_required",
-            message: "Pass projectId: this MCP client is not running inside a Hobotnica thread.",
-          }),
-        );
+      : Effect.fail(callerTargetRequired("projectId"));
 
 const resolveThreadId = (context: Caller, threadId: ThreadId | undefined) =>
   threadId !== undefined
     ? Effect.succeed(threadId)
     : context.caller !== undefined
       ? Effect.succeed(context.caller.id)
-      : Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "target_required",
-            message: "Pass threadId: this MCP client is not running inside a Hobotnica thread.",
-          }),
-        );
+      : Effect.fail(callerTargetRequired("threadId"));
 
 export const readThread = Effect.fn("mcp.readThread")(function* <
   K extends ProjectionRecordField = never,

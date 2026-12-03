@@ -23,7 +23,11 @@ import {
   requireThreadScope,
 } from "../McpInvocationContext.ts";
 import {
+  callerNotActive,
+  callerOwnsRun,
+  callerTargetRequired,
   delegatedThreadReadCandidates,
+  hasOrchestrationCapability,
   isLiveCallerShell,
   threadNotFound,
 } from "../threadAccess.ts";
@@ -91,8 +95,12 @@ export function agentStopReason(reason: string | undefined): string {
   return reason === undefined ? "Stopped by an agent" : `Stopped by an agent: ${reason}`;
 }
 
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+export function errorMessage(error: unknown, readObjectMessage = false): string {
+  if (error instanceof Error) return error.message;
+  if (readObjectMessage && typeof error === "object" && error !== null && "message" in error) {
+    return String(error.message);
+  }
+  return String(error);
 }
 
 export function stablePart(value: string): string {
@@ -157,7 +165,7 @@ export const makeAccess = ({
     );
 
   const requireCapability = (scope: McpInvocationScope) =>
-    scope.capabilities.has("orchestration")
+    hasOrchestrationCapability(scope)
       ? Effect.void
       : Effect.fail(
           failure(
@@ -231,13 +239,13 @@ export const makeAccess = ({
   const resolveProjectTarget = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
     projectId: ProjectId | undefined,
-    missingMessage = "Pass projectId: this MCP client is not running inside a Hobotnica thread.",
+    missingMessage?: string,
   ) =>
     projectId !== undefined
       ? Effect.succeed(projectId)
       : parent !== undefined
         ? Effect.succeed(parent.thread.projectId)
-        : Effect.fail(failure("target_required", missingMessage));
+        : Effect.fail(callerTargetRequired("projectId", missingMessage));
 
   const loadTargetThread = Effect.fn("OrchestratorMcpService.loadTargetThread")(function* (
     scope: McpInvocationScope,
@@ -286,27 +294,23 @@ export const makeAccess = ({
     scope: McpInvocationScope,
     parent: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
   ) => {
-    const notActive = failure(
-      "parent_not_active",
-      "The calling provider no longer owns an active thread run.",
-    );
+    const providerInstanceId = scope.thread?.providerInstanceId;
     const activeRun = ThreadManagementService.latestActiveRun(parent);
     if (parent.thread.archivedAt === null && activeRun === undefined) {
       // Decide from this one fresh snapshot: a run may have started since `parent` was read.
       return threadManagement.getThreadShell(parent.thread.id).pipe(
         Effect.mapError(threadManagementFailure),
         Effect.flatMap((shell) =>
-          isLiveCallerShell(shell, scope.thread?.providerInstanceId)
+          isLiveCallerShell(shell, providerInstanceId)
             ? Effect.void
-            : Effect.fail(notActive),
+            : Effect.fail(callerNotActive()),
         ),
       );
     }
-    return parent.thread.archivedAt !== null ||
-      activeRun === undefined ||
-      activeRun.providerInstanceId !== scope.thread?.providerInstanceId
-      ? Effect.fail(notActive)
-      : Effect.void;
+    return activeRun !== undefined &&
+      callerOwnsRun(parent.thread.archivedAt, activeRun.providerInstanceId, providerInstanceId)
+      ? Effect.void
+      : Effect.fail(callerNotActive());
   };
 
   // A background subagent keeps calling tools after the run that started it settles. Its

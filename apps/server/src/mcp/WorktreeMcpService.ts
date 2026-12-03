@@ -48,6 +48,7 @@ import {
   type McpInvocationScope,
   type McpThreadInvocationScope,
 } from "./McpInvocationContext.ts";
+import { errorMessage } from "./orchestrator/access.ts";
 
 const BLOCKING_SETUP_TIMEOUT = "10 minutes";
 
@@ -81,17 +82,9 @@ function failure(code: WorktreeMcpFailure["code"], message: string): WorktreeMcp
   return new WorktreeMcpFailure({ code, message });
 }
 
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "object" && error !== null && "message" in error) {
-    return String((error as { message: unknown }).message);
-  }
-  return String(error);
-}
-
 const asOperationFailed = (prefix: string) =>
   Effect.mapError((error: unknown) =>
-    failure("operation_failed", `${prefix}: ${errorMessage(error)}`),
+    failure("operation_failed", `${prefix}: ${errorMessage(error, true)}`),
   );
 
 const make = Effect.gen(function* () {
@@ -135,7 +128,7 @@ const make = Effect.gen(function* () {
           ? failure("thread_not_found", `Thread '${scope.thread.threadId}' was not found.`)
           : failure(
               "operation_failed",
-              `Unable to read thread ${scope.thread.threadId}: ${errorMessage(error)}`,
+              `Unable to read thread ${scope.thread.threadId}: ${errorMessage(error, true)}`,
             ),
       ),
       Effect.filterOrFail(
@@ -301,7 +294,7 @@ const make = Effect.gen(function* () {
           Effect.catchCause((cause: Cause.Cause<unknown>) => {
             if (Cause.hasInterruptsOnly(cause))
               return Effect.failCause(cause as Cause.Cause<never>);
-            const detail = redactProviderFailureText(errorMessage(Cause.squash(cause)));
+            const detail = redactProviderFailureText(errorMessage(Cause.squash(cause), true));
             return Effect.logWarning(logMessage, {
               threadId: scope.thread.threadId,
               worktreePath,
@@ -418,7 +411,7 @@ const make = Effect.gen(function* () {
           ? rollBackSetup.pipe(Effect.ignoreCause({ log: true }))
           : removeCreatedWorktree;
         const formatRollbackIncomplete = (cause: Cause.Cause<unknown>) =>
-          ` Rollback incomplete for worktreePath '${worktreePath}' and branch '${worktree.refName}': ${redactProviderFailureText(errorMessage(Cause.squash(cause)))}`;
+          ` Rollback incomplete for worktreePath '${worktreePath}' and branch '${worktree.refName}': ${redactProviderFailureText(errorMessage(Cause.squash(cause), true))}`;
         const rollbackDetail = rollBackSetup.pipe(
           Effect.matchCause({
             onSuccess: () => "",
@@ -546,7 +539,7 @@ const make = Effect.gen(function* () {
                   : failBeforeBind(
                       failure(
                         "operation_failed",
-                        `Unable to re-point the thread at the worktree: ${errorMessage(Cause.squash(cause))}`,
+                        `Unable to re-point the thread at the worktree: ${errorMessage(Cause.squash(cause), true)}`,
                       ),
                     ),
               ),

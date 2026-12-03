@@ -14,10 +14,8 @@ import {
   PROJECT_CLONE_ERROR_MAX_LENGTH,
   SourceControlRepositoryError,
 } from "@hobotnica/contracts";
-import { splitsSurrogatePair } from "@hobotnica/shared/assistantCitations";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -33,6 +31,7 @@ import * as Stream from "effect/Stream";
 
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import type { ProjectConflictError } from "./ProjectService.ts";
+import { clampText, nowIso } from "./trackerFormatting.ts";
 
 export class ProjectCloneTracker extends Context.Service<
   ProjectCloneTracker,
@@ -73,14 +72,6 @@ const DONE_RETENTION = "30 seconds";
 // take 15+ minutes to give up on a dead connection. Without this the banner
 // keeps showing the last transfer speed as if data were still arriving.
 const STALL_AFTER = "20 seconds";
-
-function clampText(text: string, maxLength: number): string {
-  if (text.length <= maxLength) return text;
-  const end = splitsSurrogatePair(text, maxLength - 1) ? maxLength - 2 : maxLength - 1;
-  return `${text.slice(0, end)}…`;
-}
-
-const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
 interface TrackedClone {
   readonly snapshot: ProjectCloneSnapshot;

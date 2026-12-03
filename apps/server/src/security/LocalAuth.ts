@@ -119,9 +119,6 @@ class LocalAuthSessionRevocationError extends Schema.TaggedError<LocalAuthSessio
   }
 }
 
-const bytesToHex = (bytes: Uint8Array): string =>
-  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-
 /** Reads or creates the durable local owner token stored in `secrets/` (0600), never `process.env`. */
 export const readOwnerToken = Effect.fn("LocalAuth.readOwnerToken")(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
@@ -319,9 +316,10 @@ const make = Effect.gen(function* () {
   });
 
   const hashToken = (token: string) =>
-    digest
-      .digest(Digest.sha256, new TextEncoder().encode(token))
-      .pipe(Effect.map(bytesToHex), Effect.orDie);
+    digest.digest(Digest.sha256, new TextEncoder().encode(token)).pipe(
+      Effect.map((bytes) => bytes.toHex()),
+      Effect.orDie,
+    );
 
   const issueLaunchNonce: LocalAuth["Service"]["issueLaunchNonce"] = Effect.fn(
     "LocalAuth.issueLaunchNonce",

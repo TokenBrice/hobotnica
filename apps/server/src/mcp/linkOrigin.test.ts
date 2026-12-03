@@ -14,10 +14,13 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  ThreadMetadataMcpUpdateResult,
 } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
@@ -372,6 +375,45 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       // Reads are not fenced.
       const read = yield* call(laptop, "hobotnica_thread_read", { threadId: users });
       assert.equal(read.isError, false);
+    }),
+  );
+
+  it.effect("replays a metadata command after its event is compacted", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* launch(trusted, "Before rename");
+      const update = () =>
+        call(trusted, "hobotnica_thread_update", {
+          threadId,
+          action: "rename",
+          title: "First rename",
+          clientRequestId: "rename:1",
+        });
+      const commandId = CommandId.make(
+        `command:mcp:client%3Atrusted:thread-update:${encodeURIComponent(threadId)}:rename:rename%3A1`,
+      );
+      const decodeResult = Schema.decodeUnknownEffect(ThreadMetadataMcpUpdateResult);
+      const original = yield* update();
+      assert.equal(original.isError, false, JSON.stringify(original.content));
+      const originalResult = yield* decodeResult(original.structuredContent);
+      assert.include(originalResult, { commandId, title: "First rename" });
+
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("rename:after-original"),
+        threadId,
+        title: "Current title",
+      });
+      yield* sql`DELETE FROM orchestration_events WHERE command_id = ${commandId}`;
+
+      const replay = yield* update();
+      assert.equal(replay.isError, false, JSON.stringify(replay.content));
+      assert.include(yield* decodeResult(replay.structuredContent), {
+        commandId,
+        sequence: originalResult.sequence,
+        title: "Current title",
+      });
     }),
   );
 

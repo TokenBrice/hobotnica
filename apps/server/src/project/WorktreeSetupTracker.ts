@@ -11,9 +11,7 @@ import {
   WORKTREE_SETUP_STAGE_ORDER,
   WORKTREE_SETUP_TAIL_LINE_MAX_LENGTH,
 } from "@hobotnica/contracts";
-import { splitsSurrogatePair } from "@hobotnica/shared/assistantCitations";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -21,6 +19,8 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+
+import { clampText, nowIso } from "./trackerFormatting.ts";
 
 export class WorktreeSetupTracker extends Context.Service<
   WorktreeSetupTracker,
@@ -70,17 +70,9 @@ export class WorktreeSetupTracker extends Context.Service<
 
 const TAIL_LINE_LIMIT = 4;
 
-function clampText(text: string, maxLength: number): string {
-  if (text.length <= maxLength) return text;
-  const end = splitsSurrogatePair(text, maxLength - 1) ? maxLength - 2 : maxLength - 1;
-  return `${text.slice(0, end)}\u2026`;
-}
-
 const clampDetail = (detail: string | null): string | null =>
   detail === null ? null : clampText(detail, WORKTREE_SETUP_DETAIL_MAX_LENGTH);
 const FINISHED_RETENTION = "30 seconds";
-
-const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
 interface TrackedSetup {
   readonly snapshot: WorktreeSetupSnapshot;

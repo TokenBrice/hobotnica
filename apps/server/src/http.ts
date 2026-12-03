@@ -30,7 +30,10 @@ import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as HyprlandFocus from "./bridge/HyprlandFocus.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
-import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
+import {
+  sourceControlMediaResponse,
+  SVG_CONTENT_SECURITY_POLICY,
+} from "./assets/sourceControlMediaResponse.ts";
 import {
   mediaFileRevision,
   statMediaFile,
@@ -53,6 +56,7 @@ import {
   DESKTOP_RENDERER_ORIGINS,
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
+import { hasControlChars } from "./lib/text.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 /** Vite's proxy and the server's dev 404 handler must share prefixes to avoid index.html responses or redirect loops. */
@@ -68,7 +72,6 @@ export const COCKPIT_FOCUS_PATH = "/api/cockpit/focus";
 export const CLAUDEVILLE_STATUS_PATH = "/api/claudeville/status";
 export const CLAUDEVILLE_PORTRAIT_PATH = "/api/claudeville/portrait";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
-const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 // Opaque origin blocks cookies, storage and API access while allowing scripts.
 // Agent HTML can open without a click, so disallow blocking modals.
 const HTML_CONTENT_SECURITY_POLICY =
@@ -909,14 +912,6 @@ export const layerGitHobotnicaDraftRoute = Layer.unwrap(
     );
   }),
 );
-
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
 
 function matchesIfNoneMatch(ifNoneMatch: string | undefined, etag: string | null): boolean {
   if (ifNoneMatch === undefined || etag === null) return false;

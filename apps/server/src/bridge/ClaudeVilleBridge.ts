@@ -27,6 +27,7 @@ import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from 
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { hasControlChars } from "../lib/text.ts";
 import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts";
 import {
   inspectPrivateTokenFile,
@@ -249,14 +250,6 @@ function boundString(value: string, maxChars: number): string {
 function boundNullableString(value: string | null | undefined, maxChars: number): string | null {
   if (value == null) return null;
   return boundString(value, maxChars);
-}
-
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
 }
 
 function sanitizePortraitHeaderValue(raw: string | undefined): string | null {
