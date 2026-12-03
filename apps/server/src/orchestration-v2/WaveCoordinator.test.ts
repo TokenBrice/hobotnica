@@ -557,6 +557,24 @@ it.effect.each(
           before.subagents[0]?.status === "running" || before.subagents[0]?.status === "pending",
         );
         assert.isUndefined(before.runs[0]?.delegatedCompletion?.delivery?.waveNotice);
+        const task = before.subagents[0]!;
+        const status = yield* OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
+          mcp.taskStatus(mcpScope(parent.threadId), { taskId: task.id }),
+        ).pipe(
+          Effect.provide(makeMcpLayer(orchestrator).pipe(Layer.provide(layerTestSubagentActivity))),
+        );
+        assert.deepInclude(status, {
+          status: "running",
+          workState: "working",
+          summary: null,
+          latestTerminalRunId: null,
+          latestTerminalStatus: null,
+        });
+        assert.deepEqual(
+          (yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"])).subagents[0]
+            ?.completionDelivery,
+          task.completionDelivery,
+        );
         yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE effect_id != ${finalizeId}`;
         if (outcome === "exhausted") {
           yield* sql`UPDATE orchestration_v2_effect_outbox SET attempt_count = 4 WHERE effect_id = ${finalizeId}`;
@@ -841,6 +859,7 @@ const makeMcpLayer = (
           getThreadRecords,
           getWave: orchestrator.getWave,
           delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
+          isTaskTimeoutClaimed: orchestrator.isTaskTimeoutClaimed,
           dispatch: orchestrator.dispatch,
           hasReceipt: () => Effect.succeed(false),
         }),
@@ -952,6 +971,7 @@ it.effect(
                         Effect.orElseSucceed(() => false),
                       ),
                     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
+                    isTaskTimeoutClaimed: orchestrator.isTaskTimeoutClaimed,
                     dispatch: orchestrator.dispatch,
                     assertProviderInstanceEnabled: () => Effect.void,
                     isProviderInstanceEnabledForProject: () => Effect.succeed(true),
@@ -1502,6 +1522,141 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           /workspace is fenced for cleanup/,
         );
         assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+      }),
+  );
+
+  it.effect.each(["observed", "structured", "undelivered continuation"] as const)(
+    "uses durable delivery after a child ends with %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const key = `pre-finalization-${mode.replaceAll(" ", "-")}`;
+        const parent = yield* seed(key);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make(`command:${key}:child`),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "Return the result.",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+          completionWake: "always",
+          ...(mode === "structured" ? { outputSchema: { type: "object" } } : {}),
+        });
+        const readParent = orchestrator.getThreadRecords(parent.threadId, [
+          "subagents",
+          "runs",
+          "messages",
+        ]);
+        const task = (yield* readParent).subagents[0]!;
+        const child = task.childThreadId!;
+        const status = OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
+          mcp.taskStatus(mcpScope(parent.threadId), { taskId: task.id }),
+        ).pipe(Effect.provide(makeMcpLayer(orchestrator)));
+        const resume = (sourceRunId: RunId, retry: string) =>
+          orchestrator.dispatch({
+            type: "thread.delegatedTask.resume",
+            commandId: CommandId.make(`command:${key}:resume:${retry}`),
+            threadId: parent.threadId,
+            taskId: task.id,
+            expectedSourceRunId: sourceRunId,
+          });
+        let capRunId: RunId | undefined;
+        if (mode === "undelivered continuation") {
+          assert.isUndefined(task.executionTimeoutMs);
+          const capped = yield* capRun(child, "Partial output.", { deferPause: true });
+          capRunId = capped.id;
+          yield* orchestrator.recoverDelegatedTask(child, { completedRunId: capRunId });
+          assert.deepInclude(yield* status, { status: "paused", workState: "paused" });
+          yield* resume(capRunId, "first");
+        }
+
+        const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+        const run = runs.at(-1)!;
+        const now = yield* DateTime.now;
+        const failed = capRunId !== undefined;
+        yield* sink.write({
+          commandId: CommandId.make(`command:runtime-reconcile:test:${key}`),
+          events: [
+            ...(failed
+              ? []
+              : [
+                  events.messageUpdated({
+                    id: `event:${key}:report`,
+                    runId: run.id,
+                    occurredAt: now,
+                    payload: messageFixture({
+                      id: MessageId.make(`message:${key}:report`),
+                      threadId: child,
+                      runId: run.id,
+                      role: "assistant",
+                      text: "Final report.",
+                      createdAt: now,
+                    }),
+                  }),
+                ]),
+            events.runUpdated({
+              id: `event:${key}:run-ended`,
+              threadId: child,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: failed ? "failed" : "completed", completedAt: now },
+            }),
+          ],
+        });
+        const response = yield* status;
+        assert.deepInclude(response, {
+          status: mode === "observed" ? "completed" : "running",
+          workState: mode === "observed" ? "result_available" : "working",
+          summary: mode === "observed" ? "Final report." : null,
+          latestTerminalRunId: failed ? null : run.id,
+          latestTerminalStatus: failed ? null : "completed",
+          resultContextTransferId: null,
+        });
+        if (mode === "structured") assert.isUndefined(response.structuredResult);
+        const observed = { state: "acknowledged", observedByRunId: parent.runId } as const;
+        assert.deepEqual(
+          (yield* readParent).subagents[0]?.completionDelivery,
+          mode === "observed" ? observed : task.completionDelivery,
+        );
+        yield* orchestrator.recoverDelegatedTask(child, { completedRunId: run.id });
+        if (capRunId !== undefined) {
+          assert.equal((yield* status).status, "paused");
+          yield* resume(capRunId, "retry");
+          yield* finishWithOutput(child, "Final report.");
+        }
+        if (mode === "observed") yield* finish(parent.threadId);
+        const settled = yield* readParent;
+        assert.equal(settled.subagents[0]?.status, "completed");
+        if (mode === "observed") {
+          assert.deepEqual(settled.subagents[0]?.completionDelivery, observed);
+          assert.isNull(
+            settled.runs.find((run) => run.id === parent.runId)?.delegatedCompletion?.delivery ??
+              null,
+          );
+          assert.isFalse(
+            settled.messages.some((message) => message.delegatedCompletion !== undefined),
+          );
+        } else {
+          assert.deepEqual(
+            settled.runs.find((run) => run.id === parent.runId)?.delegatedCompletion?.delivery
+              ?.taskIds,
+            [task.id],
+          );
+          const finished = yield* status;
+          assert.deepInclude(finished, {
+            status: "completed",
+            workState: "result_available",
+            summary: "Final report.",
+          });
+          if (mode === "structured")
+            assert.deepEqual(finished.structuredResult, { status: "missing", sourceRunId: null });
+        }
       }),
   );
 

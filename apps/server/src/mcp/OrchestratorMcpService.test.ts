@@ -121,6 +121,7 @@ describe("OrchestratorMcpService", () => {
               title: "Merge",
               driver: "codex",
               model: "gpt-5.6-terra",
+              status: "completed",
               result: "terminal result",
               structuredResult: { status: "accepted", sourceRunId: childRunId, value: null },
               completionDelivery: { state: "pending" },
@@ -451,9 +452,9 @@ describe("OrchestratorMcpService", () => {
     }),
   );
 
-  it.effect(
-    "holds provisional interrupted timeout status while a timed-out child still has active grandchildren",
-    () =>
+  it.effect.each(["claimed", "marked"] as const)(
+    "holds provisional timeout status with active grandchildren when the timeout is %s",
+    (timeout) =>
       Effect.gen(function* () {
         const parentThreadId = ThreadId.make("thread:mcp-timeout-grandchild-parent");
         const childThreadId = ThreadId.make("thread:mcp-timeout-grandchild-child");
@@ -473,8 +474,9 @@ describe("OrchestratorMcpService", () => {
               model: "gpt-5.6-terra",
               status: "running",
               workState: "waiting_for_children",
-              cancelledRunId: childRunId,
-              cancellationReason: "execution_timeout",
+              ...(timeout === "marked"
+                ? { cancelledRunId: childRunId, cancellationReason: "execution_timeout" }
+                : {}),
               executionTimeoutMs: 1_000,
               result: null,
               completionDelivery: { state: "pending" },
@@ -510,6 +512,11 @@ describe("OrchestratorMcpService", () => {
             getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
             listAppOwnedChildThreadIds: () => Effect.succeed([]),
             delegatedTaskResultPending: () => Effect.succeed(false),
+            isTaskTimeoutClaimed: (id) => {
+              assert.equal(id, taskId);
+              assert.equal(timeout, "claimed");
+              return Effect.succeed(true);
+            },
           }),
           ServerSettings.layerTest(),
           Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -535,10 +542,17 @@ describe("OrchestratorMcpService", () => {
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const result = yield* service.taskStatus(scope, { taskId });
-          assert.equal(result.status, "running");
-          assert.equal(result.workState, "working");
-          assert.isNull(result.latestTerminalRunId);
-          assert.isNull(result.latestTerminalStatus);
+          assert.deepInclude(result, {
+            taskId,
+            childRunId,
+            status: "running",
+            workState: "working",
+            summary: null,
+            latestTerminalRunId: null,
+            latestTerminalStatus: null,
+            latestTerminalSummary: null,
+            resultContextTransferId: null,
+          });
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
   );
@@ -563,7 +577,6 @@ describe("OrchestratorMcpService", () => {
             model: "gpt-5.6-terra",
             status: "running",
             result: null,
-            completionDelivery: null,
           },
         ],
       } as unknown as OrchestrationV2ThreadProjection;
@@ -650,7 +663,6 @@ describe("OrchestratorMcpService", () => {
           model: "gpt-5.6-terra",
           status: "running",
           result: null,
-          completionDelivery: null,
         })),
       } as unknown as OrchestrationV2ThreadProjection;
       const run = (ordinal: number, delegatedTaskId: NodeId) => ({
@@ -1932,6 +1944,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         ...(ready && turnCap
           ? {
               workState: "paused",
+              completedAt: null,
               pause: {
                 sourceRunId: childRunId,
                 ...(interruptedPause ? { occurrenceRunId: failedContinuationId } : {}),
@@ -2008,6 +2021,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           getThreadRecords: (threadId) =>
             Effect.sync(() => (threadId === parentThreadId ? parentProjection([task()]) : child())),
           getThreadEventSequence: () => Effect.succeed(0),
+          isTaskTimeoutClaimed: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
           streamStoredEventsFrom: (input) =>
             input?.threadId === eventThreadId && input.eventType === eventType

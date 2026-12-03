@@ -66,7 +66,6 @@ import {
   type ServerProviderModel,
   type TeamRoster,
   ThreadId,
-  isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   resolveProjectProviderInstanceEnabled,
   DEFAULT_SECRET_REQUEST_TIMEOUT_MS,
@@ -110,6 +109,12 @@ import {
   capabilityQuotaHeadroom,
   providerQuotaBlockedUntil,
 } from "../orchestration-v2/QuotaRoutingService.ts";
+
+import {
+  decodeDelegatedTaskRow,
+  deriveDelegatedTaskPhase,
+  lifecycleHasActiveWork,
+} from "../orchestration-v2/orchestrator/delegatedTaskReducer.ts";
 
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -2162,16 +2167,19 @@ const make = Effect.gen(function* () {
     scope: McpThreadInvocationScope,
     task: OrchestrationV2Subagent,
     waitTimedOut = false,
+    recordedWaveStatus?: OrchestratorMcpWaveStatusResult["status"],
   ) {
     if (task.childThreadId === null) {
       const response = remoteTaskResult(task, waitTimedOut);
       return {
         result: response,
         canWake: true,
+        cancellableWhileBound: false,
         acknowledge: acknowledgeTaskResult(scope, task, response.status),
       };
     }
-    const settledTask = task.result !== null || task.structuredResult !== undefined;
+    const durable = decodeDelegatedTaskRow(task);
+    const settledTask = durable._tag === "Settled";
     const childControls = yield* threadManagement
       .getThreadRecords(
         task.childThreadId,
@@ -2203,20 +2211,54 @@ const make = Effect.gen(function* () {
           : delegatedTaskAwaitsWork(followupRuns, childControls)
             ? "waiting_for_children"
             : "result_available";
-    const heldForRestart =
-      task.workState !== "paused" &&
+    const hasExecutionTimeout = task.executionTimeoutMs !== undefined;
+    const timeoutClaim =
+      hasExecutionTimeout &&
+      durable._tag === "Active" &&
+      (yield* threadManagement.isTaskTimeoutClaimed(task.id).pipe(mapThreadManagementFailure));
+    const restartPending =
+      durable._tag !== "Paused" &&
       !settledTask &&
       taskWorkState === "result_available" &&
       (yield* threadManagement
         .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
         .pipe(mapThreadManagementFailure));
+    const waitingForStructuredResult =
+      task.structuredResult === undefined && childRun?.outputSchema !== undefined;
+    const phaseInputs = {
+      durable,
+      timeoutClaim,
+      child: taskWorkState,
+      waveStatus:
+        recordedWaveStatus ??
+        (task.waveId !== undefined &&
+        (durable._tag === "StoppingForTimeout" ||
+          (hasExecutionTimeout && lifecycleHasActiveWork(durable)))
+          ? (yield* getWave(task.threadId, task.waveId))?.wave.status
+          : undefined),
+      hasExecutionTimeout,
+      turnLimitReached: false,
+      undeliveredCapContinuation:
+        taskResultRun !== undefined &&
+        task.cancelledRunId === undefined &&
+        isUndeliveredCapContinuationFailure(taskResultRun, task, childControls.providerTurns),
+      restartPending,
+      expectsWorkspaceArtifact: childControls.runs.some(
+        (run) => run.workspacePreparation?.type === "worktree",
+      ),
+      waitingForStructuredResult,
+    };
+    // Turn-limit errors are loaded with the report after selecting the candidate run.
+    const preliminary = deriveDelegatedTaskPhase(phaseInputs);
     const terminalCandidate =
-      task.workState === "paused"
+      preliminary.phase === "Paused" ||
+      preliminary.provisional === "pause_or_timeout" ||
+      preliminary.provisional === "workspace"
         ? undefined
         : latestTerminalResultRun(
             childControls,
             childRun,
-            heldForRestart ? taskResultRun : undefined,
+            preliminary.provisional === "restart" ? taskResultRun : undefined,
           );
     // Only the task's own result looks back for its report, and only among its own runs.
     const reportRuns =
@@ -2238,29 +2280,20 @@ const make = Effect.gen(function* () {
         turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
       })
       .pipe(mapThreadManagementFailure);
-    // The child's end event commits before the parent's pause or budgeted settlement. Keep waiting.
-    const heldForPause =
-      task.workState !== "paused" &&
-      !settledTask &&
-      ((task.cancellationReason === "execution_timeout" &&
-        isOrchestrationV2WorkActive(task.status) &&
-        (taskWorkState === "result_available" || taskWorkState === "waiting_for_children")) ||
-        (taskWorkState === "result_available" &&
-          taskResultRun !== undefined &&
-          ((task.executionTimeoutMs !== undefined && isOrchestrationV2WorkActive(task.status)) ||
-            (task.cancelledRunId === undefined &&
-              (latestRootProviderFailure(taskResultRun, resultRecords.turnItems)?.class ===
-                "turn_limit_reached" ||
-                isUndeliveredCapContinuationFailure(
-                  taskResultRun,
-                  task,
-                  childControls.providerTurns,
-                ))))));
-    const heldForWorkspace =
-      !settledTask &&
+    const turnLimitReached =
+      preliminary.phase === "Active" &&
       taskWorkState === "result_available" &&
-      childControls.runs.some((run) => run.workspacePreparation?.type === "worktree");
-    const terminalRun = heldForPause || heldForWorkspace ? undefined : terminalCandidate;
+      taskResultRun !== undefined &&
+      task.cancelledRunId === undefined &&
+      latestRootProviderFailure(taskResultRun, resultRecords.turnItems)?.class ===
+        "turn_limit_reached";
+    const { workState, provisional, cancellableWhileBound } = turnLimitReached
+      ? deriveDelegatedTaskPhase({ ...phaseInputs, turnLimitReached })
+      : preliminary;
+    const terminalRun =
+      provisional === "pause_or_timeout" || provisional === "workspace"
+        ? undefined
+        : terminalCandidate;
     const childProjection = {
       ...childControls,
       messages: [...childControls.messages, ...resultRecords.messages],
@@ -2271,43 +2304,26 @@ const make = Effect.gen(function* () {
         { ...childProjection, runs: run.id === taskResultRun?.id ? reportRuns : [] },
         run,
       ).text;
-    const waitingForStructuredResult =
-      task.structuredResult === undefined && childRun?.outputSchema !== undefined;
-    const workState =
-      task.workState === "paused"
-        ? "paused"
-        : settledTask
-          ? "result_available"
-          : heldForRestart ||
-              heldForPause ||
-              heldForWorkspace ||
-              (waitingForStructuredResult && taskWorkState === "result_available")
-            ? "working"
-            : taskWorkState;
+    const pause = durable._tag === "Paused" ? durable.pause : undefined;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
-      task.workState === "paused"
+      workState === "paused"
         ? "paused"
         : settledTask
           ? taskStatusForRun(
-              task.status === "completed" ||
-                task.status === "failed" ||
-                task.status === "cancelled" ||
-                task.status === "interrupted"
-                ? { status: task.status }
-                : childRun,
+              durable.outcome === "rolled_back" ? childRun : { status: durable.outcome },
             )
           : workState === "result_available"
             ? // A cancelled task's finished turn settles it as interrupted.
-              task.cancelledRunId !== undefined && runStatus === "completed"
+              durable._tag === "Cancelling" && runStatus === "completed"
               ? "interrupted"
               : runStatus
             : runStatus === "queued" || runStatus === "starting"
               ? runStatus
               : "running";
     const derivedResult =
-      task.workState === "paused"
-        ? (task.pause?.partialSummary ?? null)
+      workState === "paused"
+        ? (pause?.partialSummary ?? null)
         : settledTask
           ? task.result
           : taskResultRun !== undefined && isTerminalTaskStatus(status)
@@ -2367,7 +2383,7 @@ const make = Effect.gen(function* () {
         ? {}
         : { cancellationReason: task.cancellationReason }),
       workState,
-      ...(task.workState !== "paused" || task.pause === undefined ? {} : { pause: task.pause }),
+      ...(pause === undefined ? {} : { pause }),
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
@@ -2375,8 +2391,8 @@ const make = Effect.gen(function* () {
       options: modelSelection.options ?? [],
       summary: derivedResult,
       ...(task.workspace === undefined ? {} : { workspace: task.workspace }),
-      ...(task.workState === "paused" && task.pause?.partialSummaryTruncated !== undefined
-        ? { summaryTruncated: task.pause.partialSummaryTruncated }
+      ...(pause?.partialSummaryTruncated !== undefined
+        ? { summaryTruncated: pause.partialSummaryTruncated }
         : {}),
       ...(waitingForStructuredResult
         ? {}
@@ -2408,14 +2424,15 @@ const make = Effect.gen(function* () {
             request.responseCapability.type === "live",
         ),
       pendingApproval:
-        isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
+        isTerminalTaskStatus(status) || durable.delivery._tag === "Disposed"
           ? null
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
     return {
       result,
-      canWake: task.completionDelivery?.state !== "disposed",
+      canWake: durable.delivery._tag !== "Disposed",
+      cancellableWhileBound,
       acknowledge: acknowledgeTaskResult(scope, task, status),
     };
   });
@@ -2623,7 +2640,7 @@ const make = Effect.gen(function* () {
             task === undefined
               ? null
               : yield* withTelemetry(
-                  (yield* prepareTaskResult(scope, task)).result,
+                  (yield* prepareTaskResult(scope, task, false, wave.status)).result,
                   wave.thread_id,
                 ),
         },
@@ -3991,7 +4008,7 @@ const make = Effect.gen(function* () {
         return { waveId, status: "cancel_requested" as const };
       }
       const taskId = input.taskId!;
-      const current = yield* readTask(scope, taskId);
+      const { result: current, cancellableWhileBound } = yield* prepareTaskRead(scope, taskId);
       const childThreadId = current.childThreadId;
       if (childThreadId === null) return yield* taskNotFound(scope, taskId);
       yield* checkDelegatedStopModes(
@@ -4116,7 +4133,10 @@ const make = Effect.gen(function* () {
       // A follow-up that lost its child run stays running on the parent, while its
       // status here comes from the child's last run. Stop on the parent cancels that task.
       const cancelOrphan = Effect.gen(function* () {
-        if (parentTask?.runId == null || !isOrchestrationV2WorkActive(parentTask.status))
+        if (
+          parentTask?.runId == null ||
+          !lifecycleHasActiveWork(decodeDelegatedTaskRow(parentTask))
+        )
           return false;
         yield* threadManagement.dispatch({
           type: "subagent.stop",
@@ -4154,16 +4174,9 @@ const make = Effect.gen(function* () {
             child.thread.forkedFrom.nodeId === taskId &&
             run.ordinal === 1),
       );
-      const heldBoundTask =
-        hasBoundChildRun &&
-        parentTask !== undefined &&
-        isOrchestrationV2WorkActive(parentTask.status) &&
-        parentTask.workState !== "paused" &&
-        (parentTask.cancellationReason === "execution_timeout" ||
-          parentTask.executionTimeoutMs !== undefined);
       if (
         current.workState !== "waiting_for_children" &&
-        !heldBoundTask &&
+        !(hasBoundChildRun && cancellableWhileBound) &&
         ThreadManagementService.latestActiveRun(child) === undefined &&
         !child.runs.some(
           (run) =>

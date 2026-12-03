@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
   decodeDelegatedTaskRow,
+  deriveDelegatedTaskPhase,
   encodeDelegatedTaskLifecycle,
   transitionDelegatedTask,
   type DelegatedTaskSignal,
@@ -55,6 +56,69 @@ function expectPayload(
   expect(encode(row)).toStrictEqual(encode(golden));
   expect(decodeDelegatedTaskRow(row)).toStrictEqual(next);
 }
+
+describe("delegated task read phase", () => {
+  const phase = (overrides: Partial<Parameters<typeof deriveDelegatedTaskPhase>[0]> = {}) =>
+    deriveDelegatedTaskPhase({
+      durable: decodeDelegatedTaskRow(running),
+      timeoutClaim: false,
+      child: "result_available",
+      waveStatus: undefined,
+      hasExecutionTimeout: false,
+      turnLimitReached: false,
+      undeliveredCapContinuation: false,
+      restartPending: false,
+      expectsWorkspaceArtifact: false,
+      waitingForStructuredResult: false,
+      ...overrides,
+    });
+
+  it("gives durable settlement, cancel, and pause precedence over a timeout claim", () => {
+    const paused = decode(historical[0].row);
+    const cancelling = { ...paused, cancelledRunId: child };
+    const stopping = {
+      ...running,
+      cancelledRunId: child,
+      cancellationReason: "execution_timeout",
+    } as const;
+    for (const [row, tag, workState] of [
+      [legacyTerminal, "Settled", "result_available"],
+      [cancelling, "Cancelling", "result_available"],
+      [paused, "Paused", "paused"],
+      [stopping, "StoppingForTimeout", "working"],
+      [running, "StoppingForTimeout", "working"],
+    ] as const) {
+      expect(phase({ durable: decodeDelegatedTaskRow(row), timeoutClaim: true })).toMatchObject({
+        phase: tag,
+        workState,
+      });
+    }
+  });
+
+  it("holds undelivered continuation, workspace, restart, and structured results in order", () => {
+    const holds = {
+      undeliveredCapContinuation: true,
+      expectsWorkspaceArtifact: true,
+      restartPending: true,
+      waitingForStructuredResult: true,
+    };
+    expect(phase(holds).provisional).toBe("pause_or_timeout");
+    expect(phase({ ...holds, undeliveredCapContinuation: false }).provisional).toBe("workspace");
+    expect(phase({ restartPending: true, waitingForStructuredResult: true }).provisional).toBe(
+      "restart",
+    );
+    expect(phase({ waitingForStructuredResult: true }).provisional).toBe("structured_result");
+    expect(phase().provisional).toBeNull();
+    expect(phase({ timeoutClaim: true, child: "waiting_for_children" })).toMatchObject({
+      workState: "working",
+      provisional: "pause_or_timeout",
+      cancellableWhileBound: true,
+    });
+    expect(phase({ hasExecutionTimeout: true, waveStatus: "settled" }).cancellableWhileBound).toBe(
+      false,
+    );
+  });
+});
 
 describe("delegated task lifecycle codec", () => {
   it.each(historical)("round-trips $name", ({ row: encoded }) => {

@@ -45,6 +45,61 @@ export function lifecycleBlocksRestart(
   );
 }
 
+type ChildProgress = "working" | "waiting_for_children" | "result_available";
+type ProvisionalResult = "pause_or_timeout" | "workspace" | "restart" | "structured_result";
+
+export function deriveDelegatedTaskPhase(input: {
+  readonly durable: Decoded;
+  readonly timeoutClaim: boolean;
+  readonly child: ChildProgress;
+  readonly waveStatus: "running" | "stopping" | "settled" | undefined;
+  readonly hasExecutionTimeout: boolean;
+  readonly turnLimitReached: boolean;
+  readonly undeliveredCapContinuation: boolean;
+  readonly restartPending: boolean;
+  readonly expectsWorkspaceArtifact: boolean;
+  readonly waitingForStructuredResult: boolean;
+}) {
+  const { durable, child } = input;
+  const phase =
+    durable._tag === "Unrecognized"
+      ? "Active"
+      : durable._tag === "Active" && input.timeoutClaim
+        ? "StoppingForTimeout"
+        : durable._tag;
+  const activeTimeoutBudget = input.hasExecutionTimeout && lifecycleHasActiveWork(durable);
+  const cancellableWhileBound =
+    input.waveStatus !== "settled" &&
+    phase !== "Settled" &&
+    phase !== "Paused" &&
+    !(durable._tag === "Cancelling" && durable.wasPaused) &&
+    (phase === "StoppingForTimeout" || activeTimeoutBudget);
+  let provisional: ProvisionalResult | null = null;
+  if (phase !== "Settled" && phase !== "Paused") {
+    if (
+      (phase === "StoppingForTimeout" && child !== "working") ||
+      (child === "result_available" &&
+        (activeTimeoutBudget ||
+          (phase === "Active" && (input.turnLimitReached || input.undeliveredCapContinuation))))
+    ) {
+      provisional = "pause_or_timeout";
+    } else if (child === "result_available") {
+      if (input.expectsWorkspaceArtifact) provisional = "workspace";
+      else if (input.restartPending) provisional = "restart";
+      else if (input.waitingForStructuredResult) provisional = "structured_result";
+    }
+  }
+  const workState: ChildProgress | "paused" =
+    phase === "Settled"
+      ? "result_available"
+      : phase === "Paused"
+        ? "paused"
+        : provisional === null
+          ? child
+          : "working";
+  return { phase, workState, provisional, cancellableWhileBound };
+}
+
 export function encodeDelegatedTaskLifecycle(
   lifecycle: Lifecycle,
   baseRow: OrchestrationV2Subagent,
