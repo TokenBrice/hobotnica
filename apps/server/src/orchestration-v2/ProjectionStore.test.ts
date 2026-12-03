@@ -4679,6 +4679,56 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepEqual<unknown>(updated.runs, (yield* encodeProjection(memory)).runs);
         cockpit = updated;
       }
+
+      // Legacy rollback event without rolledBackAt must synthesize rolledBackAt from completedAt identically across memory, SQLite, and Cockpit.
+      const legacyRunId = RunId.make("run:run-update-parity-legacy-rollback");
+      const legacyCreated = {
+        id: EventId.make("event:run-update-parity:legacy-created"),
+        type: "run.created",
+        threadId,
+        runId: legacyRunId,
+        occurredAt: recordsAt(4),
+        payload: {
+          ...run,
+          id: legacyRunId,
+          ordinal: 2,
+          status: "running",
+          startedAt: recordsAt(4),
+          completedAt: null,
+        } satisfies OrchestrationV2Run,
+      } as const;
+      const legacyRollback = {
+        id: EventId.make("event:run-update-parity:legacy-rollback"),
+        type: "run.updated",
+        threadId,
+        runId: legacyRunId,
+        occurredAt: recordsAt(5),
+        payload: {
+          ...legacyCreated.payload,
+          status: "rolled_back",
+          completedAt: recordsAt(5),
+        } satisfies OrchestrationV2Run,
+      } as const;
+      for (const event of [legacyCreated, legacyRollback] as const) {
+        memory = ProjectionStore.applyToProjection(memory, event);
+        yield* store.apply(event);
+        const updated = applyOrchestrationV2ProjectionEvent(
+          cockpit,
+          (yield* encodeEvent(event)) as WireOrchestrationV2DomainEvent,
+        );
+        assert.isNotNull(updated);
+        cockpit = updated;
+      }
+      const sqliteAfterLegacy = yield* store.getThreadProjection(threadId);
+      const memoryLegacyRun = memory.runs.find((candidate) => candidate.id === legacyRunId);
+      const sqliteLegacyRun = sqliteAfterLegacy.runs.find(
+        (candidate) => candidate.id === legacyRunId,
+      );
+      const cockpitLegacyRun = cockpit.runs.find((candidate) => candidate.id === legacyRunId);
+      assert.deepEqual(memoryLegacyRun?.rolledBackAt, recordsAt(5));
+      assert.deepEqual(sqliteLegacyRun?.rolledBackAt, recordsAt(5));
+      assert.equal(cockpitLegacyRun?.rolledBackAt, DateTime.formatIso(recordsAt(5)));
+      assert.deepEqual<unknown>(cockpit.runs, (yield* encodeProjection(memory)).runs);
     }),
   );
   it.effect("records restart-cancelled work without regressing a run that completed since", () =>

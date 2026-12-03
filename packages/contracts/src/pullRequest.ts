@@ -483,19 +483,6 @@ export const PullRequestRoutingResult = Schema.Struct({
 });
 export type PullRequestRoutingResult = typeof PullRequestRoutingResult.Type;
 
-export const PullRequestLinkedThreadsResult = Schema.Struct({
-  threads: Schema.Array(
-    Schema.Struct({
-      id: ThreadId,
-      projectId: ProjectId,
-      title: Schema.String,
-      archivedAt: Schema.NullOr(IsoDateTime),
-      settled: Schema.optionalKey(Schema.Boolean),
-    }),
-  ),
-});
-export type PullRequestLinkedThreadsResult = typeof PullRequestLinkedThreadsResult.Type;
-
 export const PullRequestSummary = Schema.Struct({
   provider: SourceControlProviderKind,
   projectId: ProjectId,

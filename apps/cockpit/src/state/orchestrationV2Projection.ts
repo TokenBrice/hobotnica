@@ -8,7 +8,10 @@ import type {
   WireOrchestrationV2TurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { preserveRunRecordedFields } from "@hobotnica/shared/orchestrationV2RunMerge";
+import {
+  normalizeLegacyRollback,
+  preserveRunRecordedFields,
+} from "@hobotnica/shared/orchestrationV2RunMerge";
 import {
   createOrchestrationV2TurnItemVisibility,
   isOrchestrationV2TurnItemVisible,
@@ -391,7 +394,7 @@ export function applyOrchestrationV2ProjectionEvent(
     case "run.created":
     case "run.updated": {
       const known = base.runs.find((run) => run.id === event.payload.id);
-      const run = preserveRunRecordedFields(known, event.payload);
+      const run = preserveRunRecordedFields(known, normalizeLegacyRollback(event.payload));
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";

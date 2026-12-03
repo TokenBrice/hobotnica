@@ -7,6 +7,19 @@ type RunRecordedFields = {
   readonly explicitQueue?: unknown;
 };
 
+type LegacyRollbackRun = {
+  readonly status: string;
+  readonly rolledBackAt?: unknown;
+  readonly completedAt: unknown;
+};
+
+// Historical rollback events stamped completedAt before the rollback timestamp had its own field.
+export function normalizeLegacyRollback<T extends LegacyRollbackRun>(run: T): T {
+  return run.status === "rolled_back" && run.rolledBackAt === undefined && run.completedAt !== null
+    ? { ...run, rolledBackAt: run.completedAt }
+    : run;
+}
+
 export function preserveRunRecordedFields<T extends RunRecordedFields>(
   current: NoInfer<T> | undefined,
   next: T,

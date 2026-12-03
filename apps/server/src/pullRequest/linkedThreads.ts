@@ -10,6 +10,7 @@ import {
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 
+// Mirrors the rows and filters of listLinkedIssueThreads.
 function linkedKeys(thread: OrchestrationV2AppThread): ReadonlyArray<string> {
   if (thread.deletedAt !== null || thread.lineage.sideChat === true) return [];
   return [

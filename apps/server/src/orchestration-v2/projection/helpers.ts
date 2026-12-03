@@ -872,11 +872,7 @@ export const recordedWorktreeCleanup = (thread: OrchestrationV2AppThread) =>
     ? {}
     : { worktreeCleanupState: thread.worktreeCleanupState };
 
-// Historical rollback events stamped completedAt before the rollback timestamp had its own field.
-export const normalizeLegacyRollback = (run: OrchestrationV2Run): OrchestrationV2Run =>
-  run.status === "rolled_back" && run.rolledBackAt === undefined && run.completedAt !== null
-    ? { ...run, rolledBackAt: run.completedAt }
-    : run;
+export { normalizeLegacyRollback } from "@hobotnica/shared/orchestrationV2RunMerge";
 
 export type PayloadRow = {
   readonly payload_json: string;

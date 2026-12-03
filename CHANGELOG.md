@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Orchestration, MCP, adapter, VCS, and Settings monolith decomposition:** Splits ten large monoliths into acyclic domain modules with verified span, transaction, LIFO finalizer, and `--no-static-parse` test parity while eliminating pre-existing server runtime import cycles:
   - Orchestration and MCP: `ProjectionReads`, `OrchestratorMcpService`, `messageDispatch`, `ProviderSessionManager`, `ProviderTurnStartService`, and domain test splits for `DelegatedCompletionDelivery` and `OrchestratorMcpService`.
   - Providers, VCS, and Cockpit: incremental `ctx/state/cell/ops` closure splits for `ClaudeAdapterV2`, `packages/provider-acp/src/server/adapter.ts` (plus `acpProcessTree`/`acpProcessSpawn`, startup-drain, and flavor-hook pinning tests), `CodexAdapterV2` (plus a 28-handler registration pinning test), `GitVcsDriverCore` and `GitManager` (splitting the 112 s and 79 s VCS test monoliths into 15 files all under 30 s), `SettingsModal.tsx` (six tab modules), and minimal four-item helper deduplication in `@hobotnica/provider-core`.
-- **Dependency security hygiene:** Updates transitive `cross-spawn` to `7.1.2` and prunes unused optional peer `terser` from `pnpm-lock.yaml` (retaining `glib 0.18.5` until upstream GTK/WebKitGTK bumps).
+- **Dependency security hygiene:** Updates transitive `cross-spawn` to `7.1.2` and prunes unused optional peer `terser` from `pnpm-lock.yaml` (retaining `glib 0.18.5` until upstream GTK/WebKitGTK bumps and keeping the Linux ARM64 Node SEA workaround while `nodejs/node#67048` remains open).
 
 ### Fixed
 
