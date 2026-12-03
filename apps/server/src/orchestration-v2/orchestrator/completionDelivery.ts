@@ -1,5 +1,6 @@
 import {
   decodeDelegatedTaskRow,
+  lifecycleHasSettledResult,
   encodeDelegatedTaskLifecycle,
   transitionDelegatedTask,
 } from "./delegatedTaskReducer.ts";
@@ -201,7 +202,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
     const tasks = subagents.map((task) => (task.id === updatedTask?.id ? updatedTask : task));
     if (
       tasks.length !== row.member_count ||
-      tasks.some((task) => !isTerminalDelegatedTaskStatus(task.status))
+      tasks.some((task) => !lifecycleHasSettledResult(decodeDelegatedTaskRow(task)))
     )
       return [];
     const notice = {
@@ -332,7 +333,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
                 task.origin === "app_owned" &&
                 task.runId === parentRun.id &&
                 task.completionDelivery?.state === "pending" &&
-                isTerminalDelegatedTaskStatus(task.status) &&
+                lifecycleHasSettledResult(decodeDelegatedTaskRow(task)) &&
                 (!parentIsLive || task.completionWake === "always"),
             )
             .map((task) => task.id)
@@ -503,7 +504,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
     // A late wait can arrive after finalization held the result for its still-live spawning run.
     if (isUnobservedAcknowledgement(command)) {
       if (
-        !isTerminalDelegatedTaskStatus(task.status) ||
+        !lifecycleHasSettledResult(decodeDelegatedTaskRow(task)) ||
         task.completionDelivery?.state !== "pending"
       )
         return;

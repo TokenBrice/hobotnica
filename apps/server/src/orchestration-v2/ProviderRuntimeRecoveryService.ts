@@ -462,6 +462,8 @@ export const make = Effect.gen(function* () {
           restartContinuationBlocked(projection, run, false) ||
           (yield* restartStopRequested(
             projections.getThreadRecords,
+            (taskId) =>
+              Effect.flatMap(projections.taskTimeouts, (timeouts) => timeouts.isClaimed(taskId)),
             projection.thread,
             run,
             projection.runs,

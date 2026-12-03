@@ -1,3 +1,4 @@
+import { decodeDelegatedTaskRow, lifecycleBlocksRestart } from "./delegatedTaskReducer.ts";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -1498,14 +1499,13 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
                 { subagentIds: [owningTaskId] },
               );
               const task = subagents.find((candidate) => candidate.id === owningTaskId);
-              if (task === undefined) return false;
-              if (!delegatedTaskOwnsRun(task, source, projection.runs)) return false;
-              if (yield* taskTimeouts.isClaimed(owningTaskId)) return true;
-              return (
-                task.workState === "paused" ||
-                task.cancelledRunId === source.id ||
-                (task.cancellationReason === "execution_timeout" && task.result === null)
-              );
+              if (task?.origin !== "app_owned") return false;
+              const ownsRun = delegatedTaskOwnsRun(task, source, projection.runs);
+              return lifecycleBlocksRestart(decodeDelegatedTaskRow(task), {
+                ownsRun,
+                sourceRunId: source.id,
+                timeoutClaimed: ownsRun && (yield* taskTimeouts.isClaimed(owningTaskId)),
+              });
             }).pipe(mapDispatchError(command));
       if (
         !source ||
@@ -1858,15 +1858,21 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
           })
           .pipe(mapDispatchError(command));
         if (
-          subagents.some(
-            (task) =>
-              task.id === source.delegatedTaskId &&
-              task.origin === "app_owned" &&
-              task.childThreadId === command.threadId &&
-              task.workState !== "paused" &&
-              task.cancelledRunId === undefined &&
-              !isTerminalDelegatedTaskStatus(task.status),
-          )
+          subagents.some((task) => {
+            if (
+              task.id !== source.delegatedTaskId ||
+              task.origin !== "app_owned" ||
+              task.childThreadId !== command.threadId
+            )
+              return false;
+            const lifecycle = decodeDelegatedTaskRow(task);
+            return (
+              lifecycle._tag === "Active" ||
+              (lifecycle._tag === "Settled" &&
+                lifecycle.outcome === "rolled_back" &&
+                lifecycle.cancelledRunId === null)
+            );
+          })
         )
           taskWakeSource = source;
       }

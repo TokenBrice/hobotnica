@@ -1714,6 +1714,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 getThreadRecords: orchestrator.getThreadRecords,
                 dispatch: orchestrator.dispatch,
                 recoverDelegatedTask: orchestrator.recoverDelegatedTask,
+                isTaskTimeoutClaimed: orchestrator.isTaskTimeoutClaimed,
               }),
               ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
             ),

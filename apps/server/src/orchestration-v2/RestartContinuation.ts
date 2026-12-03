@@ -2,7 +2,7 @@ import { runRanAfter } from "@hobotnica/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
   CommandId,
-  isOrchestrationV2WorkActive,
+  type NodeId,
   latestProviderTurnForAttempt,
   MessageId,
   type OrchestrationV2Run,
@@ -21,6 +21,11 @@ import type {
 
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import {
+  decodeDelegatedTaskRow,
+  lifecycleBlocksRestart,
+  lifecycleHasActiveWork,
+} from "./orchestrator/delegatedTaskReducer.ts";
 import { delegatedTaskOwnsRun } from "./orchestrator/helpers.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
@@ -92,12 +97,13 @@ export function restartContinuationBlocked(
 
 /** A Stop from the user, or from the parent that delegated the task, that a restart cut short. */
 export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRequested")(
-  function* <E>(
+  function* <E, ETimeout>(
     getThreadRecords: <K extends ProjectionRecordField>(
       threadId: ThreadId,
       fields: ReadonlyArray<K>,
       filter: ProjectionRecordFilter,
     ) => Effect.Effect<ProjectionRecords<K>, E>,
+    isTimeoutClaimed: (taskId: NodeId) => Effect.Effect<boolean, ETimeout>,
     thread: Pick<ProjectionRuntimeRecoveryState["thread"], "id" | "lineage" | "forkedFrom">,
     source: Pick<
       OrchestrationV2Run,
@@ -140,18 +146,18 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
     const task = (yield* getThreadRecords(lineage.parentThreadId, ["subagents"], {
       subagentIds: [taskId],
     })).subagents.find((candidate) => candidate.id === taskId);
-    if (task === undefined) return false;
-    if (!delegatedTaskOwnsRun(task, source, runs)) return false;
-    // Never auto-restart a paused task or a run already marked cancelled/timed out.
+    if (task?.origin !== "app_owned") return false;
+    const ownsRun = delegatedTaskOwnsRun(task, source, runs);
+    const lifecycle = decodeDelegatedTaskRow(task);
     if (
-      task.workState === "paused" ||
-      task.cancelledRunId === source.id ||
-      (task.cancellationReason === "execution_timeout" && task.result === null)
+      lifecycleBlocksRestart(lifecycle, {
+        ownsRun,
+        sourceRunId: source.id,
+        timeoutClaimed: ownsRun && (yield* isTimeoutClaimed(task.id)),
+      })
     )
       return true;
-    // A settled task no longer owns later work in its thread.
-    if (task.runId === null || task.result !== null || !isOrchestrationV2WorkActive(task.status))
-      return false;
+    if (!ownsRun || task.runId === null || !lifecycleHasActiveWork(lifecycle)) return false;
     return (
       (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
         turnItemTypes: ["run_interrupt_request"],
@@ -337,6 +343,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     if (
       yield* restartStopRequested(
         threads.getThreadRecords,
+        (taskId) => threads.isTaskTimeoutClaimed(taskId),
         projection.thread,
         source,
         projection.runs,

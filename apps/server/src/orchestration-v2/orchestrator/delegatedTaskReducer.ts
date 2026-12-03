@@ -18,6 +18,33 @@ export function decodeDelegatedTaskRow(row: OrchestrationV2Subagent): Lifecycle 
   return lifecycle._tag === "Unrecognized" ? { ...lifecycle, raw: row } : lifecycle;
 }
 
+export function lifecycleHasActiveWork(lifecycle: Decoded): boolean {
+  return lifecycle._tag === "Paused" || ("status" in lifecycle && lifecycle.status !== "idle");
+}
+
+export function lifecycleHasSettledResult(lifecycle: Decoded): boolean {
+  return lifecycle._tag === "Settled" && lifecycle.outcome !== "rolled_back";
+}
+
+export function lifecycleBlocksRestart(
+  lifecycle: Decoded,
+  input: {
+    readonly ownsRun: boolean;
+    readonly sourceRunId: RunId;
+    readonly timeoutClaimed: boolean;
+  },
+): boolean {
+  return (
+    input.ownsRun &&
+    (input.timeoutClaimed ||
+      lifecycle._tag === "Paused" ||
+      lifecycle._tag === "StoppingForTimeout" ||
+      (lifecycle._tag === "Cancelling" &&
+        (lifecycle.wasPaused || lifecycle.cancelledRunId === input.sourceRunId)) ||
+      (lifecycle._tag === "Settled" && lifecycle.cancelledRunId === input.sourceRunId))
+  );
+}
+
 export function encodeDelegatedTaskLifecycle(
   lifecycle: Lifecycle,
   baseRow: OrchestrationV2Subagent,

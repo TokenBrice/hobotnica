@@ -1,3 +1,8 @@
+import { isDelegatedTaskLifecyclePaused } from "@hobotnica/shared/delegatedTaskLifecycle";
+import {
+  decodeDelegatedTaskRow,
+  lifecycleHasActiveWork,
+} from "./orchestrator/delegatedTaskReducer.ts";
 import type {
   ActiveThreadListEntry,
   ProjectionRecordField,
@@ -10,7 +15,6 @@ import {
   CommandId,
   isDelegatedAppThread,
   isListedThreadLineage,
-  isOrchestrationV2WorkActive,
   MessageId,
   OrchestrationV2StopWorkflowError,
   type OrchestrationV2StopWorkflowInput,
@@ -541,6 +545,7 @@ export interface ThreadManagementServiceShape {
   readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
+  readonly isTaskTimeoutClaimed: Orchestrator.OrchestratorV2["Service"]["isTaskTimeoutClaimed"];
   readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
   readonly streamStoredEvents: Orchestrator.OrchestratorV2["Service"]["streamStoredEvents"];
   readonly streamRunLedgerChanges: Orchestrator.OrchestratorV2["Service"]["streamRunLedgerChanges"];
@@ -1720,18 +1725,17 @@ const make = Effect.gen(function* () {
           (latestRun.restartContinuationOfRunId !== undefined ||
             child.thread.limitRecovery?.runId !== latestRun.id ||
             child.thread.limitRecovery.autoResume !== false)));
-    const hasPendingSubagent = child.subagents.some(
-      (task) =>
-        (task.origin === "provider_native" &&
-          task.runId !== null &&
-          isOrchestrationV2WorkActive(task.status)) ||
-        (task.origin === "app_owned" &&
-          (isOrchestrationV2WorkActive(task.status) ||
-            (task.runId !== null &&
-              task.completionDelivery?.state !== "acknowledged" &&
-              task.completionDelivery?.state !== "delivered" &&
-              task.completionDelivery?.state !== "disposed"))),
-    );
+    const hasPendingSubagent = child.subagents.some((task) => {
+      const lifecycle = decodeDelegatedTaskRow(task);
+      if (task.origin === "provider_native")
+        return task.runId !== null && lifecycleHasActiveWork(lifecycle);
+      return (
+        task.origin === "app_owned" &&
+        (lifecycleHasActiveWork(lifecycle) ||
+          (task.runId !== null &&
+            (lifecycle.delivery._tag === "Unset" || lifecycle.delivery._tag === "Owed")))
+      );
+    });
     return (
       hasStoppableRun ||
       hasPendingRecovery ||
@@ -1762,7 +1766,7 @@ const make = Effect.gen(function* () {
       allTasks.flatMap((task) =>
         task.childThreadId !== null &&
         (task.runId === null || !ownerRunIds?.has(task.runId)) &&
-        isOrchestrationV2WorkActive(task.status)
+        lifecycleHasActiveWork(decodeDelegatedTaskRow(task))
           ? [task.childThreadId]
           : [],
       ),
@@ -1832,7 +1836,7 @@ const make = Effect.gen(function* () {
     }
     for (const [threadId, tasks] of localChildren) {
       yield* Effect.gen(function* () {
-        let shouldStop = tasks.some((task) => isOrchestrationV2WorkActive(task.status));
+        let shouldStop = tasks.some((task) => lifecycleHasActiveWork(decodeDelegatedTaskRow(task)));
         let hasAppOwnedChildren = true;
         if (!shouldStop && !waveStop) {
           const child = yield* orchestrator.getThreadRecords(
@@ -1859,7 +1863,8 @@ const make = Effect.gen(function* () {
           });
         }
         for (const task of tasks) {
-          if (task.workState !== "paused" || task.runId === null) continue;
+          if (task.runId === null || !isDelegatedTaskLifecyclePaused(decodeDelegatedTaskRow(task)))
+            continue;
           yield* (input.remoteDispatch ?? dispatch)({
             type: "subagent.stop",
             commandId: CommandId.make(`${input.commandId}:stop:${task.id}`),
@@ -1951,6 +1956,7 @@ const make = Effect.gen(function* () {
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,
     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
+    isTaskTimeoutClaimed: orchestrator.isTaskTimeoutClaimed,
     streamStoredEvents: orchestrator.streamStoredEvents,
     streamRunLedgerChanges: orchestrator.streamRunLedgerChanges,
     streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,

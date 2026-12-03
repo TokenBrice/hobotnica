@@ -49,6 +49,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { restartStopRequested } from "./RestartContinuation.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
@@ -2837,6 +2838,95 @@ it.effect(
       }
       assert.equal(yield* captureReads, quietParent);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("reads one timeout claim per owned restart and none for later direct work", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const parentThreadId = ThreadId.make("thread:restart-read-parent");
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-restart-read-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:restart-read"),
+        title: "Parent",
+        modelSelection,
+      }),
+    );
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("start-restart-read-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:restart-read-parent"),
+        text: "Delegate the work",
+      }),
+    );
+    const parent = yield* projections.getThreadRecords(parentThreadId, ["runs"]);
+    const parentRun = parent.runs[0]!;
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make("delegate-restart-read"),
+      parentThreadId,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: "Do the work",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+      executionTimeoutMs: 1_000,
+    });
+    const task = (yield* projections.getThreadRecords(parentThreadId, ["subagents"])).subagents[0]!;
+    const child = yield* projections.getThreadRecords(task.childThreadId!, ["runs"]);
+    const owned = child.runs[0]!;
+    const { delegatedTaskId: _taskId, ...unbound } = owned;
+    const direct = { ...unbound, id: RunId.make("run:restart-read-direct"), ordinal: 2 };
+    const now = yield* DateTime.now;
+    yield* projections.apply(
+      testEvents.runUpdated({
+        id: "event:restart-read-direct",
+        threadId: child.thread.id,
+        runId: direct.id,
+        occurredAt: now,
+        payload: direct,
+      }),
+    );
+    const claimReads: unknown[] = [];
+    const captureClaimReads = Effect.provideService(Statement.CurrentTransformer, (statement) => {
+      const [query, params] = statement.compile();
+      if (query.includes("SELECT 1 FROM orchestration_v2_projection_task_timeouts"))
+        claimReads.push(...params);
+      return Effect.succeed(statement);
+    });
+    for (const [thread, source, expected] of [
+      [parent.thread, parentRun, []],
+      [child.thread, direct, []],
+      [child.thread, owned, [task.id]],
+    ] as const) {
+      yield* restartStopRequested(
+        projections.getThreadRecords,
+        orchestrator.isTaskTimeoutClaimed,
+        thread,
+        source,
+        [...child.runs, direct],
+      ).pipe(captureClaimReads);
+      assert.deepEqual(claimReads.splice(0), [...expected]);
+      yield* orchestrator
+        .dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`command:restart-read:${source.id}`),
+            threadId: thread.id,
+            messageId: MessageId.make(`message:restart-read:${source.id}`),
+            text: "Continue where you left off.",
+            restartContinuationOfRunId: source.id,
+          }),
+        )
+        .pipe(captureClaimReads);
+      assert.deepEqual(claimReads.splice(0), [...expected]);
+    }
+  }).pipe(Effect.provide(layerTest)),
 );
 
 /** A copy of `value` whose `id` getter counts its reads. */

@@ -1,5 +1,7 @@
+import { isDelegatedTaskLifecyclePaused } from "@hobotnica/shared/delegatedTaskLifecycle";
 import {
   decodeDelegatedTaskRow,
+  lifecycleHasActiveWork,
   encodeDelegatedTaskLifecycle,
   transitionDelegatedTask,
 } from "./orchestrator/delegatedTaskReducer.ts";
@@ -169,6 +171,9 @@ export interface OrchestratorV2Shape {
   readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly startTaskTimeouts: Effect.Effect<void>;
+  readonly isTaskTimeoutClaimed: (
+    taskId: NodeId,
+  ) => ReturnType<ReturnType<typeof TaskTimeouts.make>["isClaimed"]>;
   readonly preflightQuestionAttachments: (
     command: RuntimeResponseCommand,
     options?: { readonly receiptOnly: true },
@@ -605,16 +610,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .getThreadRecords(command.parentThreadId, ["subagents"])
           .pipe(mapDispatchError(command));
         if (
-          parentTasks.some(
-            (task) =>
-              task.childThreadId === command.threadId &&
-              (task.workState === "paused" ||
-                task.status === "idle" ||
-                isOrchestrationV2WorkActive(task.status) ||
-                (task.cancelledRunId === undefined &&
-                  task.pause?.canContinueInSession === true &&
-                  task.pause.remainingContinuations > 0)),
-          )
+          parentTasks.some((task) => {
+            if (task.childThreadId !== command.threadId) return false;
+            const lifecycle = decodeDelegatedTaskRow(task);
+            if (lifecycle._tag !== "Unrecognized") return lifecycle._tag !== "Settled";
+            // Legacy rows can retain a resumable pause even in a terminal status.
+            const { status, workState, cancelledRunId, pause } = lifecycle.raw;
+            return (
+              workState === "paused" ||
+              status === "idle" ||
+              isOrchestrationV2WorkActive(status) ||
+              (cancelledRunId === undefined &&
+                pause?.canContinueInSession === true &&
+                pause.remainingContinuations > 0)
+            );
+          })
         )
           return yield* invalid("The parent still has a paused or active task for this child.");
         const records = yield* projectionStore
@@ -640,10 +650,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               status === "waiting",
           ) ||
           records.runtimeRequests.some(({ status }) => status === "pending") ||
-          records.subagents.some(
-            ({ status, workState }) =>
-              workState === "paused" || isOrchestrationV2WorkActive(status),
-          ) ||
+          records.subagents.some((task) => lifecycleHasActiveWork(decodeDelegatedTaskRow(task))) ||
           (yield* effectOutbox
             .hasUnsettledWork(command.threadId)
             .pipe(mapDispatchError(command))) ||
@@ -1603,7 +1610,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getThreadRecords(command.parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
         .pipe(mapDispatchError(command));
       const task = subagents.find((task) => task.id === command.taskId);
-      if (task?.workState === "paused") yield* offerPausedTaskWake(task);
+      if (task !== undefined && decodeDelegatedTaskRow(task)._tag === "Paused")
+        yield* offerPausedTaskWake(task);
     }
     if (
       command.type === "thread.delegatedTask.resume" ||
@@ -1754,7 +1762,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       },
                     );
                     for (const task of subagents) {
-                      if (task.workState === "paused" && task.runId === run.id) {
+                      if (task.runId === run.id && decodeDelegatedTaskRow(task)._tag === "Paused") {
                         yield* offerPausedTaskWake(task);
                       }
                     }
@@ -1901,7 +1909,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const { event } = stored;
     if (event.type === "wave.settled") return true;
     if (event.type === "subagent.updated")
-      return !isOrchestrationV2WorkActive(event.payload.status);
+      return !lifecycleHasActiveWork(decodeDelegatedTaskRow(event.payload));
     if (event.type !== "provider-thread.updated") return false;
     const holding = new Set(
       (event.payload.pendingBackgroundTasks ?? [])
@@ -2243,13 +2251,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         candidate.id === input.taskId &&
         candidate.origin === "app_owned" &&
         candidate.childThreadId === command.threadId &&
-        isOrchestrationV2WorkActive(candidate.status),
+        lifecycleHasActiveWork(decodeDelegatedTaskRow(candidate)),
     );
-    if (
-      timeout !== undefined &&
-      (task === undefined ||
-        (task.cancelledRunId !== undefined && task.cancellationReason !== "execution_timeout"))
-    ) {
+    const lifecycle = task === undefined ? undefined : decodeDelegatedTaskRow(task);
+    if (timeout !== undefined && (lifecycle === undefined || lifecycle._tag === "Cancelling")) {
       yield* taskTimeouts.disarm(timeout, yield* DateTime.now).pipe(mapDispatchError(command));
       return;
     }
@@ -2263,12 +2268,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .toSorted((a, b) => b.ordinal - a.ordinal)[0];
     const hasInFlightTimeout =
       task !== undefined &&
-      (task.cancellationReason === "execution_timeout" ||
+      (lifecycle?._tag === "StoppingForTimeout" ||
         (task.executionTimeoutMs !== undefined &&
           (yield* taskTimeouts.isClaimed(task.id).pipe(mapDispatchError(command)))));
     const unsettled =
       timeout !== undefined ||
-      task?.workState === "paused" ||
+      (lifecycle !== undefined && isDelegatedTaskLifecyclePaused(lifecycle)) ||
       hasInFlightTimeout ||
       (followUpRun === undefined
         ? child.thread.forkedFrom?.type === "node" &&
@@ -2308,9 +2313,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (followUpRun ?? activeRun ?? progressAfterTurn(child).resultRun)?.id;
         const now = yield* DateTime.now;
         const decision =
-          task !== undefined && unsettled && cancelledRunId !== undefined
+          lifecycle !== undefined && unsettled && cancelledRunId !== undefined
             ? transitionDelegatedTask(
-                decodeDelegatedTaskRow(task),
+                lifecycle,
                 timeout === undefined
                   ? { _tag: "ExplicitCancel", stopRunId: cancelledRunId }
                   : { _tag: "TimeoutMarkerCommitted", runId: cancelledRunId },
@@ -2331,7 +2336,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             claimedRun === undefined ||
             (isLiveRun(claimedRun) && claimedRun.activeAttemptId !== timeout.attempt_id) ||
-            (cancelledTask === undefined && task?.cancellationReason !== "execution_timeout")
+            (cancelledTask === undefined && lifecycle?._tag !== "StoppingForTimeout")
           ) {
             yield* taskTimeouts.disarm(timeout, now).pipe(mapDispatchError(command));
           } else if (
@@ -2499,6 +2504,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     resumeQueuedRuns,
     recoverDelegatedTasks,
     startTaskTimeouts,
+    isTaskTimeoutClaimed: taskTimeouts.isClaimed,
     preflightQuestionAttachments,
     replayDelegatedTaskRequest,
     recoverDelegatedTask,

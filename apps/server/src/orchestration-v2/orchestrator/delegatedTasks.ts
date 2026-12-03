@@ -18,7 +18,6 @@ import {
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
-  isTerminalDelegatedTaskStatus,
   type OrchestrationV2TurnItem,
   isRuntimeModeAbove,
   resolveProjectProviderInstanceEnabled,
@@ -70,6 +69,7 @@ import {
 } from "./errors.ts";
 import {
   decodeDelegatedTaskRow,
+  lifecycleHasSettledResult,
   encodeDelegatedTaskLifecycle,
   MAX_DELEGATED_TASK_CONTINUATIONS,
   transitionDelegatedTask,
@@ -648,18 +648,17 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       const task = parent.subagents.find(
         (task) => task.id === command.taskId && task.origin === "app_owned",
       );
-      const pause = task?.pause;
+      const lifecycle = task === undefined ? undefined : decodeDelegatedTaskRow(task);
       if (
         parent.thread.archivedAt !== null ||
         parent.thread.deletedAt !== null ||
         task?.childThreadId == null ||
         task.childThreadId === command.threadId ||
-        task.workState !== "paused" ||
-        task.cancelledRunId !== undefined ||
-        pause === undefined ||
-        pause.sourceRunId !== command.expectedSourceRunId
+        lifecycle?._tag !== "Paused" ||
+        lifecycle.pause.sourceRunId !== command.expectedSourceRunId
       )
         return yield* reject("This thread no longer owns the requested paused task run.");
+      const { pause } = lifecycle;
 
       if (task.runId !== null && (yield* stopReachedRun(command, command.threadId, task.runId))) {
         return yield* reject("The parent has stopped this delegation.");
@@ -710,7 +709,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       }
       yield* refuseAboveDispatchModeLimit(command, child.thread.id, child.thread);
       const resumed = transitionDelegatedTask(
-        decodeDelegatedTaskRow(task),
+        lifecycle,
         {
           _tag: "Resume",
           sourceRunId: command.expectedSourceRunId,
@@ -1463,12 +1462,13 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         cause: `Delegated task ${command.taskId} uses the wave barrier.`,
       });
     }
+    const lifecycle = decodeDelegatedTaskRow(task);
     const { observedPauseRunId: previousObservation, ...taskWithoutObservation } = task;
     const observation =
       command.observedPauseRunId === undefined
         ? undefined
         : transitionDelegatedTask(
-            decodeDelegatedTaskRow(task),
+            lifecycle,
             {
               _tag: "PauseObservation",
               occurrenceRunId: command.observedPauseRunId,
@@ -1502,7 +1502,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         : parentProjection.runs.find((candidate) => candidate.id === task.runId);
     const completionPlan =
       command.completionWake === "always" &&
-      isTerminalDelegatedTaskStatus(task.status) &&
+      lifecycleHasSettledResult(lifecycle) &&
       parentRun !== undefined &&
       hasLiveRun({ runs: [parentRun] })
         ? yield* planDelegatedCompletionDelivery({
@@ -1778,16 +1778,17 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
   const tryAutoResume = Effect.fn("Orchestrator.tryAutoResume")(function* (
     task: OrchestrationV2Subagent,
   ) {
-    if (task.workState !== "paused" || !task.autoResumePending || task.pause === undefined)
-      return false;
+    const lifecycle = decodeDelegatedTaskRow(task);
+    if (lifecycle._tag !== "Paused" || !lifecycle.budget.autoResumePending) return false;
+    const { pause } = lifecycle;
     return yield* resumeDelegatedTaskUnderParentLock({
       type: "thread.delegatedTask.resume",
       commandId: CommandId.make(
-        `command:system:delegated-task-resume:${task.id}:${task.pause.sourceRunId}`,
+        `command:system:delegated-task-resume:${task.id}:${pause.sourceRunId}`,
       ),
       threadId: task.threadId,
       taskId: task.id,
-      expectedSourceRunId: task.pause.sourceRunId,
+      expectedSourceRunId: pause.sourceRunId,
       automatic: true,
     }).pipe(
       Effect.as(true),
@@ -1805,8 +1806,10 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
   const offerPausedTaskWake = Effect.fn("Orchestrator.offerPausedTaskWake")(function* (
     task: OrchestrationV2Subagent,
   ): Effect.fn.Return<void, OrchestratorV2Error> {
-    const { pause, childThreadId } = task;
-    if (pause === undefined || childThreadId === null) return;
+    const lifecycle = decodeDelegatedTaskRow(task);
+    const { childThreadId } = task;
+    if (lifecycle._tag !== "Paused" || childThreadId === null) return;
+    const { pause } = lifecycle;
     const threadId = task.threadId;
     const parent = yield* projectionStore
       .getThreadRecords(threadId, ["runs"], {
@@ -1904,7 +1907,16 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         return;
       }
       const taskRuns = delegatedTaskRuns(childControls, options.task.id);
-      const timedOut = options.task.cancellationReason === "execution_timeout";
+      const initialLifecycle = decodeDelegatedTaskRow(options.task);
+      const timedOut = initialLifecycle._tag === "StoppingForTimeout";
+      const cancelled =
+        "cancelledRunId" in initialLifecycle && initialLifecycle.cancelledRunId !== null;
+      const initialPause =
+        initialLifecycle._tag === "Paused"
+          ? initialLifecycle.pause
+          : "lastPause" in initialLifecycle
+            ? initialLifecycle.lastPause
+            : null;
       let childRun = timedOut
         ? options.resultRun
         : taskRuns.length === 0
@@ -1917,13 +1929,9 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       const rolledBackPause =
         usesBarrier &&
         childControls.runs.some(
-          (run) => run.id === options.task.pause?.sourceRunId && run.status === "rolled_back",
+          (run) => run.id === initialPause?.sourceRunId && run.status === "rolled_back",
         );
-      if (
-        options.task.workState === "paused" &&
-        options.task.cancelledRunId === undefined &&
-        !rolledBackPause
-      ) {
+      if (initialLifecycle._tag === "Paused" && !rolledBackPause) {
         yield* handlePausedTask(options.task);
         return;
       }
@@ -2007,9 +2015,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         !timedOut &&
         delegatedTaskAwaitsWork(
           taskRuns,
-          options.task.cancelledRunId === undefined
-            ? childControls
-            : { subagents: childControls.subagents, providerThreads: [] },
+          cancelled ? { subagents: childControls.subagents, providerThreads: [] } : childControls,
         )
       )
         return;
@@ -2024,11 +2030,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         return;
       }
 
-      if (
-        options.task.cancelledRunId === undefined &&
-        (yield* hasOutstandingDelegationBarrier(childThreadId))
-      )
-        return;
+      if (!cancelled && (yield* hasOutstandingDelegationBarrier(childThreadId))) return;
 
       // A run queued behind the report can end the task without saying anything.
       const reportFrom = { ...childRun, status: outcome };
@@ -2155,7 +2157,12 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
               Effect.map((wave) => wave?.status === "stopping" || wave?.status === "settled"),
               Effect.orElseSucceed(() => false),
             );
-      const previous = task.pause;
+      const previous =
+        lifecycle._tag === "Paused"
+          ? lifecycle.pause
+          : "lastPause" in lifecycle
+            ? lifecycle.lastPause
+            : null;
       const remainingContinuations =
         previous?.remainingContinuations ?? MAX_DELEGATED_TASK_CONTINUATIONS;
       const hasOtherActiveChildRun = childControls.runs.some(
@@ -2165,8 +2172,8 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         timedOut &&
         !owningWaveStopping &&
         !rolledBackBarrierMember &&
-        task.workState !== "paused" &&
-        task.completionDelivery?.state !== "disposed" &&
+        lifecycle._tag === "StoppingForTimeout" &&
+        lifecycle.delivery._tag !== "Disposed" &&
         remainingContinuations > 0 &&
         !hasOtherActiveChildRun
           ? yield* resolveResumablePauseSession({
@@ -2186,7 +2193,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         timeoutPause ||
         (!owningWaveStopping &&
           !rolledBackBarrierMember &&
-          task.cancelledRunId === undefined &&
+          lifecycle._tag === "Active" &&
           (capped || startupFailed))
       ) {
         const evidence = failure?.turnLimit;
@@ -2224,7 +2231,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
             (item) =>
               item.status === "completed" && item.startedAt !== null && item.completedAt !== null,
           ) === true;
-        const refund = startupFailed && previous !== undefined && !capped && !timeoutPause;
+        const refund = startupFailed && previous !== null && !capped && !timeoutPause;
         const pause = {
           sourceRunId: childRun.id,
           reason: timeoutPause ? ("execution_timeout" as const) : ("turn_limit" as const),
@@ -2510,24 +2517,33 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         transfer.sourceThreadId === childThreadId &&
         transfer.targetThreadId === parentThreadId,
     );
-    const openTasks = parent.subagents.filter(
-      (task) =>
-        task.origin === "app_owned" &&
-        task.childThreadId === childThreadId &&
-        !(task.status === "cancelled" && task.completionDelivery?.state === "disposed") &&
-        task.structuredResult === undefined &&
-        !(task.result !== null && resultSent),
-    );
+    const openTasks = parent.subagents.flatMap((task) => {
+      if (
+        task.origin !== "app_owned" ||
+        task.childThreadId !== childThreadId ||
+        task.structuredResult !== undefined ||
+        (task.result !== null && resultSent)
+      )
+        return [];
+      const lifecycle = decodeDelegatedTaskRow(task);
+      if (
+        lifecycle._tag === "Settled" &&
+        lifecycle.outcome === "cancelled" &&
+        lifecycle.delivery._tag === "Disposed"
+      )
+        return [];
+      return [{ task, lifecycle }];
+    });
     const { controls: childControls, progress } = yield* readDelegatedChildControls(
       childThreadId,
-      openTasks.map((task) => task.id),
+      openTasks.map(({ task }) => task.id),
     );
     const cancelAwaitsWork = progress.state === "working" && !progress.onlyAwaitsUserRun;
-    for (const task of openTasks) {
-      if (task.cancellationReason === "execution_timeout" && task.cancelledRunId !== undefined) {
+    for (const { task, lifecycle } of openTasks) {
+      if (lifecycle._tag === "StoppingForTimeout") {
         const resultRun =
-          childControls.runs.find((run) => run.id === task.cancelledRunId) ??
-          (yield* projectionStore.getRun(childThreadId, task.cancelledRunId));
+          childControls.runs.find((run) => run.id === lifecycle.cancelledRunId) ??
+          (yield* projectionStore.getRun(childThreadId, lifecycle.cancelledRunId));
         if (
           resultRun !== undefined &&
           delegatedTaskTerminalStatus(runOutcome(resultRun)) !== null
@@ -2556,12 +2572,12 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
               ),
             });
       // A cancelled task does not wait for the work its cancel is stopping.
-      const cancelled = task.cancelledRunId !== undefined;
+      const cancelled = "cancelledRunId" in lifecycle && lifecycle.cancelledRunId !== null;
       if (
         task.id === forkedFrom.nodeId &&
         (cancelled
           ? taskProgress.state === "working" && !taskProgress.onlyAwaitsUserRun
-          : task.workState !== "paused" && taskProgress.state !== "result_available")
+          : lifecycle._tag !== "Paused" && taskProgress.state !== "result_available")
       )
         continue;
       const taskResultRun = rolledBack ?? progress.resultRun;
@@ -2706,7 +2722,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         (task) =>
           task.origin === "app_owned" &&
           task.runId === parentRun.id &&
-          isTerminalDelegatedTaskStatus(task.status) &&
+          lifecycleHasSettledResult(decodeDelegatedTaskRow(task)) &&
           (task.completionDelivery?.state === "pending" ||
             nextTaskStates.get(task.id)?.state === "pending"),
       )

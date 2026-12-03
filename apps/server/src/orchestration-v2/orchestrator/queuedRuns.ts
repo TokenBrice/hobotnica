@@ -1,3 +1,4 @@
+import { decodeDelegatedTaskRow } from "./delegatedTaskReducer.ts";
 import { delegatedRunBinding } from "../DelegatedAdmission.ts";
 import {
   latestExecutedRun,
@@ -230,12 +231,12 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     );
 
   const pauseWakeIsCurrent = Effect.fnUntraced(function* (task: OrchestrationV2Subagent) {
+    const lifecycle = decodeDelegatedTaskRow(task);
     if (
-      task.workState !== "paused" ||
-      task.pause === undefined ||
-      (task.pause.occurrenceRunId ?? task.pause.sourceRunId) === task.observedPauseRunId ||
-      task.cancelledRunId !== undefined ||
-      task.completionDelivery?.state === "disposed"
+      lifecycle._tag !== "Paused" ||
+      (lifecycle.pause.occurrenceRunId ?? lifecycle.pause.sourceRunId) ===
+        task.observedPauseRunId ||
+      lifecycle.delivery._tag === "Disposed"
     )
       return false;
     if (task.waveId === undefined || eventSink.waves === undefined) return true;
@@ -261,9 +262,12 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))))
         .subagents[0];
     if (pauseWake) {
+      const lifecycle = task === undefined ? undefined : decodeDelegatedTaskRow(task);
       return (
-        task?.pause === undefined ||
-        messageId !== pauseWakeId(task.id, task.pause.occurrenceRunId ?? task.pause.sourceRunId) ||
+        task === undefined ||
+        lifecycle?._tag !== "Paused" ||
+        messageId !==
+          pauseWakeId(task.id, lifecycle.pause.occurrenceRunId ?? lifecycle.pause.sourceRunId) ||
         !(yield* pauseWakeIsCurrent(task).pipe(
           Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
         ))
@@ -272,11 +276,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     // An unknown task gives no evidence the question is obsolete.
     if (task === undefined) return false;
     const childThreadId = task.childThreadId;
-    if (
-      childThreadId === null ||
-      ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(task.status)
-    )
-      return true;
+    if (childThreadId === null || decodeDelegatedTaskRow(task)._tag === "Settled") return true;
     const child = yield* projectionStore
       .getThreadRecords(childThreadId, ["runtimeRequests"])
       .pipe(

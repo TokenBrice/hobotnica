@@ -264,6 +264,7 @@ it.effect.each(["completed", "waiting", "cancelled"] as const)(
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getThreadRecords: () => Effect.succeed(projection),
               recoverDelegatedTask: () => Effect.void,
+              isTaskTimeoutClaimed: () => Effect.succeed(false),
               dispatch: (command) => {
                 commands.push(command);
                 return Effect.succeed({} as never);
@@ -1233,6 +1234,7 @@ it.effect.each([
               getThreadRecords: (id) =>
                 Effect.succeed((id === parentThreadId ? parent : child) as never),
               recoverDelegatedTask: () => Effect.void,
+              isTaskTimeoutClaimed: () => Effect.succeed(false),
               dispatch: () =>
                 Effect.sync(() => {
                   dispatched += 1;

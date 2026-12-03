@@ -1,4 +1,9 @@
 import {
+  decodeDelegatedTaskRow,
+  lifecycleHasActiveWork,
+  lifecycleHasSettledResult,
+} from "./delegatedTaskReducer.ts";
+import {
   latestExecutedRun,
   latestRootProviderFailure,
 } from "@hobotnica/shared/orchestrationV2ThreadError";
@@ -17,7 +22,6 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
-  isTerminalDelegatedTaskStatus,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   ProviderInteractionMode,
@@ -1506,12 +1510,19 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),
         ),
       );
-      const active = isOrchestrationV2WorkActive(subagent.status);
+      const lifecycle = decodeDelegatedTaskRow(subagent);
+      const active = lifecycleHasActiveWork(lifecycle);
+      const pause =
+        lifecycle._tag === "Paused"
+          ? lifecycle.pause
+          : lifecycle._tag === "Cancelling" && lifecycle.wasPaused
+            ? lifecycle.lastPause
+            : null;
       if (active && child?.thread.deletedAt === null)
         yield* refuseAboveDispatchModeLimit(command, childThreadId, child.thread);
       if (
         active &&
-        subagent.workState !== "paused" &&
+        pause === null &&
         child !== null &&
         ((child.thread.forkedFrom?.type === "node" &&
           child.thread.forkedFrom.nodeId === subagent.id) ||
@@ -1532,9 +1543,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           : {
               ...cancelledTask,
               structuredResult: delegatedStructuredResult(subagent.id, child?.runs ?? []),
-              ...(subagent.workState === "paused"
-                ? { result: subagent.pause?.partialSummary ?? "Cancelled." }
-                : {}),
+              ...(pause !== null ? { result: pause.partialSummary ?? "Cancelled." } : {}),
             };
       yield* writeAppOwnedTask({
         command,
@@ -1547,7 +1556,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       if (
         updatedTask.wakeGroup !== undefined &&
         run !== undefined &&
-        isTerminalDelegatedTaskStatus(updatedTask.status)
+        lifecycleHasSettledResult(decodeDelegatedTaskRow(updatedTask))
       ) {
         const groupEvents = yield* planWakeGroupSettlement(
           command.threadId,
@@ -1558,11 +1567,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         ).pipe(mapDispatchError(command));
         for (const event of groupEvents) yield* emit(events, command)(event);
       }
-      if (
-        subagent.workState === "paused" &&
-        subagent.waveId !== undefined &&
-        subagent.seatIndex !== undefined
-      ) {
+      if (pause !== null && subagent.waveId !== undefined && subagent.seatIndex !== undefined) {
         const plan = yield* settleWaveMember({
           threadId: command.threadId,
           waveId: subagent.waveId,
@@ -2143,7 +2148,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           task.origin !== "app_owned" ||
           task.remoteChild !== undefined ||
           task.childThreadId === null ||
-          !isOrchestrationV2WorkActive(task.status)
+          !lifecycleHasActiveWork(decodeDelegatedTaskRow(task))
         )
           continue;
         const childThreadId = task.childThreadId;

@@ -7288,6 +7288,7 @@ describe("ad hoc wake groups and execution timeouts", () => {
         assert.isTrue(
           yield* restartStopRequested(
             orchestrator.getThreadRecords,
+            orchestrator.isTaskTimeoutClaimed,
             childProjection.thread,
             childProjection.runs[0]!,
           ),
@@ -7323,6 +7324,7 @@ describe("ad hoc wake groups and execution timeouts", () => {
         assert.isTrue(
           yield* restartStopRequested(
             orchestrator.getThreadRecords,
+            orchestrator.isTaskTimeoutClaimed,
             childProjection.thread,
             childProjection.runs[0]!,
             childProjection.runs,
@@ -7341,6 +7343,61 @@ describe("ad hoc wake groups and execution timeouts", () => {
           }),
         );
         assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([false, true])(
+    "resends an unattended owned prompt only without an earlier timeout claim (claimed: %s)",
+    (claimed) =>
+      Effect.gen(function* () {
+        const { sink, request, delegate, setChildRun, timeouts } = yield* setup;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const task = yield* delegate(request("unattended-timeout", undefined, 1_000));
+        const threadId = task.childThreadId!;
+        const firstRunId = yield* setChildRun(threadId, "running");
+        const [deadline] = yield* timeouts.deadlines;
+        assert.equal(deadline?.child_run_id, firstRunId);
+        if (claimed) {
+          yield* TestClock.adjust(1_000);
+          assert.isTrue(yield* timeouts.claim(deadline!, yield* DateTime.now));
+        }
+        const now = yield* DateTime.now;
+        const runId = RunId.make("run:unattended-timeout:2");
+        const run = runEvent({ threadId, runId, ordinal: 2, status: "starting", now });
+        yield* sink.write({
+          events: [
+            testEvents.messageUpdated({
+              id: "event:unattended-timeout:prompt",
+              runId,
+              occurredAt: now,
+              payload: messageFixture({
+                id: run.payload.userMessageId,
+                threadId,
+                runId,
+                role: "user",
+                text: "Finish the delegated task.",
+                createdBy: "agent",
+                creationSource: "mcp",
+                createdAt: now,
+              }),
+            }),
+            {
+              ...run,
+              payload: {
+                ...run.payload,
+                delegatedTaskId: task.id,
+                startedAt: null,
+                completedAt: null,
+              },
+            },
+          ],
+        });
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        const resends = yield* outbox.listByCommandId(
+          CommandId.make(`command:restart-resend:${runId}`),
+        );
+        assert.lengthOf(resends, claimed ? 0 : 1);
       }).pipe(Effect.provide(layerTest)),
   );
 
@@ -7446,6 +7503,7 @@ describe("ad hoc wake groups and execution timeouts", () => {
         assert.isFalse(
           yield* restartStopRequested(
             orchestrator.getThreadRecords,
+            orchestrator.isTaskTimeoutClaimed,
             childProjection.thread,
             cancelledUserRun,
             childProjection.runs,
