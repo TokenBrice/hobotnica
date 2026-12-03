@@ -2155,6 +2155,7 @@ export interface WireOrchestrationV2ProviderCapabilities {
     readonly supportsProviderSwitchingViaHandoff: boolean;
     readonly supportsRuntimeModeSwitchInSession: boolean;
     readonly pendingRequestsSurviveRestart: boolean;
+    readonly canResumeSessionAfterRestart?: boolean;
   };
   readonly tools: {
     readonly exposesToolItemIds: boolean;

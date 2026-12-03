@@ -118,13 +118,16 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
     const task = (yield* getThreadRecords(lineage.parentThreadId, ["subagents"], {
       subagentIds: [taskId],
     })).subagents.find((candidate) => candidate.id === taskId);
-    // A settled task no longer owns later work in its thread.
+    if (task === undefined) return false;
+    // Never auto-restart a paused task or a run already marked cancelled/timed out.
     if (
-      task === undefined ||
-      task.runId === null ||
-      task.result !== null ||
-      !isOrchestrationV2WorkActive(task.status)
+      task.workState === "paused" ||
+      task.cancelledRunId === source.id ||
+      (task.cancellationReason === "execution_timeout" && task.result === null)
     )
+      return true;
+    // A settled task no longer owns later work in its thread.
+    if (task.runId === null || task.result !== null || !isOrchestrationV2WorkActive(task.status))
       return false;
     return (
       (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {

@@ -1099,6 +1099,14 @@ export function CouncilCompare({
                     >
                       {badge.label}
                     </span>
+                    {seat.entry.pause?.reason === "execution_timeout" ? (
+                      <span
+                        data-compare-paused-reason="execution_timeout"
+                        className="shrink-0 text-[var(--status-needs-you)]"
+                      >
+                        {formatPausedReason(seat.entry.pause, seat.entry.executionTimeoutMs)}
+                      </span>
+                    ) : null}
                     {modelEffort ? <span className="min-w-0 truncate">{modelEffort}</span> : null}
                     <ElapsedTimer
                       startedAtMs={seat.entry.startedAtMs}

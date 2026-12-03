@@ -110,6 +110,7 @@ export function negotiatedCapabilities(
   base: OrchestrationV2ProviderCapabilities,
   started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
   steersWithPrompt: boolean,
+  canResumeSessionAfterRestart?: boolean,
 ): OrchestrationV2ProviderCapabilities {
   const agent = started.initializeResult.agentCapabilities ?? {};
   const session = agent.sessionCapabilities;
@@ -117,11 +118,14 @@ export function negotiatedCapabilities(
   const canSwitchModel = canSwitchModelInSession(setup.configOptions, setup.models);
   const canLoad = agent.loadSession === true;
   const canFork = session?.fork != null;
+  const canResumeAfterRestart =
+    canResumeSessionAfterRestart ?? (canLoad || session?.resume != null);
   return {
     ...base,
     sessions: {
       ...base.sessions,
       supportsModelSwitchInSession: canSwitchModel,
+      canResumeSessionAfterRestart: canResumeAfterRestart,
     },
     threads: {
       ...base.threads,

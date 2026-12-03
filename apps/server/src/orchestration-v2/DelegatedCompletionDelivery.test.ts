@@ -55,7 +55,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as WakeGroups from "./WakeGroups.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
-import { continueRestartedRun } from "./RestartContinuation.ts";
+import { continueRestartedRun, restartStopRequested } from "./RestartContinuation.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
@@ -7116,6 +7116,565 @@ describe("ad hoc wake groups and execution timeouts", () => {
         assert.deepEqual(yield* timeouts.deadlines, []);
         assert.deepEqual(yield* timeouts.claimed, []);
         assert.equal(parentAfterStop.messages.length, messageCountBeforeStop);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "rejects automatic restart continuation after a crash between timeout claim and Stop marker",
+    () =>
+      Effect.gen(function* () {
+        const {
+          orchestrator,
+          sink,
+          projection,
+          parentThreadId,
+          request,
+          delegate,
+          setChildRun,
+          timeouts,
+        } = yield* setup;
+        const task = yield* delegate(request("timeout-crash-restart", "Batch", 1_000));
+        const child = task.childThreadId!;
+        const run1 = yield* setChildRun(child, "running");
+        const {
+          runs: initialRuns,
+          attempts: initialAttempts,
+          providerThreads,
+        } = yield* orchestrator.getThreadRecords(child, ["runs", "attempts", "providerThreads"]);
+        const session = providerThreads.find((row) => row.id === initialRuns[0]!.providerThreadId)!;
+        const attempt1 = initialAttempts.find((row) => row.id === initialRuns[0]!.activeAttemptId)!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            testEvents.providerThreadUpdated({
+              id: "event:timeout-crash-restart:provider",
+              threadId: child,
+              occurredAt: now,
+              payload: {
+                ...session,
+                nativeThreadRef: {
+                  driver,
+                  nativeId: "native:timeout-crash-restart",
+                  strength: "strong",
+                },
+              },
+            }),
+            {
+              type: "run-attempt.updated",
+              id: EventId.make("event:timeout-crash-restart:started-modes"),
+              threadId: child,
+              runId: run1,
+              occurredAt: now,
+              payload: {
+                ...attempt1,
+                startedModes: { runtimeMode: "full-access", interactionMode: "default" },
+              },
+            },
+          ],
+        });
+
+        // Commit the timeout claim and simulate a crash before finishTimeoutClaim writes Stop.
+        const [deadline] = yield* timeouts.deadlines;
+        yield* TestClock.adjust(1_000);
+        assert.isTrue(yield* timeouts.claim(deadline!, yield* DateTime.now));
+        const crashedAt = yield* DateTime.now;
+        const crashedRun = (yield* projection.getRun(child, run1))!;
+        yield* sink.write({
+          events: [
+            testEvents.runUpdated({
+              id: "event:timeout-crash-restart:recovered-run",
+              threadId: child,
+              runId: run1,
+              occurredAt: crashedAt,
+              payload: { ...crashedRun, status: "cancelled", completedAt: crashedAt },
+            }),
+          ],
+        });
+
+        // Before startTaskTimeouts finishes the claim, automatic restart must still be rejected.
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:timeout-crash-restart:before-pause"),
+            threadId: child,
+            messageId: MessageId.make("message:timeout-crash-restart:before-pause"),
+            text: "Continue where you left off.",
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "agent",
+            creationSource: "server",
+            restartContinuationOfRunId: run1,
+          }),
+        );
+        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+
+        // Timeout recovery finishes the claim and pauses the task without writing a child interrupt.
+        yield* orchestrator.startTaskTimeouts;
+        const pausedTask = (yield* orchestrator.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((row) => row.id === task.id)!;
+        assert.equal(pausedTask.workState, "paused");
+        assert.equal(pausedTask.pause?.reason, "execution_timeout");
+        assert.isFalse(pausedTask.autoResumePending);
+        assert.isFalse(yield* projection.hasRunInterruptRequest(child, run1));
+
+        // Both restartStopRequested and the dispatch-locked handler reject automatic restart.
+        const childProjection = yield* orchestrator.getThreadProjection(child);
+        assert.isTrue(
+          yield* restartStopRequested(
+            orchestrator.getThreadRecords,
+            childProjection.thread,
+            childProjection.runs[0]!,
+          ),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:timeout-crash-restart:after-pause"),
+            threadId: child,
+            messageId: MessageId.make("message:timeout-crash-restart:after-pause"),
+            text: "Continue where you left off.",
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "agent",
+            creationSource: "server",
+            restartContinuationOfRunId: run1,
+          }),
+        );
+        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("lets explicit task_cancel win over an in-flight timeout without pausing", () =>
+    Effect.gen(function* () {
+      const {
+        orchestrator,
+        sink,
+        parentThreadId,
+        request,
+        delegate,
+        setChildRun,
+        settle,
+        timeouts,
+      } = yield* setup;
+      const task = yield* delegate(request("timeout-vs-cancel", undefined, 1_000));
+      const child = task.childThreadId!;
+      const run1 = yield* setChildRun(child, "running");
+      const {
+        runs: initialRuns,
+        attempts: initialAttempts,
+        providerThreads,
+      } = yield* orchestrator.getThreadRecords(child, ["runs", "attempts", "providerThreads"]);
+      const session = providerThreads.find((row) => row.id === initialRuns[0]!.providerThreadId)!;
+      const attempt1 = initialAttempts.find((row) => row.id === initialRuns[0]!.activeAttemptId)!;
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          testEvents.providerThreadUpdated({
+            id: "event:timeout-vs-cancel:provider",
+            threadId: child,
+            occurredAt: now,
+            payload: {
+              ...session,
+              nativeThreadRef: { driver, nativeId: "native:timeout-vs-cancel", strength: "strong" },
+            },
+          }),
+          {
+            type: "run-attempt.updated",
+            id: EventId.make("event:timeout-vs-cancel:started-modes"),
+            threadId: child,
+            runId: run1,
+            occurredAt: now,
+            payload: {
+              ...attempt1,
+              startedModes: { runtimeMode: "full-access", interactionMode: "default" },
+            },
+          },
+        ],
+      });
+
+      // Simulate the in-flight timeout window: claim + parent marker committed while run1 is still running.
+      const [deadline] = yield* timeouts.deadlines;
+      yield* TestClock.adjust(1_000);
+      assert.isTrue(yield* timeouts.claim(deadline!, yield* DateTime.now));
+      const markedAt = yield* DateTime.now;
+      const beforeCancel = (yield* orchestrator.getThreadRecords(parentThreadId, [
+        "subagents",
+      ])).subagents.find((row) => row.id === task.id)!;
+      yield* sink.write({
+        events: [
+          {
+            type: "subagent.updated",
+            id: EventId.make("event:timeout-vs-cancel:marker"),
+            threadId: parentThreadId,
+            nodeId: task.id,
+            occurredAt: markedAt,
+            payload: {
+              ...beforeCancel,
+              cancelledRunId: run1,
+              cancellationReason: "execution_timeout",
+              updatedAt: markedAt,
+            },
+          },
+        ],
+      });
+
+      // Explicit cancel arrives while the child run is still stopping from the timeout interrupt.
+      yield* orchestrator.cancelDelegatedTask({
+        parentThreadId,
+        taskId: task.id,
+        command: {
+          type: "thread.stop",
+          commandId: CommandId.make("command:timeout-vs-cancel:explicit"),
+          threadId: child,
+          stopDelegatedTasks: false,
+        },
+        stopDescendants: () => Effect.void,
+      });
+      yield* settle(child, yield* setChildRun(child, "interrupted", run1));
+
+      const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+      const settled = parent.subagents.find((row) => row.id === task.id)!;
+      assert.equal(settled.status, "interrupted");
+      assert.isUndefined(settled.workState);
+      assert.isUndefined(settled.pause);
+      assert.isUndefined(settled.cancellationReason);
+      assert.equal(settled.completionDelivery?.state, "disposed");
+      assert.deepEqual(yield* timeouts.claimed, []);
+      assert.deepEqual(yield* timeouts.deadlines, []);
+      assert.lengthOf(
+        parent.messages.filter((message) => message.text.startsWith("A delegated task paused.")),
+        0,
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("rejects thread.delegatedTask.resume for a paused seat once wave.stop commits", () =>
+    Effect.gen(function* () {
+      const { parentThreadId, parentRunId, parentNodeId, orchestrator, sink, setChildRun, settle } =
+        yield* setup;
+      const { wave } = yield* orchestrator.dispatch({
+        type: "wave.request",
+        commandId: CommandId.make("command:wave-stop-vs-resume"),
+        parentThreadId,
+        clientRequestId: "wave-stop-vs-resume",
+        fingerprint: "wave-stop-vs-resume",
+        manifest: {
+          parentRunId,
+          parentNodeId,
+          maxParallel: 1,
+          wakePolicy: "all_settled",
+          seats: [
+            {
+              brief: "Timed seat",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              executionTimeoutMs: 1_000,
+            },
+          ],
+        },
+      });
+      const waveId = wave!.waveId;
+      const { storedEvents } = yield* orchestrator.dispatch({
+        type: "wave.member.launch",
+        commandId: CommandId.make("command:wave-stop-vs-resume:launch"),
+        parentThreadId,
+        waveId,
+        seatIndex: 0,
+        finalAttempt: true,
+      });
+      const [task] = storedEvents.flatMap(({ event }) =>
+        event.type === "subagent.updated" ? [event.payload] : [],
+      );
+      const child = task!.childThreadId!;
+      yield* orchestrator.startTaskTimeouts;
+      const run1 = yield* setChildRun(child, "running");
+      const {
+        runs: initialRuns,
+        attempts: initialAttempts,
+        providerThreads,
+      } = yield* orchestrator.getThreadRecords(child, ["runs", "attempts", "providerThreads"]);
+      const session = providerThreads.find((row) => row.id === initialRuns[0]!.providerThreadId)!;
+      const attempt1 = initialAttempts.find((row) => row.id === initialRuns[0]!.activeAttemptId)!;
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          testEvents.providerThreadUpdated({
+            id: "event:wave-stop-vs-resume:provider",
+            threadId: child,
+            occurredAt: now,
+            payload: {
+              ...session,
+              nativeThreadRef: {
+                driver,
+                nativeId: "native:wave-stop-vs-resume",
+                strength: "strong",
+              },
+            },
+          }),
+          {
+            type: "run-attempt.updated",
+            id: EventId.make("event:wave-stop-vs-resume:started-modes"),
+            threadId: child,
+            runId: run1,
+            occurredAt: now,
+            payload: {
+              ...attempt1,
+              startedModes: { runtimeMode: "full-access", interactionMode: "default" },
+            },
+          },
+        ],
+      });
+
+      const beforeTimeout = yield* sink.latestSequence({ threadId: parentThreadId });
+      yield* TestClock.adjust(1_000);
+      yield* sink
+        .stream({
+          afterSequence: beforeTimeout,
+          threadId: parentThreadId,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === task!.id &&
+              event.payload.cancellationReason === "execution_timeout",
+          ),
+          Stream.runHead,
+        );
+      yield* settle(child, yield* setChildRun(child, "interrupted", run1));
+      const paused = (yield* orchestrator.getThreadRecords(parentThreadId, [
+        "subagents",
+      ])).subagents.find((row) => row.id === task!.id)!;
+      assert.equal(paused.workState, "paused");
+
+      // Commit wave.stop without running the async stop worker.
+      yield* orchestrator.dispatch({
+        type: "wave.stop",
+        commandId: CommandId.make("command:wave-stop-vs-resume:stop"),
+        threadId: parentThreadId,
+        waveId,
+      });
+      assert.equal((yield* orchestrator.getWave(parentThreadId, waveId))?.wave.status, "stopping");
+
+      const rejected = yield* orchestrator
+        .dispatch({
+          type: "thread.delegatedTask.resume",
+          commandId: CommandId.make("command:wave-stop-vs-resume:resume"),
+          threadId: parentThreadId,
+          taskId: task!.id,
+          expectedSourceRunId: run1,
+        })
+        .pipe(Effect.flip);
+      assert.propertyVal(rejected, "cause", "The owning wave is stopping or has already settled.");
+      assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["failed_source", "non_reloadable_session"] as const)(
+    "settles terminally on timeout when session is ineligible (%s)",
+    (reason) =>
+      Effect.gen(function* () {
+        const {
+          orchestrator,
+          sink,
+          parentThreadId,
+          request,
+          delegate,
+          setChildRun,
+          settle,
+          timeouts,
+        } = yield* setup;
+        const task = yield* delegate(request(`timeout-ineligible-${reason}`, "Batch", 1_000));
+        const child = task.childThreadId!;
+        const run1 = yield* setChildRun(child, "running");
+        const {
+          runs: initialRuns,
+          attempts: initialAttempts,
+          providerThreads,
+        } = yield* orchestrator.getThreadRecords(child, ["runs", "attempts", "providerThreads"]);
+        const providerThread = providerThreads.find(
+          (row) => row.id === initialRuns[0]!.providerThreadId,
+        )!;
+        const attempt1 = initialAttempts.find((row) => row.id === initialRuns[0]!.activeAttemptId)!;
+        const now = yield* DateTime.now;
+        const events: Array<OrchestrationV2DomainEvent> = [
+          testEvents.providerThreadUpdated({
+            id: `event:timeout-ineligible-${reason}:provider`,
+            threadId: child,
+            occurredAt: now,
+            payload: {
+              ...providerThread,
+              nativeThreadRef: {
+                driver,
+                nativeId: `native:timeout-ineligible-${reason}`,
+                strength: "strong",
+              },
+            },
+          }),
+          {
+            type: "run-attempt.updated",
+            id: EventId.make(`event:timeout-ineligible-${reason}:started-modes`),
+            threadId: child,
+            runId: run1,
+            occurredAt: now,
+            payload: {
+              ...attempt1,
+              startedModes: { runtimeMode: "full-access", interactionMode: "default" },
+            },
+          },
+        ];
+        if (reason === "non_reloadable_session") {
+          events.push({
+            type: "provider-session.attached",
+            id: EventId.make(`event:timeout-ineligible-${reason}:session`),
+            threadId: child,
+            occurredAt: now,
+            payload: {
+              id: providerThread.providerSessionId!,
+              providerInstanceId: modelSelection.instanceId,
+              driver,
+              status: "stopped",
+              cwd: "/repo",
+              model: modelSelection.model,
+              capabilities: {
+                ...CodexProviderCapabilitiesV2,
+                sessions: {
+                  ...CodexProviderCapabilitiesV2.sessions,
+                  canResumeSessionAfterRestart: false,
+                },
+              },
+              createdAt: now,
+              updatedAt: now,
+              lastError: null,
+            },
+          });
+        }
+        yield* sink.write({ events });
+
+        const [deadline] = yield* timeouts.deadlines;
+        yield* TestClock.adjust(1_000);
+        assert.isTrue(yield* timeouts.claim(deadline!, yield* DateTime.now));
+        yield* setChildRun(child, reason === "failed_source" ? "failed" : "interrupted", run1);
+        yield* orchestrator.startTaskTimeouts;
+        yield* settle(child, run1);
+        const settled = (yield* orchestrator.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((row) => row.id === task.id)!;
+        assert.equal(settled.status, "cancelled");
+        assert.equal(settled.cancellationReason, "execution_timeout");
+        assert.isUndefined(settled.workState);
+        assert.isUndefined(settled.pause);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "restores timeout pause and refunds remainingContinuations when a resumed run is cancelled before prompt delivery",
+    () =>
+      Effect.gen(function* () {
+        const {
+          orchestrator,
+          sink,
+          projection,
+          parentThreadId,
+          request,
+          delegate,
+          setChildRun,
+          settle,
+        } = yield* setup;
+        const task = yield* delegate(request("timeout-refund-cancel", "Batch", 1_000));
+        yield* orchestrator.startTaskTimeouts;
+        const child = task.childThreadId!;
+        const run1 = yield* setChildRun(child, "running");
+        const {
+          runs: initialRuns,
+          attempts: initialAttempts,
+          providerThreads,
+        } = yield* orchestrator.getThreadRecords(child, ["runs", "attempts", "providerThreads"]);
+        const providerThread = providerThreads.find(
+          (row) => row.id === initialRuns[0]!.providerThreadId,
+        )!;
+        const attempt1 = initialAttempts.find((row) => row.id === initialRuns[0]!.activeAttemptId)!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            testEvents.providerThreadUpdated({
+              id: "event:timeout-refund-cancel:provider",
+              threadId: child,
+              occurredAt: now,
+              payload: {
+                ...providerThread,
+                nativeThreadRef: {
+                  driver,
+                  nativeId: "native:timeout-refund-cancel",
+                  strength: "strong",
+                },
+              },
+            }),
+            {
+              type: "run-attempt.updated",
+              id: EventId.make("event:timeout-refund-cancel:started-modes"),
+              threadId: child,
+              runId: run1,
+              occurredAt: now,
+              payload: {
+                ...attempt1,
+                startedModes: { runtimeMode: "full-access", interactionMode: "default" },
+              },
+            },
+          ],
+        });
+
+        const beforeTimeout = yield* sink.latestSequence({ threadId: parentThreadId });
+        yield* TestClock.adjust(1_000);
+        yield* sink
+          .stream({
+            afterSequence: beforeTimeout,
+            threadId: parentThreadId,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === task.id &&
+                event.payload.cancellationReason === "execution_timeout",
+            ),
+            Stream.runHead,
+          );
+        yield* settle(child, yield* setChildRun(child, "interrupted", run1));
+
+        yield* orchestrator.dispatch({
+          type: "thread.delegatedTask.resume",
+          commandId: CommandId.make("command:timeout-refund-cancel:resume"),
+          threadId: parentThreadId,
+          taskId: task.id,
+          expectedSourceRunId: run1,
+        });
+        const run2 = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs.find(
+          (run) => run.id !== run1,
+        )!;
+        const crashedAt = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            testEvents.runUpdated({
+              id: "event:timeout-refund-cancel:cancelled-start",
+              threadId: child,
+              runId: run2.id,
+              occurredAt: crashedAt,
+              payload: { ...run2, status: "cancelled", completedAt: crashedAt },
+            }),
+          ],
+        });
+        yield* settle(child, run2.id);
+
+        const restored = (yield* orchestrator.getThreadRecords(parentThreadId, [
+          "subagents",
+        ])).subagents.find((row) => row.id === task.id)!;
+        assert.equal(restored.workState, "paused");
+        assert.equal(restored.pause?.reason, "execution_timeout");
+        assert.equal(restored.pause?.sourceRunId, run1);
+        assert.equal(restored.pause?.occurrenceRunId, run2.id);
+        assert.equal(restored.pause?.remainingContinuations, 3);
+        assert.equal((yield* projection.getRun(child, run2.id))?.status, "cancelled");
       }).pipe(Effect.provide(layerTest)),
   );
 

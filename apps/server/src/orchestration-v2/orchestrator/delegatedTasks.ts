@@ -13,6 +13,8 @@ import {
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderSession,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -126,6 +128,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     planWakeGroupSettlement,
     projectionStore,
     providerAdapters,
+    providerSessions,
     readDelegatedCompletionPlanRecords,
     refuseAboveDispatchModeLimit,
     resumeDelegatedTaskUnderParentLock,
@@ -562,6 +565,64 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     },
   );
 
+  const isResumablePauseSourceStatus = (
+    reason: NonNullable<OrchestrationV2Subagent["pause"]>["reason"],
+    status: OrchestrationV2Run["status"] | undefined,
+  ) =>
+    reason === "execution_timeout"
+      ? status === "interrupted" || status === "cancelled" || status === "completed"
+      : status === "failed";
+
+  const resolveResumablePauseSession = Effect.fn("Orchestrator.resolveResumablePauseSession")(
+    function* (input: {
+      readonly childThreadId: ThreadId;
+      readonly reason: NonNullable<OrchestrationV2Subagent["pause"]>["reason"];
+      readonly source: OrchestrationV2Run | undefined;
+      readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
+      readonly persistedSessions?: ReadonlyArray<OrchestrationV2ProviderSession>;
+      readonly requiredNativeSessionId?: string | null;
+    }) {
+      const { source, reason } = input;
+      if (source === undefined || !isResumablePauseSourceStatus(reason, source.status)) {
+        return null;
+      }
+      const providerThread = input.providerThreads.find(
+        (thread) => thread.id === source.providerThreadId,
+      );
+      const nativeId = providerThread?.nativeThreadRef?.nativeId ?? null;
+      if (
+        providerThread === undefined ||
+        nativeId === null ||
+        providerThread.status === "closed" ||
+        providerThread.status === "archived" ||
+        (input.requiredNativeSessionId !== undefined && nativeId !== input.requiredNativeSessionId)
+      ) {
+        return null;
+      }
+      if (providerThread.providerSessionId !== null) {
+        const liveSession = yield* providerSessions
+          .get(providerThread.providerSessionId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isSome(liveSession) && liveSession.value.canResumeAfterRestart === false) {
+          return null;
+        }
+        const sessions =
+          input.persistedSessions ??
+          (yield* projectionStore.getThreadRecords(input.childThreadId, ["providerSessions"]).pipe(
+            Effect.map((records) => records.providerSessions),
+            Effect.orElseSucceed(() => [] as ReadonlyArray<OrchestrationV2ProviderSession>),
+          ));
+        const persistedSession = sessions.find(
+          (session) => session.id === providerThread.providerSessionId,
+        );
+        if (persistedSession?.capabilities.sessions.canResumeSessionAfterRestart === false) {
+          return null;
+        }
+      }
+      return nativeId;
+    },
+  );
+
   const dispatchDelegatedTaskResume = Effect.fn("Orchestrator.dispatchDelegatedTaskResume")(
     function* (
       command: Extract<OrchestratorDispatchCommand, { type: "thread.delegatedTask.resume" }>,
@@ -599,8 +660,22 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         return yield* reject("The parent has stopped this delegation.");
       }
 
+      if (task.waveId !== undefined && eventSink.waves !== undefined) {
+        const wave = yield* eventSink.waves
+          .find(command.threadId, { waveId: task.waveId })
+          .pipe(mapDispatchError(command));
+        if (wave !== undefined && (wave.status === "stopping" || wave.status === "settled")) {
+          return yield* reject("The owning wave is stopping or has already settled.");
+        }
+      }
+
       const child = yield* projectionStore
-        .getThreadRecords(task.childThreadId, ["runs", "providerThreads", "attempts"])
+        .getThreadRecords(task.childThreadId, [
+          "runs",
+          "providerThreads",
+          "providerSessions",
+          "attempts",
+        ])
         .pipe(mapDispatchError(command));
       if (
         child.thread.deletedAt !== null ||
@@ -639,21 +714,15 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         return yield* reject("This paused task cannot continue in its original session.");
       if (child.runs.some(isActiveRun))
         return yield* reject("The delegated child already has active work.");
-      const resumableSourceStatus =
-        pause.reason === "execution_timeout"
-          ? source?.status === "interrupted" ||
-            source?.status === "cancelled" ||
-            source?.status === "completed"
-          : source?.status === "failed";
-      if (
-        source === undefined ||
-        !resumableSourceStatus ||
-        !child.providerThreads.some(
-          (thread) =>
-            thread.id === source.providerThreadId &&
-            thread.nativeThreadRef?.nativeId === pause.requiredNativeSessionId,
-        )
-      )
+      const resumableNativeSessionId = yield* resolveResumablePauseSession({
+        childThreadId: task.childThreadId,
+        reason: pause.reason,
+        source,
+        providerThreads: child.providerThreads,
+        persistedSessions: child.providerSessions,
+        requiredNativeSessionId: pause.requiredNativeSessionId,
+      });
+      if (source === undefined || resumableNativeSessionId === null)
         return yield* reject("The paused task's original native session is unavailable.");
 
       const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
@@ -1988,6 +2057,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       if (
         task.executionTimeoutMs !== undefined &&
         task.cancellationReason === undefined &&
+        task.completionDelivery?.state !== "disposed" &&
         (yield* taskTimeouts.isClaimed(task.id))
       )
         return;
@@ -2032,22 +2102,31 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         childResult.providerTurns,
       );
       const previous = task.pause;
-      const sessionId =
-        providerTurnForRun(childProjection, childRun)?.nativeThreadRef?.nativeId ??
-        providerThreadForRun(childControls, childRun)?.nativeThreadRef?.nativeId ??
-        null;
       const remainingContinuations =
         previous?.remainingContinuations ?? MAX_DELEGATED_TASK_CONTINUATIONS;
       const hasOtherActiveChildRun = childControls.runs.some(
         (run) => run.id !== childRun.id && isActiveRun(run),
       );
-      const timeoutPause =
+      const timeoutSessionId =
         timedOut &&
         !rolledBackBarrierMember &&
         task.workState !== "paused" &&
-        sessionId !== null &&
+        task.completionDelivery?.state !== "disposed" &&
         remainingContinuations > 0 &&
-        !hasOtherActiveChildRun;
+        !hasOtherActiveChildRun
+          ? yield* resolveResumablePauseSession({
+              childThreadId,
+              reason: "execution_timeout",
+              source: childRun,
+              providerThreads: childControls.providerThreads,
+            })
+          : null;
+      const timeoutPause = timeoutSessionId !== null;
+      const sessionId = timeoutPause
+        ? timeoutSessionId
+        : (providerTurnForRun(childProjection, childRun)?.nativeThreadRef?.nativeId ??
+          providerThreadForRun(childControls, childRun)?.nativeThreadRef?.nativeId ??
+          null);
       if (
         timeoutPause ||
         (!rolledBackBarrierMember && task.cancelledRunId === undefined && (capped || startupFailed))

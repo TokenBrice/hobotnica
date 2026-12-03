@@ -1534,7 +1534,7 @@ describe("paused seats in compare and store dispatch", () => {
             "p1",
             makePause({
               reason: "execution_timeout",
-              partialSummary: null,
+              partialSummary: "Completed 3 of 5 audits before timeout",
             }),
           ),
           executionTimeoutMs: 1_200_000,
@@ -1549,13 +1549,43 @@ describe("paused seats in compare and store dispatch", () => {
     act(() => {
       root.render(<CouncilCompare threadId={PARENT_THREAD_ID} />);
     });
-    const pausedColumn = container.querySelector('article[data-compare-column-key="p1"]')!;
-    expect(pausedColumn.querySelector('[data-compare-paused="true"]')?.textContent).toContain(
-      "Paused · Timed out (20m)",
+    const partialColumn = container.querySelector('article[data-compare-column-key="p1"]')!;
+    expect(
+      partialColumn.querySelector('[data-compare-paused-reason="execution_timeout"]')?.textContent,
+    ).toBe("Timed out (20m)");
+    expect(partialColumn.querySelector('[data-compare-paused="true"]')?.textContent).toContain(
+      "Completed 3 of 5 audits before timeout",
     );
     const timedColumn = container.querySelector('article[data-compare-column-key="timed"]')!;
     expect(timedColumn.textContent).toContain("Timed out");
     expect(timedColumn.textContent).not.toContain("Stopped");
+
+    // When partialSummary is null, both header and body still surface the timeout reason.
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        subagentTelemetryByKey: {
+          ...state.subagentTelemetryByKey,
+          p1: {
+            ...makePausedTelemetry(
+              "p1",
+              makePause({
+                reason: "execution_timeout",
+                partialSummary: null,
+              }),
+            ),
+            executionTimeoutMs: 1_200_000,
+          },
+        },
+      }));
+    });
+    const emptyPausedColumn = container.querySelector('article[data-compare-column-key="p1"]')!;
+    expect(
+      emptyPausedColumn.querySelector('[data-compare-paused-reason="execution_timeout"]')
+        ?.textContent,
+    ).toBe("Timed out (20m)");
+    expect(emptyPausedColumn.querySelector('[data-compare-paused="true"]')?.textContent).toContain(
+      "Paused · Timed out (20m)",
+    );
   });
 
   it("resumeDelegatedTask dispatches thread.delegatedTask.resume on the parent thread", async () => {

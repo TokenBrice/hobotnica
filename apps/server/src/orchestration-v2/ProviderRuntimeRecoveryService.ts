@@ -651,7 +651,9 @@ export const make = Effect.gen(function* () {
       }
       for (const run of runs) {
         const interrupted =
-          run.usageLimitContinuationOfRunId !== undefined && run.status !== "queued";
+          (run.usageLimitContinuationOfRunId !== undefined ||
+            run.turnLimitContinuationOfRunId !== undefined) &&
+          run.status !== "queued";
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",

@@ -7512,16 +7512,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         rememberTerminalEnvironment(started.sessionId, yield* readMcpContext(input.threadId));
         yield* runtime.drainEvents;
         const steersWithPrompt = flavor.steersWithPrompt?.(started.initializeResult) === true;
-        const capabilities = negotiatedCapabilities(
-          yield* readCapabilities,
-          started,
-          steersWithPrompt,
-        );
         const canLoadSession =
           !pooled && started.initializeResult.agentCapabilities?.loadSession === true;
         const canResumeSession =
           started.initializeResult.agentCapabilities?.sessionCapabilities?.resume != null;
         canContinueCappedSession = canLoadSession || canResumeSession;
+        const capabilities = negotiatedCapabilities(
+          yield* readCapabilities,
+          started,
+          steersWithPrompt,
+          canContinueCappedSession,
+        );
         const supportsImagePrompts = acpSupportsImagePrompts({
           flavorSupportsImagePrompts: flavor.supportsImagePrompts,
           negotiatedImage:

@@ -615,12 +615,13 @@ function deriveFleetAgents(
       telemetry?.completedAtMs ?? summary?.completedAtMs ?? projCompletedMs ?? null;
 
     const durableUpdatedAtMs = Math.max(summary?.updatedAtMs ?? 0, projUpdatedMs ?? 0);
-    const durableStatus: WireOrchestrationV2SubagentStatus | null =
+    const durableSource =
       proj !== null && summary !== null
         ? (projUpdatedMs ?? 0) >= summary.updatedAtMs
-          ? proj.status
-          : summary.status
-        : (summary?.status ?? proj?.status ?? null);
+          ? proj
+          : summary
+        : (summary ?? proj);
+    const durableStatus: WireOrchestrationV2SubagentStatus | null = durableSource?.status ?? null;
 
     const pauseSource = [
       { source: telemetry, at: telemetry?.updatedAtMs ?? -1 },
@@ -632,10 +633,16 @@ function deriveFleetAgents(
 
     let phase: WireSubagentActivityPhase;
     let status: WireOrchestrationV2SubagentStatus;
+    let statusSource:
+      | WireOrchestrationV2Subagent
+      | WireOrchestrationV2SubagentSummary
+      | WireSubagentTelemetryEntry
+      | null = null;
 
     if (durableStatus === "rolled_back") {
       status = durableStatus;
       phase = phaseFromStatus(status);
+      statusSource = durableSource;
     } else if (telemetry !== null) {
       if (
         durableStatus !== null &&
@@ -646,6 +653,7 @@ function deriveFleetAgents(
       ) {
         status = durableStatus;
         phase = phaseFromStatus(durableStatus);
+        statusSource = durableSource;
       } else if (
         pauseSourcePaused &&
         (durableStatus === null ||
@@ -658,20 +666,24 @@ function deriveFleetAgents(
           durableStatus !== null && !TERMINAL_STATUSES.has(durableStatus)
             ? durableStatus
             : "waiting";
+        statusSource = pauseSource;
       } else {
         phase = telemetry.phase;
         if (durableStatus !== null && !TERMINAL_PHASES.has(telemetry.phase)) {
-          status = TERMINAL_STATUSES.has(durableStatus)
-            ? statusFromPhase(telemetry.phase)
-            : durableStatus;
+          const telemetryWins = TERMINAL_STATUSES.has(durableStatus);
+          status = telemetryWins ? statusFromPhase(telemetry.phase) : durableStatus;
+          statusSource =
+            telemetryWins || telemetry.updatedAtMs > durableUpdatedAtMs ? telemetry : durableSource;
         } else if (
           durableStatus !== null &&
           TERMINAL_PHASES.has(telemetry.phase) &&
           TERMINAL_STATUSES.has(durableStatus)
         ) {
           status = durableStatus;
+          statusSource = durableUpdatedAtMs >= telemetry.updatedAtMs ? durableSource : telemetry;
         } else {
           status = statusFromPhase(telemetry.phase);
+          statusSource = telemetry;
         }
       }
     } else if (summary !== null) {
@@ -680,9 +692,11 @@ function deriveFleetAgents(
         proj !== null && (projUpdatedMs ?? 0) > summary.updatedAtMs
           ? phaseFromStatus(proj.status)
           : summary.phase;
+      statusSource = durableSource;
     } else if (proj !== null) {
       status = proj.status;
       phase = phaseFromStatus(proj.status);
+      statusSource = proj;
     } else if (turnItem !== null) {
       status =
         turnItem.status === "completed"
@@ -799,8 +813,7 @@ function deriveFleetAgents(
       nonEmptyString(telemetry?.nativeSessionId) ??
       nonEmptyString(proj?.nativeTaskRef?.nativeId) ??
       null;
-    const cancellationReason =
-      proj?.cancellationReason ?? summary?.cancellationReason ?? telemetry?.cancellationReason;
+    const cancellationReason = statusSource?.cancellationReason;
     const executionTimeoutMs =
       proj?.executionTimeoutMs ?? summary?.executionTimeoutMs ?? telemetry?.executionTimeoutMs;
 

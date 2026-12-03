@@ -28,7 +28,9 @@ export function isUndeliveredCapContinuationFailure(
   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
 ): boolean {
   return (
-    (run.status === "failed" || run.status === "interrupted") &&
+    (run.status === "failed" ||
+      run.status === "interrupted" ||
+      (run.status === "cancelled" && task.cancelledRunId === undefined)) &&
     run.turnLimitContinuationOfRunId !== undefined &&
     task.pause?.sourceRunId === run.turnLimitContinuationOfRunId &&
     !turns.some(

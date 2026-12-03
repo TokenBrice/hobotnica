@@ -188,6 +188,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
     sessionHasBackgroundWork,
     stopReachedRun,
     stopRunForQueuedCommand,
+    taskTimeouts,
     wakeGroups,
   } = ctx;
 
@@ -1477,6 +1478,33 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
 
     if (command.restartContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.restartContinuationOfRunId);
+      const owningParentThreadId =
+        projection.thread.lineage.relationshipToParent === "subagent"
+          ? projection.thread.lineage.parentThreadId
+          : null;
+      const owningTaskId =
+        source?.delegatedTaskId ??
+        (projection.thread.forkedFrom?.type === "node"
+          ? projection.thread.forkedFrom.nodeId
+          : undefined);
+      const owningTaskBlocked =
+        source === undefined || owningParentThreadId === null || owningTaskId === undefined
+          ? false
+          : yield* Effect.gen(function* () {
+              if (yield* taskTimeouts.isClaimed(owningTaskId)) return true;
+              const { subagents } = yield* projectionStore.getThreadRecords(
+                owningParentThreadId,
+                ["subagents"],
+                { subagentIds: [owningTaskId] },
+              );
+              const task = subagents.find((candidate) => candidate.id === owningTaskId);
+              return (
+                task !== undefined &&
+                (task.workState === "paused" ||
+                  task.cancelledRunId === source.id ||
+                  (task.cancellationReason === "execution_timeout" && task.result === null))
+              );
+            }).pipe(mapDispatchError(command));
       if (
         !source ||
         !(
@@ -1497,6 +1525,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
             !cancelledBeforeStart(run) &&
             runRanAfter(run, source),
         ) ||
+        owningTaskBlocked ||
         (yield* stopReachedRun(command, command.threadId, source.id))
       ) {
         // Preserve the current row so stale automatic deliveries receive an

@@ -1598,3 +1598,106 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "marks starting delegated continuation runs as interrupted during startup recovery",
+  () => {
+    const threadId = ThreadId.make("thread_recovery_continuation_start");
+    const sourceRunId = RunId.make("run_recovery_continuation_source");
+    const continuationRunId = RunId.make("run_recovery_continuation_next");
+    const attemptId = RunAttemptId.make("attempt_recovery_continuation_next");
+    const providerThreadId = ProviderThreadId.make("provider_thread_recovery_continuation");
+    const claudeInstanceId = ProviderInstanceId.make("claude");
+    const driver = ProviderDriverKind.make("claude");
+    let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
+      null;
+    const projection = {
+      thread: { id: threadId, providerInstanceId: claudeInstanceId },
+      runtimeRequests: [],
+      providerSessions: [],
+      providerThreads: [
+        {
+          id: providerThreadId,
+          driver,
+          providerInstanceId: claudeInstanceId,
+          ownerNodeId: null,
+          status: "idle",
+          pendingBackgroundTasks: [],
+        },
+      ],
+      providerTurns: [],
+      runs: [
+        {
+          id: continuationRunId,
+          ordinal: 2,
+          status: "starting",
+          activeAttemptId: attemptId,
+          providerThreadId,
+          providerInstanceId: claudeInstanceId,
+          turnLimitContinuationOfRunId: sourceRunId,
+        },
+      ],
+      attempts: [
+        {
+          id: attemptId,
+          runId: continuationRunId,
+          rootNodeId: NodeId.make("node_recovery_continuation_next"),
+          status: "pending",
+        },
+      ],
+      nodes: [],
+      subagents: [],
+      messages: [],
+      turnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const layer = recoveryLayer.pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed([threadId]),
+            getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+            getThreadRecords: () =>
+              Effect.succeed({ providerTurns: [], messages: [], turnItems: [] } as never),
+            getMessagesById: () => Effect.succeed(new Map()),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              committedInput = input;
+              return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+            },
+          }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            listByCommandId: () => Effect.succeed([]),
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+      const events = committedInput?.events ?? [];
+      assert.isTrue(
+        events.some(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === continuationRunId &&
+            event.payload.status === "interrupted",
+        ),
+      );
+      assert.isTrue(
+        events.some(
+          (event) =>
+            event.type === "run-attempt.updated" &&
+            event.payload.id === attemptId &&
+            event.payload.status === "interrupted",
+        ),
+      );
+    }).pipe(Effect.provide(layer));
+  },
+);

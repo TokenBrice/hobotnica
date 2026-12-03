@@ -1910,4 +1910,53 @@ it("propagates execution_timeout metadata and formats Timed out status across pa
   ]);
   expect(digest).toContain("| Timed out task | Codex · gpt-6.2-astra | Timed out |");
   expect(digest).toContain("| Stopped task | Codex · gpt-6.2-astra | Stopped |");
+
+  // A newer projection without cancellationReason must not resurrect a stale summary timeout.
+  const reconciled = selectFleetAgentsForThread({
+    threadId: root,
+    telemetryByKey: {},
+    summaries: [
+      makeSummary({
+        key: "child-reconciled",
+        subagentId: "sub-reconciled",
+        threadId: root,
+        childThreadId: "child-reconciled",
+        title: "Reconciled task",
+        status: "cancelled",
+        phase: "interrupted",
+        cancellationReason: "execution_timeout",
+        updatedAtMs: T0_MS + 5_000,
+      }),
+    ],
+    projection: makeProjection(root, [
+      {
+        id: "sub-reconciled",
+        threadId: root,
+        runId: "run-1",
+        parentNodeId: "node-1",
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: "codex",
+        providerThreadId: null,
+        childThreadId: "child-reconciled",
+        nativeTaskRef: null,
+        prompt: "Reconciled run",
+        title: "Reconciled task",
+        model: "gpt-6.2-astra",
+        status: "interrupted",
+        result: "Explicitly cancelled",
+        startedAt: T0,
+        completedAt: "2026-11-27T10:00:10.000Z",
+        updatedAt: "2026-11-27T10:00:10.000Z",
+      },
+    ]),
+  });
+  const reconciledAgent = reconciled.find((agent) => agent.key === "child-reconciled")!;
+  expect(reconciledAgent.cancellationReason).toBeUndefined();
+  expect(describeAgentStatus(reconciledAgent)).toMatchObject({
+    kind: "interrupted",
+    label: "Interrupted",
+    detail: null,
+  });
 });

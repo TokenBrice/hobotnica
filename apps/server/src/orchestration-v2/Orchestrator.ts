@@ -2240,7 +2240,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         candidate.childThreadId === command.threadId &&
         isOrchestrationV2WorkActive(candidate.status),
     );
-    if (timeout !== undefined && task === undefined) {
+    if (
+      timeout !== undefined &&
+      (task === undefined ||
+        task.completionDelivery?.state === "disposed" ||
+        (task.cancelledRunId !== undefined && task.cancellationReason !== "execution_timeout"))
+    ) {
       yield* taskTimeouts.disarm(timeout, yield* DateTime.now).pipe(mapDispatchError(command));
       return;
     }
@@ -2294,14 +2299,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const now = yield* DateTime.now;
         const cancelledTask =
           task !== undefined && unsettled && cancelledRunId !== undefined
-            ? {
-                ...task,
-                cancelledRunId,
-                ...(timeout === undefined
-                  ? {}
-                  : { cancellationReason: "execution_timeout" as const }),
-                updatedAt: now,
-              }
+            ? timeout === undefined
+              ? (() => {
+                  const { cancellationReason: _timeoutReason, ...withoutTimeoutReason } = task;
+                  return {
+                    ...(task.workState === "paused" ? task : withoutTimeoutReason),
+                    cancelledRunId,
+                    completionDelivery: { state: "disposed" as const, observedByRunId: null },
+                    updatedAt: now,
+                  };
+                })()
+              : {
+                  ...task,
+                  cancelledRunId,
+                  cancellationReason: "execution_timeout" as const,
+                  updatedAt: now,
+                }
             : undefined;
         const stopTarget = child.runs.findLast(isLiveRun);
         if (

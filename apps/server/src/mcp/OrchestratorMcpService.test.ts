@@ -1686,6 +1686,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     "child approval",
     "parent commit after a child turn cap",
     "parent commit after a child execution timeout",
+    "parent commit after a budgeted child completes",
     "interrupted pause delivery",
     "Node fetch's 300 s idle timeout",
   ] as const)("a task wait still returns on %s", (wake) =>
@@ -1701,7 +1702,10 @@ describe("OrchestratorMcpService provider resolution", () => {
       let holdAcknowledgement = wake === "interrupted completion delivery";
       const parentCompletion = wake === "parent completion" || holdAcknowledgement;
       const interruptedPause = wake === "interrupted pause delivery";
-      const timeoutPause = wake === "parent commit after a child execution timeout";
+      const timeoutPause =
+        wake === "parent commit after a child execution timeout" ||
+        wake === "parent commit after a budgeted child completes";
+      const budgetedChildCompleted = wake === "parent commit after a budgeted child completes";
       const turnCap =
         wake === "parent commit after a child turn cap" || timeoutPause || interruptedPause;
       const releasedPauses: RunId[] = [];
@@ -1730,7 +1734,8 @@ describe("OrchestratorMcpService provider resolution", () => {
         childThreadId,
         model: "gpt-5.4",
         status: ready && terminal ? "completed" : ready && turnCap ? "waiting" : "running",
-        ...(!ready && timeoutPause
+        ...(budgetedChildCompleted ? { executionTimeoutMs: 1_000 } : {}),
+        ...(!ready && timeoutPause && !budgetedChildCompleted
           ? { cancelledRunId: childRunId, cancellationReason: "execution_timeout" as const }
           : {}),
         ...(ready && turnCap
@@ -1757,13 +1762,15 @@ describe("OrchestratorMcpService provider resolution", () => {
               id: childRunId,
               ordinal: 1,
               rootNodeId: childRootId,
-              status: timeoutPause
-                ? "interrupted"
-                : turnCap
-                  ? "failed"
-                  : wake === "nested child completion" || (ready && terminal)
-                    ? "completed"
-                    : "running",
+              status: budgetedChildCompleted
+                ? "completed"
+                : timeoutPause
+                  ? "interrupted"
+                  : turnCap
+                    ? "failed"
+                    : wake === "nested child completion" || (ready && terminal)
+                      ? "completed"
+                      : "running",
               startedAt: DateTime.makeUnsafe(0),
               completedAt: ready && terminal ? DateTime.makeUnsafe(1) : null,
             },
