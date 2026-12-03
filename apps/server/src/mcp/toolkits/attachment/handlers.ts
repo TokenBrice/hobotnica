@@ -46,7 +46,7 @@ import {
   isThreadManagementError,
   stableCommandId,
   threadManagementFailure,
-} from "../../OrchestratorMcpService.ts";
+} from "../../orchestrator/access.ts";
 import { dispatchFailure, newCommandId, readThread, unavailable } from "../../threadAccess.ts";
 import { AttachmentToolkit } from "./tools.ts";
 

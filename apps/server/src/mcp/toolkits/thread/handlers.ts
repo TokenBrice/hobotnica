@@ -8,7 +8,7 @@ import {
   type OrchestrationV2Command,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
-import { listedThreadStatus } from "../../OrchestratorMcpService.ts";
+import { listedThreadStatus } from "../../orchestrator/resultFormat.ts";
 import * as Effect from "effect/Effect";
 import { modelSelectionCommandType } from "@hobotnica/shared/model";
 

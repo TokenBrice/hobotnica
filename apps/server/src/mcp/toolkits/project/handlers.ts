@@ -42,7 +42,7 @@ import {
 } from "../../delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
+import { requireAdvertisedModel, validateModelOptions } from "../../orchestrator/targets.ts";
 import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
 import { ProjectToolkit } from "./tools.ts";
 
@@ -353,8 +353,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   : undefined,
             });
             if (provider === undefined) return requestedSelection;
-            yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
-            const options = yield* OrchestrationMcp.validateModelOptions(
+            yield* requireAdvertisedModel(provider, model);
+            const options = yield* validateModelOptions(
               provider,
               model,
               requestedSelection.options,
