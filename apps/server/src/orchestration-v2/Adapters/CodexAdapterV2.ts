@@ -12,12 +12,7 @@ import {
   providerItemEnvelope,
   providerItemIds,
   strongNativeRef,
-  type ProviderItemPlacement,
 } from "@hobotnica/provider-core/server/itemEnvelope";
-import {
-  providerSessionRecord,
-  providerThreadRecord,
-} from "@hobotnica/provider-core/server/adapterSession";
 import { makePendingRuntimeRequests } from "@hobotnica/provider-core/server/PendingRuntimeRequests";
 import {
   makeCodexTurnTokenUsageState,
@@ -26,8 +21,6 @@ import {
   completeCodexTurnTokenUsage,
   type CodexTurnTokenUsageState,
 } from "../../provider/CodexTurnTokenUsage.ts";
-import type { ManagedServerProvider } from "@hobotnica/provider-core/server/snapshot";
-import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
 import { buildCodexInitializeParams } from "../../provider/CodexProvider.ts";
 import {
@@ -44,25 +37,18 @@ import {
   type OrchestrationV2ProviderGoal,
   parseGoalCommand,
   ProviderMcpSignInError,
-  ProviderSetupError,
-  type ServerProviderCompatibilityAdvisory,
-  type ServerProviderModel,
   isDelegatedAppThread,
   ThreadId,
-  type TurnItemId,
 } from "@hobotnica/contracts";
-import { SKILL_MENTION_PATTERN } from "@hobotnica/shared/composerInlineTokens";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import { appendGeneratedImageEmbeds } from "@hobotnica/shared/generatedImageMarkdown";
 import { oauthCallbackUrl } from "@hobotnica/shared/oauthCallback";
 import type {
   ChatAttachment,
-  OrchestrationV2AppThread,
   OrchestrationV2ExecutionNode,
   ModelSelection,
   OrchestrationV2PlanArtifact,
-  OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderRetry,
   OrchestrationV2ProviderSession,
   OrchestrationV2ProviderThread,
@@ -78,10 +64,8 @@ import type {
   ProviderRequestKind,
   ProviderThreadId,
   ProviderTurnId,
-  ProviderInstanceId,
   RuntimeMode,
 } from "@hobotnica/contracts";
-import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexProtocol from "effect-codex-app-server/protocol";
 import * as CodexSchema from "effect-codex-app-server/schema";
@@ -103,7 +87,6 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient } from "effect/http";
-
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
@@ -125,7 +108,6 @@ import {
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME_TYPE,
   MCP_APP_OUTPUT_KEY,
-  MCP_APP_RESOURCE_SCHEME,
 } from "@hobotnica/shared/mcpApp";
 import {
   ProviderAdapterDriverCreateError,
@@ -136,7 +118,6 @@ import { backgroundWorkNotification } from "@hobotnica/provider-core/server/noti
 import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
-  makeProviderRetryTurnItem,
   PROVIDER_RETRY_BUDGET_MS,
 } from "@hobotnica/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@hobotnica/provider-core/server/selectionTransition";
@@ -155,20 +136,13 @@ import {
   CODEX_DRIVER_KIND as CODEX_PROVIDER,
   CodexProviderCapabilitiesV2,
 } from "./codexIdentity.ts";
-import {
-  buildCodexTurnStartParams,
-  CODEX_HOBOTNICA_MCP_SERVER,
-  CODEX_HOBOTNICA_DIRECT_MCP_SERVER,
-  codexThreadRuntimeParams,
-} from "./codexTurnStart.ts";
+import { buildCodexTurnStartParams, codexThreadRuntimeParams } from "./codexTurnStart.ts";
 import {
   toProtocolError,
-  type CodexAppServerClientFactoryShape,
   CodexAppServerClientFactory,
   layerAppServerClientFactoryWithSpawn,
 } from "./codexAppServer.ts";
 import {
-  type CodexFileChangeKinds,
   codexMultiFilePatch,
   codexFileChangeApprovalPrompt,
   codexCommandApprovalPrompt,
@@ -196,609 +170,110 @@ import {
   providerTurnStatusToTerminal,
   parseCodexRetryProgress,
   type CodexErrorInfo,
-  codexExhaustionHttpStatus,
   codexUsageLimitError,
   codexTerminalFailureClass,
   withCodexManagedFailure,
   failureResetAt,
 } from "./codexTurnOutcome.ts";
+import type {
+  CodexAdapterV2Options,
+  CodexTurnStartParams,
+  ActiveCodexTurnContext,
+  CodexMcpStartupFailure,
+  CodexMcpSignIn,
+  PendingCodexRootTurn,
+  CodexSubagentThreadContext,
+  PendingCodexSubagentTurnStarted,
+  ActiveCodexProviderRetry,
+  PendingCodexRuntimeRequest,
+  TrackedRunningCommandItem,
+  DeferredCodexRootTerminal,
+  CodexGoalHold,
+  CodexCollabAgentToolCallItem,
+  CodexSubAgentActivityItem,
+  CodexRootTerminalEvent,
+} from "./CodexAdapterV2.types.ts";
+import {
+  CodexAppServerRetiredError,
+  CODEX_APP_SERVER_REQUEST_DEADLINE,
+  CodexAppServerUnresponsiveError,
+  codexRetryTurnItem,
+  isCodexThreadNotFoundError,
+  codexErrorInfoCode,
+  codexFailureItemKey,
+  codexFailureItemId,
+  codexTerminalErrorNeedsEvidence,
+  codexErrorHttpStatus,
+  isCodexActiveWriterError,
+  CODEX_THREAD_IN_USE_MESSAGE,
+} from "./CodexAdapterV2.failures.ts";
+import {
+  codexStdioMcpServerNames,
+  CODEX_PROMPT_SUGGESTION_PROMPT,
+  decodeCodexThreadSampleResponse,
+  decodeCodexBackgroundTerminalTerminateResponse,
+  type CodexBackgroundTerminalsListPage,
+  decodeCodexBackgroundTerminalsListResponse,
+  getNativeThreadId,
+  codexMcpStartupNeedsSignIn,
+  CODEX_HOBOTNICA_MCP_SERVERS,
+  decodeCodexResumeMetadata,
+  isProviderMcpSignInError,
+  LOOPBACK_HOSTNAMES,
+} from "./CodexAdapterV2.protocol.ts";
+import {
+  providerSession,
+  decodeCodexChildThread,
+  CodexChildSelection,
+  decodeCodexChildModel,
+  codexTimestamp,
+  codexCyberAccess,
+  canReuseCodexContextUsage,
+  normalizeCodexThreadLoadModelSelection,
+  providerThreadFromCodexThread,
+} from "./CodexAdapterV2.threads.ts";
+import {
+  isDescendantCodexTurn,
+  codexNativeItemRef,
+  isPersistentCodexDynamicTool,
+  codexItemPlacement,
+  codexSkillMentionText,
+  codexUserMessageText,
+  approvalOwnerCodexTurn,
+  nonEmptyText,
+  codexPlanStepStatus,
+  codexMcpAppResourceUri,
+  codexNativeSubagentDetail,
+  codexNativeSubagentLabel,
+} from "./CodexAdapterV2.items.ts";
+import {
+  providerGoalFromCodex,
+  CODEX_GOAL_CONTINUATION_GRACE,
+  validateCodexGoalObjective,
+  describeCodexGoal,
+} from "./CodexAdapterV2.goals.ts";
+export {
+  normalizeCodexThreadLoadModelSelection,
+  canReuseCodexContextUsage,
+} from "./CodexAdapterV2.threads.ts";
+export { CODEX_PROMPT_SUGGESTION_PROMPT } from "./CodexAdapterV2.protocol.ts";
+export type { CodexAdapterV2Options } from "./CodexAdapterV2.types.ts";
+
 export { CodexAppServerClientFactory } from "./codexAppServer.ts";
 export { CODEX_DRIVER_KIND, CODEX_DEFAULT_INSTANCE_ID } from "./codexIdentity.ts";
 const CODEX_CAPACITY_MAX_RETRIES = 5;
 // Each session is one native app-server process, lighter than the default agent CLI budget assumes.
 const CODEX_MAX_CONCURRENT_DELEGATED_SESSIONS = 16;
-// How long Stop waits for Codex to end the turn before the user is offered Force stop.
-
-export function normalizeCodexThreadLoadModelSelection(selection: ModelSelection): ModelSelection {
-  // Codex applies effort on turn/start; resume discards its pinned request effort.
-  const { options, ...rest } = selection;
-  const loadOptions = options?.filter((option) => option.id !== "reasoningEffort");
-  return { ...rest, ...(loadOptions?.length ? { options: loadOptions } : {}) };
-}
-
-// Reasoning-effort changes preserve the tokenizer and context window; other changes need fresh telemetry.
-export function canReuseCodexContextUsage(previous: ModelSelection, next: ModelSelection): boolean {
-  return modelSelectionsEqual(
-    {
-      ...previous,
-      options: (previous.options ?? []).filter((option) => option.id !== "reasoningEffort"),
-    },
-    { ...next, options: (next.options ?? []).filter((option) => option.id !== "reasoningEffort") },
-  );
-}
 const CODEX_ASSISTANT_DELTA_FLUSH_INTERVAL_MS = 50;
 // Plan flushes store three copies; use the client's assistant-text cadence.
 const CODEX_PLAN_DELTA_FLUSH_INTERVAL_MS = 400;
-const CodexBackgroundTerminalTerminateResponse = Schema.Struct({
-  terminated: Schema.Boolean,
-});
-const CodexBackgroundTerminalsListResponse = Schema.Struct({
-  data: Schema.Array(
-    Schema.Struct({
-      processId: Schema.String,
-    }),
-  ),
-  nextCursor: Schema.NullOr(Schema.String),
-});
-type CodexBackgroundTerminalsListPage = typeof CodexBackgroundTerminalsListResponse.Type;
-const decodeCodexBackgroundTerminalTerminateResponse = Schema.decodeUnknownEffect(
-  CodexBackgroundTerminalTerminateResponse,
-);
-const decodeCodexBackgroundTerminalsListResponse = Schema.decodeUnknownEffect(
-  CodexBackgroundTerminalsListResponse,
-);
 // Initialize normally answers in under a second; leave room for a slow first launch.
 const CODEX_INITIALIZE_TIMEOUT = "30 seconds";
-const CodexThreadSampleResponse = Schema.Struct({ text: Schema.NullOr(Schema.String) });
-const decodeCodexThreadSampleResponse = Schema.decodeUnknownEffect(CodexThreadSampleResponse);
-export const CODEX_PROMPT_SUGGESTION_PROMPT =
-  "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.";
 const CODEX_CLIENT_CAPABILITIES = {
   experimentalApi: true,
   optOutNotificationMethods: ["turn/diff/updated"],
   extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } },
 } as const;
-
-const CODEX_THREAD_IN_USE_MESSAGE =
-  "This conversation is open in another Codex client, such as the Codex app, the Codex CLI, or an IDE extension. Codex lets one client write to a conversation at a time. Quit that client, then send your message again.";
-
-const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
-
-// Codex holds a per-thread writer lock for as long as a thread stays loaded in
-// any app-server sharing the same CODEX_HOME, and reports a conflict this way.
-function isCodexActiveWriterError(error: unknown): boolean {
-  return (
-    isCodexAppServerRequestError(error) &&
-    error.code === -32600 &&
-    error.errorMessage.includes("already has an active writer")
-  );
-}
-
-function isCodexThreadNotFoundError(error: unknown): boolean {
-  return (
-    isCodexAppServerRequestError(error) &&
-    error.code === -32600 &&
-    error.errorMessage.startsWith("thread not found:")
-  );
-}
-
-function codexTimestamp(seconds: number | null | undefined): DateTime.Utc {
-  return seconds === null || seconds === undefined
-    ? DateTime.nowUnsafe()
-    : DateTime.makeUnsafe(seconds * 1000);
-}
-
-function codexUserMessageText(
-  content: ReadonlyArray<CodexSchema.V2ItemCompletedNotification__UserInput>,
-): string {
-  return content
-    .flatMap((item) => (item.type === "text" ? [item.text] : []))
-    .join("\n")
-    .trim();
-}
-
-/**
- * The composers let a skill be typed with any currency sigil (`€review`), but
- * Codex only parses `$name` as a skill mention.
- */
-function codexSkillMentionText(text: string): string {
-  return text.replace(SKILL_MENTION_PATTERN, "$1$$$2");
-}
-
-// Codex spawns can omit the prompt, which registers as an empty string.
-function codexNativeSubagentLabel(task: OrchestrationV2Subagent): string | undefined {
-  return task.title?.trim() || task.prompt.trim() || undefined;
-}
-
-function codexNativeSubagentDetail(task: OrchestrationV2Subagent): string {
-  const header = `Subagent ${task.status}: ${codexNativeSubagentLabel(task) ?? task.id}`;
-  return task.result == null || task.result.length === 0
-    ? header
-    : `${header}\n\nResult:\n${task.result}`;
-}
-
-// Session setup and turn start requests answer promptly; silence this long means a wedged app-server.
-const CODEX_APP_SERVER_REQUEST_DEADLINE = "2 minutes";
-
-class CodexAppServerUnresponsiveError extends Schema.TaggedError<CodexAppServerUnresponsiveError>()(
-  "CodexAppServerUnresponsiveError",
-  { method: Schema.String },
-) {
-  override get message() {
-    return `Codex app-server did not answer ${this.method} within ${CODEX_APP_SERVER_REQUEST_DEADLINE}.`;
-  }
-}
-
-class CodexAppServerRetiredError extends Schema.TaggedError<CodexAppServerRetiredError>()(
-  "CodexAppServerRetiredError",
-  {},
-) {
-  override get message() {
-    return "Codex app-server was retired and accepts no new work.";
-  }
-}
-
-function codexMcpAppResourceUri(item: CodexDynamicToolItem): string | undefined {
-  if (item.type !== "mcpToolCall") return undefined;
-  const uri = item.mcpAppUi?.resourceUri ?? item.mcpAppResourceUri ?? item.appContext?.resourceUri;
-  return typeof uri === "string" && uri.startsWith(MCP_APP_RESOURCE_SCHEME) ? uri : undefined;
-}
-
-function codexNativeItemRef(nativeItemId: string) {
-  return strongNativeRef(CODEX_PROVIDER, nativeItemId);
-}
-
-function nonEmptyText(value: string | null | undefined, fallback: string): string {
-  return trimText(value) ?? fallback;
-}
-
-function codexPlanStepStatus(
-  status: CodexSchema.V2TurnPlanUpdatedNotification__TurnPlanStepStatus,
-): OrchestrationV2PlanStep["status"] {
-  switch (status) {
-    case "completed":
-      return "completed";
-    case "inProgress":
-      return "running";
-    case "pending":
-      return "pending";
-  }
-}
-
-type CodexTurnStartParams = typeof CodexClient.V2TurnStartParams.Type;
-const isProviderMcpSignInError = Schema.is(ProviderMcpSignInError);
-
-function codexCyberAccess(
-  models: ReadonlyArray<ServerProviderModel>,
-  model: string,
-): { readonly defaultProgram: string | undefined } | undefined {
-  const descriptor = models
-    .find((candidate) => candidate.slug === model)
-    ?.capabilities?.optionDescriptors?.find((candidate) => candidate.id === "cyberAccessProgram");
-  return descriptor?.type === "select" ? { defaultProgram: descriptor.currentValue } : undefined;
-}
-
-function providerSession(input: {
-  readonly providerSessionId: OrchestrationV2ProviderSession["id"];
-  readonly providerInstanceId: ProviderInstanceId;
-  readonly cwd: string | null;
-  readonly model: string;
-  readonly now: DateTime.Utc;
-}): OrchestrationV2ProviderSession {
-  return providerSessionRecord({
-    ...input,
-    driver: CODEX_PROVIDER,
-    capabilities: CodexProviderCapabilitiesV2,
-    cwd: input.cwd ?? process.cwd(),
-  });
-}
-
-interface CodexMcpStartupFailure {
-  readonly message: string;
-  readonly signIn: boolean;
-}
-
-/** Codex names an expired sign-in, but a missing one only in text that says to run `codex mcp login`. */
-const codexMcpStartupNeedsSignIn = (payload: {
-  readonly failureReason?: string | null;
-  readonly error?: string | null;
-}) =>
-  payload.failureReason === "reauthenticationRequired" ||
-  (payload.error ?? "").includes("mcp login");
-
-/** A sign-in Codex started, waiting for its callback page on this machine to be opened. */
-interface CodexMcpSignIn {
-  readonly redirectUri: string;
-  readonly state: string;
-  readonly succeeded: Deferred.Deferred<boolean>;
-}
-
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
-
-const getNativeThreadId = Effect.fn("CodexAdapterV2.getNativeThreadId")(function* (
-  providerThread: OrchestrationV2ProviderThread,
-) {
-  const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
-  if (nativeThreadId === undefined || nativeThreadId === null) {
-    return yield* toProtocolError(
-      `Provider thread ${providerThread.id} is missing a native Codex thread id.`,
-    );
-  }
-  return nativeThreadId;
-});
-
-function providerThreadFromCodexThread(input: {
-  readonly appThreadId: ThreadId | null;
-  readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
-  readonly ownerNodeId: OrchestrationV2ProviderThread["ownerNodeId"];
-  readonly providerSessionId: OrchestrationV2ProviderThread["providerSessionId"];
-  readonly providerInstanceId: ProviderInstanceId;
-  readonly thread: {
-    readonly createdAt: number;
-    readonly forkedFromId?: string | null;
-    readonly id: string;
-    readonly updatedAt: number;
-  };
-  readonly forkedFrom?: OrchestrationV2ProviderThread["forkedFrom"];
-}): OrchestrationV2ProviderThread {
-  return providerThreadRecord({
-    ...input,
-    id: input.idAllocator.derive.providerThread({
-      driver: CODEX_PROVIDER,
-      nativeThreadId: input.thread.id,
-    }),
-    driver: CODEX_PROVIDER,
-    nativeThreadId: input.thread.id,
-    createdAt: codexTimestamp(input.thread.createdAt),
-    updatedAt: codexTimestamp(input.thread.updatedAt),
-  });
-}
-
-class CodexGoalObjectiveTooLongError extends Schema.TaggedError<CodexGoalObjectiveTooLongError>()(
-  "CodexGoalObjectiveTooLongError",
-  { length: Schema.Number, limit: Schema.Number },
-) {
-  override get message() {
-    return `The goal objective is ${this.length} characters; Codex supports at most ${this.limit}. Shorten it and send /goal again. The current goal was not changed.`;
-  }
-}
-
-function validateCodexGoalObjective(objective: string) {
-  let length = 0;
-  for (const _ of objective) length++;
-  return length > CodexSchema.MAX_THREAD_GOAL_OBJECTIVE_CHARS
-    ? Effect.fail(
-        new CodexGoalObjectiveTooLongError({
-          length,
-          limit: CodexSchema.MAX_THREAD_GOAL_OBJECTIVE_CHARS,
-        }),
-      )
-    : Effect.void;
-}
-
-type CodexThreadGoal = CodexSchema.V2ThreadGoalUpdatedNotification["goal"];
-
-const CODEX_GOAL_STATUSES = {
-  active: "active",
-  paused: "paused",
-  blocked: "blocked",
-  usageLimited: "usage_limited",
-  budgetLimited: "budget_limited",
-  complete: "complete",
-} as const satisfies Record<CodexThreadGoal["status"], OrchestrationV2ProviderGoal["status"]>;
-
-function providerGoalFromCodex(goal: CodexThreadGoal): OrchestrationV2ProviderGoal | null {
-  const objective = goal.objective.trim();
-  if (objective.length === 0) return null;
-  return {
-    objective,
-    status: CODEX_GOAL_STATUSES[goal.status],
-    tokensUsed: Math.max(0, goal.tokensUsed),
-    tokenBudget: goal.tokenBudget ?? null,
-    timeUsedSeconds: Math.max(0, goal.timeUsedSeconds),
-  };
-}
-
-function describeCodexGoal(goal: OrchestrationV2ProviderGoal): string {
-  return `Goal ${goal.status.replace("_", " ")}: ${goal.objective}`;
-}
-
-// Codex starts the next goal turn milliseconds after the last one completes.
-const CODEX_GOAL_CONTINUATION_GRACE = "5 seconds";
-
-function codexErrorInfoCode(value: unknown): string | null {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (typeof value !== "object" || value === null) {
-    return null;
-  }
-  return Object.keys(value)[0] ?? null;
-}
-
-function codexErrorHttpStatus(errorInfo: CodexErrorInfo | null | undefined): number | null {
-  const detail =
-    typeof errorInfo === "object" && errorInfo !== null ? Object.values(errorInfo)[0] : undefined;
-  return typeof detail === "object" &&
-    detail !== null &&
-    "httpStatusCode" in detail &&
-    typeof detail.httpStatusCode === "number"
-    ? detail.httpStatusCode
-    : null;
-}
-
-function codexTerminalErrorNeedsEvidence(
-  errorInfo: CodexErrorInfo | null | undefined,
-  code: string | null,
-) {
-  return (
-    code === "other" ||
-    (code === "responseTooManyFailedAttempts" && codexExhaustionHttpStatus(errorInfo) === null)
-  );
-}
-
-interface ActiveCodexTurnContext {
-  promptPending?: boolean;
-  hookStopReason?: string;
-  appliedServiceTier?: string;
-  capacityRetryAttempt?: number;
-  capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
-  closedCommandItemIds?: ReadonlySet<string>;
-  recoveredProviderRetries?: number;
-  latestProviderFailure?: {
-    readonly nativeMessage: string;
-    readonly nativeCode: string | null;
-    readonly errorInfo?: CodexErrorInfo | null;
-    readonly failure: OrchestrationV2ProviderFailure;
-  };
-  readonly nativeStartReady?: Deferred.Deferred<void>;
-  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
-  readonly projectionAppThread: OrchestrationV2AppThread;
-  readonly projectionThreadId: ThreadId;
-  readonly projectionRunId: ProviderAdapter.ProviderAdapterV2TurnInput["runId"] | null;
-  readonly nativeTurnId: string;
-  readonly providerThread: OrchestrationV2ProviderThread;
-  readonly providerTurnId: ProviderTurnId;
-  readonly providerTurnOrdinal: number;
-  readonly providerNodeId: OrchestrationV2ExecutionNode["id"];
-  readonly providerNodeStartedAt: DateTime.Utc | null;
-  readonly itemParentNodeId: OrchestrationV2ExecutionNode["id"];
-  readonly rootNodeId: OrchestrationV2ExecutionNode["id"];
-  readonly subagent: CodexSubagentThreadContext | null;
-  readonly startedAt: DateTime.Utc;
-  readonly runningCompactionItemIds: Set<string>;
-  readonly runningWebSearchItems: Map<string, CodexWebSearchItem>;
-  // Modern approval requests omit paths; keep the kinds without retaining patch bodies.
-  readonly fileChangeKindsByItem: Map<string, CodexFileChangeKinds>;
-  readonly messagePhases: Map<string, "commentary" | "partial_answer" | "final_answer">;
-  readonly asyncMessageIds: Set<string>;
-  readonly itemPositions: Map<
-    string,
-    { readonly ordinal: number; readonly startedAt: DateTime.Utc }
-  >;
-}
-
-/** Where a Codex turn's provider items sit in the projection. */
-function codexItemPlacement(context: ActiveCodexTurnContext): ProviderItemPlacement {
-  return {
-    threadId: context.projectionThreadId,
-    runId: context.projectionRunId,
-    parentNodeId: context.itemParentNodeId,
-    rootNodeId: context.rootNodeId,
-    providerThreadId: context.providerThread.id,
-    providerTurnId: context.providerTurnId,
-  };
-}
-
-interface ActiveCodexProviderRetry {
-  readonly context?: ActiveCodexTurnContext;
-  readonly nativeMessage: string;
-  readonly nativeCode: string | null;
-  readonly nativeDetails?: string;
-  readonly errorInfo?: CodexErrorInfo | null;
-  readonly retry: OrchestrationV2ProviderRetry;
-  readonly failure: OrchestrationV2ProviderFailure;
-  readonly startedAt: DateTime.Utc;
-  readonly itemOrdinal: number;
-  readonly id: TurnItemId | undefined;
-}
-
-// Each retry episode after a recovery gets its own row, placed after the turn's progress so far.
-function codexFailureItemKey(context: ActiveCodexTurnContext): string {
-  const key = `terminal-failure:${context.providerTurnId}`;
-  return context.recoveredProviderRetries === undefined
-    ? key
-    : `${key}:${context.recoveredProviderRetries}`;
-}
-
-function codexFailureItemId(context: ActiveCodexTurnContext): TurnItemId | undefined {
-  return context.recoveredProviderRetries === undefined
-    ? undefined
-    : IdAllocator.derive.turnItemFromProviderItem({
-        driver: CODEX_PROVIDER,
-        nativeItemId: codexFailureItemKey(context),
-      });
-}
-
-function codexRetryTurnItem(
-  activeContext: ActiveCodexTurnContext,
-  state: ActiveCodexProviderRetry,
-  status: Parameters<typeof makeProviderRetryTurnItem>[0]["status"],
-  updatedAt: DateTime.Utc,
-) {
-  // A continuation keeps the retry row attached to the native turn that failed.
-  const context = state.context ?? activeContext;
-  return makeProviderRetryTurnItem({
-    ...(state.id === undefined ? {} : { id: state.id }),
-    driver: CODEX_PROVIDER,
-    threadId: context.projectionThreadId,
-    runId: context.projectionRunId,
-    nodeId: context.providerNodeId,
-    providerThreadId: context.providerThread.id,
-    providerTurnId: context.providerTurnId,
-    itemOrdinal: state.itemOrdinal,
-    failure: state.failure,
-    retry: state.retry,
-    status,
-    startedAt: state.startedAt,
-    updatedAt,
-  });
-}
-
-interface TrackedRunningCommandItem {
-  readonly id: string;
-  readonly command: string;
-  readonly aggregatedOutput?: string;
-  readonly processId?: string;
-}
-
-function isPersistentCodexDynamicTool(item: CodexDynamicToolItem): boolean {
-  const input = item.arguments;
-  if (input === null || typeof input !== "object" || Array.isArray(input)) {
-    return false;
-  }
-  return Reflect.get(input, "persistent") === true;
-}
-
-type CodexRootTerminalEvent = Extract<
-  ProviderAdapter.ProviderAdapterV2Event,
-  { readonly type: "turn.terminal" }
->;
-
-interface CodexGoalHold {
-  readonly context: ActiveCodexTurnContext;
-  readonly event: Extract<CodexRootTerminalEvent, { readonly failure: null }>;
-  readonly completedTurn: OrchestrationV2ProviderTurn;
-  readonly next: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
-}
-
-interface DeferredCodexRootTerminal {
-  readonly context: ActiveCodexTurnContext;
-  readonly event: CodexRootTerminalEvent;
-}
-
-interface CodexSubagentThreadContext {
-  parentContext: ActiveCodexTurnContext;
-  readonly providerThread: OrchestrationV2ProviderThread;
-  readonly childThread: OrchestrationV2AppThread;
-  readonly subagentNodeId: OrchestrationV2ExecutionNode["id"];
-  readonly childRootNodeId: OrchestrationV2ExecutionNode["id"];
-  readonly childThreadId: ThreadId;
-  readonly nativeTurnIds: Set<string>;
-  startedAt: DateTime.Utc;
-  readonly turnItemId: OrchestrationV2TurnItem["id"];
-  readonly turnItemOrdinal: number;
-  task: OrchestrationV2Subagent;
-}
-
-const approvalOwnerCodexTurn = (
-  context: ActiveCodexTurnContext,
-): {
-  readonly owner: ActiveCodexTurnContext;
-  readonly subagent: CodexSubagentThreadContext | null;
-} => {
-  let owner = context;
-  let subagent: CodexSubagentThreadContext | null = null;
-  while (owner.subagent !== null) {
-    subagent = owner.subagent;
-    owner = owner.subagent.parentContext;
-  }
-  return { owner, subagent };
-};
-
-const isDescendantCodexTurn = (
-  candidate: ActiveCodexTurnContext,
-  ancestor: ActiveCodexTurnContext,
-): boolean => {
-  let parent = candidate.subagent?.parentContext;
-  while (parent !== undefined) {
-    if (parent === ancestor) {
-      return true;
-    }
-    parent = parent.subagent?.parentContext;
-  }
-  return false;
-};
-
-interface PendingCodexSubagentTurnStarted {
-  readonly nativeTurnId: string;
-  readonly startedAt: DateTime.Utc;
-}
-
-type PendingCodexRuntimeRequest = {
-  readonly written: Deferred.Deferred<void, CodexErrors.CodexAppServerError>;
-} & (
-  | {
-      readonly type: "approval";
-      readonly requestKind: ProviderRequestKind;
-      readonly decision: Deferred.Deferred<ProviderApprovalDecision, never>;
-    }
-  | {
-      readonly type: "user_input";
-      readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
-    }
-);
-
-interface PendingCodexRootTurn {
-  readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
-  readonly hasPrompt?: boolean;
-  readonly admitted: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
-  requestRuntimeRestart?: boolean;
-  stop?: Fiber.Fiber<void, ProviderAdapter.ProviderAdapterV2Error>;
-}
-
-type CodexCollabAgentToolCallItem = Extract<
-  CodexSchema.V2ItemCompletedNotification__ThreadItem,
-  { readonly type: "collabAgentToolCall" }
->;
-
-type CodexSubAgentActivityItem = Extract<
-  | CodexSchema.V2ItemStartedNotification__ThreadItem
-  | CodexSchema.V2ItemCompletedNotification__ThreadItem,
-  { readonly type: "subAgentActivity" }
->;
-// The names this adapter registers Hobotnica's MCP server under, and so the ones Codex gives for it.
-const CODEX_HOBOTNICA_MCP_SERVERS: ReadonlySet<string> = new Set([
-  CODEX_HOBOTNICA_MCP_SERVER,
-  CODEX_HOBOTNICA_DIRECT_MCP_SERVER,
-]);
-
-/** Names of the stdio MCP servers in a `config/read` config, the ones Codex starts per thread. */
-function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
-  if (mcpServers === null || typeof mcpServers !== "object") return [];
-  return Object.entries(mcpServers)
-    .filter(
-      ([name, server]) =>
-        // Codex splits config override keys on every dot.
-        !name.includes(".") &&
-        server !== null &&
-        typeof server === "object" &&
-        typeof Reflect.get(server, "command") === "string",
-    )
-    .map(([name]) => name);
-}
-
-const decodeCodexResumeMetadata = Schema.decodeUnknownEffect(
-  Schema.Struct({ thread: Schema.Struct({ id: Schema.String, updatedAt: Schema.Number }) }),
-);
-
-const CodexChildSelection = Schema.Struct({
-  thread: Schema.Struct({ id: Schema.String }),
-  model: Schema.NullOr(Schema.String),
-  reasoningEffort: Schema.optional(Schema.NullOr(Schema.String)),
-  serviceTier: Schema.optional(Schema.NullOr(Schema.String)),
-});
-const decodeCodexChildModel = Schema.decodeUnknownEffect(CodexChildSelection);
-
-const decodeCodexChildThread = Schema.decodeUnknownEffect(
-  Schema.Struct({
-    thread: Schema.Struct({
-      id: Schema.String,
-      model: Schema.optional(Schema.NullOr(Schema.String)),
-      reasoningEffort: Schema.optional(Schema.NullOr(Schema.String)),
-    }),
-  }),
-);
 
 export const layerAppServerClientFactory = layerAppServerClientFactoryWithSpawn(
   (command, args, options) => {
@@ -872,31 +347,6 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     ...hooks,
   });
 });
-
-export interface CodexAdapterV2Options {
-  readonly instanceId: ProviderInstanceId;
-  readonly settings: CodexSettings;
-  readonly environment: NodeJS.ProcessEnv;
-  readonly clientFactory: CodexAppServerClientFactoryShape;
-  readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
-  /** The provider's published models, read per turn for catalog defaults. */
-  readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
-  readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
-  readonly compatibility?: (
-    version: string,
-  ) => Effect.Effect<ServerProviderCompatibilityAdvisory | undefined>;
-  readonly digest: Digest.Digest["Service"];
-  readonly fileSystem: FileSystem.FileSystem;
-  readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
-  readonly endEventsOnCleanExit?: boolean;
-  readonly serverConfig: Pick<ServerConfig["Service"], "attachmentsDir">;
-  /** Omitting this leaves late completions projection-only. */
-  readonly continuationRequests?: {
-    readonly offer: (
-      request: ProviderContinuationRequests.ProviderContinuationRequest,
-    ) => Effect.Effect<void>;
-  };
-}
 
 export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   adapterOptions: CodexAdapterV2Options,
