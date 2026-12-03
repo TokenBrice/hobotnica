@@ -421,6 +421,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
   it.effect.each([
     {
+      enablePreviewTunnel: true,
       promptSuggestionsEnabled: true,
       agentFeedback: { mode: "auto" },
       usagePriceOverrides: {
@@ -429,6 +430,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       usageModelAliases: { "example-preview": "example-model" },
     },
     {
+      enablePreviewTunnel: "invalid",
       promptSuggestionsEnabled: "invalid",
       agentFeedback: { mode: "invalid" },
       usagePriceOverrides: { "example-model": { inputCostPerMillionTokens: -1 } },
@@ -2589,7 +2591,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const settings = yield* serverSettings.getSettings;
       assert.isFalse(settings.projectSettingsFolded);
       assert.isFalse(settings.continueThreadsAfterServerUpdate);
-      assert.isFalse(settings.enablePreviewTunnel);
       assert.isFalse(settings.enableAgentBrowserAccess);
       assert.equal(settings.defaultRuntimeMode, "approval-required");
       assert.deepEqual(settings.projectSettingsOverrides, {});

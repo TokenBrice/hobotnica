@@ -12,11 +12,10 @@ const launches = vi.hoisted(() => ({
   launch: vi.fn<BrowserType["launch"]>(),
   persistent: vi.fn<BrowserType["launchPersistentContext"]>(),
   mkdir: vi.fn().mockResolvedValue(undefined),
-  rm: vi.fn().mockResolvedValue(undefined),
 }));
 vi.spyOn(chromium, "launch").mockImplementation(launches.launch);
 vi.spyOn(chromium, "launchPersistentContext").mockImplementation(launches.persistent);
-vi.mock("node:fs/promises", () => ({ mkdir: launches.mkdir, rm: launches.rm }));
+vi.mock("node:fs/promises", () => ({ mkdir: launches.mkdir }));
 
 const makeContext = () => {
   const events = new NodeEvents.EventEmitter();
@@ -76,7 +75,6 @@ beforeEach(() => {
   launches.launch.mockReset();
   launches.persistent.mockReset();
   launches.mkdir.mockClear();
-  launches.rm.mockClear();
 });
 
 describe("ServerBrowserContexts", () => {
@@ -188,86 +186,6 @@ describe("ServerBrowserContexts", () => {
     const pool = new ServerBrowserContexts(configuration);
     await expect(pool.contextFor("work/team")).rejects.toThrow("EACCES");
     expect(configuration.launcher).not.toHaveBeenCalled();
-  });
-
-  it("clears a profile by closing its open context before deleting its storage", async () => {
-    const human = makeContext();
-    const browser = makeBrowser();
-    launches.persistent.mockResolvedValue(human as unknown as BrowserContext);
-    launches.launch.mockResolvedValue(browser as unknown as Browser);
-    const onContextClose = vi.fn();
-    const pool = new ServerBrowserContexts({ ...options(), onContextClose });
-    const persistent = await pool.contextFor("work/team");
-    const agent = await pool.contextFor("work/team", "agent");
-    launches.rm.mockImplementationOnce(async () => {
-      expect(human.close).toHaveBeenCalledTimes(1);
-    });
-    await pool.clearProfile("work/team");
-    expect(onContextClose).toHaveBeenCalledExactlyOnceWith(persistent);
-    expect(launches.rm).toHaveBeenCalledExactlyOnceWith("/test/profiles/work%2Fteam", {
-      recursive: true,
-      force: true,
-    });
-    expect(await pool.contextFor("work/team", "agent")).toBe(agent);
-    expect(browser.created[0]?.close).not.toHaveBeenCalled();
-    launches.persistent.mockResolvedValue(makeContext() as unknown as BrowserContext);
-    expect(await pool.contextFor("work/team")).not.toBe(persistent);
-    await pool.clearProfile("never-opened");
-    expect(launches.rm).toHaveBeenLastCalledWith("/test/profiles/never-opened", {
-      recursive: true,
-      force: true,
-    });
-    await pool.close();
-  });
-
-  it("waits for the context to close when the same profile is cleared concurrently", async () => {
-    const human = makeContext();
-    const closed = Promise.withResolvers<void>();
-    human.close.mockImplementation(async () => closed.promise);
-    launches.persistent.mockResolvedValue(human as unknown as BrowserContext);
-    const pool = new ServerBrowserContexts(options());
-    await pool.contextFor("work/team");
-
-    const first = pool.clearProfile("work/team");
-    const second = pool.clearProfile("work/team");
-    const deletionsBeforeClose = launches.rm.mock.calls.length;
-    closed.resolve();
-    await Promise.all([first, second]);
-
-    expect(deletionsBeforeClose).toBe(0);
-    expect(human.close).toHaveBeenCalledTimes(1);
-    expect(launches.rm).toHaveBeenCalledExactlyOnceWith("/test/profiles/work%2Fteam", {
-      recursive: true,
-      force: true,
-    });
-    await pool.close();
-  });
-
-  it("opens a profile requested during its clear only after the storage is deleted", async () => {
-    launches.persistent.mockImplementation(async () => makeContext() as unknown as BrowserContext);
-    const configuration = options();
-    const pool = new ServerBrowserContexts(configuration);
-    await pool.contextFor("work/team");
-    const removing = Promise.withResolvers<void>();
-    const removed = Promise.withResolvers<void>();
-    let deleted = false;
-    launches.rm.mockImplementationOnce(async () => {
-      removing.resolve();
-      await removed.promise;
-      deleted = true;
-    });
-    const launchedAfterDelete: Array<boolean> = [];
-    configuration.executable.mockImplementation(async () => {
-      launchedAfterDelete.push(deleted);
-      return "/test/chromium";
-    });
-    const clearing = pool.clearProfile("work/team");
-    const reopening = pool.contextFor("work/team");
-    await removing.promise;
-    removed.resolve();
-    await Promise.all([clearing, reopening]);
-    expect(launchedAfterDelete).toEqual([true]);
-    await pool.close();
   });
 
   it.each([undefined, "default"])(

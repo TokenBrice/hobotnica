@@ -78,7 +78,6 @@ function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSe
     continueThreadsAfterServerUpdate: true,
     keepAwakeWhileAgentsWork: false,
     enableAgentBrowserAccess: false,
-    enablePreviewTunnel: false,
     projectAgentBrowserAccessOverrides: {},
     defaultAutoPull: false,
     defaultProjectScripts: [],

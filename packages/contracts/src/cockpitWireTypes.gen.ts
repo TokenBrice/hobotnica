@@ -5529,7 +5529,6 @@ export interface WireServerSettings {
   readonly continueThreadsAfterServerUpdate: boolean;
   readonly keepAwakeWhileAgentsWork: boolean;
   readonly enableAgentBrowserAccess: boolean;
-  readonly enablePreviewTunnel: boolean;
   readonly projectAgentBrowserAccessOverrides: {
     readonly [key: string]: boolean;
   };
@@ -5686,7 +5685,6 @@ export interface WireClientServerSettingsPatch {
   readonly continueThreadsAfterServerUpdate?: boolean;
   readonly keepAwakeWhileAgentsWork?: boolean;
   readonly enableAgentBrowserAccess?: boolean;
-  readonly enablePreviewTunnel?: boolean;
   readonly projectAgentBrowserAccessOverrides?: {
     readonly [key: string]: boolean | null;
   };

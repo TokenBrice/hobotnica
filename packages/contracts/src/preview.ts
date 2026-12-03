@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { NonNegativeInt, PositiveInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { BROWSER_PROFILE_MAX_COUNT, BrowserProfile, BrowserProfileId } from "./browserProfile.ts";
+import { BrowserProfileId } from "./browserProfile.ts";
 
 const PREVIEW_URL_MAX_LENGTH = 2_048;
 const Url = TrimmedNonEmptyString.check(Schema.isMaxLength(PREVIEW_URL_MAX_LENGTH));
@@ -203,12 +203,6 @@ export const PreviewCloseInput = Schema.Struct({
 });
 export type PreviewCloseInput = typeof PreviewCloseInput.Type;
 
-export const PreviewReportProfilesInput = Schema.Struct({
-  profiles: Schema.Array(BrowserProfile).check(Schema.isMaxLength(BROWSER_PROFILE_MAX_COUNT)),
-  defaultProfileId: BrowserProfileId,
-});
-export type PreviewReportProfilesInput = typeof PreviewReportProfilesInput.Type;
-
 export const PreviewListInput = Schema.Struct({
   threadId: ThreadId,
 });
@@ -312,15 +306,6 @@ export class PreviewControlRequiredError extends Schema.TaggedError<PreviewContr
 ) {
   override get message() {
     return "Take control of the server browser and use its viewer controls.";
-  }
-}
-
-export class PreviewClearProfileError extends Schema.TaggedError<PreviewClearProfileError>()(
-  "PreviewClearProfileError",
-  { profileId: Schema.String, cause: Schema.Defect() },
-) {
-  override get message() {
-    return "The environment could not delete this browser profile's data.";
   }
 }
 

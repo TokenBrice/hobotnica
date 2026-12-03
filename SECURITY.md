@@ -205,7 +205,7 @@ The binary and operator-configured DSH home are within the server user's trust b
 - Board labels and notes are untrusted render-authored text. The Cockpit disables feedback actions for 500 ms after selection changes and requires an explicit host button click against the displayed selection. Feedback quotes fence render-authored text and label its provenance. Operator notes remain outside that quote.
 
 Each HTML preview gets a single-use Chromium process tree launched through Playwright, separate
-from the interactive preview browser, with a private temporary profile and an isolated browser
+from the preview automation browser, with a private temporary profile and an isolated browser
 context. A prewarmed spare contains only a blank page and runs with a dead proxy. There is no
 loopback SOCKS listener or TCP backlog while it is idle. The capture starts its own loopback
 listener after claim and configures the isolated context to use it. The proxy blocks local
