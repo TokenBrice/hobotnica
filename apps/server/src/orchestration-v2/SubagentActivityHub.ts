@@ -28,6 +28,10 @@ import {
   OrchestrationV2SubagentTelemetryError,
 } from "@hobotnica/contracts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  decodeDelegatedTaskLifecycle,
+  isDelegatedTaskLifecyclePaused,
+} from "@hobotnica/shared/delegatedTaskLifecycle";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -906,6 +910,21 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       (waveId === null ? undefined : waveTeams.get(waveId)?.name) ??
       base.rosterName;
     const seatIndex = subagent.seatIndex ?? base.seatIndex;
+    const lifecycle = decodeDelegatedTaskLifecycle(subagent);
+    const raw = lifecycle._tag === "Unrecognized" ? lifecycle.raw : undefined;
+    const isPaused = isDelegatedTaskLifecyclePaused(lifecycle) || raw?.workState === "paused";
+    const pause =
+      lifecycle._tag === "Paused"
+        ? lifecycle.pause
+        : lifecycle._tag === "Cancelling"
+          ? lifecycle.lastPause
+          : raw?.pause;
+    const cancellationReason =
+      lifecycle._tag === "StoppingForTimeout"
+        ? "execution_timeout"
+        : lifecycle._tag === "Settled"
+          ? lifecycle.cancellationReason
+          : raw?.cancellationReason;
     const {
       pause: _priorPause,
       workState: _priorWorkState,
@@ -915,12 +934,8 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     } = base;
     const next: SubagentTelemetryEntry = {
       ...entryWithoutPause,
-      ...(subagent.workState === "paused" && subagent.pause !== undefined
-        ? { workState: "paused" as const, pause: subagent.pause }
-        : {}),
-      ...(subagent.cancellationReason === undefined
-        ? {}
-        : { cancellationReason: subagent.cancellationReason }),
+      ...(isPaused && pause != null ? { workState: "paused" as const, pause } : {}),
+      ...(cancellationReason == null ? {} : { cancellationReason }),
       ...(subagent.executionTimeoutMs === undefined
         ? {}
         : { executionTimeoutMs: subagent.executionTimeoutMs }),
@@ -941,8 +956,8 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       effort,
       cwd: base.cwd ?? childMeta?.cwd ?? parentEntry?.cwd ?? parentMeta?.cwd ?? null,
       projectName,
-      phase: subagent.workState === "paused" ? "interrupted" : phase,
-      activeToolName: isTerminal || subagent.workState === "paused" ? null : base.activeToolName,
+      phase: isPaused ? "interrupted" : phase,
+      activeToolName: isTerminal || isPaused ? null : base.activeToolName,
       currentActivityLabel: label,
       latestSnippet: snippet,
       toolCallCount,
@@ -953,7 +968,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       failureClass,
       startedAtMs,
       updatedAtMs,
-      ...(subagent.workState === "paused" || subagent.status === "pending"
+      ...(isPaused || subagent.status === "pending"
         ? {}
         : { lastTurnActivityAtMs: lastTurnActivity(base, eventUpdatedAtMs) }),
       completedAtMs,

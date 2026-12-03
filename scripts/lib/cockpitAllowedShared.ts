@@ -1,5 +1,6 @@
 /** Effect-free `packages/shared/src` modules the cockpit may import at runtime; lint and smoke:artifact both enforce it. */
 export const COCKPIT_ALLOWED_SHARED_SOURCES = [
+  "delegatedTaskLifecycle.ts",
   "orchestrationV2Timeline.ts",
   "pinOrderKey.ts",
   "rosterMatch.ts",

@@ -9,6 +9,10 @@
   },
   "type": "module",
   "exports": {
+    "./delegatedTaskLifecycle": {
+      "types": "./src/delegatedTaskLifecycle.ts",
+      "import": "./src/delegatedTaskLifecycle.ts"
+    },
     "./orchestrationV2ThreadError": {
       "types": "./src/orchestrationV2ThreadError.ts",
       "import": "./src/orchestrationV2ThreadError.ts"
@@ -216,6 +220,10 @@
     "./testing/gitRepositoryEnv": {
       "types": "./src/testing/gitRepositoryEnv.ts",
       "import": "./src/testing/gitRepositoryEnv.ts"
+    },
+    "./testing/delegatedTaskLifecycleAudit": {
+      "types": "./src/testing/delegatedTaskLifecycleAudit.ts",
+      "import": "./src/testing/delegatedTaskLifecycleAudit.ts"
     },
     "./testing/symlinks": {
       "types": "./src/testing/symlinks.ts",

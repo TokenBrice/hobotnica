@@ -7,6 +7,10 @@ import {
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import {
+  decodeDelegatedTaskLifecycle,
+  isDelegatedTaskLifecyclePaused,
+} from "@hobotnica/shared/delegatedTaskLifecycle";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 
 import * as Cause from "effect/Cause";
@@ -457,10 +461,25 @@ function summarizeSubagentWithOverlay(
   subagent: ProjectionStore.ThreadSubagentPageRow,
   overlay: SubagentTelemetryEntry | undefined,
 ): OrchestrationV2SubagentSummary {
+  const lifecycle = decodeDelegatedTaskLifecycle(subagent);
+  const raw = lifecycle._tag === "Unrecognized" ? lifecycle.raw : undefined;
+  const isPaused = isDelegatedTaskLifecyclePaused(lifecycle) || raw?.workState === "paused";
+  const pause =
+    lifecycle._tag === "Paused"
+      ? lifecycle.pause
+      : lifecycle._tag === "Cancelling"
+        ? lifecycle.lastPause
+        : raw?.pause;
+  const cancellationReason =
+    lifecycle._tag === "StoppingForTimeout"
+      ? "execution_timeout"
+      : lifecycle._tag === "Settled"
+        ? lifecycle.cancellationReason
+        : raw?.cancellationReason;
   const promptPreview =
     truncateSummaryText(subagent.prompt, SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS) ?? "";
   const resultPreview = truncateSummaryText(
-    subagent.workState === "paused" ? (subagent.pause?.partialSummary ?? null) : subagent.result,
+    isPaused ? (pause?.partialSummary ?? null) : subagent.result,
     SUBAGENT_SUMMARY_PREVIEW_MAX_CHARS,
   );
   const effort =
@@ -512,22 +531,15 @@ function summarizeSubagentWithOverlay(
       null,
     effort,
     status: subagent.status,
-    phase:
-      subagent.workState === "paused"
-        ? "interrupted"
-        : (overlay?.phase ?? phaseFromSubagentStatus(subagent.status)),
-    ...(subagent.workState === "paused" && subagent.pause !== undefined
-      ? { workState: "paused" as const, pause: subagent.pause }
-      : {}),
-    ...(subagent.cancellationReason === undefined
-      ? {}
-      : { cancellationReason: subagent.cancellationReason }),
+    phase: isPaused ? "interrupted" : (overlay?.phase ?? phaseFromSubagentStatus(subagent.status)),
+    ...(isPaused && pause != null ? { workState: "paused" as const, pause } : {}),
+    ...(cancellationReason == null ? {} : { cancellationReason }),
     ...(subagent.executionTimeoutMs === undefined
       ? {}
       : { executionTimeoutMs: subagent.executionTimeoutMs }),
     promptPreview,
     resultPreview,
-    activeToolName: subagent.workState === "paused" ? null : (overlay?.activeToolName ?? null),
+    activeToolName: isPaused ? null : (overlay?.activeToolName ?? null),
     currentActivityLabel:
       overlay?.currentActivityLabel ??
       truncateSummaryText(subagent.progress ?? subagent.title, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS),
