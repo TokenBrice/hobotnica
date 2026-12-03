@@ -48,8 +48,6 @@ import { compactHobotnicaMcpToolOutput } from "@hobotnica/shared/toolOutput";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
-import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -1281,11 +1279,6 @@ const layerWorktreeToolkitRegistration = toolkitRegistration(
   WorktreeHandlers.layer,
 ).pipe(Layer.provide(WorktreeMcpService.layer));
 
-const layerPreviewControlsRegistration = toolkitRegistration(
-  PreviewControlsToolkit,
-  PreviewControlsHandlers.layer,
-);
-
 export const layerProjectRegistration = toolkitRegistration(ProjectToolkit, ProjectHandlers.layer);
 
 export const layerAttachmentToolkit = toolkitRegistration(
@@ -1337,7 +1330,6 @@ export const SERVER_MCP_TOOLKITS = [
   IssuesToolkit,
   MessageToolkit,
   OrchestratorToolkit,
-  PreviewControlsToolkit,
   PreviewSnapshotToolkit,
   PreviewStandardToolkit,
   ProjectToolkit,
@@ -1354,7 +1346,6 @@ export const layerTools = Layer.mergeAll(
   layerThreadToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,
-  layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
   layerIssuesToolkit,

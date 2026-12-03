@@ -695,7 +695,7 @@ const make = Effect.gen(function* () {
     const screenshot = yield* launching(
       executable,
       pool.withBrowser({ executable, noSandbox }, (browser) =>
-        HeadlessChrome.captureHtmlScreenshot(browser, {
+        browser.capture({
           html: inlined.html,
           width,
           urlFragment: htmlRenderThemeFragment(theme),

@@ -1,11 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Watches the fake browser's readiness file.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
-import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
@@ -18,13 +16,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Sink from "effect/Sink";
-import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
-import * as NodeFS from "node:fs";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -32,9 +27,12 @@ import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
 import {
-  captureHtmlScreenshot,
+  awaitProcessGroupExit,
+  BrowserLauncher,
   hasLiveLinuxProcessGroupMember,
   HtmlRenderBrowserError,
+  killProcessGroup,
+  type LaunchBrowser,
   ProcessGroupAlive,
 } from "./headlessChrome.ts";
 import * as WarmChromePool from "./warmChromePool.ts";
@@ -46,9 +44,7 @@ const layerHtmlRender = (
   installed: Effect.Effect<Option.Option<string>> = Effect.succeed(
     Option.fromUndefinedOr(executable),
   ),
-  browserLayer:
-    | Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>
-    | Layer.Layer<never> = Layer.empty,
+  browserLayer: Layer.Layer<never> = Layer.empty,
 ) =>
   HtmlRender.layer.pipe(
     Layer.provide(browserLayer),
@@ -73,134 +69,39 @@ const layerTest = layerHtmlRender();
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-const writeFakeBrowser = Effect.fn("HtmlRender.test.writeFakeBrowser")(function* (
-  executable: string,
-  exitRecord: string,
-  stallRecord?: string,
-  descendantProbePort?: number,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const node = yield* HostProcess.ExecutablePath;
-  yield* fileSystem.writeFileString(
-    executable,
-    `#!${node}
-const fs = require("node:fs");
-const stallRecord = ${JSON.stringify(stallRecord ?? null)};
-process.on("SIGTERM", () => {});
-const exitRecord = ${JSON.stringify(exitRecord)};
-const quit = () => { fs.writeFileSync(exitRecord, "asked to close"); process.exit(0); };
-const reply = (message) => fs.writeSync(4, JSON.stringify(message) + "\\0");
-const results = {
-  "Target.createBrowserContext": { browserContextId: "context" },
-  "Target.createTarget": { targetId: "page" },
-  "Target.attachToTarget": { sessionId: "session" },
-  "Runtime.evaluate": { result: { value: 100 } },
-  "Page.captureScreenshot": { data: "iVBORw0KGgo=" },
-};
-let buffered = "";
-fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
-  const messages = (buffered + chunk).split("\\0");
-  buffered = messages.pop();
-  for (const { id, method, sessionId } of messages.map((raw) => JSON.parse(raw))) {
-    if (method === "Browser.close") quit();
-    ${
-      descendantProbePort === undefined
-        ? ""
-        : `if (method === "Target.createTarget" && !fs.existsSync(exitRecord)) {
-      const code = ${JSON.stringify(
-        `process.on("SIGTERM", () => {});
-         ${processProbeSource(descendantProbePort)}
-         probe.once("connect", () => process.stdout.write("ready"));`,
-      )};
-      const descendant = require("node:child_process").spawn(
-        process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "ignore"] }
-      );
-      descendant.stdout.once("data", () => reply({ id, sessionId, result: results[method] }));
-      continue;
-    }`
-    }
-    if (method === "Runtime.evaluate" && stallRecord) {
-      fs.writeFileSync(stallRecord, "evaluating");
-      continue;
-    }
-    reply({ id, sessionId, result: results[method] ?? {} });
-    if (method === "Page.navigate") {
-      const value = "x" + "\u{1F600}".repeat(300);
-      const params = { type: "log", args: [{ type: "string", value }] };
-      reply({ sessionId, method: "Runtime.consoleAPICalled", params });
-      reply({ sessionId, method: "Page.loadEventFired", params: {} });
-    }
-  }
-});
-`,
-    { mode: 0o755 },
-  );
-});
-
-const decodeCommand = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      id: Schema.Number,
-      method: Schema.String,
-      sessionId: Schema.optional(Schema.String),
-      params: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-    }),
-  ),
-);
-const encodeReply = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-
-const fakeCdp = Effect.fn("HtmlRender.test.fakeCdp")(function* (
+// Stands in for Playwright's Chromium at the launcher seam; pids double as content heights.
+const fakeChrome = Effect.fn("HtmlRender.test.fakeChrome")(function* (
   options: {
     readonly holdStartup?: ReadonlyArray<number>;
     readonly holdLoad?: ReadonlyArray<number>;
     readonly holdRetirement?: ReadonlyArray<number>;
   } = {},
 ) {
-  const fakeBrowser = Effect.fnUntraced(function* (pid: number) {
-    const ready = Deferred.makeUnsafe();
-    const starting = Deferred.makeUnsafe();
-    const loading = Deferred.makeUnsafe();
-    const retiring = Deferred.makeUnsafe();
-    const disposed = Deferred.makeUnsafe();
-    const loadGate = Deferred.makeUnsafe();
-    const retirementGate = Deferred.makeUnsafe();
-    const output = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-    const exited = Deferred.makeUnsafe<ChildProcessSpawner.ExitCode>();
-    const exit = (code: number) =>
-      Deferred.succeed(exited, ChildProcessSpawner.ExitCode(code)).pipe(
-        Effect.andThen(Queue.end(output)),
-        Effect.asVoid,
-      );
-    return {
-      pid,
-      ready,
-      starting,
-      loading,
-      retiring,
-      disposed,
-      loadGate,
-      retirementGate,
-      output,
-      exited,
-      exit,
-    };
+  const fakeBrowser = (pid: number) => ({
+    pid,
+    ready: Deferred.makeUnsafe<void>(),
+    starting: Deferred.makeUnsafe<void>(),
+    loading: Deferred.makeUnsafe<void>(),
+    retiring: Deferred.makeUnsafe<void>(),
+    disposed: Deferred.makeUnsafe<void>(),
+    loadGate: Deferred.makeUnsafe<void>(),
+    retirementGate: Deferred.makeUnsafe<void>(),
+    exited: Deferred.makeUnsafe<void>(),
   });
-
-  const spawned = yield* Queue.unbounded<Effect.Success<ReturnType<typeof fakeBrowser>>>();
-  const loads = yield* Queue.unbounded<Effect.Success<ReturnType<typeof fakeBrowser>>>();
+  type FakeBrowser = ReturnType<typeof fakeBrowser>;
+  const spawned = yield* Queue.unbounded<FakeBrowser>();
+  const loads = yield* Queue.unbounded<FakeBrowser>();
   const live = new Set<number>();
   let peak = 0;
   let count = 0;
-  const spawner = ChildProcessSpawner.make((command) =>
+  const launch: LaunchBrowser = () =>
     Effect.gen(function* () {
-      assert(command._tag === "StandardCommand");
-      const input = command.options.additionalFds?.fd3;
-      assert(input?.type === "input" && input.stream);
-      const child = yield* fakeBrowser(++count);
+      const child = fakeBrowser(++count);
       live.add(child.pid);
       peak = Math.max(peak, live.size);
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
+          yield* awaitProcessGroupExit(child.pid, Effect.void);
           yield* Deferred.succeed(child.retiring, undefined);
           if (options.holdRetirement?.includes(child.pid))
             yield* Deferred.await(child.retirementGate);
@@ -209,67 +110,34 @@ const fakeCdp = Effect.fn("HtmlRender.test.fakeCdp")(function* (
         }),
       );
       yield* Queue.offer(spawned, child);
-
-      const reply = (message: unknown) =>
-        Queue.offer(child.output, new TextEncoder().encode(encodeReply(message) + "\0"));
-      const results: Record<string, unknown> = {
-        "Target.createBrowserContext": { browserContextId: "context" },
-        "Target.createTarget": { targetId: "target" },
-        "Target.attachToTarget": { sessionId: "session" },
-        "Runtime.evaluate": { result: { value: 100 + child.pid } },
-        "Page.captureScreenshot": { data: "iVBORw0KGgo=" },
-      };
-      yield* input.stream.pipe(
-        Stream.decodeText(),
-        Stream.runForEach(
-          Effect.fnUntraced(function* (chunk) {
-            const { id, method, sessionId, params } = decodeCommand(chunk.slice(0, -1));
-            if (method === "Browser.close") return yield* child.exit(0);
-            const warming = method === "Target.createTarget" && !params?.browserContextId;
-            if (warming) {
-              yield* Deferred.succeed(child.starting, undefined);
-              if (options.holdStartup?.includes(child.pid)) return;
-            }
-            yield* reply({ id, sessionId, result: results[method] ?? {} });
-            if (warming) yield* Deferred.succeed(child.ready, undefined);
-            if (method === "Page.navigate") {
-              yield* Deferred.succeed(child.loading, undefined);
-              yield* Queue.offer(loads, child);
-              const loaded = reply({ sessionId, method: "Page.loadEventFired" });
-              if (options.holdLoad?.includes(child.pid)) {
-                yield* Deferred.await(child.loadGate).pipe(
-                  Effect.andThen(loaded),
-                  Effect.forkScoped,
-                );
-              } else {
-                yield* loaded;
-              }
-            }
+      yield* Deferred.succeed(child.starting, undefined);
+      if (options.holdStartup?.includes(child.pid)) return yield* Effect.never;
+      yield* Deferred.succeed(child.ready, undefined);
+      return {
+        pid: child.pid,
+        isConnected: () => !Deferred.isDoneUnsafe(child.exited),
+        disconnected: Deferred.await(child.exited),
+        capture: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(child.loading, undefined);
+            yield* Queue.offer(loads, child);
+            if (options.holdLoad?.includes(child.pid)) yield* Deferred.await(child.loadGate);
+            const contentHeight = 100 + child.pid;
+            return {
+              png: "iVBORw0KGgo=",
+              contentHeight,
+              capturedHeight: contentHeight,
+              consoleMessages: [],
+            };
           }),
-        ),
-        Effect.orDie,
-        Effect.forkScoped,
-      );
-      return ChildProcessSpawner.makeHandle({
-        pid: ChildProcessSpawner.ProcessId(child.pid),
-        exitCode: Deferred.await(child.exited),
-        isRunning: Deferred.isDone(child.exited).pipe(Effect.map((done) => !done)),
-        kill: () => child.exit(1),
-        unref: Effect.succeed(Effect.void),
-        stdin: Sink.drain,
-        stdout: Stream.empty,
-        stderr: Stream.empty,
-        all: Stream.empty,
-        getInputFd: () => Sink.drain,
-        getOutputFd: () => Stream.fromQueue(child.output),
-      });
-    }),
-  );
-  return { spawner, live, spawned, loads, count: () => count, peak: () => peak };
+      };
+    });
+  const exit = (child: FakeBrowser) => Deferred.succeed(child.exited, undefined);
+  return { launch, exit, live, spawned, loads, count: () => count, peak: () => peak };
 });
 
 const createTestPool = Effect.fn("HtmlRender.test.createPool")(function* (
-  cdp: Effect.Success<ReturnType<typeof fakeCdp>>,
+  chrome: Effect.Success<ReturnType<typeof fakeChrome>>,
   options: {
     readonly ttlMs?: string;
     readonly rss?: boolean;
@@ -298,7 +166,7 @@ const createTestPool = Effect.fn("HtmlRender.test.createPool")(function* (
             ),
           ),
     }),
-    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, cdp.spawner),
+    Effect.provideService(BrowserLauncher, chrome.launch),
     Effect.provideService(FileSystem.FileSystem, { ...fs, ...options.proc }),
     Effect.provideService(HostProcess.Platform, options.rss ? "linux" : "darwin"),
     Effect.provideService(
@@ -312,14 +180,11 @@ const createTestPool = Effect.fn("HtmlRender.test.createPool")(function* (
     Scope.provide(scope),
   );
   const preview = pool.withBrowser({ executable: "fake-chromium", noSandbox: false }, (browser) =>
-    captureHtmlScreenshot(browser, {
-      html: "<p>Hi</p>",
-      width: 728,
-      appearance: "dark",
-      urlFragment: "",
-    }).pipe(Effect.as(browser.pid)),
+    browser
+      .capture({ html: "<p>Hi</p>", width: 728, appearance: "dark", urlFragment: "" })
+      .pipe(Effect.as(browser.pid)),
   );
-  const next = Queue.take(cdp.spawned);
+  const next = Queue.take(chrome.spawned);
   const spare = Effect.gen(function* () {
     const browser = yield* next;
     yield* Deferred.await(browser.ready);
@@ -356,9 +221,9 @@ const procSample = Effect.fn("HtmlRender.test.procSample")(function* () {
 describe("HTML preview Chromium pool", () => {
   it.effect("starts lazily and retires each claimed spare after one capture", () =>
     Effect.gen(function* () {
-      const cdp = yield* fakeCdp();
-      const { preview, next, spare, shutdown } = yield* createTestPool(cdp);
-      expect(cdp.count()).toBe(0);
+      const chrome = yield* fakeChrome();
+      const { preview, next, spare, shutdown } = yield* createTestPool(chrome);
+      expect(chrome.count()).toBe(0);
       expect(yield* preview).toBe(1);
       const cold = yield* next;
       const warm = yield* spare;
@@ -371,7 +236,7 @@ describe("HTML preview Chromium pool", () => {
       expect(replacement.pid).toBe(3);
       yield* shutdown;
       expect(yield* Deferred.isDone(replacement.disposed)).toBe(true);
-      expect(cdp.live.size).toBe(0);
+      expect(chrome.live.size).toBe(0);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -379,12 +244,12 @@ describe("HTML preview Chromium pool", () => {
     "holds allocation during idle TTL retirement and wakes queued captures on shutdown",
     () =>
       Effect.gen(function* () {
-        const cdp = yield* fakeCdp({
+        const chrome = yield* fakeChrome({
           holdRetirement: [2, 4],
           holdLoad: [5, 6],
           holdStartup: [7],
         });
-        const { preview, next, spare, shutdown } = yield* createTestPool(cdp, { ttlMs: "1000" });
+        const { preview, next, spare, shutdown } = yield* createTestPool(chrome, { ttlMs: "1000" });
         const retiringBrowsers = [];
         for (const pid of [1, 3]) {
           expect(yield* preview).toBe(pid);
@@ -401,15 +266,15 @@ describe("HTML preview Chromium pool", () => {
           Effect.flip,
           Effect.forkScoped({ startImmediately: true }),
         );
-        expect(cdp.count()).toBe(5);
-        expect([...cdp.live]).toEqual([2, 4, 5]);
+        expect(chrome.count()).toBe(5);
+        expect([...chrome.live]).toEqual([2, 4, 5]);
         // Process 2 has already exited, but its scope still owns a slot.
         const [firstRetiring, secondRetiring] = retiringBrowsers;
         assert(firstRetiring && secondRetiring);
         yield* Deferred.succeed(firstRetiring.retirementGate, undefined);
         const sixth = yield* next;
         yield* Deferred.await(sixth.loading);
-        expect([...cdp.live]).toEqual([4, 5, 6]);
+        expect([...chrome.live]).toEqual([4, 5, 6]);
 
         yield* Deferred.succeed(fifth.loadGate, undefined);
         expect(yield* Fiber.join(first)).toBe(5);
@@ -419,7 +284,7 @@ describe("HTML preview Chromium pool", () => {
           Effect.flip,
           Effect.forkScoped({ startImmediately: true }),
         );
-        expect(cdp.count()).toBe(7);
+        expect(chrome.count()).toBe(7);
         const closing = yield* shutdown.pipe(Effect.forkScoped({ startImmediately: true }));
         expect(yield* Fiber.join(queued)).toMatchObject({
           reason: "the preview service shut down",
@@ -429,15 +294,15 @@ describe("HTML preview Chromium pool", () => {
         });
         yield* Deferred.succeed(secondRetiring.retirementGate, undefined);
         yield* Fiber.join(closing);
-        expect(cdp.live.size).toBe(0);
-        expect(cdp.peak()).toBe(3);
+        expect(chrome.live.size).toBe(0);
+        expect(chrome.peak()).toBe(3);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("cancels an active load and an in-progress replacement without leaking", () =>
     Effect.gen(function* () {
-      const cdp = yield* fakeCdp({ holdLoad: [2], holdStartup: [3] });
-      const { preview, next, spare, shutdown } = yield* createTestPool(cdp);
+      const chrome = yield* fakeChrome({ holdLoad: [2], holdStartup: [3] });
+      const { preview, next, spare, shutdown } = yield* createTestPool(chrome);
       yield* preview;
       yield* next;
       const warm = yield* spare;
@@ -450,18 +315,18 @@ describe("HTML preview Chromium pool", () => {
       expect(yield* Deferred.isDone(warm.disposed)).toBe(true);
       yield* shutdown;
       expect(yield* Deferred.isDone(replacement.disposed)).toBe(true);
-      expect(cdp.live.size).toBe(0);
+      expect(chrome.live.size).toBe(0);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("retires a disconnected spare immediately and falls back to cold", () =>
     Effect.gen(function* () {
-      const cdp = yield* fakeCdp();
-      const { preview, next, spare } = yield* createTestPool(cdp);
+      const chrome = yield* fakeChrome();
+      const { preview, next, spare } = yield* createTestPool(chrome);
       yield* preview;
       yield* next;
       const warm = yield* spare;
-      yield* warm.exit(1);
+      yield* chrome.exit(warm);
       yield* Deferred.await(warm.disposed);
       expect(yield* preview).toBe(3);
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -469,51 +334,36 @@ describe("HTML preview Chromium pool", () => {
 
   // Linux /proc distinguishes a killed descendant awaiting reaping from a live one.
   describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("on Linux", () => {
-    it.effect(
-      "kills an early-exiting leader's surviving descendant before releasing its allocation",
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const directory = yield* fs.makeTempDirectoryScoped({
-            prefix: "hobotnica-orphan-browser-",
-          });
-          const executable = path.join(directory, "chrome-headless-shell");
-          const probe = yield* makeProcessProbe;
-          yield* writeFakeBrowser(
-            executable,
-            path.join(directory, "exited"),
-            undefined,
-            probe.port,
-          );
-
-          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-          const pool = yield* WarmChromePool.make().pipe(
-            Effect.provideService(
-              ChildProcessSpawner.ChildProcessSpawner,
-              ChildProcessSpawner.make((command) =>
-                // Bypass the installed spawner's own scope cleanup to exercise retirement itself.
-                spawner.spawn(command).pipe(Effect.tap((child) => child.unref)),
-              ),
-            ),
-          );
-          const capture = yield* pool
-            .withBrowser({ executable, noSandbox: false }, () => Effect.void)
-            .pipe(Effect.forkScoped);
-          const pid = yield* probe.started;
-          yield* Fiber.join(capture);
-          const status = yield* fs.readFileString(`/proc/${pid}/status`).pipe(Effect.option);
-          expect(Option.getOrElse(status, () => "State:\tZ")).toMatch(/^State:\s+Z/m);
-          yield* probe.exited;
-        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    it.effect("kills an early-exiting leader's surviving descendant before retirement ends", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const probe = yield* makeProcessProbe;
+        const descendant = `process.on("SIGTERM", () => {}); ${processProbeSource(probe.port)}`;
+        const leaderSource = `require("node:child_process").spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(descendant)}], { stdio: "ignore" }).unref();`;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const leader = yield* spawner.spawn(
+          ChildProcess.make(yield* HostProcess.ExecutablePath, ["-e", leaderSource], {
+            detached: true,
+            stdin: "ignore",
+          }),
+        );
+        const pid = yield* probe.started;
+        yield* leader.exitCode;
+        yield* awaitProcessGroupExit(leader.pid, killProcessGroup(leader.pid)).pipe(
+          TestClock.withLive,
+        );
+        const status = yield* fs.readFileString(`/proc/${pid}/status`).pipe(Effect.option);
+        expect(Option.getOrElse(status, () => "State:\tZ")).toMatch(/^State:\s+Z/m);
+        yield* probe.exited;
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   });
 
   it.effect("skips incomplete RSS snapshots and drains an oversized idle process tree", () =>
     Effect.gen(function* () {
-      const cdp = yield* fakeCdp();
+      const chrome = yield* fakeChrome();
       const { proc, reads, includeGrandchild } = yield* procSample();
-      const { preview, next, spare } = yield* createTestPool(cdp, { rss: true, proc });
+      const { preview, next, spare } = yield* createTestPool(chrome, { rss: true, proc });
       yield* preview;
       yield* next;
       const warm = yield* spare;
@@ -530,10 +380,10 @@ describe("HTML preview Chromium pool", () => {
 
   it.effect("interrupts an in-flight RSS scan and clears the spare timer on claim", () =>
     Effect.gen(function* () {
-      const cdp = yield* fakeCdp({ holdLoad: [2] });
+      const chrome = yield* fakeChrome({ holdLoad: [2] });
       const { proc, reads, interrupted } = yield* procSample();
       const timerInterrupted = yield* Deferred.make<void>();
-      const { preview, next, spare } = yield* createTestPool(cdp, {
+      const { preview, next, spare } = yield* createTestPool(chrome, {
         ttlMs: "11000",
         rss: true,
         proc,
@@ -560,38 +410,38 @@ describe("HTML preview Chromium pool", () => {
     "keeps a browser allocation reserved until POSIX confirms no live group members remain",
     () =>
       Effect.gen(function* () {
-        const cdp = yield* fakeCdp({ holdLoad: [2, 3] });
+        const chrome = yield* fakeChrome({ holdLoad: [2, 3] });
         let stuckAlive = true;
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             stuckAlive = false;
           }),
         );
-        const { preview } = yield* createTestPool(cdp, {
+        const { preview } = yield* createTestPool(chrome, {
           processGroupAlive: (pid) => Effect.sync(() => pid === 1 && stuckAlive),
         });
 
         const first = yield* preview.pipe(Effect.forkScoped);
-        const firstLoad = yield* Queue.take(cdp.loads);
+        const firstLoad = yield* Queue.take(chrome.loads);
         expect(firstLoad.pid).toBe(1);
         yield* TestClock.adjust(0);
         // Capture 1 finished its page work, but retirement stays held while group 1 has a live member.
         const second = yield* preview.pipe(Effect.forkScoped);
-        const secondLoad = yield* Queue.take(cdp.loads);
+        const secondLoad = yield* Queue.take(chrome.loads);
         expect(secondLoad.pid).toBe(2);
         const third = yield* preview.pipe(Effect.forkScoped);
-        const thirdLoad = yield* Queue.take(cdp.loads);
+        const thirdLoad = yield* Queue.take(chrome.loads);
         expect(thirdLoad.pid).toBe(3);
         const fourth = yield* preview.pipe(Effect.forkScoped({ startImmediately: true }));
         yield* TestClock.adjust("100 millis");
-        expect(cdp.count()).toBe(3);
-        expect(yield* Queue.size(cdp.loads)).toBe(0);
+        expect(chrome.count()).toBe(3);
+        expect(yield* Queue.size(chrome.loads)).toBe(0);
         expect(yield* Fiber.join(first).pipe(Effect.timeoutOption(0))).toEqual(Option.none());
 
         stuckAlive = false;
         yield* TestClock.adjust("50 millis");
         expect(yield* Fiber.join(first)).toBe(1);
-        const fourthLoad = yield* Queue.take(cdp.loads);
+        const fourthLoad = yield* Queue.take(chrome.loads);
         expect(fourthLoad.pid).toBe(4);
         yield* Deferred.succeed(secondLoad.loadGate, undefined);
         yield* Deferred.succeed(thirdLoad.loadGate, undefined);
@@ -638,24 +488,24 @@ describe("HTML preview Chromium pool", () => {
 describe("HTML preview capture concurrency", () => {
   it.effect("queues a third preview until one of two active captures finishes", () =>
     Effect.gen(function* () {
-      const cdp = yield* fakeCdp({ holdLoad: [1, 2, 3, 4] });
-      const browserLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, cdp.spawner);
+      const chrome = yield* fakeChrome({ holdLoad: [1, 2, 3, 4] });
+      const browserLayer = Layer.succeed(BrowserLauncher, chrome.launch);
       yield* Effect.gen(function* () {
         const htmlRender = yield* HtmlRender.HtmlRender;
         const preview = htmlRender.preview({ html: "<p>Hi</p>" });
         const first = yield* preview.pipe(Effect.forkScoped);
-        const firstLoad = yield* Queue.take(cdp.loads);
+        const firstLoad = yield* Queue.take(chrome.loads);
         const second = yield* preview.pipe(Effect.forkScoped);
-        const secondLoad = yield* Queue.take(cdp.loads);
+        const secondLoad = yield* Queue.take(chrome.loads);
         const third = yield* preview.pipe(Effect.forkScoped({ startImmediately: true }));
         yield* TestClock.adjust(0);
-        expect(cdp.count()).toBe(2);
-        expect(yield* Queue.size(cdp.loads)).toBe(0);
+        expect(chrome.count()).toBe(2);
+        expect(yield* Queue.size(chrome.loads)).toBe(0);
 
         yield* Deferred.succeed(firstLoad.loadGate, undefined);
         expect((yield* Fiber.join(first)).contentHeight).toBe(101);
-        const thirdLoad = yield* Queue.take(cdp.loads);
-        expect(cdp.peak()).toBeLessThanOrEqual(3);
+        const thirdLoad = yield* Queue.take(chrome.loads);
+        expect(chrome.peak()).toBeLessThanOrEqual(3);
         yield* Deferred.succeed(secondLoad.loadGate, undefined);
         yield* Deferred.succeed(thirdLoad.loadGate, undefined);
         expect((yield* Fiber.join(second)).contentHeight).toBe(102);
@@ -671,18 +521,18 @@ describe("HTML preview capture concurrency", () => {
     "captures two simultaneous previews while the spare is %s",
     (state) =>
       Effect.gen(function* () {
-        const cdp = yield* fakeCdp({
+        const chrome = yield* fakeChrome({
           holdStartup: state === "starting" ? [2] : [],
           holdLoad: [2, 3, 4],
         });
-        const browserLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, cdp.spawner);
+        const browserLayer = Layer.succeed(BrowserLauncher, chrome.launch);
         yield* Effect.gen(function* () {
           const htmlRender = yield* HtmlRender.HtmlRender;
           const preview = htmlRender.preview({ html: "<p>Hi</p>" });
           expect((yield* preview).contentHeight).toBe(101);
-          yield* Queue.take(cdp.loads);
-          yield* Queue.take(cdp.spawned);
-          const spare = yield* Queue.take(cdp.spawned);
+          yield* Queue.take(chrome.loads);
+          yield* Queue.take(chrome.spawned);
+          const spare = yield* Queue.take(chrome.spawned);
           yield* Deferred.await(state === "starting" ? spare.starting : spare.ready);
           yield* TestClock.adjust(0);
 
@@ -693,8 +543,8 @@ describe("HTML preview capture concurrency", () => {
             { concurrency: "unbounded" },
           ).pipe(Effect.forkScoped);
           yield* Deferred.succeed(gate, undefined);
-          const first = yield* Queue.take(cdp.loads);
-          const second = yield* Queue.take(cdp.loads);
+          const first = yield* Queue.take(chrome.loads);
+          const second = yield* Queue.take(chrome.loads);
           const captures = [first.pid, second.pid].sort((a, b) => a - b);
           if (state === "starting") {
             expect(captures).toEqual([3, 4]);
@@ -708,7 +558,7 @@ describe("HTML preview capture concurrency", () => {
             captures.map((pid) => 100 + pid),
           );
           expect(yield* Deferred.isDone(spare.disposed)).toBe(state === "ready");
-          expect(cdp.peak()).toBe(3);
+          expect(chrome.peak()).toBe(3);
         }).pipe(
           Effect.provide(layerHtmlRender("fake-chromium", undefined, browserLayer)),
           Effect.provideService(HostProcess.Platform, "linux"),
@@ -1172,8 +1022,8 @@ describe("HtmlRender", () => {
 
   it.effect("uses only the calling thread's 728 px dark preview for default publish height", () =>
     Effect.gen(function* () {
-      const cdp = yield* fakeCdp();
-      const browserLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, cdp.spawner);
+      const chrome = yield* fakeChrome();
+      const browserLayer = Layer.succeed(BrowserLauncher, chrome.launch);
       yield* Effect.gen(function* () {
         const htmlRender = yield* HtmlRender.HtmlRender;
         const html = "<p>Same page in both threads</p>";
@@ -1205,11 +1055,11 @@ describe("HtmlRender", () => {
     }),
   );
 
-  // Windows reports ENOENT asynchronously for this path instead of throwing ENOTDIR.
+  // The fake browsers are shebang scripts, which Windows cannot execute.
   describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "when the browser spawn throws synchronously",
+    "when the browser cannot start",
     () => {
-      it.live("reports a typed preview error", () =>
+      it.live("reports a missing executable as a typed preview error", () =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
@@ -1226,72 +1076,7 @@ describe("HtmlRender", () => {
           expect(error.message).toBe(
             "Headless Chrome could not render the page: the browser could not be started.",
           );
-          expect(error).toMatchObject({ cause: { code: "ENOTDIR" } });
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-      );
-    },
-  );
-
-  // The fake browser is a shebang script, which Windows cannot execute.
-  describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "when the browser cannot be signalled",
-    () => {
-      // A browser Hobotnica cannot signal, as under AppArmor in an LXC container, must still exit.
-      it.live("asks the browser to close when the preview finishes instead of signalling it", () =>
-        Effect.gen(function* () {
-          const fileSystem = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const directory = yield* fileSystem.makeTempDirectoryScoped({
-            prefix: "hobotnica-fake-browser-",
-          });
-          const executable = path.join(directory, "chrome-headless-shell");
-          const exitRecord = path.join(directory, "exited");
-          yield* writeFakeBrowser(executable, exitRecord);
-
-          const preview = yield* HtmlRender.HtmlRender.use((htmlRender) =>
-            htmlRender.preview({ html: "<p>x</p>" }),
-          ).pipe(Effect.provide(layerHtmlRender(executable)));
-          const logged = preview.consoleMessages[0]?.text ?? "";
-          expect(logged.isWellFormed()).toBe(true);
-          expect(logged).toHaveLength(500);
-
-          const exitedBy = yield* fileSystem.readFileString(exitRecord).pipe(Effect.option);
-          expect(Option.getOrElse(exitedBy, () => "killed by a signal")).toBe("asked to close");
-        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-      );
-
-      it.effect("reports a typed timeout when the browser never settles", () =>
-        Effect.gen(function* () {
-          const fileSystem = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const directory = yield* fileSystem.makeTempDirectoryScoped({
-            prefix: "hobotnica-fake-browser-",
-          });
-          const executable = path.join(directory, "chrome-headless-shell");
-          const stallRecord = path.join(directory, "evaluating");
-          yield* writeFakeBrowser(executable, path.join(directory, "exited"), stallRecord);
-
-          const rendering = yield* HtmlRender.HtmlRender.use((htmlRender) =>
-            htmlRender.preview({ html: "<p>x</p>", width: 800, appearance: "light" }),
-          ).pipe(Effect.provide(layerHtmlRender(executable)), Effect.flip, Effect.forkScoped);
-
-          yield* Effect.callback<void>((resume) => {
-            const ready = () => {
-              watcher.close();
-              resume(Effect.void);
-            };
-            const watcher = NodeFS.watch(directory, (_event, name) => {
-              if (name === "evaluating") ready();
-            });
-            if (NodeFS.existsSync(stallRecord)) ready();
-            return Effect.sync(() => watcher.close());
-          });
-          yield* TestClock.adjust("5 seconds");
-
-          const error = yield* Fiber.join(rendering);
-          expect(error).toBeInstanceOf(HtmlRenderBrowserError);
-          expect(error).toMatchObject({ reason: "the page did not settle" });
-        }).pipe(Effect.provide(NodeServices.layer)),
       );
 
       it.live("names this server's home in the browser setup command", () =>

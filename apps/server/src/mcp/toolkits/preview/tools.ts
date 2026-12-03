@@ -19,6 +19,7 @@ import {
   PreviewAutomationStatus,
   PreviewAutomationTabTargetInput,
   PreviewAutomationWaitForInput,
+  PreviewTabId,
 } from "@hobotnica/contracts";
 import * as Struct from "effect/Struct";
 import * as Schema from "effect/Schema";
@@ -27,6 +28,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as PreviewManager from "../../../preview/Manager.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -244,6 +246,17 @@ const PreviewConfigureTool = safeBrowserTool(
     .annotate(Tool.Idempotent, true),
 );
 
+const PreviewCloseTool = Tool.make("hobotnica_preview_close", {
+  description: "Close a thread-owned preview tab, including your own check tab when done.",
+  parameters: Schema.Struct({ tabId: PreviewTabId }),
+  success: Schema.Struct({}),
+  failure: PreviewToolFailure,
+  failureMode: "return",
+  dependencies: [...dependencies, PreviewManager.PreviewManager],
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutPreview);
+
 export const PreviewToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewStatusTool,
@@ -254,6 +267,7 @@ export const PreviewToolkit = Toolkit.make(
   PreviewActTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
+  PreviewCloseTool,
 );
 
 export const PreviewStandardToolkit = Toolkit.make(
@@ -265,6 +279,7 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewActTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
+  PreviewCloseTool,
 );
 
 export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);

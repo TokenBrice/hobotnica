@@ -620,6 +620,21 @@ function findErrorCause<A>(error: unknown, matches: (value: unknown) => value is
 
 const displayShellOptions = { isolateUnreadable: true } as const;
 
+// Decoded wire inputs never hold undefined; this only narrows their optional keys.
+const definedFields = <T extends object>(value: T) =>
+  Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as {
+    [K in keyof T as undefined extends T[K] ? never : K]: T[K];
+  } & { [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined> };
+
+const THREAD_LAUNCH_FAILURE_OPERATIONS: Partial<Record<string, string>> = {
+  AttachmentClaimError: "claim-attachments",
+  ThreadManagementProviderInstanceDisabledError: "validate-provider",
+  ThreadLaunchBaseRefError: "validate-branch",
+  ThreadLaunchBranchExistsError: "validate-branch",
+  ThreadLaunchBranchConflictError: "validate-branch",
+  ThreadLaunchNotRepositoryError: "validate-branch",
+};
+
 export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
   function* (input: {
     readonly threadId: ThreadId;
@@ -1454,11 +1469,16 @@ export const layerWsRpc = (
       const ownerConnection = localOwner ? Symbol() : undefined;
       const presenceConnection = ownerConnection ?? Symbol();
 
-      const localOwnerRequired = () =>
-        new EnvironmentAuthorizationError({
-          message: "A local owner session is required for this workstation integration.",
-          requiredScope: AuthOrchestrationOperateScope,
-        });
+      // Workstation integrations act on this machine, so only a local owner session may call them.
+      const ownerOnly = <A, E, R>(use: (connection: symbol) => Effect.Effect<A, E, R>) =>
+        ownerConnection === undefined
+          ? Effect.fail(
+              new EnvironmentAuthorizationError({
+                message: "A local owner session is required for this workstation integration.",
+                requiredScope: AuthOrchestrationOperateScope,
+              }),
+            )
+          : use(ownerConnection);
 
       const ownerDrain = (
         use: (
@@ -1478,37 +1498,37 @@ export const layerWsRpc = (
           ownerDrain((service) => service.request(input)),
         [WS_METHODS.systemCancelDrain]: () => ownerDrain((service) => service.cancel),
         [ORCHESTRATION_V2_WS_METHODS.getQuotaSwitchOffer]: ({ threadId }) =>
-          !localOwner
-            ? Effect.fail(localOwnerRequired())
-            : threadManagement.getQuotaSwitchOffer(threadId).pipe(
-                Effect.mapError(
-                  () =>
-                    new OrchestrationV2GetThreadProjectionError({
-                      threadId,
-                      message: "Could not load quota switch options.",
-                    }),
-                ),
+          ownerOnly(() =>
+            threadManagement.getQuotaSwitchOffer(threadId).pipe(
+              Effect.mapError(
+                () =>
+                  new OrchestrationV2GetThreadProjectionError({
+                    threadId,
+                    message: "Could not load quota switch options.",
+                  }),
               ),
+            ),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.switchQuotaAndContinue]: (input) =>
-          !localOwner
-            ? Effect.fail(localOwnerRequired())
-            : startup.enqueueCommand(threadManagement.switchQuotaAndContinue(input)).pipe(
-                Effect.mapError(
-                  () =>
-                    new OrchestrationV2DispatchCommandError({
-                      commandId: input.commandId,
-                      commandType: "thread.quota.switch",
-                      message: "Could not switch providers and continue.",
-                    }),
-                ),
+          ownerOnly(() =>
+            startup.enqueueCommand(threadManagement.switchQuotaAndContinue(input)).pipe(
+              Effect.mapError(
+                () =>
+                  new OrchestrationV2DispatchCommandError({
+                    commandId: input.commandId,
+                    commandType: "thread.quota.switch",
+                    message: "Could not switch providers and continue.",
+                  }),
               ),
+            ),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.getQuotaPools]: () =>
-          !localOwner
-            ? Effect.fail(localOwnerRequired())
-            : getQuotaPoolAggregates(
-                providerRegistry.getProviders,
-                serverEnvironment.getEnvironmentId,
-              ),
+          ownerOnly(() =>
+            getQuotaPoolAggregates(
+              providerRegistry.getProviders,
+              serverEnvironment.getEnvironmentId,
+            ),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
@@ -1663,45 +1683,10 @@ export const layerWsRpc = (
                     .pipe(
                       Effect.andThen(
                         ThreadMessageIntake.launchThread({
-                          commandId: input.commandId,
-                          ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-                          ...(input.reuseExistingThread === undefined
-                            ? {}
-                            : { reuseExistingThread: input.reuseExistingThread }),
-                          projectId: input.projectId,
-                          title: input.title,
-                          ...(input.generateTitle === undefined
-                            ? {}
-                            : { generateTitle: input.generateTitle }),
-                          modelSelection: input.modelSelection,
-                          ...(input.selectionSource === undefined
-                            ? {}
-                            : { selectionSource: input.selectionSource }),
-                          runtimeMode: input.runtimeMode,
-                          ...(input.interactionMode === undefined
-                            ? {}
-                            : { interactionMode: input.interactionMode }),
-                          workspaceStrategy: input.workspaceStrategy,
+                          ...definedFields({ ...input, initialMessage: undefined }),
                           ...(input.initialMessage === undefined
                             ? {}
-                            : {
-                                initialMessage: {
-                                  ...(input.initialMessage.messageId === undefined
-                                    ? {}
-                                    : { messageId: input.initialMessage.messageId }),
-                                  text: input.initialMessage.text,
-                                  attachments: input.initialMessage.attachments,
-                                  ...(input.initialMessage.context === undefined
-                                    ? {}
-                                    : { context: input.initialMessage.context }),
-                                  ...(input.initialMessage.suppressedRosterIds === undefined
-                                    ? {}
-                                    : {
-                                        suppressedRosterIds:
-                                          input.initialMessage.suppressedRosterIds,
-                                      }),
-                                },
-                              }),
+                            : { initialMessage: definedFields(input.initialMessage) }),
                           createdBy: "user",
                           creationSource: input.creationSource ?? "web",
                         }),
@@ -1714,77 +1699,22 @@ export const layerWsRpc = (
                     ...result,
                     projection: projectThreadProjectionForWire(result.projection),
                   })),
-                  Effect.catchTags({
-                    AttachmentClaimError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        message: cause.message,
-                        operation: "claim-attachments",
-                        cause,
-                      }),
-                    ThreadLaunchError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        message: "Failed to launch thread",
-                        operation: cause.operation,
-                        cause,
-                      }),
-                    ServerRuntimeStartupError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        message: "Failed to launch thread",
-                        cause,
-                      }),
-                    ThreadManagementProviderInstanceDisabledError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        message: cause.message,
-                        operation: "validate-provider",
-                        cause,
-                      }),
-                    ThreadLaunchBaseRefError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        message: cause.message,
-                        operation: "validate-branch",
-                        cause,
-                      }),
-                    ThreadLaunchBranchExistsError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        message: cause.message,
-                        operation: "validate-branch",
-                        cause,
-                      }),
-                    ThreadLaunchBranchConflictError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        message: cause.message,
-                        operation: "validate-branch",
-                        cause,
-                      }),
-                    ThreadLaunchNotRepositoryError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        message: cause.message,
-                        operation: "validate-branch",
-                        cause,
-                      }),
-                    TaskFolderError: (cause) =>
-                      new OrchestrationV2ThreadLaunchError({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        message: cause.message,
-                        cause,
-                      }),
+                  Effect.mapError((cause) => {
+                    const operation =
+                      cause._tag === "ThreadLaunchError"
+                        ? cause.operation
+                        : THREAD_LAUNCH_FAILURE_OPERATIONS[cause._tag];
+                    return new OrchestrationV2ThreadLaunchError({
+                      commandId: input.commandId,
+                      projectId: input.projectId,
+                      message:
+                        cause._tag === "ThreadLaunchError" ||
+                        cause._tag === "ServerRuntimeStartupError"
+                          ? "Failed to launch thread"
+                          : cause.message,
+                      ...(operation === undefined ? {} : { operation }),
+                      cause,
+                    });
                   }),
                 ),
             ),
@@ -1848,19 +1778,16 @@ export const layerWsRpc = (
               ),
           ),
         [WS_METHODS.cockpitMarkWindowPresence]: (input) =>
-          ownerConnection === undefined
-            ? Effect.fail(localOwnerRequired())
-            : backgroundPolicy
-                .markWindowVisibility(
-                  { connection: ownerConnection, windowId: input.windowId },
-                  input.visible,
-                )
-                .pipe(
-                  Effect.andThen(
-                    cockpitUiCommandHub?.markWindowPresence(ownerConnection, input) ??
-                      Effect.succeed(false),
-                  ),
+          ownerOnly((connection) =>
+            backgroundPolicy
+              .markWindowVisibility({ connection, windowId: input.windowId }, input.visible)
+              .pipe(
+                Effect.andThen(
+                  cockpitUiCommandHub?.markWindowPresence(connection, input) ??
+                    Effect.succeed(false),
                 ),
+              ),
+          ),
         [WS_METHODS.secretsAnswerRequest]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(secretRequests.answer(input)),
@@ -2156,10 +2083,10 @@ export const layerWsRpc = (
                 }),
             ),
           ),
-        [WS_METHODS.shellOpenInEditor]: (input) =>
-          input.editor === "githobotnica" && !localOwner
-            ? Effect.fail(localOwnerRequired())
-            : externalLauncher.launchEditor(input),
+        [WS_METHODS.shellOpenInEditor]: (input) => {
+          const launch = () => externalLauncher.launchEditor(input);
+          return input.editor === "githobotnica" ? ownerOnly(launch) : launch();
+        },
         [WS_METHODS.shellOpenExternal]: (input) => externalLauncher.openExternal(input.url),
         [WS_METHODS.filesystemBrowse]: (input) =>
           workspaceEntries.browse(input).pipe(

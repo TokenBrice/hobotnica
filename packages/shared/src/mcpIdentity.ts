@@ -116,7 +116,6 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "preview_act",
   "preview_evaluate",
   "preview_wait_for",
-  // previewControls
   "hobotnica_preview_close",
   // project
   "hobotnica_thread_launch",

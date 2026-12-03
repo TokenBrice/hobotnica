@@ -5,6 +5,7 @@ import { ThreadId } from "@hobotnica/contracts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { htmlRenderFrameHeight } from "@hobotnica/shared/htmlRender";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -22,7 +23,7 @@ import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { MISSING_TEST_BROWSER, testBrowserExecutable } from "../testUtils/testBrowser.ts";
-import { captureHtmlScreenshot, launchBrowser } from "./headlessChrome.ts";
+import { launchBrowser } from "./headlessChrome.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 
 // Real-Chromium cases; CI runs them in the test_server_browser job (see serverCiExcludes.ts).
@@ -103,6 +104,35 @@ describe("HtmlRender in a real browser", () => {
         }
       }).pipe(Effect.provide(layerHtmlRender(executable)));
     }),
+  );
+
+  it.live("measures cold and warm captures and clips long console messages", (ctx) =>
+    Effect.gen(function* () {
+      const executable = yield* Effect.sync(() => testBrowserExecutable());
+      if (!executable) return ctx.skip(MISSING_TEST_BROWSER);
+      const noSandbox = PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment);
+      // A cold capture launches first; a warm one claims the pool's already launched spare.
+      const started = yield* Clock.currentTimeMillis;
+      const browser = yield* launchBrowser({ executable, noSandbox });
+      const launched = yield* Clock.currentTimeMillis;
+      const capture = yield* browser.capture({
+        html: `<p>Report</p><script>console.log("x" + "\u{1F600}".repeat(300));</script>`,
+        appearance: "dark",
+        width: 728,
+        urlFragment: "",
+      });
+      const captured = yield* Clock.currentTimeMillis;
+      const cold = captured - started;
+      const warm = captured - launched;
+      yield* Effect.promise(() =>
+        ctx.annotate(`HTML preview capture latency: cold ${cold} ms, warm ${warm} ms`),
+      );
+      expect(warm).toBeLessThanOrEqual(cold);
+      expect(cold).toBeLessThan(20_000);
+      const logged = capture.consoleMessages[0]?.text ?? "";
+      expect(logged.isWellFormed()).toBe(true);
+      expect(logged).toHaveLength(500);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("matches preview media queries and text colors to the requested appearance", (ctx) =>
@@ -196,7 +226,7 @@ describe("HtmlRender in a real browser", () => {
           noSandbox: PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment),
         });
         expect(listen).not.toHaveBeenCalled();
-        const screenshot = yield* captureHtmlScreenshot(browser, {
+        const screenshot = yield* browser.capture({
           html: [
             `<img src="http://${publicFixture.host}/image.png" onload="console.log('public loaded')">`,
             ...[

@@ -5,14 +5,18 @@ import * as FileSystem from "effect/FileSystem";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
-import { HtmlRenderBrowserError, launchBrowser, withCaptureTimeout } from "./headlessChrome.ts";
+import {
+  BrowserLauncher,
+  type HeadlessBrowser,
+  HtmlRenderBrowserError,
+  type LaunchBrowser,
+  type LaunchInput,
+  withCaptureTimeout,
+} from "./headlessChrome.ts";
 
 const MAX_ALLOCATED_BROWSERS = 3;
 const RSS_SAMPLE_INTERVAL = "10 seconds";
 const MIB = 1024 ** 2;
-
-type Browser = Effect.Success<ReturnType<typeof launchBrowser>>;
-type LaunchInput = Parameters<typeof launchBrowser>[0];
 
 const readProcessTreeRss = Effect.fn("warmChromePool.readProcessTreeRss")(
   function* (rootPid: number) {
@@ -66,14 +70,13 @@ interface Spare {
   readonly claimed: Deferred.Deferred<void>;
   readonly released: Deferred.Deferred<void>;
   readonly retired: Deferred.Deferred<void>;
-  browser?: Browser;
+  browser?: HeadlessBrowser;
 }
 
 export const make = Effect.fn("warmChromePool.make")(function* () {
+  const launchBrowser = yield* BrowserLauncher;
   const services =
-    yield* Effect.context<
-      Exclude<Effect.Services<ReturnType<typeof launchBrowser>>, Scope.Scope>
-    >();
+    yield* Effect.context<Exclude<Effect.Services<ReturnType<LaunchBrowser>>, Scope.Scope>>();
   const env = yield* HostProcess.Environment;
   const idleTtl = positiveInteger(env.HOBOTNICA_HTML_PREVIEW_IDLE_TTL_MS, 120_000);
   const maxRss = positiveInteger(env.HOBOTNICA_HTML_PREVIEW_IDLE_RSS_MIB, 512) * MIB;
@@ -162,7 +165,7 @@ export const make = Effect.fn("warmChromePool.make")(function* () {
 
   const withBrowser = <A>(
     input: LaunchInput,
-    capture: (browser: Browser) => Effect.Effect<A, HtmlRenderBrowserError>,
+    capture: (browser: HeadlessBrowser) => Effect.Effect<A, HtmlRenderBrowserError>,
   ) =>
     Effect.raceFirst(
       Effect.uninterruptibleMask((restore) =>

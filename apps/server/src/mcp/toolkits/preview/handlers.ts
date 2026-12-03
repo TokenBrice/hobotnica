@@ -21,6 +21,8 @@ import {
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import { unavailable } from "../../threadAccess.ts";
+import * as PreviewManager from "../../../preview/Manager.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
 
 /** Whether a preview the agent
@@ -173,6 +175,21 @@ const handlers = {
   ),
   preview_wait_for: McpToolAccess.readsAsCaller((input) =>
     invokeTargeted<object>("waitFor", input, input.timeoutMs),
+  ),
+  hobotnica_preview_close: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+      const manager = yield* PreviewManager.PreviewManager;
+      const threadId = scope.thread.threadId;
+      const { sessions } = yield* manager.list({ threadId });
+      if (sessions.some(({ tabId, runtime }) => tabId === input.tabId && runtime === "server")) {
+        const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+        yield* broker.invoke({ scope, operation: "close", input: {}, tabId: input.tabId });
+      } else {
+        yield* manager.close({ threadId, tabId: input.tabId }).pipe(Effect.mapError(unavailable));
+      }
+      return {};
+    }),
   ),
 } satisfies McpToolAccess.Handlers<typeof PreviewToolkit.tools>;
 

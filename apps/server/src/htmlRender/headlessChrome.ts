@@ -7,15 +7,16 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import { constVoid } from "effect/Function";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import * as ChildProcess from "effect/process/ChildProcess";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import type * as Scope from "effect/Scope";
+import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 
 import { ANTI_PHONE_HOME_CHROMIUM_ARGS } from "../preview/PreviewBrowser.ts";
+import { NO_SANDBOX_SIGNATURE } from "../preview/PreviewBrowserHost.ts";
+import { loadPlaywright } from "../preview/ServerBrowserContexts.ts";
 import { publicProxy } from "./publicProxy.ts";
 
 export class HtmlRenderBrowserError extends Schema.TaggedError<HtmlRenderBrowserError>()(
@@ -24,91 +25,84 @@ export class HtmlRenderBrowserError extends Schema.TaggedError<HtmlRenderBrowser
     reason: Schema.String,
     cause: Schema.optional(Schema.Defect()),
     output: Schema.optional(Schema.String),
-    exitCode: Schema.optional(Schema.Number),
-    signal: Schema.optional(Schema.String),
   },
 ) {
   override get message(): string {
-    const exit =
-      this.exitCode !== undefined
-        ? ` (exit code ${this.exitCode})`
-        : this.signal !== undefined
-          ? ` (signal ${this.signal})`
-          : "";
-    return `Headless Chrome could not render the page: ${this.reason}${exit}.`;
+    return `Headless Chrome could not render the page: ${this.reason}.`;
   }
 }
-
-type BrowserFailure = HtmlRenderBrowserError;
 
 export interface ConsoleMessage {
   readonly level: "log" | "info" | "warning" | "error";
   readonly text: string;
 }
 
+export interface CaptureInput {
+  readonly html: string;
+  readonly width: number;
+  readonly urlFragment: string;
+  readonly appearance: ThemeAppearance;
+}
+
+export interface Capture {
+  readonly png: string;
+  readonly contentHeight: number;
+  readonly capturedHeight: number;
+  readonly consoleMessages: ReadonlyArray<ConsoleMessage>;
+}
+
+export interface HeadlessBrowser {
+  readonly pid: number;
+  readonly isConnected: () => boolean;
+  readonly disconnected: Effect.Effect<void>;
+  readonly capture: (input: CaptureInput) => Effect.Effect<Capture, HtmlRenderBrowserError>;
+}
+
+export interface LaunchInput {
+  readonly executable: string;
+  readonly noSandbox: boolean;
+}
+
 const MAX_CONSOLE_MESSAGES = 20;
 const MAX_CONSOLE_TEXT_CHARS = 500;
 const VIEWPORT_HEIGHT = 800;
+const LAUNCH_TIMEOUT_MS = 20_000;
 const CAPTURE_TIMEOUT = "20 seconds";
 const COMMAND_TIMEOUT = "5 seconds";
+const CLOSE_TIMEOUT = "2 seconds";
 const PROXY_BYPASS_LIST = "<-loopback>";
 // Chrome blocks file access; images arrive inlined. Browser-only .localhost permits secure contexts and HTTP resources.
 // publicProxy blocks local networks; intercepting main-frame navigations and forbidding popups keeps captures isolated.
 const PAGE_ORIGIN = "http://hobotnica-page.localhost";
 const PAGE_URL = `${PAGE_ORIGIN}/page.html`;
 const PAGE_NAME = "page.html";
+// Previews have no use for WebRTC, whose ICE servers can make the browser resolve names outside the proxy.
+const REMOVE_WEBRTC = "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;";
+const PAGE_RESPONSE = {
+  responseCode: 200,
+  responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
+};
+const NAVIGATION_BLOCKED_RESPONSE = {
+  responseCode: 403,
+  responseHeaders: [
+    { name: "Content-Type", value: "text/html; charset=utf-8" },
+    {
+      name: "Content-Security-Policy",
+      // CDP still needs to run the paint probe in the opaque-origin document.
+      value: "default-src 'none'; img-src data:; sandbox allow-scripts",
+    },
+  ],
+  body: Buffer.from(
+    '<!doctype html><link rel="icon" href="data:,"><p>Navigation blocked by Hobotnica.</p>',
+  ).toString("base64"),
+};
 
-const textEncoder = new TextEncoder();
-
-// Pages reach 25 MiB; use Node's encoder.
-const pageBody = (html: string) =>
-  Buffer.from(Buffer.from(html, "utf8").toString("base64"), "latin1");
-
-const CdpMessage = Schema.fromJsonString(
-  Schema.Struct({
-    id: Schema.optional(Schema.Number),
-    method: Schema.optional(Schema.String),
-    sessionId: Schema.optional(Schema.String),
-    params: Schema.optional(Schema.Unknown),
-    result: Schema.optional(Schema.Unknown),
-    error: Schema.optional(Schema.Struct({ message: Schema.String })),
-  }),
-);
-const decodeCdpMessage = Schema.decodeUnknownOption(CdpMessage);
-const encodeCdpCommand = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-const RemoteObject = Schema.Struct({
-  type: Schema.String,
-  value: Schema.optional(Schema.Unknown),
-  description: Schema.optional(Schema.String),
-});
-const decodeConsoleApiCalled = Schema.decodeUnknownOption(
-  Schema.Struct({ type: Schema.String, args: Schema.Array(RemoteObject) }),
-);
-const decodeExceptionThrown = Schema.decodeUnknownOption(
-  Schema.Struct({
-    exceptionDetails: Schema.Struct({
-      text: Schema.String,
-      exception: Schema.optional(RemoteObject),
-    }),
-  }),
-);
-const decodeRequestPaused = Schema.decodeUnknownOption(
-  Schema.Struct({
-    requestId: Schema.String,
-    request: Schema.Struct({ url: Schema.String }),
-    frameId: Schema.optional(Schema.String),
-    resourceType: Schema.optional(Schema.String),
-  }),
-);
-const decodeLogEntryAdded = Schema.decodeUnknownOption(
-  Schema.Struct({
-    entry: Schema.Struct({
-      level: Schema.String,
-      text: Schema.String,
-      url: Schema.optional(Schema.String),
-    }),
-  }),
-);
+// Wait for fonts and two paint frames to capture late layout.
+const SETTLE_EXPRESSION =
+  "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))";
+// scrollHeight is at least viewport height; use the root box for shorter pages.
+const MEASURE_EXPRESSION =
+  "(() => { const root = document.documentElement; return root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height; })()";
 
 const clipConsoleText = (text: string) => {
   if (text.length <= MAX_CONSOLE_TEXT_CHARS) return text;
@@ -119,7 +113,11 @@ const clipConsoleText = (text: string) => {
   return `${text.slice(0, end)}…`;
 };
 
-const remoteObjectText = (value: typeof RemoteObject.Type) =>
+const remoteObjectText = (value: {
+  readonly type: string;
+  readonly value?: unknown;
+  readonly description?: string;
+}) =>
   typeof value.value === "string"
     ? value.value
     : (value.description ?? (value.value === undefined ? value.type : String(value.value)));
@@ -136,41 +134,6 @@ const CONSOLE_LEVELS: Readonly<Record<string, ConsoleMessage["level"]>> = {
   error: "error",
   assert: "error",
 };
-
-const consoleMessageFromEvent = (method: string, params: unknown): ConsoleMessage | undefined => {
-  if (method === "Runtime.consoleAPICalled") {
-    const event = Option.getOrUndefined(decodeConsoleApiCalled(params));
-    const level = event === undefined ? undefined : CONSOLE_LEVELS[event.type];
-    return event && level ? { level, text: event.args.map(remoteObjectText).join(" ") } : undefined;
-  }
-  if (method === "Runtime.exceptionThrown") {
-    const details = Option.getOrUndefined(decodeExceptionThrown(params))?.exceptionDetails;
-    return details
-      ? { level: "error", text: details.exception?.description ?? details.text }
-      : undefined;
-  }
-  if (method === "Log.entryAdded") {
-    const entry = Option.getOrUndefined(decodeLogEntryAdded(params))?.entry;
-    return entry && (entry.level === "error" || entry.level === "warning")
-      ? { level: entry.level, text: entry.url ? `${entry.text} ${entry.url}` : entry.text }
-      : undefined;
-  }
-  return undefined;
-};
-
-// Wait for fonts and two paint frames to capture late layout.
-const SETTLE_EXPRESSION =
-  "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))";
-// scrollHeight is at least viewport height; use the root box for shorter pages.
-const MEASURE_EXPRESSION =
-  "(() => { const root = document.documentElement; return root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height; })()";
-
-const Ignored = Schema.Unknown;
-const Navigation = Schema.Struct({ errorText: Schema.optional(Schema.String) });
-const Measured = Schema.Struct({ result: Schema.Struct({ value: Schema.Finite }) });
-
-// Effect's spawner names the signal that ended a child only in its error message.
-const EXIT_SIGNAL = /signal: '(SIG[A-Z0-9]+)'/;
 
 function parseLinuxProcStat(
   stat: string,
@@ -238,467 +201,68 @@ export const ProcessGroupAlive = Context.Reference<
   defaultValue: () => defaultProcessGroupAlive,
 });
 
-interface PageEvents {
-  readonly mainFrameId: string;
-  body: Uint8Array | undefined;
-  loaded: Deferred.Deferred<void, BrowserFailure> | undefined;
-  readonly consoleMessages: Array<ConsoleMessage>;
-  omittedConsoleMessages: number;
-}
+export const killProcessGroup = (pgid: number) =>
+  Effect.sync(() => {
+    try {
+      process.kill(-pgid, "SIGKILL");
+    } catch {
+      // The group is already gone.
+    }
+  });
 
-// CDP pipe uses fd 3 in, fd 4 out and NUL-delimited JSON.
-export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function* (input: {
-  readonly executable: string;
-  readonly noSandbox: boolean;
-}) {
-  const path = yield* Path.Path;
-  const directory = yield* scratchDirectory;
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const windows = yield* HostProcess.isWindows;
-  const outgoing = yield* Queue.unbounded<Uint8Array>();
-  const child = yield* spawner
-    .spawn(
-      ChildProcess.make(
-        input.executable,
-        [
-          "--headless=new",
-          "--remote-debugging-pipe",
-          ...ANTI_PHONE_HOME_CHROMIUM_ARGS,
-          "--no-default-browser-check",
-          "--no-startup-window",
-          "--disable-gpu",
-          "--hide-scrollbars",
-          "--mute-audio",
-          "--block-new-web-contents",
-          "--proxy-server=socks5://127.0.0.1:0",
-          // Loopback would otherwise skip the proxy.
-          `--proxy-bypass-list=${PROXY_BYPASS_LIST}`,
-          // WebRTC would otherwise send UDP, which no proxy carries.
-          "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-          ...(input.noSandbox ? ["--no-sandbox"] : []),
-          `--user-data-dir=${path.join(directory, "profile")}`,
-        ],
-        {
-          detached: !windows,
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "pipe",
-          forceKillAfter: "2 seconds",
-          additionalFds: {
-            fd3: { type: "input", stream: Stream.fromQueue(outgoing) },
-            fd4: { type: "output" },
-          },
-        },
-      ),
-    )
-    .pipe(
-      Effect.mapError(
-        (cause) =>
-          new HtmlRenderBrowserError({ reason: "the browser could not be started", cause }),
-      ),
-      // Node throws some spawn errors synchronously, such as `spawn UNKNOWN`
-      // when policy blocks the executable; `mapError` cannot catch those.
-      Effect.catchDefect((cause) =>
-        Effect.fail(
-          new HtmlRenderBrowserError({ reason: "the browser could not be started", cause }),
-        ),
-      ),
-    );
-
-  // The detached group can survive its leader. Keep the browser scope and pool permit
-  // reserved until POSIX confirms no live non-zombie group members remain.
+/** The group can outlive its leader; hold the caller until no live non-zombie member remains. */
+export const awaitProcessGroupExit = Effect.fn("headlessChrome.awaitProcessGroupExit")(function* (
+  pgid: number,
+  kill: Effect.Effect<void>,
+) {
   const isProcessGroupAlive = yield* ProcessGroupAlive;
-  yield* Effect.addFinalizer(() =>
-    Effect.gen(function* () {
-      if (!windows || (yield* child.isRunning.pipe(Effect.orElseSucceed(() => true)))) {
-        yield* child.kill({ forceKillAfter: "100 millis" }).pipe(Effect.ignore);
-      }
-      if (windows) return;
-      while (yield* isProcessGroupAlive(child.pid)) {
-        yield* child.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore);
-        yield* Effect.sleep("50 millis");
-      }
-    }),
-  );
+  while (yield* isProcessGroupAlive(pgid)) {
+    yield* kill;
+    yield* Effect.sleep("50 millis");
+  }
+});
 
-  let stderrTail = "";
-  const stderrReader = yield* child.stderr.pipe(
-    Stream.decodeText(),
-    Stream.runForEach((text) =>
-      Effect.sync(() => {
-        stderrTail = (stderrTail + text).slice(-2_048);
-      }),
-    ),
-    Effect.ignore,
-    Effect.forkScoped,
-  );
-
-  const pending = new Map<
-    number,
-    { readonly method: string; readonly reply: Deferred.Deferred<unknown, BrowserFailure> }
-  >();
-  const pages = new Map<string, PageEvents>();
-  const pipeClosed = yield* Deferred.make<void>();
-  let connected = true;
-  let disconnected: BrowserFailure | undefined;
-  let nextId = 0;
-
-  const post = (method: string, params: Record<string, unknown>, sessionId?: string) =>
-    Queue.offer(
-      outgoing,
-      new TextEncoder().encode(
-        `${encodeCdpCommand({ id: ++nextId, method, params, sessionId })}\0`,
-      ),
-    ).pipe(Effect.asVoid);
-
-  // Queue shared body bytes between JSON halves to avoid copies across capture widths.
-  const fulfillPage = (sessionId: string, requestId: string, body: Uint8Array) =>
-    Queue.offerAll(outgoing, [
-      textEncoder.encode(
-        `{"id":${++nextId},"sessionId":${JSON.stringify(sessionId)},"method":"Fetch.fulfillRequest","params":{"requestId":${JSON.stringify(requestId)},"responseCode":200,"responseHeaders":[{"name":"Content-Type","value":"text/html; charset=utf-8"}],"body":"`,
-      ),
-      body,
-      textEncoder.encode('"}}\0'),
-    ]).pipe(Effect.asVoid);
-
-  // Incoming messages share the session span; frame acknowledgements are frequent.
-  const receive = Effect.fnUntraced(function* (raw: string) {
-    const message = Option.getOrUndefined(decodeCdpMessage(raw));
-    if (message?.id !== undefined) {
-      const waiter = pending.get(message.id);
-      pending.delete(message.id);
-      if (!waiter) return yield* Effect.void;
-      return yield* message.error
-        ? Deferred.fail(
-            waiter.reply,
-            new HtmlRenderBrowserError({
-              reason: `${waiter.method} failed`,
-              cause: message.error.message,
-            }),
-          )
-        : Deferred.succeed(waiter.reply, message.result);
-    }
-    const sessionId = message?.sessionId;
-    const page = sessionId === undefined ? undefined : pages.get(sessionId);
-    if (sessionId === undefined || !page || !message?.method) return yield* Effect.void;
-    if (message.method === "Page.loadEventFired") {
-      return yield* page.loaded ? Deferred.succeed(page.loaded, undefined) : Effect.void;
-    }
-    if (message.method === "Fetch.requestPaused") {
-      const paused = Option.getOrUndefined(decodeRequestPaused(message.params));
-      if (!paused) return yield* Effect.void;
-      const body = page.body;
-      const url = paused.request.url.split("#", 1)[0]!;
-      if (url === PAGE_URL && body !== undefined) {
-        return yield* fulfillPage(sessionId, paused.requestId, body);
-      }
-      if (
-        paused.resourceType === "Document" &&
-        paused.frameId === page.mainFrameId &&
-        url !== PAGE_URL
-      ) {
-        return yield* post(
-          "Fetch.fulfillRequest",
-          {
-            requestId: paused.requestId,
-            responseCode: 403,
-            responseHeaders: [
-              { name: "Content-Type", value: "text/html; charset=utf-8" },
-              {
-                name: "Content-Security-Policy",
-                // CDP still needs to run the paint probe in the opaque-origin document.
-                value: "default-src 'none'; img-src data:; sandbox allow-scripts",
-              },
-            ],
-            body: Buffer.from(
-              '<!doctype html><link rel="icon" href="data:,"><p>Navigation blocked by Hobotnica.</p>',
-            ).toString("base64"),
-          },
-          sessionId,
-        );
-      }
-      // Subframes may show other sites covered by Local Network Access.
-      const otherSiteFrame =
-        paused.resourceType === "Document" &&
-        paused.frameId !== page.mainFrameId &&
-        !url.startsWith(`${PAGE_ORIGIN}/`);
-      return yield* otherSiteFrame
-        ? post("Fetch.continueRequest", { requestId: paused.requestId }, sessionId)
-        : post(
-            "Fetch.failRequest",
-            { requestId: paused.requestId, errorReason: "AccessDenied" },
-            sessionId,
-          );
-    }
-    const consoleMessage = consoleMessageFromEvent(message.method, message.params);
-    if (!consoleMessage) return yield* Effect.void;
-    if (page.consoleMessages.length >= MAX_CONSOLE_MESSAGES) {
-      page.omittedConsoleMessages += 1;
-      return yield* Effect.void;
-    }
-    page.consoleMessages.push({
-      level: consoleMessage.level,
-      text: clipConsoleText(consoleMessage.text.replaceAll(PAGE_URL, PAGE_NAME)),
-    });
-    return yield* Effect.void;
+const browserCall = <A>(reason: string, run: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: (cause) => new HtmlRenderBrowserError({ reason, cause }),
   });
 
-  const markDisconnected = Effect.suspend(() => {
-    if (!connected) return Effect.void;
-    connected = false;
-    return Deferred.succeed(pipeClosed, undefined);
+// Playwright appends Chrome's output only when Chrome ran, and rewrites sandbox refusals
+// into a note that drops Chrome's own wording.
+const launchFailure = (cause: unknown) => {
+  const message = String(cause);
+  const output = /sandboxing failed/i.test(message)
+    ? NO_SANDBOX_SIGNATURE
+    : message.includes("Browser logs:")
+      ? message
+      : undefined;
+  return new HtmlRenderBrowserError({
+    reason: "the browser could not be started",
+    cause,
+    ...(output === undefined ? {} : { output }),
   });
-  yield* child.exitCode.pipe(Effect.ignore, Effect.andThen(markDisconnected), Effect.forkScoped);
+};
 
-  // Startup aborts close the pipe; let stderr drain to recover the reason.
-  const disconnect = Effect.gen(function* () {
-    yield* markDisconnected;
-    yield* Fiber.await(stderrReader).pipe(Effect.timeout("1 second"), Effect.ignore);
-    const exit = yield* child.exitCode.pipe(
-      Effect.map((code): { exitCode?: number; signal?: string; cause?: unknown } => ({
-        exitCode: code,
-      })),
-      Effect.catch((error) => {
-        const signal = EXIT_SIGNAL.exec(String(error.cause))?.[1];
-        return Effect.succeed(signal === undefined ? { cause: error } : { signal, cause: error });
-      }),
-      Effect.timeoutOption("1 second"),
-    );
-    const error = new HtmlRenderBrowserError({
-      reason: "the browser exited unexpectedly",
-      output: stderrTail,
-      ...Option.getOrElse(exit, () => ({})),
-    });
-    disconnected = error;
-    const waiters = [...pending.values()];
-    pending.clear();
-    yield* Effect.forEach(waiters, ({ reply }) => Deferred.fail(reply, error), { discard: true });
-    yield* Effect.forEach(
-      pages.values(),
-      (page) => (page.loaded ? Deferred.fail(page.loaded, error) : Effect.void),
-      { discard: true },
-    );
-  });
+// Playwright hides the process; a pid of 0 leaves retirement to Playwright's own close.
+const browserPid = async (browser: Browser) => {
+  try {
+    const session = await browser.newBrowserCDPSession();
+    const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+    await session.detach();
+    return processInfo.find(({ type }) => type === "browser")?.id ?? 0;
+  } catch {
+    return 0;
+  }
+};
 
-  // Chunks may split messages; screenshot replies span many chunks.
-  let partial: Array<string> = [];
-  yield* child.getOutputFd(4).pipe(
-    Stream.decodeText(),
-    Stream.runForEach((text) => {
-      const complete: Array<string> = [];
-      let start = 0;
-      for (let end = text.indexOf("\0"); end !== -1; end = text.indexOf("\0", start)) {
-        partial.push(text.slice(start, end));
-        complete.push(partial.join(""));
-        partial = [];
-        start = end + 1;
-      }
-      if (start < text.length) partial.push(text.slice(start));
-      return Effect.forEach(complete, receive, { discard: true });
-    }),
-    Effect.ignore,
-    Effect.andThen(disconnect),
-    Effect.forkScoped,
-  );
-
-  // Signals can miss a confined browser (AppArmor in LXC), so ask it to quit first.
-  // Runs before group termination while the CDP pipe can still carry Browser.close.
-  yield* Effect.addFinalizer(() =>
-    Effect.suspend(() => {
-      return !connected
-        ? Effect.void
-        : post("Browser.close", {}).pipe(
-            Effect.andThen(child.exitCode),
-            Effect.timeout("2 seconds"),
-            Effect.ignore,
-          );
-    }),
-  );
-
-  const send = Effect.fn("headlessChrome.send")(function* <A>(
-    method: string,
-    params: Record<string, unknown>,
-    result: Schema.Decoder<A>,
-    sessionId?: string,
-    timeoutReason = `${method} did not reply`,
-    timeout: Duration.Input = COMMAND_TIMEOUT,
-  ) {
-    if (disconnected) return yield* disconnected;
-    const id = ++nextId;
-    const reply = yield* Deferred.make<unknown, BrowserFailure>();
-    const message = encodeCdpCommand({ id, method, params, ...(sessionId ? { sessionId } : {}) });
-    pending.set(id, { method, reply });
-    return yield* Queue.offer(outgoing, textEncoder.encode(`${message}\0`)).pipe(
-      Effect.andThen(Deferred.await(reply)),
-      Effect.timeoutOrElse({
-        duration: timeout,
-        orElse: () => Effect.fail(new HtmlRenderBrowserError({ reason: timeoutReason })),
-      }),
-      Effect.ensuring(Effect.sync(() => pending.delete(id))),
-      Effect.flatMap(Schema.decodeUnknownEffect(result)),
-      Effect.mapError((error) =>
-        error._tag === "HtmlRenderBrowserError"
-          ? error
-          : new HtmlRenderBrowserError({
-              reason: `${method} returned an unexpected result`,
-              cause: error,
-            }),
-      ),
-    );
-  });
-
-  // Start a renderer under the dead proxy before the spare can be claimed.
-  yield* send("Target.createTarget", { url: "about:blank" }, Ignored);
-
-  const openPage = Effect.fnUntraced(function* (width: number, appearance: ThemeAppearance) {
-    const proxy = yield* publicProxy.pipe(
-      Effect.mapError(
-        (cause) =>
-          new HtmlRenderBrowserError({ reason: "the preview proxy could not start", cause }),
-      ),
-    );
-    // Chrome's default context can stall Fetch interception during navigation.
-    const { browserContextId } = yield* send(
-      "Target.createBrowserContext",
-      {
-        proxyServer: `socks5://127.0.0.1:${proxy.port}`,
-        proxyBypassList: PROXY_BYPASS_LIST,
-      },
-      Schema.Struct({ browserContextId: Schema.String }),
-    );
-
-    const { targetId } = yield* send(
-      "Target.createTarget",
-      { url: "about:blank", browserContextId },
-      Schema.Struct({ targetId: Schema.String }),
-    );
-    const { sessionId } = yield* send(
-      "Target.attachToTarget",
-      { targetId, flatten: true },
-      Schema.Struct({ sessionId: Schema.String }),
-    );
-
-    yield* send("Page.enable", {}, Ignored, sessionId);
-    yield* send("Runtime.enable", {}, Ignored, sessionId);
-    yield* send("Log.enable", {}, Ignored, sessionId);
-    // Previews have no use for WebRTC, whose ICE servers can make the browser
-    // resolve names outside the proxy. Runs before page scripts in every frame.
-    yield* send(
-      "Page.addScriptToEvaluateOnNewDocument",
-      {
-        source: "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;",
-        runImmediately: true,
-      },
-      Ignored,
-      sessionId,
-    );
-    // Intercept Hobotnica's page and all main-frame document navigations.
-    yield* send(
-      "Fetch.enable",
-      {
-        patterns: [
-          { urlPattern: `${PAGE_ORIGIN}/*` },
-          { urlPattern: "*", resourceType: "Document" },
-        ],
-      },
-      Ignored,
-      sessionId,
-    );
-
-    const events: PageEvents = {
-      // A page target's id is its main frame's id.
-      mainFrameId: targetId,
-      body: undefined,
-      loaded: undefined,
-      consoleMessages: [],
-      omittedConsoleMessages: 0,
-    };
-    pages.set(sessionId, events);
-    yield* send(
-      "Emulation.setEmulatedMedia",
-      { features: [{ name: "prefers-color-scheme", value: appearance }] },
-      Ignored,
-      sessionId,
-    );
-    yield* send(
-      "Emulation.setDeviceMetricsOverride",
-      { width, height: VIEWPORT_HEIGHT, deviceScaleFactor: 1, mobile: false },
-      Ignored,
-      sessionId,
-    );
-
-    const load = Effect.fnUntraced(function* (body: Uint8Array, urlFragment: string) {
-      const loaded = yield* Deferred.make<void, BrowserFailure>();
-      events.body = body;
-      events.loaded = loaded;
-      const navigation = yield* send(
-        "Page.navigate",
-        { url: `${PAGE_URL}${urlFragment}` },
-        Navigation,
-        sessionId,
-      );
-      if (navigation.errorText) {
-        return yield* new HtmlRenderBrowserError({ reason: "the page could not be opened" });
-      }
-      yield* Deferred.await(loaded);
-      yield* send(
-        "Runtime.evaluate",
-        { expression: SETTLE_EXPRESSION, awaitPromise: true },
-        Ignored,
-        sessionId,
-        "the page did not settle",
-      );
-      const measured = yield* send(
-        "Runtime.evaluate",
-        { expression: MEASURE_EXPRESSION, returnByValue: true },
-        Measured,
-        sessionId,
-      );
-      return Math.max(0, Math.ceil(measured.result.value));
-    });
-
-    const screenshot = (height: number) =>
-      send(
-        "Page.captureScreenshot",
-        {
-          format: "png",
-          captureBeyondViewport: true,
-          clip: { x: 0, y: 0, width, height, scale: 1 },
-        },
-        Schema.Struct({ data: Schema.String }),
-        sessionId,
-        "Page.captureScreenshot did not reply",
-        "15 seconds",
-      ).pipe(Effect.map(({ data }) => data));
-
-    const consoleMessages = (): ReadonlyArray<ConsoleMessage> =>
-      events.omittedConsoleMessages === 0
-        ? [...events.consoleMessages]
-        : [
-            ...events.consoleMessages,
-            {
-              level: "warning",
-              text: `${events.omittedConsoleMessages} more console messages were omitted.`,
-            },
-          ];
-
-    const fakeIpNote = (): ReadonlyArray<ConsoleMessage> =>
-      [...proxy.fakeIpHosts].map(([host, address]) => ({
-        level: "warning",
-        text: clipConsoleText(
-          `DNS returned blocked 198.18.0.0/15 addresses, which may come from Clash or Mihomo fake-IP DNS. Inline the resource, add its host to fake-ip-filter, or switch DNS to redir-host. Affected host: ${host} (${address})`,
-        ),
-      }));
-
-    return { load, screenshot, consoleMessages, fakeIpNote };
-  });
-
-  return {
-    pid: child.pid,
-    isConnected: () => connected,
-    disconnected: Deferred.await(pipeClosed),
-    openPage,
-  };
+// Only a verified group leader is eligible for group signals; a pid of 0 or 1 would hit far more.
+const ownGroupLeader = Effect.fn("headlessChrome.ownGroupLeader")(function* (pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || (yield* HostProcess.isWindows)) return undefined;
+  if ((yield* HostProcess.Platform) !== "linux") return pid;
+  const fs = yield* FileSystem.FileSystem;
+  const stat = yield* fs.readFileString(`/proc/${pid}/stat`).pipe(Effect.option);
+  return Option.isSome(stat) && parseLinuxProcStat(stat.value)?.pgrp === pid ? pid : undefined;
 });
 
 const scratchDirectory = Effect.gen(function* () {
@@ -714,26 +278,260 @@ const scratchDirectory = Effect.gen(function* () {
   );
 });
 
-export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreenshot")(function* (
-  browser: Effect.Success<ReturnType<typeof launchBrowser>>,
-  input: {
-    readonly html: string;
-    readonly width: number;
-    readonly urlFragment: string;
-    readonly appearance: ThemeAppearance;
-  },
+/** A single-use browser, separate from the interactive preview browser, under a dead proxy. */
+export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function* (
+  input: LaunchInput,
 ) {
-  const page = yield* browser.openPage(input.width, input.appearance);
-  const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment);
+  const path = yield* Path.Path;
+  const directory = yield* scratchDirectory;
+  // The launch settles before release, so its process tree is never orphaned mid-start.
+  const { browser, pid } = yield* Effect.acquireRelease(
+    Effect.tryPromise({
+      try: async () => {
+        // The persistent default context opens about:blank, starting a renderer before any capture.
+        const defaultContext = await loadPlaywright().chromium.launchPersistentContext(
+          path.join(directory, "profile"),
+          {
+            executablePath: input.executable,
+            headless: true,
+            chromiumSandbox: !input.noSandbox,
+            artifactsDir: directory,
+            acceptDownloads: false,
+            // The server's own shutdown closes the browser through this scope.
+            handleSIGINT: false,
+            handleSIGTERM: false,
+            handleSIGHUP: false,
+            timeout: LAUNCH_TIMEOUT_MS,
+            ignoreDefaultArgs: ["--disable-popup-blocking"],
+            args: [
+              ...ANTI_PHONE_HOME_CHROMIUM_ARGS,
+              "--disable-gpu",
+              "--block-new-web-contents",
+              "--proxy-server=socks5://127.0.0.1:0",
+              // Loopback would otherwise skip the proxy.
+              `--proxy-bypass-list=${PROXY_BYPASS_LIST}`,
+              // WebRTC would otherwise send UDP, which no proxy carries.
+              "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            ],
+          },
+        );
+        const browser = defaultContext.browser()!;
+        return { browser, pid: await browserPid(browser) };
+      },
+      catch: launchFailure,
+    }),
+    ({ browser, pid }) =>
+      Effect.gen(function* () {
+        // Playwright asks Chrome to quit over CDP first; signals can miss a confined
+        // browser (AppArmor in LXC).
+        yield* browserCall("the browser did not close", () => browser.close()).pipe(
+          Effect.timeout(CLOSE_TIMEOUT),
+          Effect.ignore,
+        );
+        const leader = yield* ownGroupLeader(pid);
+        if (leader !== undefined) yield* awaitProcessGroupExit(leader, killProcessGroup(leader));
+      }),
+  );
+
+  const disconnected = yield* Deferred.make<void>();
+  browser.on("disconnected", () => Deferred.doneUnsafe(disconnected, Effect.void));
+  if (!browser.isConnected()) Deferred.doneUnsafe(disconnected, Effect.void);
+
+  const capture = (captureInput: CaptureInput) =>
+    captureIn(browser, captureInput).pipe(Effect.scoped);
+
+  return {
+    pid,
+    isConnected: () => browser.isConnected(),
+    disconnected: Deferred.await(disconnected),
+    capture,
+  } satisfies HeadlessBrowser;
+});
+
+export type LaunchBrowser = (
+  input: LaunchInput,
+) => Effect.Effect<
+  HeadlessBrowser,
+  HtmlRenderBrowserError,
+  Scope.Scope | FileSystem.FileSystem | Path.Path
+>;
+
+export const BrowserLauncher = Context.Reference<LaunchBrowser>(
+  "@hobotnica/server/htmlRender/headlessChrome/BrowserLauncher",
+  { defaultValue: () => launchBrowser },
+);
+
+const captureIn = Effect.fnUntraced(function* (browser: Browser, input: CaptureInput) {
+  const proxy = yield* publicProxy.pipe(
+    Effect.mapError(
+      (cause) => new HtmlRenderBrowserError({ reason: "the preview proxy could not start", cause }),
+    ),
+  );
+  // An isolated context per capture: Chrome's default context can stall Fetch interception.
+  const context = yield* Effect.acquireRelease(
+    browserCall("the capture context could not be created", () =>
+      browser.newContext({
+        proxy: { server: `socks5://127.0.0.1:${proxy.port}`, bypass: PROXY_BYPASS_LIST },
+        viewport: { width: input.width, height: VIEWPORT_HEIGHT },
+        deviceScaleFactor: 1,
+        colorScheme: input.appearance,
+        acceptDownloads: false,
+      }),
+    ),
+    (context: BrowserContext) =>
+      browserCall("the capture context did not close", () => context.close()).pipe(
+        Effect.timeout(CLOSE_TIMEOUT),
+        Effect.ignore,
+      ),
+  );
+  // Runs before page scripts in every frame, including out-of-process ones.
+  yield* browserCall("the capture context could not be prepared", () =>
+    context.addInitScript({ content: REMOVE_WEBRTC }),
+  );
+  const page = yield* browserCall("the capture page could not be opened", () => context.newPage());
+  const session = yield* browserCall("the capture page could not be inspected", () =>
+    context.newCDPSession(page),
+  );
+
+  const command = <A>(
+    method: string,
+    run: (session: CDPSession) => Promise<A>,
+    timeoutReason = `${method} did not reply`,
+    timeout: Duration.Input = COMMAND_TIMEOUT,
+  ) =>
+    browserCall(`${method} failed`, () => run(session)).pipe(
+      Effect.timeoutOrElse({
+        duration: timeout,
+        orElse: () => Effect.fail(new HtmlRenderBrowserError({ reason: timeoutReason })),
+      }),
+    );
+
+  const { frameTree } = yield* command("Page.getFrameTree", (cdp) => cdp.send("Page.getFrameTree"));
+  const mainFrameId = frameTree.frame.id;
+  const body = Buffer.from(input.html, "utf8").toString("base64");
+  const consoleMessages: Array<ConsoleMessage> = [];
+  let omittedConsoleMessages = 0;
+  const record = (message: ConsoleMessage | undefined) => {
+    if (message === undefined) return;
+    if (consoleMessages.length >= MAX_CONSOLE_MESSAGES) {
+      omittedConsoleMessages += 1;
+      return;
+    }
+    consoleMessages.push({
+      level: message.level,
+      text: clipConsoleText(message.text.replaceAll(PAGE_URL, PAGE_NAME)),
+    });
+  };
+  const loaded = yield* Deferred.make<void>();
+  const gone = yield* Deferred.make<void>();
+  const markGone = () => Deferred.doneUnsafe(gone, Effect.void);
+  page.once("close", markGone);
+  page.once("crash", markGone);
+
+  session.on("Page.loadEventFired", () => Deferred.doneUnsafe(loaded, Effect.void));
+  session.on("Runtime.consoleAPICalled", (event) => {
+    const level = CONSOLE_LEVELS[event.type];
+    if (level) record({ level, text: event.args.map(remoteObjectText).join(" ") });
+  });
+  session.on("Runtime.exceptionThrown", ({ exceptionDetails }) =>
+    record({
+      level: "error",
+      text: exceptionDetails.exception?.description ?? exceptionDetails.text,
+    }),
+  );
+  session.on("Log.entryAdded", ({ entry }) => {
+    if (entry.level === "error" || entry.level === "warning") {
+      record({ level: entry.level, text: entry.url ? `${entry.text} ${entry.url}` : entry.text });
+    }
+  });
+  session.on("Fetch.requestPaused", (paused) => {
+    const { requestId } = paused;
+    const url = paused.request.url.split("#", 1)[0]!;
+    const document = paused.resourceType === "Document";
+    const reply: Promise<unknown> =
+      url === PAGE_URL
+        ? session.send("Fetch.fulfillRequest", { requestId, ...PAGE_RESPONSE, body })
+        : document && paused.frameId === mainFrameId
+          ? session.send("Fetch.fulfillRequest", { requestId, ...NAVIGATION_BLOCKED_RESPONSE })
+          : // Subframes may show other sites covered by Local Network Access.
+            document && !url.startsWith(`${PAGE_ORIGIN}/`)
+            ? session.send("Fetch.continueRequest", { requestId })
+            : session.send("Fetch.failRequest", { requestId, errorReason: "AccessDenied" });
+    reply.catch(constVoid);
+  });
+
+  yield* command("Page.enable", (cdp) => cdp.send("Page.enable"));
+  yield* command("Runtime.enable", (cdp) => cdp.send("Runtime.enable"));
+  yield* command("Log.enable", (cdp) => cdp.send("Log.enable"));
+  // Intercept Hobotnica's page and all document navigations.
+  yield* command("Fetch.enable", (cdp) =>
+    cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: `${PAGE_ORIGIN}/*` }, { urlPattern: "*", resourceType: "Document" }],
+    }),
+  );
+
+  const navigation = yield* command("Page.navigate", (cdp) =>
+    cdp.send("Page.navigate", { url: `${PAGE_URL}${input.urlFragment}` }),
+  );
+  if (navigation.errorText) {
+    return yield* new HtmlRenderBrowserError({ reason: "the page could not be opened" });
+  }
+  yield* Effect.raceFirst(
+    Deferred.await(loaded),
+    Deferred.await(gone).pipe(
+      Effect.andThen(
+        Effect.fail(new HtmlRenderBrowserError({ reason: "the browser closed the page" })),
+      ),
+    ),
+  );
+  yield* command(
+    "Runtime.evaluate",
+    (cdp) => cdp.send("Runtime.evaluate", { expression: SETTLE_EXPRESSION, awaitPromise: true }),
+    "the page did not settle",
+  );
+  const measured = yield* command("Runtime.evaluate", (cdp) =>
+    cdp.send("Runtime.evaluate", { expression: MEASURE_EXPRESSION, returnByValue: true }),
+  );
+  const height: unknown = measured.result.value;
+  if (typeof height !== "number" || !Number.isFinite(height)) {
+    return yield* new HtmlRenderBrowserError({ reason: "the page could not be measured" });
+  }
+  const contentHeight = Math.max(0, Math.ceil(height));
   const capturedHeight = Math.max(1, Math.min(contentHeight, HTML_RENDER_MAX_FIT_HEIGHT));
-  const png = yield* page.screenshot(capturedHeight);
+  const { data: png } = yield* command(
+    "Page.captureScreenshot",
+    (cdp) =>
+      cdp.send("Page.captureScreenshot", {
+        format: "png",
+        captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width: input.width, height: capturedHeight, scale: 1 },
+      }),
+    "Page.captureScreenshot did not reply",
+    "15 seconds",
+  );
+
+  const notes: Array<ConsoleMessage> = [];
+  if (omittedConsoleMessages > 0) {
+    notes.push({
+      level: "warning",
+      text: `${omittedConsoleMessages} more console messages were omitted.`,
+    });
+  }
+  for (const [host, address] of proxy.fakeIpHosts) {
+    notes.push({
+      level: "warning",
+      text: clipConsoleText(
+        `DNS returned blocked 198.18.0.0/15 addresses, which may come from Clash or Mihomo fake-IP DNS. Inline the resource, add its host to fake-ip-filter, or switch DNS to redir-host. Affected host: ${host} (${address})`,
+      ),
+    });
+  }
   return {
     png,
     contentHeight,
     capturedHeight,
-    consoleMessages: [...page.consoleMessages(), ...page.fakeIpNote()],
-  };
-}, Effect.scoped);
+    consoleMessages: [...consoleMessages, ...notes],
+  } satisfies Capture;
+});
 
 export const withCaptureTimeout = <A, E, R>(capture: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
