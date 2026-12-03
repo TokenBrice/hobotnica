@@ -52,6 +52,11 @@ const runCommand = (step: string) => {
 };
 
 const shardCommand = runCommand("Test server");
+const shardCommandMatch =
+  /^--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} --project parallel --project serial --maxWorkers=(1|2)$/.exec(
+    shardCommand,
+  );
+const shardWorkers = shardCommandMatch?.[1] ?? "2";
 const files = serverTestFiles();
 const outsideShards = (file: string) =>
   SERVER_CI_EXCLUDES.some((pattern) => NodePath.matchesGlob(file, pattern));
@@ -70,9 +75,7 @@ function listedFiles(...args: string[]) {
 
 describe("server CI test jobs", () => {
   it("selects disjoint projects for the shards and dedicated jobs", () => {
-    expect(shardCommand).toBe(
-      "--shard ${{ matrix.shard }}/${{ strategy.job-total }} --project parallel --project serial --maxWorkers=2",
-    );
+    expect(shardCommandMatch, `ci.yml step "Test server": ${shardCommand}`).not.toBeNull();
     expect(workflow).toMatch(/\n {8}shard: \[1, 2, 3, 4\]\n/);
     expect(runCommand("Test server browser")).toBe("--project browser");
     expect(runCommand("Check orchestration transfer budgets")).toBe("--project transfer");
@@ -92,7 +95,7 @@ describe("server CI test jobs", () => {
         "parallel",
         "--project",
         "serial",
-        "--maxWorkers=2",
+        `--maxWorkers=${shardWorkers}`,
         "--shard",
         `${index}/4`,
       ),

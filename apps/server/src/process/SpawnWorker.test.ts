@@ -98,16 +98,20 @@ describe("SpawnWorker", () => {
       }
       // The launcher threads already exist, so this needs the server's environment at launch time.
       const previous = process.env.SPAWN_WORKER_LATE;
-      process.env.SPAWN_WORKER_LATE = "set after start";
-      try {
+      yield* Effect.gen(function* () {
+        process.env.SPAWN_WORKER_LATE = "set after start";
         const late = yield* spawner.spawn(
           node("process.stdout.write(process.env.SPAWN_WORKER_LATE)"),
         );
         expect(yield* text(late.stdout)).toBe("set after start");
-      } finally {
-        if (previous === undefined) delete process.env.SPAWN_WORKER_LATE;
-        else process.env.SPAWN_WORKER_LATE = previous;
-      }
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.SPAWN_WORKER_LATE;
+            else process.env.SPAWN_WORKER_LATE = previous;
+          }),
+        ),
+      );
       const extra = yield* spawner.spawn(
         node("require('node:fs').writeSync(3, 'fd3 value')", [], {
           additionalFds: { fd3: { type: "output" } },
