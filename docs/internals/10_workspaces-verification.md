@@ -13,7 +13,9 @@ multi-repo layouts. Who may call what, and why, is in [SECURITY.md](../../SECURI
 - **Older multi-repo task folders still tear down.** Folders created before multi-repo layouts were
   removed keep their `repositories` and links in the store. Removal and merged cleanup still prove
   and remove each of them, and restore recreates their worktrees, but no new folder gets more than
-  the project worktree.
+  the project worktree. The exception is a folder that linked a plain project folder
+  (`projectIsWorktree: false`): nothing lays those links out any more, so restore refuses with
+  "Start a new thread" and storage cleanup keeps the folder until its thread is deleted.
 - **Creation replays, it does not duplicate.** A replayed create reuses the claimed suffix and
   checkout and preserves a conflicting checkout it does not own
   ([`TaskFolders.test.ts`](../../apps/server/src/workspace/TaskFolders.test.ts)).

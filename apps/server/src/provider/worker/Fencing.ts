@@ -138,9 +138,12 @@ const make = Effect.fn("ProviderWorker.Fencing.make")(function* () {
     yield* scopes.fence(input.unit, input.controlGroup);
     if (input.endpoint !== undefined) yield* unlinkSocket(input.endpoint);
     yield* secrets.remove(`provider-worker-${input.incarnation}`);
-    yield* missing(fs.remove(recordPath(input.incarnation)), undefined);
-    yield* missing(fs.remove(`${recordPath(input.incarnation)}.started`), undefined);
-    const journal = path.join(directory, `journal-${input.incarnation}`);
+  });
+
+  const forget = Effect.fn("ProviderWorker.Fencing.forget")(function* (incarnation: string) {
+    yield* missing(fs.remove(recordPath(incarnation)), undefined);
+    yield* missing(fs.remove(`${recordPath(incarnation)}.started`), undefined);
+    const journal = path.join(directory, `journal-${incarnation}`);
     const info = yield* missing(fs.lstat(journal), undefined);
     if (info !== undefined && ownedWith(info, "Directory", 0o700)) {
       yield* fs.remove(journal, { recursive: true });
@@ -152,11 +155,22 @@ const make = Effect.fn("ProviderWorker.Fencing.make")(function* () {
     yield* secrets.removeByPrefix?.(LEGACY_MCP_CLAIM_PREFIX) ?? Effect.void;
   }).pipe(Effect.ignore({ log: true }));
 
-  /** Stops every leftover worker scope this state directory owns and returns their instances. */
+  /**
+   * Stops every leftover worker scope this state directory owns and returns their instances.
+   * Their records stay on disk until `acknowledge` runs, after recovery commits, so a failed
+   * startup still knows on the next boot which instances it fenced.
+   */
   const fenceLeftovers = Effect.gen(function* () {
     yield* discardLegacyMcpState;
     const fenced = new Set<ProviderInstanceId>();
-    if (platform !== "linux") return fenced;
+    const recorded: Array<string> = [];
+    const result = () => ({
+      instances: fenced as ReadonlySet<ProviderInstanceId>,
+      acknowledge: Effect.forEach(recorded, forget, { discard: true }).pipe(
+        Effect.withSpan("ProviderWorker.Fencing.acknowledge"),
+      ),
+    });
+    if (platform !== "linux") return result();
     const prefix = scopePrefix(yield* fs.realPath(stateDir));
     const entries = yield* missing(fs.readDirectory(directory), []);
     if (entries.length > 0) yield* validateDirectory();
@@ -182,7 +196,7 @@ const make = Effect.fn("ProviderWorker.Fencing.make")(function* () {
       environment.XDG_RUNTIME_DIR === undefined &&
       environment.DBUS_SESSION_BUS_ADDRESS === undefined
     )
-      return fenced;
+      return result();
     // Without a recorded worker, an unreachable user manager cannot be hiding one of ours.
     const discovered = yield* scopes.list(prefix).pipe(
       Effect.catchTags({
@@ -207,9 +221,14 @@ const make = Effect.fn("ProviderWorker.Fencing.make")(function* () {
         ...(endpoint === undefined ? {} : { endpoint }),
         ...(record?.controlGroup === undefined ? {} : { controlGroup: record.controlGroup }),
       });
-      if (record !== undefined) fenced.add(record.identity.providerInstanceId);
+      if (record === undefined) {
+        yield* forget(incarnation);
+      } else {
+        fenced.add(record.identity.providerInstanceId);
+        recorded.push(incarnation);
+      }
     }
-    return fenced;
+    return result();
   }).pipe(Effect.withSpan("ProviderWorker.Fencing.fenceLeftovers"));
 
   return { fenceLeftovers };

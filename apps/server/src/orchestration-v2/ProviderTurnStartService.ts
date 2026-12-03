@@ -1884,7 +1884,14 @@ export const layer: Layer.Layer<
           });
           return loaded;
         }
-        if (providerThread.nativeThreadRef === null) {
+        // A thread whose native handle was dropped after it accepted turns (an upgrade reset a
+        // diverged session) starts fresh with the recovered transcript, like a failed resume.
+        const nativeHistoryReset =
+          providerThread.nativeThreadRef === null &&
+          projection.providerTurns.some(
+            (turn) => turn.providerThreadId === providerThread.id && isDeliveredProviderTurn(turn),
+          );
+        if (providerThread.nativeThreadRef === null && !nativeHistoryReset) {
           // Pass the stored provider row for adoption; adapter-minted duplicates make activeProviderThreadId flap.
           return yield* loadFromProvider(
             session.ensureThread({
@@ -1987,18 +1994,20 @@ export const layer: Layer.Layer<
               handoff.strategy === "manual_context",
           );
         const resumed = yield* Effect.result(
-          uncertainDelivery || nativeSessionLacksKeptTurns || rejectedHistory
+          nativeHistoryReset || uncertainDelivery || nativeSessionLacksKeptTurns || rejectedHistory
             ? Effect.fail(
                 new ProviderAdapter.ProviderAdapterTurnStartError({
                   driver: session.driver,
                   threadId: projection.thread.id,
                   providerThreadId: providerThread.id,
                   runId,
-                  cause: uncertainDelivery
-                    ? "Uncertain native history injection"
-                    : nativeSessionLacksKeptTurns
-                      ? "Native session holds none of the kept conversation"
-                      : "Rejected native history",
+                  cause: nativeHistoryReset
+                    ? "Native session was reset"
+                    : uncertainDelivery
+                      ? "Uncertain native history injection"
+                      : nativeSessionLacksKeptTurns
+                        ? "Native session holds none of the kept conversation"
+                        : "Rejected native history",
                 }),
               )
             : session.resumeThread({
@@ -2079,15 +2088,17 @@ export const layer: Layer.Layer<
           driver: session.driver,
           providerThreadId: providerThread.id,
           runId,
-          reason: uncertainDelivery
-            ? "uncertain_history_delivery"
-            : nativeSessionLacksKeptTurns
-              ? "native_session_lacks_kept_turns"
-              : rejectedHistory
-                ? "rejected_native_history"
-                : resumed._tag === "Success"
-                  ? "handoff_budget_exhausted"
-                  : "resume_failed",
+          reason: nativeHistoryReset
+            ? "native_session_reset"
+            : uncertainDelivery
+              ? "uncertain_history_delivery"
+              : nativeSessionLacksKeptTurns
+                ? "native_session_lacks_kept_turns"
+                : rejectedHistory
+                  ? "rejected_native_history"
+                  : resumed._tag === "Success"
+                    ? "handoff_budget_exhausted"
+                    : "resume_failed",
           errorTag: resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
         });
         const replacement = yield* loadFromProvider(

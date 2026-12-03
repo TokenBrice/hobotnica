@@ -279,8 +279,6 @@ const make = Effect.gen(function* () {
     return common === "" ? gitDir : path.resolve(gitDir, common);
   });
 
-  // What a layout command leaves must be a checkout this service can later remove, restore and
-  // rename: a worktree linked to the repository, on the thread's branch. Null when it is.
   /** The checkout's own Git directory when it is a worktree linked to its repository. */
   const linkedGitDir = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
     const real = (target: string) =>

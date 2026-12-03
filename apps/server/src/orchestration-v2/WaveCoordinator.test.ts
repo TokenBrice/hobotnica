@@ -4369,10 +4369,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
   );
 
   // Waves admitted with a synthesis seat before it was removed still settle and wake the parent.
-  it.effect.each(["waiting", "scheduled", "stopped"] as const)(
+  it.effect.each(["waiting", "waiting-each", "scheduled", "stopped"] as const)(
     "settles a legacy synthesis seat %s before the upgrade without launching it",
     (phase) =>
       Effect.gen(function* () {
+        const wakePolicy = phase === "waiting-each" ? "each" : "all_settled";
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const sink = yield* EventSink.EventSinkV2;
         const parent = yield* seed(`legacy-synthesis-${phase}`);
@@ -4391,7 +4392,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 clientRequestId: `legacy-synthesis-${phase}`,
                 fingerprint: `legacy-synthesis-${phase}`,
                 maxParallel: 1,
-                wakePolicy: "all_settled",
+                wakePolicy,
                 parentNodeId: parent.rootNodeId,
                 synthesisStartPolicy: "all_settled",
                 members: [
@@ -4457,7 +4458,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         const notices = [cohort?.delivery?.waveNotice, ...(cohort?.pendingWaveNotices ?? [])];
         assert.deepEqual(
           notices.flatMap((notice) => (notice === undefined ? [] : [notice.id])),
-          phase === "stopped" ? [] : [`${waveId}:final`],
+          phase === "stopped"
+            ? []
+            : wakePolicy === "each"
+              ? [`${waveId}:0`, `${waveId}:1`]
+              : [`${waveId}:final`],
         );
       }),
   );

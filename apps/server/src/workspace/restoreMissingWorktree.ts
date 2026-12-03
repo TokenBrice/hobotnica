@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
@@ -37,7 +38,13 @@ export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateEr
   },
 ) {
   override get message(): string {
-    return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.`;
+    const base = `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.`;
+    // Task folder refusals are written for the user; Git diagnostics stay out of the message.
+    return Predicate.isTagged(this.cause, "TaskFolderError") &&
+      Predicate.hasProperty(this.cause, "detail") &&
+      typeof this.cause.detail === "string"
+      ? `${base} ${this.cause.detail}`
+      : base;
   }
 }
 

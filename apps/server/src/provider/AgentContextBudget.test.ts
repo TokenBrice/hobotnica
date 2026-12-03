@@ -174,6 +174,15 @@ const toolListBytes = (
     ),
   );
 
+// Removed in v0.2.9; neither tools/list nor tools/call may expose them again.
+const RETIRED_TOOLS = [
+  "preview_recording",
+  "hobotnica_worktree_add_repo",
+  "hobotnica_checkpoint_diff",
+  "hobotnica_verify_gate",
+  "hobotnica_verify_gate_list",
+] as const;
+
 // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
 it.effect("only request_secret and send_to_user ask Claude Code to load them up front", () =>
   Effect.gen(function* () {
@@ -500,6 +509,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         HttpServerResponse.toWeb(response).json(),
       ).pipe(Effect.flatMap(decodeList));
       const listed = new Set(result.tools.map(({ name }) => name));
+      for (const retired of RETIRED_TOOLS) expect(listed.has(retired), retired).toBe(false);
       for (const [name, budgetScope] of Object.entries(budgetScopes)) {
         if (scope === budgetScope) {
           const measured = toolListBytes(result.tools);
@@ -623,11 +633,10 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       "unwatch_pull_request",
       "preview_resize",
       "preview_set_appearance",
-      "preview_recording",
       "preview_recording_start",
       "preview_recording_stop",
       "hobotnica_preview_list",
-      "hobotnica_worktree_add_repo",
+      ...RETIRED_TOOLS,
     ]) {
       const response = yield* request(budgetScopes.topLevelFull, false, "tools/call", {
         name,

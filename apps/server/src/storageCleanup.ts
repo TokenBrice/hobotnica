@@ -1683,6 +1683,10 @@ const make = Effect.gen(function* () {
           // Merged and unchanged compare one branch with one default branch; a task folder has
           // a repository per folder, so only age, settling and deletion remove it.
           if (!eligible) return keep(notDueReason);
+          // Nothing lays out a linked plain project folder any more, so a live thread whose folder
+          // was pruned could never send again. Only deleting the thread removes it.
+          if (!deleted && !taskFolder.projectIsWorktree)
+            return keep("links a plain project folder that cannot be restored");
           const blockedTaskFolder = yield* blockedSinceCheck();
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
           return yield* withRemovalLease(

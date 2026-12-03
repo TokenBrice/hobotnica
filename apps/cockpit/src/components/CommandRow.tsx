@@ -282,6 +282,11 @@ const HOBOTNICA_MCP_TOOL_LABELS: Readonly<Record<string, McpToolLabels>> = {
   ],
   preview_configure: ["Configure preview", "Configuring preview", "Configured preview"],
   preview_recording: ["Record preview", "Recording preview", "Updated preview recording"],
+  hobotnica_verify_gate: [
+    "Run verification gate",
+    "Running verification gate",
+    "Ran verification gate",
+  ],
   preview_resize: ["Resize preview browser", "Resizing preview browser", "Resized preview browser"],
   preview_evaluate: [
     "Evaluate script in preview browser",

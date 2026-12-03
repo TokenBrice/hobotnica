@@ -28,6 +28,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import { withWorkspaceLease, withTurnStartReservation } from "./workspaceLease.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
+import { WorktreeRecreateError } from "./restoreMissingWorktree.ts";
 import {
   layerTaskFoldersWithGit,
   taskFoldersTestProjectId as projectId,
@@ -326,6 +327,56 @@ it.live("keeps a legacy repository worktree git will not remove and removes the 
       assert.equal(yield* worktreeCount(shop), 1);
     }),
   ),
+);
+
+it.live(
+  "refuses to restore a legacy folder that linked a plain project folder once it is gone",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, repository, run } = yield* fixture;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const store = yield* TaskFolderStore.TaskFolderStore;
+        const project = yield* repository("plain");
+        state.workspaceRoot = project;
+        const { taskFolder } = yield* create("legacy-links");
+        const { projectPath, root } = taskFolder;
+        // Lay the folder out the way a plain project folder was linked before the removal.
+        yield* run(project, "worktree", "remove", "--force", projectPath);
+        yield* fileSystem.makeDirectory(projectPath, { recursive: true });
+        yield* fileSystem.symlink(
+          path.join(project, "README.md"),
+          path.join(projectPath, "README.md"),
+        );
+        const stored = (yield* store.findContaining(root))!;
+        yield* store.put({ ...stored, projectIsWorktree: false });
+        const legacy = (yield* taskFolders.find(root))!;
+        assert.isFalse(legacy.projectIsWorktree);
+        const noRecreate = () => Effect.die("A linked folder is never recreated.");
+
+        yield* taskFolders.restore({ taskFolder: legacy, recreate: noRecreate });
+
+        const result = yield* taskFolders.remove({ root, force: false, forget: false });
+        assert.include(result.removed, projectPath);
+        assert.isFalse(yield* fileSystem.exists(projectPath));
+        assert.isNotNull(yield* taskFolders.find(root));
+        const refused = yield* Effect.flip(
+          taskFolders.restore({ taskFolder: legacy, recreate: noRecreate }),
+        );
+        assert.instanceOf(refused, TaskFolderError);
+        assert.include(refused.message, "Start a new thread");
+        // Turn start reports the refusal through the thread's recreate error.
+        const reported = new WorktreeRecreateError({
+          worktreePath: projectPath,
+          branch: "legacy-links",
+          cause: refused,
+        });
+        assert.include(reported.message, "Start a new thread to keep working.");
+
+        yield* taskFolders.remove({ root, force: true, forget: true });
+        assert.isNull(yield* taskFolders.find(root));
+      }),
+    ),
 );
 
 it.live.each([false, true])(

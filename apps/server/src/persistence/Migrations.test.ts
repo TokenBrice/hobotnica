@@ -358,6 +358,99 @@ describe("runMigrations", () => {
       ),
   );
 
+  it.effect("resets a provider session that an interrupted rewind may have truncated", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 14 });
+      const nativeRef = { driver: "codex", nativeId: "native-session", strength: "strong" };
+      const thread = (threadId: string, providerThreadId: string) => sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, payload_json)
+        VALUES (${threadId}, 'project', 'Thread', 'codex', 'full-access', 'default',
+          ${providerThreadId}, '2026-01-01', '2026-01-01', '{}')
+      `;
+      const providerThread = (providerThreadId: string, threadId: string) => sql`
+        INSERT INTO orchestration_v2_projection_provider_threads
+          (provider_thread_id, thread_id, provider, provider_session_id, status, updated_at,
+            payload_json)
+        VALUES (${providerThreadId}, ${threadId}, 'codex', 'provider-session', 'idle',
+          '2026-01-01', ${JSON.stringify({
+            id: providerThreadId,
+            providerSessionId: "provider-session",
+            nativeThreadRef: nativeRef,
+          })})
+      `;
+      const operation = (requestId: string, threadId: string, kind: string, phase: string) => sql`
+        INSERT INTO orchestration_v2_checkpoint_operations
+          (request_id, thread_id, kind, phase, journal_json)
+        VALUES (${requestId}, ${threadId}, ${kind}, ${phase},
+          ${JSON.stringify({ request: { type: kind }, repairFrom: "prepared" })})
+      `;
+      // v0.2.8 stopped after the provider truncated its conversation, before files were restored.
+      yield* thread("applied-thread", "applied-provider");
+      yield* providerThread("applied-provider", "applied-thread");
+      yield* operation("applied", "applied-thread", "rewind", "provider_applied");
+      // Neither a rewind stopped before the provider call nor a fork touched provider history.
+      yield* thread("prepared-thread", "prepared-provider");
+      yield* providerThread("prepared-provider", "prepared-thread");
+      yield* operation("prepared", "prepared-thread", "rewind", "repair_required");
+      yield* thread("fork-thread", "fork-provider");
+      yield* providerThread("fork-provider", "fork-thread");
+      yield* operation("fork", "fork-thread", "fork", "restoring");
+
+      assert.deepEqual(yield* runMigrations(), migrationManifest.slice(14));
+
+      assert.deepEqual(
+        yield* sql`
+          SELECT provider_thread_id, provider_session_id,
+            json_extract(payload_json, '$.nativeThreadRef') AS native_ref,
+            json_extract(payload_json, '$.providerSessionId') AS session
+          FROM orchestration_v2_projection_provider_threads ORDER BY provider_thread_id
+        `,
+        [
+          {
+            provider_thread_id: "applied-provider",
+            provider_session_id: "provider-session",
+            native_ref: null,
+            session: "provider-session",
+          },
+          {
+            provider_thread_id: "fork-provider",
+            provider_session_id: "provider-session",
+            native_ref: JSON.stringify(nativeRef),
+            session: "provider-session",
+          },
+          {
+            provider_thread_id: "prepared-provider",
+            provider_session_id: "provider-session",
+            native_ref: JSON.stringify(nativeRef),
+            session: "provider-session",
+          },
+        ],
+      );
+      const operations = yield* sql<{
+        readonly request_id: string;
+        readonly phase: string;
+        readonly error: string;
+      }>`
+        SELECT request_id, phase, json_extract(journal_json, '$.retiredError') AS error
+        FROM orchestration_v2_checkpoint_operations ORDER BY request_id
+      `;
+      assert.deepEqual(
+        operations.map(({ request_id, phase }) => [request_id, phase]),
+        [
+          ["applied", "failed"],
+          ["fork", "failed"],
+          ["prepared", "failed"],
+        ],
+      );
+      assert.match(operations[0]!.error, /provider session was reset/u);
+      assert.notMatch(operations[1]!.error, /provider session was reset/u);
+      assert.notMatch(operations[2]!.error, /provider session was reset/u);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds a single inactive drain row to a migration 005 database", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

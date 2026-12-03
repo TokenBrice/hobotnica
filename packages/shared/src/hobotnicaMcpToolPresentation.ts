@@ -44,6 +44,8 @@ export type HobotnicaMcpToolSummaryAction =
   | "secret-request"
   | "worktree-cleanup"
   | "worktree-add-repo"
+  | "checkpoint-diff"
+  | "verify-gate"
   | "worktree-handoff"
   | "worktree-list"
   | "worktree-status"
@@ -221,6 +223,15 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     ["Attach", "Attaching", "Attached", "a worktree repository"],
     "worktree-add-repo",
   ),
+  hobotnica_checkpoint_diff: tool(
+    ["Read", "Reading", "Read", "a checkpoint diff"],
+    "checkpoint-diff",
+  ),
+  hobotnica_verify_gate_list: tool(
+    ["List", "Listing", "Listed", "verification gates"],
+    "verify-gate",
+  ),
+  hobotnica_verify_gate: tool(["Verify", "Verifying", "Verified", "a gate"], "verify-gate"),
   hobotnica_worktree_status: tool(
     ["Get", "Getting", "Got", "thread worktree status"],
     "worktree-status",

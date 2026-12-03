@@ -47,7 +47,6 @@ import { parseProjectFile } from "@hobotnica/shared/projectFile";
 import { resolveProjectFileBackedSetting } from "@hobotnica/shared/projectSettings";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
-import { pushVerifiedHead } from "./verifiedPush.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { gitConfigEnv, serverGitConfigEnv, unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
@@ -4478,28 +4477,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     yield* refreshStatusUpstream(cwd);
     const details = yield* readStatusDetailsRemote(cwd, false, false);
     const branch = details.branch ?? fallbackBranch;
-    if (!branch || (options?.expectedBranch !== undefined && branch !== options.expectedBranch)) {
+    if (!branch) {
       return yield* new GitCommandError({
         ...gitCommandContext({
           operation: "GitVcsDriver.pushCurrentBranch",
           cwd,
           args: ["push"],
         }),
-        detail: !branch
-          ? "Cannot push from detached HEAD."
-          : "The checked-out branch changed after verification.",
+        detail: "Cannot push from detached HEAD.",
       });
     }
 
     const push = (operation: string, remoteName: string, remoteBranch: string) =>
-      options?.expectedHead === undefined
-        ? executeGitWithStableDiagnostics(
-            operation,
-            cwd,
-            ["push", "--", remoteName, `HEAD:refs/heads/${remoteBranch}`],
-            { timeoutMs: null, pushes: true },
-          )
-        : pushVerifiedHead(execute, cwd, remoteName, remoteBranch, options.expectedHead);
+      executeGitWithStableDiagnostics(
+        operation,
+        cwd,
+        ["push", "--", remoteName, `HEAD:refs/heads/${remoteBranch}`],
+        { timeoutMs: null, pushes: true },
+      );
     const requestedRemoteName = options?.remoteName?.trim() || null;
     if (requestedRemoteName) {
       const publishBranch = resolvePublishBranchName(branch, requestedRemoteName);
@@ -4651,12 +4646,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       };
     }
 
-    if (options?.expectedHead !== undefined) {
-      return yield* new GitCommandError({
-        ...gitCommandContext({ operation: "GitVcsDriver.pushCurrentBranch", cwd, args: ["push"] }),
-        detail: "Could not determine a destination for the verified commit.",
-      });
-    }
     yield* executeGitWithStableDiagnostics("GitVcsDriver.pushCurrentBranch.push", cwd, ["push"], {
       timeoutMs: null,
       pushes: true,

@@ -491,13 +491,25 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     // Leftover worker scopes are stopped before recovery so it never races a live worker.
     const fenced =
       workerFencing === undefined
-        ? yield* FencedWorkerInstances
+        ? { instances: yield* FencedWorkerInstances, acknowledge: Effect.void }
         : yield* runStartupPhase("provider-workers.fence", workerFencing.fenceLeftovers);
     workersFenced = true;
     const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
       recover: runStartupPhase(
         "orchestration-v2.recovery",
-        providerRuntimeRecovery.recover.pipe(Effect.provideService(FencedWorkerInstances, fenced)),
+        providerRuntimeRecovery.recover.pipe(
+          Effect.provideService(FencedWorkerInstances, fenced.instances),
+          // Fenced records are what tells the next boot which instances it fenced.
+          Effect.tap(() =>
+            fenced.acknowledge.pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("failed to clear fenced provider worker records", {
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+            ),
+          ),
+        ),
       ),
       recoverDelegatedTasks: runStartupPhase(
         "orchestration-v2.delegated-tasks.recover",

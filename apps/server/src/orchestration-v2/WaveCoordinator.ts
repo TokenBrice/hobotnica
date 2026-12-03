@@ -267,6 +267,12 @@ export function settledMembers(
         type: "wave.member.settled",
         payload: { waveId: wave.wave_id, seatIndex, status: "cancelled" },
       });
+      if (!stopping && wave.wake_policy === "each") {
+        notices.push({
+          id: `${wave.wave_id}:${seatIndex}`,
+          ...delegatedWakeDetail(`Wave ${name} member settled.`, [report(legacySynthesis)]),
+        });
+      }
     }
   }
 

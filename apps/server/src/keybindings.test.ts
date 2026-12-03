@@ -276,6 +276,36 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       }).pipe(Effect.provide(layerKeybindings())),
   );
 
+  it.effect("strips the retired thread.pin default from a v0.2.8 config and still syncs", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      const retired = { key: "mod+shift+p", command: "thread.pin", when: "!terminalFocus" };
+      // v0.2.8 wrote every default, including thread.pin, but not later-added ones.
+      const v028Defaults = SharedKeybindings.DEFAULT_KEYBINDINGS.filter(
+        (rule) => rule.command !== "thread.settle",
+      );
+      yield* fs.writeFileString(keybindingsConfigPath, JSON.stringify([...v028Defaults, retired]));
+      const keybindings = yield* Keybindings.Keybindings;
+
+      assert.deepEqual((yield* keybindings.loadConfigState).issues, []);
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+
+      const persisted = JSON.parse(
+        yield* fs.readFileString(keybindingsConfigPath),
+      ) as ReadonlyArray<{
+        readonly command: string;
+      }>;
+      assert.isFalse(persisted.some((entry) => entry.command === "thread.pin"));
+      assert.isTrue(persisted.some((entry) => entry.command === "thread.settle"));
+      const configState = yield* keybindings.loadConfigState;
+      assert.deepEqual(configState.issues, []);
+      assert.isFalse(
+        configState.keybindings.some((entry) => String(entry.command) === "thread.pin"),
+      );
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
   it.effect("adds a late default to an existing command once", () =>
     Effect.gen(function* () {
       const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;

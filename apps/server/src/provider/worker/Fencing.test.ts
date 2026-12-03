@@ -168,7 +168,7 @@ it.live("fences a live v0.2.8 worker instead of adopting it even with the pilot 
     const discovered = `${prefix}0123456789abcdef.scope`;
     const unrelated = `${Scope.scopePrefix("/another/server")}0123456789abcdef.scope`;
     const fenced: Array<string> = [];
-    const instances = yield* Fencing.WorkerFencing.use((fencing) => fencing.fenceLeftovers).pipe(
+    const leftovers = yield* Fencing.WorkerFencing.use((fencing) => fencing.fenceLeftovers).pipe(
       Effect.provide(Fencing.layerWithScope),
       Effect.provideService(
         Scope.WorkerScope,
@@ -181,7 +181,10 @@ it.live("fences a live v0.2.8 worker instead of adopting it even with the pilot 
       }),
     );
     assert.deepEqual(fenced, [legacy.unit, discovered]);
-    assert.deepEqual([...instances], [instance]);
+    assert.deepEqual([...leftovers.instances], [instance]);
+    assert.isFalse(yield* fs.exists(legacy.launchSecret));
+    assert.isTrue(yield* fs.exists(legacy.recordPath));
+    yield* leftovers.acknowledge;
     for (const file of [legacy.recordPath, legacy.launchSecret, legacy.journal]) {
       assert.isFalse(yield* fs.exists(file), file);
     }
@@ -209,8 +212,10 @@ it.live("keeps a recorded worker and fails startup fencing while its scope stays
     assert.isTrue(yield* fs.exists(legacy.recordPath));
     assert.isFalse(yield* fs.exists(legacy.launchSecret));
     populated = false;
-    assert.deepEqual([...(yield* fencing)], [instance]);
+    const settled = yield* fencing;
+    assert.deepEqual([...settled.instances], [instance]);
     assert.deepEqual(fenced, [legacy.unit, legacy.unit]);
+    yield* settled.acknowledge;
     assert.isFalse(yield* fs.exists(legacy.recordPath));
   }).pipe(Effect.scoped, Effect.provide(stateLayer("hb-worker-fence-retry-"))),
 );
@@ -230,8 +235,34 @@ it.live("tolerates an unreachable user manager only when no worker was recorded"
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.Environment, { DBUS_SESSION_BUS_ADDRESS: "unix:path=/x" }),
     );
-    assert.equal((yield* fencing).size, 0);
+    assert.equal((yield* fencing).instances.size, 0);
     yield* writeLegacyWorker;
     assert.isTrue(yield* Effect.isFailure(fencing));
   }).pipe(Effect.scoped, Effect.provide(stateLayer("hb-worker-fence-discovery-"))),
+);
+
+it.live("keeps a fenced worker's record until recovery acknowledges it", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const legacy = yield* writeLegacyWorker;
+    const fenced: Array<string> = [];
+    const fencing = Fencing.WorkerFencing.use((service) => service.fenceLeftovers).pipe(
+      Effect.provide(Fencing.layerWithScope),
+      Effect.provideService(Scope.WorkerScope, recordingScope({ discovered: [], fenced })),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, { XDG_RUNTIME_DIR: legacy.runtime }),
+    );
+    // Recovery failed after the first fence: the next boot still knows the fenced instance.
+    yield* fencing;
+    assert.isTrue(yield* fs.exists(legacy.recordPath));
+    assert.isTrue(yield* fs.exists(legacy.journal));
+    const retried = yield* fencing;
+    assert.deepEqual([...retried.instances], [instance]);
+    assert.deepEqual(fenced, [legacy.unit, legacy.unit]);
+
+    yield* retried.acknowledge;
+    assert.isFalse(yield* fs.exists(legacy.recordPath));
+    assert.isFalse(yield* fs.exists(legacy.journal));
+    assert.equal((yield* fencing).instances.size, 0);
+  }).pipe(Effect.scoped, Effect.provide(stateLayer("hb-worker-fence-acknowledge-"))),
 );

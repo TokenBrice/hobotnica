@@ -81,6 +81,11 @@ Enforced by [`QuotaRoutingService.test.ts`](../../apps/server/src/orchestration-
   settles every capture and operation recorded before the upgrade, cancels their outbox effects, and
   schedules a queue recheck for each thread they held back
   ([`Migrations.test.ts`](../../apps/server/src/persistence/Migrations.test.ts)).
+- **A rewind past the provider call resets the native session.** A rewind stopped once the
+  provider may have truncated its conversation leaves turns shown as kept that the native session
+  lost. Migration 015 clears that provider thread's `nativeThreadRef`, and turn start treats a
+  cleared ref with delivered turns as a failed resume: a fresh native session gets the recovered
+  transcript ([`ProviderTurnStartService.ts`](../../apps/server/src/orchestration-v2/ProviderTurnStartService.ts)).
 - **Their history still decodes.** `run.checkpoint.updated` and
   `thread.checkpoint-operation.updated` events in the retained log decode and replay as no-ops.
   Any `checkpoint.apply` or `checkpoint.cleanup` effect left behind fails at claim because this

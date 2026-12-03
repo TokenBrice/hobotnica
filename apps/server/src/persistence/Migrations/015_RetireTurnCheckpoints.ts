@@ -53,8 +53,42 @@ export default Effect.gen(function* () {
     ON CONFLICT(effect_id) DO NOTHING
   `;
 
+  // A rewind interrupted once it reached the provider may have truncated the native conversation
+  // while every turn still shows as kept. Drop the native handle so the next turn opens a fresh
+  // session and receives the kept transcript instead of resuming the shortened history.
+  const providerTouched = sql`
+    operation.kind = 'rewind' AND (
+      operation.phase IN ('provider_in_flight', 'provider_applied', 'restoring')
+      OR (operation.phase = 'repair_required' AND COALESCE(
+        CASE WHEN json_valid(operation.journal_json)
+          THEN json_extract(operation.journal_json, '$.repairFrom') END, ''
+      ) NOT IN ('requested', 'prepared'))
+    )
+  `;
   yield* sql`
-    UPDATE orchestration_v2_checkpoint_operations SET phase = 'failed'
+    UPDATE orchestration_v2_projection_provider_threads AS provider
+    SET payload_json = json_set(payload_json, '$.nativeThreadRef', json('null')), updated_at = ${now}
+    WHERE json_valid(provider.payload_json)
+      AND json_type(provider.payload_json, '$.nativeThreadRef') = 'object'
+      AND EXISTS (
+        SELECT 1 FROM orchestration_v2_checkpoint_operations AS operation
+        LEFT JOIN orchestration_v2_projection_threads AS thread
+          ON thread.thread_id = operation.thread_id
+        WHERE operation.phase NOT IN ('completed', 'failed')
+          AND ${providerTouched}
+          AND (provider.provider_thread_id = thread.active_provider_thread_id
+            OR provider.provider_thread_id = CASE WHEN json_valid(operation.journal_json)
+              THEN json_extract(operation.journal_json, '$.providerThread.id') END)
+      )
+  `;
+  yield* sql`
+    UPDATE orchestration_v2_checkpoint_operations AS operation
+    SET phase = 'failed',
+      journal_json = CASE WHEN json_valid(journal_json)
+        THEN json_set(journal_json, '$.retiredError', CASE WHEN ${providerTouched}
+          THEN 'Turn checkpoints were removed while this rewind was changing provider history. The provider session was reset; the next turn starts fresh with the thread transcript.'
+          ELSE 'Turn checkpoints were removed before this operation finished.' END)
+        ELSE journal_json END
     WHERE phase NOT IN ('completed', 'failed')
   `;
   yield* sql`

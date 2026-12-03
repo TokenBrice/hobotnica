@@ -504,41 +504,53 @@ it.effect.each([false, true] as const)(
     }),
 );
 
-it.effect("fences leftover worker scopes before recovery even with the pilot opted in", () =>
-  Effect.gen(function* () {
-    const order: Array<string> = [];
-    const codex = ProviderInstanceId.make("codex");
-    const dependencies = Layer.mergeAll(
-      yield* headlessDependencies({
-        serviceManaged: true,
-        recover: Effect.gen(function* () {
-          const fenced = yield* FencedWorkerInstances;
-          order.push(`recover:${[...fenced].join(",")}`);
-          return emptyRecovery;
+it.effect.each([
+  ["succeeds", true],
+  ["fails", false],
+] as const)(
+  "fences leftover worker scopes before recovery and clears their records only if recovery %s",
+  ([, recovers]) =>
+    Effect.gen(function* () {
+      const order: Array<string> = [];
+      const codex = ProviderInstanceId.make("codex");
+      const dependencies = Layer.mergeAll(
+        yield* headlessDependencies({
+          serviceManaged: true,
+          recover: Effect.gen(function* () {
+            const fenced = yield* FencedWorkerInstances;
+            order.push(`recover:${[...fenced].join(",")}`);
+            if (!recovers) return yield* Effect.die("recovery failed");
+            return emptyRecovery;
+          }),
         }),
-      }),
-      Layer.succeed(HostProcess.Environment, { HOBOTNICA_PROVIDER_WORKER_PILOT: "codex" }),
-      Layer.mock(WorkerFencing)({
-        fenceLeftovers: Effect.sync(() => {
-          order.push("fence");
-          return new Set([codex]);
+        Layer.mock(WorkerFencing)({
+          fenceLeftovers: Effect.sync(() => {
+            order.push("fence");
+            return {
+              instances: new Set([codex]),
+              acknowledge: Effect.sync(() => order.push("acknowledge")),
+            };
+          }),
         }),
-      }),
-    );
-    yield* Effect.gen(function* () {
-      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
-      yield* startup.markHttpListening;
-      yield* startup.awaitCommandReady;
-      assert.deepEqual(order, ["fence", "recover:codex"]);
-    }).pipe(
-      Effect.provide(
-        ServerRuntimeStartup.layerWithOptions({
-          activate: Effect.void,
-          awaitAuxiliaryParked: Effect.void,
-        }).pipe(Layer.provide(dependencies)),
-      ),
-      Effect.provideService(ServerActivation, Effect.void),
-      Effect.provideService(Console.Console, { ...(yield* Console.Console), log: () => {} }),
-    );
-  }),
+      );
+      yield* Effect.gen(function* () {
+        const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+        yield* startup.markHttpListening;
+        const ready = yield* Effect.exit(startup.awaitCommandReady);
+        assert.equal(Exit.isSuccess(ready), recovers);
+        assert.deepEqual(
+          order,
+          recovers ? ["fence", "recover:codex", "acknowledge"] : ["fence", "recover:codex"],
+        );
+      }).pipe(
+        Effect.provide(
+          ServerRuntimeStartup.layerWithOptions({
+            activate: Effect.void,
+            awaitAuxiliaryParked: Effect.void,
+          }).pipe(Layer.provide(dependencies)),
+        ),
+        Effect.provideService(ServerActivation, Effect.void),
+        Effect.provideService(Console.Console, { ...(yield* Console.Console), log: () => {} }),
+      );
+    }),
 );
