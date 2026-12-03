@@ -57,6 +57,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { pendingStoppedDelegatedTasks } from "./RestartBackgroundNote.ts";
@@ -1081,7 +1082,7 @@ it.effect.each([false, true])(
       const snapshot = (yield* projections.getShellSnapshot()).threads.find(
         (thread) => thread.id === threadId,
       );
-      const memoryShell = ProjectionStore.threadShellFromProjection(
+      const memoryShell = threadShellFromProjection(
         yield* orchestrator.getThreadProjection(threadId),
       );
       for (const result of [shell, snapshot, memoryShell]) {

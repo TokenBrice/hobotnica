@@ -28,6 +28,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import * as SubagentActivityHub from "./SubagentActivityHub.ts";
 import { planProgressFromSteps } from "./subagentDiagnostics.ts";
 
@@ -1420,7 +1421,7 @@ describe("SubagentActivityHub", () => {
         const batchShell = (yield* store.getShellSnapshot()).threads.find((t) => t.id === threadId);
         const singleShell = yield* store.getThreadShell(threadId);
         const projection = yield* store.getThreadProjection(threadId);
-        const inMemoryShell = ProjectionStore.threadShellFromProjection(projection);
+        const inMemoryShell = threadShellFromProjection(projection);
         assert.equal(batchShell?.activeSubagentCount, 1);
         assert.equal(singleShell?.activeSubagentCount, 1);
         assert.equal(inMemoryShell.activeSubagentCount, 1);
@@ -2374,9 +2375,7 @@ describe("SubagentActivityHub", () => {
         const snapshot = yield* store.getShellSnapshot();
         const rootBatch = snapshot.threads.find((t) => t.id === rootThreadId)!;
         const rootSingle = (yield* store.getThreadShell(rootThreadId))!;
-        const rootInMem = ProjectionStore.threadShellFromProjection(
-          yield* store.getThreadProjection(rootThreadId),
-        );
+        const rootInMem = threadShellFromProjection(yield* store.getThreadProjection(rootThreadId));
 
         for (const shell of [rootBatch, rootSingle, rootInMem]) {
           assert.equal(shell.pendingOperatorActionCount, 10);
@@ -2406,9 +2405,7 @@ describe("SubagentActivityHub", () => {
 
         const subBatch = snapshot.threads.find((t) => t.id === subThreadId)!;
         const subSingle = (yield* store.getThreadShell(subThreadId))!;
-        const subInMem = ProjectionStore.threadShellFromProjection(
-          yield* store.getThreadProjection(subThreadId),
-        );
+        const subInMem = threadShellFromProjection(yield* store.getThreadProjection(subThreadId));
         for (const shell of [subBatch, subSingle, subInMem]) {
           assert.equal(shell.pendingOperatorActionCount, 1);
           assert.deepStrictEqual(shell.pendingOperatorActions, [

@@ -83,6 +83,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { rootTurnRunning } from "./ProviderTurnStartService.testkit.ts";
@@ -1572,10 +1573,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         )!;
         assert.equal(pauseRun.status, "queued");
         assert.equal(snapshot.projection.waveRunLedgers?.[waveId]?.pausedCount, 1);
-        assert.equal(
-          ProjectionStore.threadShellFromProjection(snapshot.projection).pendingOperatorActionCount,
-          1,
-        );
+        assert.equal(threadShellFromProjection(snapshot.projection).pendingOperatorActionCount, 1);
         assert.equal(
           (yield* orchestrator.getThreadShell(parent.threadId))?.pendingOperatorActionCount,
           1,

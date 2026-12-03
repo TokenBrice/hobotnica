@@ -49,6 +49,7 @@ import { MCP_APP_OUTPUT_KEY } from "@hobotnica/shared/mcpApp";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
@@ -1782,7 +1783,7 @@ it.effect("shells flag a latest run triggered by a provider background wake", ()
       }
       const shells = [
         yield* store.getThreadShell(threadId),
-        ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(threadId)),
+        threadShellFromProjection(yield* store.getThreadProjection(threadId)),
       ];
       assert.deepEqual(
         shells.map((shell) => shell?.latestRunBackgroundWake),
@@ -2184,10 +2185,7 @@ it.effect("SQL shells use the latest subagent owner for duplicate provider-threa
       (yield* store.getThreadProjection(threadId)).thread.activeProviderThreadId,
       providerThreadId,
     );
-    assert.deepEqual(
-      ProjectionStore.threadShellFromProjection(rolledBack).pendingBackgroundTasks,
-      [],
-    );
+    assert.deepEqual(threadShellFromProjection(rolledBack).pendingBackgroundTasks, []);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -8862,7 +8860,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           const sqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
             (thread) => thread.id === threadId,
           );
-          const memoryShell = ProjectionStore.threadShellFromProjection(
+          const memoryShell = threadShellFromProjection(
             yield* projectionStore.getThreadProjection(threadId),
           );
           return [sqlShell, memoryShell].map((shell) => ({
@@ -9078,10 +9076,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           (row) => row.id === threadId,
         )!;
         yield* assertShellIndexCoversShells();
-        for (const questionShell of [
-          sqlShell,
-          ProjectionStore.threadShellFromProjection(projection),
-        ]) {
+        for (const questionShell of [sqlShell, threadShellFromProjection(projection)]) {
           assert.equal(questionShell.activeRunId, runId);
           assert.deepEqual(questionShell.pendingRuntimeRequest, {
             id: requestId,
@@ -9142,7 +9137,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           const sqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
             (row) => row.id === threadId,
           )!;
-          const memoryShell = ProjectionStore.threadShellFromProjection(projection);
+          const memoryShell = threadShellFromProjection(projection);
           const expected = activityStatus === "completed" ? null : DateTime.toEpochMillis(now);
           const timestamp = (value: DateTime.Utc | null | undefined) =>
             value == null ? null : DateTime.toEpochMillis(value);
@@ -9165,7 +9160,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const endedBeforeCancelProjection = yield* projectionStore.getThreadProjection(threadId);
       for (const shell of [
         (yield* projectionStore.getShellSnapshot()).threads.find((row) => row.id === threadId)!,
-        ProjectionStore.threadShellFromProjection(endedBeforeCancelProjection),
+        threadShellFromProjection(endedBeforeCancelProjection),
       ]) {
         assert.equal(shell.latestRunId, "run:clock:newer");
       }
@@ -9190,10 +9185,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const heldSqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
         (row) => row.id === threadId,
       )!;
-      for (const heldShell of [
-        heldSqlShell,
-        ProjectionStore.threadShellFromProjection(heldProjection),
-      ]) {
+      for (const heldShell of [heldSqlShell, threadShellFromProjection(heldProjection)]) {
         assert.equal(heldShell.latestRunId, runId);
         assert.equal(heldShell.status, "completed");
       }
@@ -9214,7 +9206,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       )!;
       for (const onlyHeldShell of [
         onlyHeldSqlShell,
-        ProjectionStore.threadShellFromProjection(onlyHeldProjection),
+        threadShellFromProjection(onlyHeldProjection),
       ]) {
         assert.isNull(onlyHeldShell.latestRunId);
         assert.equal(onlyHeldShell.status, "idle");
@@ -9240,10 +9232,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const wakeSqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
         (row) => row.id === threadId,
       )!;
-      for (const wakeShell of [
-        wakeSqlShell,
-        ProjectionStore.threadShellFromProjection(wakeProjection),
-      ]) {
+      for (const wakeShell of [wakeSqlShell, threadShellFromProjection(wakeProjection)]) {
         assert.equal(
           wakeShell.activityRunStartedAt && DateTime.toEpochMillis(wakeShell.activityRunStartedAt),
           DateTime.toEpochMillis(now),
@@ -9489,7 +9478,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         lastErrorClass: string | null,
       ) {
         const projection = yield* store.getThreadProjection(threadId);
-        const memoryShell = ProjectionStore.threadShellFromProjection(projection);
+        const memoryShell = threadShellFromProjection(projection);
         const shells = yield* store.getShellSnapshot();
         const sqlShell = shells.threads.find((row) => row.id === threadId)!;
         for (const shell of [memoryShell, sqlShell]) {
@@ -9555,7 +9544,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       yield* assertSummary("Plan limit reached.", "usage_limit");
       const queuedProjection = yield* store.getThreadProjection(threadId);
-      const queuedMemoryShell = ProjectionStore.threadShellFromProjection(queuedProjection);
+      const queuedMemoryShell = threadShellFromProjection(queuedProjection);
       const queuedSqlShell = (yield* store.getShellSnapshot()).threads.find(
         (row) => row.id === threadId,
       )!;
@@ -10360,10 +10349,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         (thread) => thread.id === threadId,
       );
       const secretOnlyProjection = yield* projectionStore.getThreadProjection(threadId);
-      for (const shell of [
-        secretOnlyShell,
-        ProjectionStore.threadShellFromProjection(secretOnlyProjection),
-      ]) {
+      for (const shell of [secretOnlyShell, threadShellFromProjection(secretOnlyProjection)]) {
         assert.equal(shell?.pendingRuntimeRequest?.id, "secret:b");
         assert.isTrue(shell?.pendingRuntimeRequest?.blocking);
         assert.isTrue(shell?.pendingRuntimeRequest?.userOnly);
@@ -10422,9 +10408,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             (yield* projectionStore.getShellSnapshot()).threads.find(
               (thread) => thread.id === threadId,
             ),
-            ProjectionStore.threadShellFromProjection(
-              yield* projectionStore.getThreadProjection(threadId),
-            ),
+            threadShellFromProjection(yield* projectionStore.getThreadProjection(threadId)),
           ]) {
             assert.equal(shell?.pendingRuntimeRequest?.id, fresh ? requestId : "secret:b");
           }
@@ -10448,7 +10432,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const thread = shell.threads.find((candidate) => candidate.id === threadId);
         assert.isDefined(thread);
         const projection = yield* projectionStore.getThreadProjection(threadId);
-        const memoryShell = ProjectionStore.threadShellFromProjection(projection);
+        const memoryShell = threadShellFromProjection(projection);
         const terminal = status === "completed" || status === "rolled_back";
         assert.deepEqual(
           [thread?.pendingRuntimeRequest?.id, memoryShell.pendingRuntimeRequest?.id],
@@ -13097,9 +13081,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         for (const shell of [
           snapshot.threads.find((t) => t.id === approvalsThreadId),
           yield* store.getThreadShell(approvalsThreadId),
-          ProjectionStore.threadShellFromProjection(
-            yield* store.getThreadProjection(approvalsThreadId),
-          ),
+          threadShellFromProjection(yield* store.getThreadProjection(approvalsThreadId)),
         ]) {
           assert.isDefined(shell);
           assert.equal(shell?.pendingRuntimeRequest?.id, "req:appr:1");
@@ -13117,9 +13099,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         for (const shell of [
           snapshot.threads.find((t) => t.id === mixedThreadId),
           yield* store.getThreadShell(mixedThreadId),
-          ProjectionStore.threadShellFromProjection(
-            yield* store.getThreadProjection(mixedThreadId),
-          ),
+          threadShellFromProjection(yield* store.getThreadProjection(mixedThreadId)),
         ]) {
           assert.isDefined(shell);
           assert.equal(shell?.pendingRuntimeRequest?.id, "req:newer-appr");

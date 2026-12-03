@@ -29,7 +29,7 @@ import {
   projectDomainEventForWire,
   projectStoredEventForWire,
 } from "./WireProjection.ts";
-import { threadShellFromProjection } from "./ProjectionStore.ts";
+import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import { MAX_TOOL_OUTPUT_IMAGES, toolOutputImages } from "@hobotnica/shared/toolOutput";
 
 const decodeTurnItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
