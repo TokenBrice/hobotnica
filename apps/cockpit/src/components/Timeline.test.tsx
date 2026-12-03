@@ -7,9 +7,10 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { mockResizeObserver } from "../testUtils/mockResizeObserver.ts";
 import { act, Profiler } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as wordsBridge from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -20,7 +21,7 @@ import { Timeline } from "./Timeline.tsx";
 import { FleetRail } from "./FleetRail.tsx";
 import {
   T0 as FIXTURE_T0,
-  makeProjection as fixtureMakeProjection,
+  makeProjection,
   useCockpitTestRoot,
   makeAutoProjection,
 } from "../testUtils/cockpitFixtures.ts";
@@ -28,12 +29,12 @@ import {
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:01:00.000Z";
 
-function makeProjection(
+function makeTimelineProjection(
   threadId: string,
   visibleTurnItems: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
   updatedAt = T0,
 ): WireOrchestrationV2ThreadProjection {
-  return fixtureMakeProjection(
+  return makeProjection(
     threadId,
     { turnItems: visibleTurnItems.map((row) => row.item), visibleTurnItems, updatedAt },
     { title: "Timeline Test", branch: "main", updatedAt },
@@ -96,24 +97,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   it("cancels an unused idle Markdown prefetch and retries a failed load on remount", async () => {
     const requestIdle = vi.fn<(callback: IdleRequestCallback) => number>(() => 1);
@@ -189,7 +173,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       assistant("no-later-work", 14, "run-3"),
     ];
     useCockpitStore.setState((state) => ({
-      activeThread: { ...state.activeThread, projection: makeProjection(threadId, rows) },
+      activeThread: { ...state.activeThread, projection: makeTimelineProjection(threadId, rows) },
     }));
     act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
 
@@ -211,7 +195,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     const readSettledUpdatedAt = vi.fn(() => T0);
     Object.defineProperty(settled.item, "updatedAt", { get: readSettledUpdatedAt });
     const live = makeAssistantRow(threadId, "live", 64, { streaming: true });
-    const projection = makeProjection(threadId, [settled, live]);
+    const projection = makeTimelineProjection(threadId, [settled, live]);
     const update = (rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>) => {
       useCockpitStore.setState((state) => ({
         activeThread: {
@@ -246,7 +230,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       activeThread: {
         ...state.activeThread,
         hasMoreHistory: true,
-        projection: makeProjection(threadId, rows),
+        projection: makeTimelineProjection(threadId, rows),
       },
     }));
     act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
@@ -305,7 +289,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       makeAssistantRow(threadId, "live", 600, { streaming: true }),
     ];
     useCockpitStore.setState((state) => ({
-      activeThread: { ...state.activeThread, projection: makeProjection(threadId, rows) },
+      activeThread: { ...state.activeThread, projection: makeTimelineProjection(threadId, rows) },
     }));
     act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
     expect(
@@ -320,7 +304,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     const rows = Array.from({ length: 12 }, (_, idx) =>
       makeUserRow("thread-scroll", `item-${idx}`, idx, `Message ${idx}`),
     );
-    const projection = makeProjection("thread-scroll", rows);
+    const projection = makeTimelineProjection("thread-scroll", rows);
 
     useCockpitStore.setState({
       activeThreadId: "thread-scroll",
@@ -375,7 +359,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     }
 
     // Even if a streaming update arrives after scrolling up 45px, user stays where they scrolled.
-    const streamedProjection = makeProjection(
+    const streamedProjection = makeTimelineProjection(
       "thread-scroll",
       [...rows, makeUserRow("thread-scroll", "item-12", 12, "New streamed message")],
       T1,
@@ -474,7 +458,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       },
     };
 
-    const projection = makeProjection("thread-fork", [inheritedCmdRow, inheritedToolRow]);
+    const projection = makeTimelineProjection("thread-fork", [inheritedCmdRow, inheritedToolRow]);
 
     useCockpitStore.setState({
       activeThreadId: "thread-fork",
@@ -608,7 +592,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       },
     };
 
-    const projection = makeProjection("thread-dedupe", [subRowA, reasoningRow, subRowB]);
+    const projection = makeTimelineProjection("thread-dedupe", [subRowA, reasoningRow, subRowB]);
     useCockpitStore.setState({
       activeThreadId: "thread-dedupe",
       activeThread: {
@@ -631,17 +615,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
   });
 
   it("re-pins scroll bottom on ResizeObserver growth when following bottom, does not snap when scrolled up 30px, and shows Jump to latest past 160px", () => {
-    const originalResizeObserver = globalThis.ResizeObserver;
-    let resizeCallback: ResizeObserverCallback | null = null;
-    class MockResizeObserver {
-      constructor(cb: ResizeObserverCallback) {
-        resizeCallback = cb;
-      }
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    }
-    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    const observer = mockResizeObserver();
 
     try {
       const rows = Array.from({ length: 8 }, (_, idx) =>
@@ -652,7 +626,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         activeThread: {
           ...createInitialActiveThreadState(),
           threadId: "thread-resize",
-          projection: makeProjection("thread-resize", rows),
+          projection: makeTimelineProjection("thread-resize", rows),
         },
       });
 
@@ -689,13 +663,13 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         configurable: true,
       });
 
-      expect(resizeCallback).not.toBeNull();
+      expect(observer.resizeCallback).not.toBeNull();
       const rendersAfterMount = renderCount;
 
       // Async markdown / Mermaid growth while following bottom re-pins with 0 extra React renders.
       currentScrollHeight = 1400;
       act(() => {
-        resizeCallback!([], {} as ResizeObserver);
+        observer.resizeCallback!();
       });
       expect(scroller.scrollTop).toBe(1000);
       expect(renderCount).toBe(rendersAfterMount);
@@ -708,7 +682,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       expect(container.textContent).not.toContain("Jump to latest");
       currentScrollHeight = 1600;
       act(() => {
-        resizeCallback!([], {} as ResizeObserver);
+        observer.resizeCallback!();
       });
       expect(scroller.scrollTop).toBe(970);
 
@@ -729,11 +703,11 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
 
       currentScrollHeight = 1800;
       act(() => {
-        resizeCallback!([], {} as ResizeObserver);
+        observer.resizeCallback!();
       });
       expect(scroller.scrollTop).toBe(1400);
     } finally {
-      globalThis.ResizeObserver = originalResizeObserver;
+      observer.restore();
     }
   });
 
@@ -1034,7 +1008,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       ),
     };
 
-    const projection = makeProjection(threadId, rows);
+    const projection = makeTimelineProjection(threadId, rows);
     const modelSelection = projection.thread.modelSelection;
     const readModelSelection = vi.fn(() => modelSelection);
     Object.defineProperty(projection.thread, "modelSelection", { get: readModelSelection });
@@ -1163,7 +1137,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId, [userRow, assistantRow]),
+        projection: makeTimelineProjection(threadId, [userRow, assistantRow]),
       },
     });
 
@@ -1292,7 +1266,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     };
 
     const alignedProjection: WireOrchestrationV2ThreadProjection = {
-      ...makeProjection(threadId, [shortUser, longUser, todoRow, assistantRow]),
+      ...makeTimelineProjection(threadId, [shortUser, longUser, todoRow, assistantRow]),
       plans: [
         {
           id: "plan-1",
@@ -1446,7 +1420,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId, rows),
+        projection: makeTimelineProjection(threadId, rows),
       },
     });
 
@@ -1560,7 +1534,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     const requestFocusNeedsYou = vi.fn();
     const setFleetRailOpen = vi.fn();
     const projection: WireOrchestrationV2ThreadProjection = {
-      ...makeProjection(threadId, [makeUserRow(threadId, "u1", 0, "Build feature")]),
+      ...makeTimelineProjection(threadId, [makeUserRow(threadId, "u1", 0, "Build feature")]),
       runs: [
         {
           id: "run-active",
@@ -1900,7 +1874,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     };
 
     const projection: WireOrchestrationV2ThreadProjection = {
-      ...makeProjection(threadId, [
+      ...makeTimelineProjection(threadId, [
         userRow,
         narrationRow,
         reasoningRow,
@@ -2005,7 +1979,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       seatIndex,
     });
     const projection = {
-      ...makeProjection(threadId, []),
+      ...makeTimelineProjection(threadId, []),
       subagents: ["primary-a", "primary-b", "legacy"].map(makeTask),
     };
     const openCompareWithKeys = vi.fn();
@@ -2059,7 +2033,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         activeThread: {
           ...state.activeThread,
           hasMoreHistory: false,
-          projection: makeProjection(threadId, [...olderRows, ...initialRows], T1),
+          projection: makeTimelineProjection(threadId, [...olderRows, ...initialRows], T1),
         },
       }));
     });
@@ -2070,7 +2044,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         ...createInitialActiveThreadState(),
         threadId,
         hasMoreHistory: true,
-        projection: makeProjection(threadId, initialRows, T0),
+        projection: makeTimelineProjection(threadId, initialRows, T0),
       },
       scrollByThreadId: {
         [threadId]: { scrollTop: 120, followBottom: false },
@@ -2274,7 +2248,9 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     const inspectSubagent = vi.fn();
     const setFleetRailOpen = vi.fn();
 
-    const projection = makeProjection(threadId, [makeUserRow(threadId, "u-1", 1, "Launch fleet")]);
+    const projection = makeTimelineProjection(threadId, [
+      makeUserRow(threadId, "u-1", 1, "Launch fleet"),
+    ]);
 
     useCockpitStore.setState({
       activeThreadId: threadId,
@@ -2349,17 +2325,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
   });
 
   it("keeps trackpad upward intent from being snapped back by ResizeObserver growth while streaming", () => {
-    const originalResizeObserver = globalThis.ResizeObserver;
-    let resizeCallback: ResizeObserverCallback | null = null;
-    class MockResizeObserver {
-      constructor(cb: ResizeObserverCallback) {
-        resizeCallback = cb;
-      }
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    }
-    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    const observer = mockResizeObserver();
 
     try {
       const threadId = "thread-trackpad";
@@ -2368,7 +2334,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         activeThread: {
           ...createInitialActiveThreadState(),
           threadId,
-          projection: makeProjection(threadId, [
+          projection: makeTimelineProjection(threadId, [
             makeUserRow(threadId, "u-0", 0, "Prompt"),
             makeAssistantRow(threadId, "live", 1, { streaming: true }),
           ]),
@@ -2393,7 +2359,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       });
       const grow = (height: number) => {
         currentScrollHeight = height;
-        act(() => resizeCallback!([], {} as ResizeObserver));
+        act(() => observer.resizeCallback!());
       };
       const scrollTo = (top: number) => {
         act(() => {
@@ -2425,23 +2391,13 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       grow(1800);
       expect(scroller.scrollTop).toBe(1400);
     } finally {
-      globalThis.ResizeObserver = originalResizeObserver;
+      observer.restore();
     }
   });
 
   it("persists the viewport as an { itemKey, offsetPx } anchor and restores it on revisit despite content-visibility drift", () => {
     vi.useFakeTimers();
-    const originalResizeObserver = globalThis.ResizeObserver;
-    let resizeCallback: ResizeObserverCallback | null = null;
-    class MockResizeObserver {
-      constructor(cb: ResizeObserverCallback) {
-        resizeCallback = cb;
-      }
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    }
-    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    const observer = mockResizeObserver();
 
     const threadId = "thread-anchor";
     const rows = Array.from({ length: 10 }, (_, index) =>
@@ -2469,7 +2425,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         activeThread: {
           ...createInitialActiveThreadState(),
           threadId,
-          projection: makeProjection(threadId, rows),
+          projection: makeTimelineProjection(threadId, rows),
         },
         setThreadScrollPosition,
       });
@@ -2506,32 +2462,22 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
 
       // Rows above re-measure after mount; the held anchor is re-applied until the user scrolls.
       rowHeight = 80;
-      act(() => resizeCallback!([], {} as ResizeObserver));
+      act(() => observer.resizeCallback!());
       expect(revisited.scrollTop).toBe(290);
 
       act(() => {
         revisited.dispatchEvent(new WheelEvent("wheel", { deltaY: 3, bubbles: true }));
       });
       rowHeight = 100;
-      act(() => resizeCallback!([], {} as ResizeObserver));
+      act(() => observer.resizeCallback!());
       expect(revisited.scrollTop).toBe(290);
     } finally {
-      globalThis.ResizeObserver = originalResizeObserver;
+      observer.restore();
     }
   });
 
   it("keeps following when wheel-up lands on a nested scroller or on non-overflowing content", () => {
-    const originalResizeObserver = globalThis.ResizeObserver;
-    let resizeCallback: ResizeObserverCallback | null = null;
-    class MockResizeObserver {
-      constructor(cb: ResizeObserverCallback) {
-        resizeCallback = cb;
-      }
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    }
-    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    const observer = mockResizeObserver();
 
     try {
       const threadId = "thread-nested-wheel";
@@ -2540,7 +2486,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         activeThread: {
           ...createInitialActiveThreadState(),
           threadId,
-          projection: makeProjection(threadId, [
+          projection: makeTimelineProjection(threadId, [
             makeUserRow(threadId, "u-0", 0, "Prompt"),
             makeAssistantRow(threadId, "live", 1, { streaming: true }),
           ]),
@@ -2565,7 +2511,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       });
       const grow = (height: number) => {
         currentScrollHeight = height;
-        act(() => resizeCallback!([], {} as ResizeObserver));
+        act(() => observer.resizeCallback!());
       };
       const wheelUp = (target: Element, deltaX = 0) => {
         act(() => {
@@ -2601,23 +2547,13 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       grow(1400);
       expect(scroller.scrollTop).toBe(900);
     } finally {
-      globalThis.ResizeObserver = originalResizeObserver;
+      observer.restore();
     }
   });
 
   it("ignores its own programmatic scroll events and releases a restored anchor on keyboard or scrollbar scrolling", () => {
     vi.useFakeTimers();
-    const originalResizeObserver = globalThis.ResizeObserver;
-    let resizeCallback: ResizeObserverCallback | null = null;
-    class MockResizeObserver {
-      constructor(cb: ResizeObserverCallback) {
-        resizeCallback = cb;
-      }
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    }
-    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    const observer = mockResizeObserver();
 
     const threadId = "thread-anchor-release";
     const rows = Array.from({ length: 10 }, (_, index) =>
@@ -2652,7 +2588,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         activeThread: {
           ...createInitialActiveThreadState(),
           threadId,
-          projection: makeProjection(threadId, rows),
+          projection: makeTimelineProjection(threadId, rows),
         },
         scrollByThreadId: { [threadId]: persisted },
         setThreadScrollPosition,
@@ -2665,7 +2601,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     };
     const remeasure = (height: number) => {
       rowHeight = height;
-      act(() => resizeCallback!([], {} as ResizeObserver));
+      act(() => observer.resizeCallback!());
     };
     const scrollEvent = (scroller: HTMLElement) => {
       act(() => {
@@ -2706,13 +2642,15 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       remeasure(80);
       expect(revisited.scrollTop).toBe(230);
     } finally {
-      globalThis.ResizeObserver = originalResizeObserver;
+      observer.restore();
     }
   });
 
   it("captures current scroll before persistence and restores it once on a same-thread return", () => {
     const threadId = "thread-attention-scroll";
-    const projection = makeProjection(threadId, [makeUserRow(threadId, "u-1", 0, "Original work")]);
+    const projection = makeTimelineProjection(threadId, [
+      makeUserRow(threadId, "u-1", 0, "Original work"),
+    ]);
     useCockpitStore.setState({
       activeThreadId: threadId,
       activeThread: { ...createInitialActiveThreadState(), threadId, projection },
@@ -2776,7 +2714,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId, rows),
+        projection: makeTimelineProjection(threadId, rows),
       },
       scrollByThreadId: {
         [threadId]: {
@@ -2804,7 +2742,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
           ...state.activeThread,
           historyCursor: null,
           hasMoreHistory: false,
-          projection: makeProjection(threadId, [earlier, ...rows]),
+          projection: makeTimelineProjection(threadId, [earlier, ...rows]),
         },
       }));
     });
@@ -2856,7 +2794,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(failure.textContent).toBe("Thread stream failed");
     expect(failure.className).toContain("border-l-[var(--status-failed)]");
 
-    const emptyProjection = makeProjection(threadId, []);
+    const emptyProjection = makeTimelineProjection(threadId, []);
     act(() => {
       useCockpitStore.setState((state) => ({
         activeThread: { ...state.activeThread, error: null, projection: emptyProjection },
@@ -2869,7 +2807,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(empty.className).not.toContain("border");
 
     const activeProjection: WireOrchestrationV2ThreadProjection = {
-      ...makeProjection(threadId, [makeUserRow(threadId, "u-1", 0, "Go")]),
+      ...makeTimelineProjection(threadId, [makeUserRow(threadId, "u-1", 0, "Go")]),
       runs: [
         {
           id: "run-1",
@@ -2969,7 +2907,7 @@ describe("Timeline wave collapsing", () => {
       },
     };
 
-    const projection = fixtureMakeProjection("thread-wave", {
+    const projection = makeProjection("thread-wave", {
       visibleTurnItems: [subRow1, subRow2],
       turnItems: [subRow1.item, subRow2.item],
     });

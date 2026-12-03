@@ -1,6 +1,6 @@
 import { act } from "react";
 import type { WireAssetCreateMarkdownMediaUrlsInput } from "@hobotnica/contracts/cockpitWireTypes";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { sanitizeMarkdownHtml } from "../markdown/sanitizeHtml.ts";
@@ -47,23 +47,14 @@ describe("MarkdownContent XSS and link hardening", () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     delete (window as { __pwned?: unknown }).__pwned;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.getState().reset();
   });
 
   afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
     delete (window as { __pwned?: unknown }).__pwned;
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   it.each(XSS_POCS)("neutralizes stored XSS PoC end-to-end: $name", async (poc) => {

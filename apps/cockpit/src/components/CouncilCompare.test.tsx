@@ -7,11 +7,10 @@ import type {
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
-import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore, createCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { resolveCompareCandidateKeys } from "../state/fleetReducer.ts";
@@ -36,7 +35,6 @@ import {
   makePause,
   makePausedTelemetry,
   makeSeatTelemetry,
-  makeProjection as baseMakeProjection,
 } from "../testUtils/cockpitFixtures.ts";
 import type { CockpitRpcClient } from "../wire/rpcClient.ts";
 
@@ -133,18 +131,14 @@ function makeSummary(id: string, resultPreview: string | null): WireOrchestratio
   };
 }
 
-function makeProjection(
+function makeRoundProjection(
   subagents: ReadonlyArray<WireOrchestrationV2Subagent>,
 ): WireOrchestrationV2ThreadProjection {
-  return baseMakeProjection(
+  return makeCodexProjection(
     THREAD_ID,
     { subagents: [...subagents] },
     {
       title: "Round thread",
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
-      branch: "main",
-      worktreePath: "/repo",
     },
   );
 }
@@ -156,35 +150,12 @@ function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | u
 }
 
 describe("CouncilCompare whole-round digest", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    resetClaudeVillePortraitCacheForTest();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    useCockpitStore.getState().setShowClaudeVillePortraits(false);
-    localStorage.clear();
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    Object.defineProperty(window, "innerWidth", {
-      value: 1024,
-      configurable: true,
-      writable: true,
-    });
-    resetClaudeVillePortraitCacheForTest();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
   });
 
   it.each([false, true])(
@@ -199,11 +170,11 @@ describe("CouncilCompare whole-round digest", () => {
         .mockReturnValueOnce(initial.promise)
         .mockResolvedValue({ item: { ...item, status: "completed", result: seatMarkdown(id) } });
       const running = {
-        ...makeProjection([{ ...subagent, status: "running", completedAt: null }]),
+        ...makeRoundProjection([{ ...subagent, status: "running", completedAt: null }]),
         turnItems: [item],
       };
       const completed: WireOrchestrationV2ThreadProjection = {
-        ...makeProjection([{ ...subagent, resultOmitted: true }]),
+        ...makeRoundProjection([{ ...subagent, resultOmitted: true }]),
         turnItems: [{ ...item, status: "completed" as const, resultOmitted: true }],
       };
       const update = (projection: WireOrchestrationV2ThreadProjection) => {
@@ -279,7 +250,7 @@ describe("CouncilCompare whole-round digest", () => {
         activeThread: {
           ...createInitialActiveThreadState(),
           threadId: THREAD_ID,
-          projection: { ...makeProjection([subagent]), turnItems: [item] },
+          projection: { ...makeRoundProjection([subagent]), turnItems: [item] },
         },
       });
       await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
@@ -316,7 +287,7 @@ describe("CouncilCompare whole-round digest", () => {
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: THREAD_ID,
-        projection: makeProjection(subagents),
+        projection: makeRoundProjection(subagents),
       },
       threadSubagentsByThreadId: {
         [THREAD_ID]: { entries: summaries, nextCursor: null, loading: false, loaded: true },
@@ -378,7 +349,7 @@ describe("CouncilCompare whole-round digest", () => {
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: THREAD_ID,
-        projection: makeProjection(SEAT_IDS.map((id) => makeSubagent(id, seatMarkdown(id)))),
+        projection: makeRoundProjection(SEAT_IDS.map((id) => makeSubagent(id, seatMarkdown(id)))),
       },
       threadSubagentsByThreadId: {
         [THREAD_ID]: {
@@ -432,7 +403,7 @@ describe("CouncilCompare whole-round digest", () => {
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: THREAD_ID,
-        projection: { ...makeProjection(subagents), turnItems: items },
+        projection: { ...makeRoundProjection(subagents), turnItems: items },
       },
     });
     await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));

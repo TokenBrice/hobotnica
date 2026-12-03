@@ -1,6 +1,6 @@
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it } from "vite-plus/test";
 
 import { GitHubLogoIcon, GitLogoIcon } from "./GitIcons.tsx";
 import { ProjectMonogram, deriveProjectHue, deriveProjectInitials } from "./ProjectMonogram.tsx";
@@ -15,24 +15,13 @@ import {
   ProviderIcon,
   resolveProviderIconKey,
 } from "./ProviderIcons.tsx";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 describe("ProviderIcons", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   it("renders crisp inline SVG vector icons for all canonical providers and fallback", () => {
     const cases: ReadonlyArray<{
@@ -154,19 +143,7 @@ describe("ProjectMonogram", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   it("derives deterministic initials and hues across repeated calls", () => {
     expect(deriveProjectInitials("hobotnica-cockpit")).toBe("HC");

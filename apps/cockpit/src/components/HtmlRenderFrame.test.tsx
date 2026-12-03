@@ -1,6 +1,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   BoardFeedbackRoutingContext,
@@ -15,7 +15,7 @@ import {
   readPersistedBoardSelections,
 } from "../state/localPersistence.ts";
 import { BOARD_CLICKJACK_GUARD_MS, HtmlRenderFrame } from "./HtmlRenderFrame.tsx";
-import { makeFleetTelemetry } from "../testUtils/cockpitFixtures.ts";
+import { useCockpitTestRoot, makeFleetTelemetry } from "../testUtils/cockpitFixtures.ts";
 
 const META = { attachmentId: "att-1", title: "Logo board", height: 300 };
 const BOARD_KEY = "thread-1::att-1";
@@ -65,15 +65,11 @@ describe("HtmlRenderFrame interactive boards", () => {
   let root: Root;
   let frameWindow: Window;
 
+  useCockpitTestRoot((view) => ({ container, root } = view), { currentRoot: () => root });
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     vi.setSystemTime(new Date("2026-11-29T10:00:00.000Z"));
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
     useCockpitStore.setState({
       mintAssetUrl: vi.fn().mockResolvedValue({
         relativeUrl: "/api/assets/tok-html/board.html",
@@ -81,16 +77,6 @@ describe("HtmlRenderFrame interactive boards", () => {
       }),
     });
     frameWindow = { postMessage: vi.fn() } as unknown as Window;
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.getState().reset();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
   });
 
   async function mount(

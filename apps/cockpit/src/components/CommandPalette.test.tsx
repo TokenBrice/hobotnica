@@ -5,8 +5,8 @@ import type {
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
@@ -17,7 +17,7 @@ import {
   T1,
   makeProject as fixtureMakeProject,
   makeTelemetryEntry,
-  makeThreadShell as fixtureMakeThreadShell,
+  makeThreadShell,
   setNativeValue,
   setWindowWidth,
   useCockpitTestRoot,
@@ -39,13 +39,6 @@ function makeProject(): WireOrchestrationProjectShell {
     createdAt: T0,
     updatedAt: T0,
   };
-}
-
-function makeThreadShell(
-  id: string,
-  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
-): WireOrchestrationV2ThreadShell {
-  return fixtureMakeThreadShell(id, { ...overrides });
 }
 
 function makeProjectionWithPlan(threadId: string): WireOrchestrationV2ThreadProjection {
@@ -71,29 +64,10 @@ function findOption(container: HTMLElement, label: string): HTMLButtonElement | 
 }
 
 describe("CommandPalette thread actions and combobox semantics", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   function renderPalette(
     thread: WireOrchestrationV2ThreadShell | null,
@@ -332,7 +306,7 @@ describe("CommandPalette search and routing", () => {
         },
       ],
       threads: [
-        fixtureMakeThreadShell("thread-settled-99", {
+        makeThreadShell("thread-settled-99", {
           title: "Auth migration archive",
           settledAt: FIXTURE_T0,
           updatedAt: FIXTURE_T0,
@@ -345,7 +319,7 @@ describe("CommandPalette search and routing", () => {
       synchronized: true,
       projectsById: { "proj-1": fixtureMakeProject() },
       threadsById: {
-        "thread-active-1": fixtureMakeThreadShell("thread-active-1", {
+        "thread-active-1": makeThreadShell("thread-active-1", {
           title: "Active feature build",
           updatedAt: T1,
         }),
@@ -423,7 +397,7 @@ describe("CommandPalette search and routing", () => {
         },
       ],
       threads: [
-        fixtureMakeThreadShell("thread-stale-remote", {
+        makeThreadShell("thread-stale-remote", {
           title: "Alpha remote match",
           settledAt: FIXTURE_T0,
           updatedAt: FIXTURE_T0,
@@ -514,7 +488,7 @@ describe("CommandPalette search and routing", () => {
         "proj-scoped": fixtureMakeProject({ id: "proj-scoped", title: "Scoped Project" }),
       },
       threadsById: {
-        "thread-1": fixtureMakeThreadShell("thread-1", { projectId: "proj-scoped" }),
+        "thread-1": makeThreadShell("thread-1", { projectId: "proj-scoped" }),
       },
     };
     const subagentTelemetryByKey: Record<string, WireSubagentTelemetryEntry> = {

@@ -41,23 +41,14 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     resetClaudeVillePortraitCacheForTest();
-    useCockpitStore.getState().reset();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
   });
 
   afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
     resetClaudeVillePortraitCacheForTest();
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   it("constructs clean portrait URLs omitting empty params and encoding assetVersion as v", () => {

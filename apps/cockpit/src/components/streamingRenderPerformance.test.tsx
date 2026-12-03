@@ -5,9 +5,16 @@ import type {
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, Profiler, type ComponentType } from "react";
-import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  CODEX_SOL_THREAD,
+  makeLocalTurnItems,
+  makeProjection,
+  makeThreadShell,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
 import { App } from "../App.tsx";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectThreadFleet } from "../state/fleetReducer.ts";
@@ -52,68 +59,23 @@ vi.mock("react", async (importOriginal) => {
 const NOW = "2026-11-28T00:00:00.000Z";
 
 function makeThread(id: string): WireOrchestrationV2ThreadShell {
-  return {
-    id,
-    title: `Thread ${id}`,
+  return makeThreadShell(id, {
     projectId: "project",
-    createdBy: "user",
-    creationSource: "web",
-    providerInstanceId: "codex",
-    modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: "main",
-    worktreePath: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
+    ...CODEX_SOL_THREAD,
     createdAt: NOW,
     updatedAt: NOW,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
-function makeProjection(
+function makeStreamingProjection(
   thread: WireOrchestrationV2ThreadShell,
   turnItems: WireOrchestrationV2ThreadProjection["turnItems"] = [],
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: { ...thread, lastVisitedAt: null },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems,
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: turnItems.map((item, position) => ({
-      position,
-      visibility: "local",
-      sourceThreadId: item.threadId,
-      sourceItemId: item.id,
-      item,
-    })),
-    updatedAt: NOW,
-  };
+  return makeProjection(
+    thread.id,
+    { turnItems, visibleTurnItems: makeLocalTurnItems(turnItems), updatedAt: NOW },
+    thread,
+  );
 }
 
 function makeAssistantItem(threadId: string): WireOrchestrationV2AssistantMessageTurnItem {
@@ -139,69 +101,70 @@ function makeAssistantItem(threadId: string): WireOrchestrationV2AssistantMessag
   };
 }
 
-it("streams 200 assistant frames without navigation commits or fleet re-derivation", async () => {
-  const original = useCockpitStore.getState();
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  vi.useFakeTimers();
-  document.body.appendChild(container);
-  const thread = makeThread("active");
-  const projection = makeProjection(thread);
-  const item = makeAssistantItem(thread.id);
-  const workingSet: WireSubagentTelemetryEntry["workingSet"] = [];
-  const readWorkingSet = vi.fn(() => workingSet);
-  const child: WireSubagentTelemetryEntry = {
-    key: "child",
-    owningThreadId: thread.id,
-    parentThreadId: thread.id,
-    childThreadId: null,
-    subagentId: "sub",
-    origin: "provider_native",
-    waveId: "wave",
-    role: null,
-    title: "Reviewer",
-    providerDriver: "codex",
-    providerInstanceId: "codex",
-    model: null,
-    nativeSessionId: null,
-    cwd: null,
-    projectName: null,
-    phase: "thinking",
-    activeToolName: null,
-    currentActivityLabel: null,
-    latestSnippet: null,
-    get workingSet() {
-      return readWorkingSet();
-    },
-    planProgress: null,
-    tokenUsage: null,
-    pendingActions: [],
-    startedAtMs: 1,
-    updatedAtMs: 1,
-    completedAtMs: null,
-  };
-  const shell = applyShellStreamItem(createInitialShellState(), {
-    kind: "snapshot",
-    snapshot: {
-      schemaVersion: 2,
-      snapshotSequence: 1,
-      projects: [
-        {
-          id: "project",
-          title: "Project",
-          workspaceRoot: "/workspace",
-          defaultModelSelection: thread.modelSelection,
-          scripts: [],
-          createdAt: NOW,
-          updatedAt: NOW,
-        },
-      ],
-      threads: [thread, makeThread("second"), makeThread("third")],
-      archivedThreads: [],
-    },
-  });
+describe("streaming render performance", () => {
+  let container: HTMLDivElement;
+  let root: Root;
 
-  try {
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  it("streams 200 assistant frames without navigation commits or fleet re-derivation", async () => {
+    vi.useFakeTimers();
+    const thread = makeThread("active");
+    const projection = makeStreamingProjection(thread);
+    const item = makeAssistantItem(thread.id);
+    const workingSet: WireSubagentTelemetryEntry["workingSet"] = [];
+    const readWorkingSet = vi.fn(() => workingSet);
+    const child: WireSubagentTelemetryEntry = {
+      key: "child",
+      owningThreadId: thread.id,
+      parentThreadId: thread.id,
+      childThreadId: null,
+      subagentId: "sub",
+      origin: "provider_native",
+      waveId: "wave",
+      role: null,
+      title: "Reviewer",
+      providerDriver: "codex",
+      providerInstanceId: "codex",
+      model: null,
+      nativeSessionId: null,
+      cwd: null,
+      projectName: null,
+      phase: "thinking",
+      activeToolName: null,
+      currentActivityLabel: null,
+      latestSnippet: null,
+      get workingSet() {
+        return readWorkingSet();
+      },
+      planProgress: null,
+      tokenUsage: null,
+      pendingActions: [],
+      startedAtMs: 1,
+      updatedAtMs: 1,
+      completedAtMs: null,
+    };
+    const shell = applyShellStreamItem(createInitialShellState(), {
+      kind: "snapshot",
+      snapshot: {
+        schemaVersion: 2,
+        snapshotSequence: 1,
+        projects: [
+          {
+            id: "project",
+            title: "Project",
+            workspaceRoot: "/workspace",
+            defaultModelSelection: thread.modelSelection,
+            scripts: [],
+            createdAt: NOW,
+            updatedAt: NOW,
+          },
+        ],
+        threads: [thread, makeThread("second"), makeThread("third")],
+        archivedThreads: [],
+      },
+    });
+
     useCockpitStore.setState({
       authStatus: "authenticated",
       connectionState: "connected",
@@ -279,12 +242,7 @@ it("streams 200 assistant frames without navigation commits or fleet re-derivati
     readWorkingSet.mockClear();
     act(() => useCockpitStore.setState({ subagentTelemetryByKey: { child: completedChild } }));
     expect(readWorkingSet).toHaveBeenCalledTimes(1);
-  } finally {
-    act(() => root.unmount());
-    container.remove();
-    useCockpitStore.setState(original, true);
-    vi.useRealTimers();
-  }
+  });
 });
 
 it("does not read historical item types when selecting Fleet or pending actions through 200 tail updates", () => {
@@ -305,7 +263,7 @@ it("does not read historical item types when selecting Fleet or pending actions 
   let activeThread: ActiveThreadState = {
     ...createInitialActiveThreadState(),
     threadId: thread.id,
-    projection: makeProjection(thread, [...history, tail]),
+    projection: makeStreamingProjection(thread, [...history, tail]),
   };
   const fleetState = { subagentTelemetryByKey: {}, threadSubagentsByThreadId: {} };
   const fleet = selectThreadFleet({ ...fleetState, activeThread }, thread.id);

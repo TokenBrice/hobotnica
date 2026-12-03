@@ -9,25 +9,21 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { sanitizeModelOptionsForTarget } from "./ModelPickerPopover.tsx";
+import {
+  makeProvider,
+  makeClaudeProvider,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
 function makeCodexProvider(overrides: Partial<WireProviderStatus> = {}): WireProviderStatus {
-  return {
-    instanceId: "codex",
-    driver: "codex",
-    displayName: "Codex",
-    enabled: true,
-    installed: true,
-    version: "0.42.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: T0,
+  return makeProvider({
     models: [
       {
         slug: "gpt-5.4",
@@ -66,32 +62,17 @@ function makeCodexProvider(overrides: Partial<WireProviderStatus> = {}): WirePro
         capabilities: null,
       },
     ],
-    slashCommands: [],
-    skills: [],
     ...overrides,
-  };
+  });
 }
 
-function makeClaudeProvider(overrides: Partial<WireProviderStatus> = {}): WireProviderStatus {
-  return {
-    instanceId: "claudeAgent",
-    driver: "claudeAgent",
-    displayName: "Claude",
-    enabled: true,
-    installed: true,
-    version: "2.1.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: T0,
+function makeClaudeProviderWithModelOptions(
+  overrides: Partial<WireProviderStatus> = {},
+): WireProviderStatus {
+  const opus = makeClaudeProvider().models[0]!;
+  return makeClaudeProvider({
     models: [
-      {
-        slug: "claude-opus-4-6",
-        name: "Claude Opus 4.6",
-        shortName: "Opus 4.6",
-        isDefault: true,
-        isCustom: false,
-        capabilities: null,
-      },
+      opus,
       {
         slug: "claude-sonnet-4-6",
         name: "Claude Sonnet 4.6",
@@ -122,23 +103,16 @@ function makeClaudeProvider(overrides: Partial<WireProviderStatus> = {}): WirePr
         },
       },
     ],
-    slashCommands: [],
-    skills: [],
     ...overrides,
-  };
+  });
 }
 
 function makeGeminiProvider(overrides: Partial<WireProviderStatus> = {}): WireProviderStatus {
-  return {
+  return makeProvider({
     instanceId: "antigravity",
     driver: "antigravity",
     displayName: "Gemini",
-    enabled: true,
-    installed: true,
     version: "1.0.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: T0,
     models: [
       {
         slug: "gemini-2.5-pro",
@@ -149,10 +123,8 @@ function makeGeminiProvider(overrides: Partial<WireProviderStatus> = {}): WirePr
         capabilities: null,
       },
     ],
-    slashCommands: [],
-    skills: [],
     ...overrides,
-  };
+  });
 }
 
 function makeMinimalSettings(
@@ -179,32 +151,13 @@ async function openPopoverAndFlush(trigger: HTMLButtonElement): Promise<void> {
 }
 
 describe("ModelPicker", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view), { currentRoot: () => root });
 
   it("renders eager trigger with SVG ProviderIcon, human model name, optional non-default effort tag, and no raw glyphs or slug", () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
     act(() => {
       root.render(
         <ModelPicker
@@ -236,7 +189,11 @@ describe("ModelPicker", () => {
   });
 
   it("defaults to Favorites when pickable favorites exist, and defaults to active provider otherwise", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider(), makeGeminiProvider()];
+    const providers = [
+      makeCodexProvider(),
+      makeClaudeProviderWithModelOptions(),
+      makeGeminiProvider(),
+    ];
 
     // With no favorites -> defaults to active provider (Claude).
     useCockpitStore.setState({ settings: makeMinimalSettings([]) });
@@ -285,7 +242,11 @@ describe("ModelPicker", () => {
   });
 
   it("searches across all enabled providers, toggles favorites, quick-selects via AZERTY-safe Ctrl+2, and restores focus on Escape", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider(), makeGeminiProvider()];
+    const providers = [
+      makeCodexProvider(),
+      makeClaudeProviderWithModelOptions(),
+      makeGeminiProvider(),
+    ];
     const onSelectModel = vi.fn();
     const toggleModelFavorite = vi.fn().mockResolvedValue(makeMinimalSettings([]));
     useCockpitStore.setState({
@@ -389,7 +350,7 @@ describe("ModelPicker", () => {
   });
 
   it("lists only configured providers in the rail, with no placeholder GLM tab", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
     useCockpitStore.setState({ settings: makeMinimalSettings([]) });
 
     act(() => {
@@ -414,7 +375,7 @@ describe("ModelPicker", () => {
   });
 
   it("derives Pane 3 options from the highlighted/previewed model, sanitizes options across model switches, groups legacy models, and leaves permissions to the Composer", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
     const selectedHistory: WireModelSelection[] = [];
     const onChangeModelSelection = vi.fn((next: WireModelSelection) => {
       selectedHistory.push(next);
@@ -593,7 +554,7 @@ describe("ModelPicker", () => {
   });
 
   it("supports Rail <-> List <-> Options arrow navigation, Enter selection, legacy auto-expand, and outside click without stealing focus", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
     const onSelectModel = vi.fn();
     useCockpitStore.setState({ settings: makeMinimalSettings([]) });
 
@@ -689,7 +650,8 @@ describe("ModelPicker", () => {
   });
 
   it("sanitizes compatible vs incompatible options accurately and stays free of Effect imports", () => {
-    const targetDescriptors = makeClaudeProvider().models[2]!.capabilities!.optionDescriptors!;
+    const targetDescriptors =
+      makeClaudeProviderWithModelOptions().models[2]!.capabilities!.optionDescriptors!;
     expect(
       sanitizeModelOptionsForTarget({
         sourceOptions: [
@@ -731,7 +693,7 @@ describe("ModelPicker", () => {
   });
 
   it("opens immediately on fresh mount when openTriggerNonce exceeds consumedModelPickerOpenNonce and does not re-open on remount", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
     useCockpitStore.setState({
       settings: makeMinimalSettings([]),
       consumedModelPickerOpenNonce: 0,
@@ -776,7 +738,7 @@ describe("ModelPicker", () => {
   });
 
   it("toggles Claude Ultrathink and embeds QuotaMicroBars in Pane 3 when previewed provider has usageLimits", async () => {
-    const claudeWithQuota = makeClaudeProvider({
+    const claudeWithQuota = makeClaudeProviderWithModelOptions({
       usageLimits: {
         checkedAt: T0,
         windows: [
@@ -834,7 +796,7 @@ describe("ModelPicker", () => {
   });
 
   it("clamps ModelPickerPopover horizontally within viewport gutters at 390px for both left and right overflow", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
     useCockpitStore.setState({ settings: makeMinimalSettings([]) });
 
     const originalInnerWidth = window.innerWidth;
@@ -1048,7 +1010,7 @@ describe("ModelPicker", () => {
   });
 
   it("does not hijack Pane 3 options on diagonal mouse hover across Pane 2 rows, keeps shortcut legend visible, uses the compact trigger width, and keeps Favorite stars visible", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
     const onChangeModelSelection = vi.fn();
     useCockpitStore.setState({
       settings: makeMinimalSettings([
@@ -1137,7 +1099,7 @@ describe("ModelPicker", () => {
   });
 
   it("flips below the trigger when the top would clip and caps its height to the viewport at high zoom", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProvider()];
+    const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
     useCockpitStore.setState({ settings: makeMinimalSettings([]) });
     let anchorTop = 40;
     let viewportHeight = 900;

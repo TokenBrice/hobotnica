@@ -3,6 +3,7 @@ import type {
   WireOrchestrationV2CommandExecutionTurnItem,
   WireOrchestrationV2NativeChildWork,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { mockResizeObserver } from "../testUtils/mockResizeObserver.ts";
 import { act } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -973,17 +974,7 @@ describe("LiveChildInspector", () => {
   });
 
   it("LiveChildInspector wires tabs to a tabpanel, anchors Load earlier prepends, and stops following when an inline section expands", async () => {
-    const originalResizeObserver = globalThis.ResizeObserver;
-    let resizeCallback: ResizeObserverCallback | null = null;
-    class MockResizeObserver {
-      constructor(cb: ResizeObserverCallback) {
-        resizeCallback = cb;
-      }
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    }
-    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    const observer = mockResizeObserver();
 
     const makeRow = (id: string, ordinal: number) => {
       const item = {
@@ -1118,7 +1109,7 @@ describe("LiveChildInspector", () => {
       });
       expect(container.textContent).toContain("Inspect code");
       currentScrollHeight = 900;
-      act(() => resizeCallback!([], {} as ResizeObserver));
+      act(() => observer.resizeCallback!());
       expect(scroller.scrollTop).toBe(0);
 
       // Load earlier keeps the rows under the viewport in place after older rows land above them.
@@ -1136,7 +1127,7 @@ describe("LiveChildInspector", () => {
       expect(container.textContent).toContain("Reply a-8");
       expect(scroller.scrollTop).toBe(120 + (1450 - 900));
     } finally {
-      globalThis.ResizeObserver = originalResizeObserver;
+      observer.restore();
     }
   });
 });

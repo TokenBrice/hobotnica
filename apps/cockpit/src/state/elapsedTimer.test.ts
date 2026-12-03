@@ -1,8 +1,8 @@
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { ElapsedTimer } from "../components/ElapsedTimer.tsx";
+import { type DocumentRender, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 import {
   formatCompactDuration,
   formatDurationMs,
@@ -12,24 +12,27 @@ import {
   registerElapsedElement,
 } from "./elapsedTimer.ts";
 
-function makeConnectedSpan(): HTMLSpanElement {
-  const el = document.createElement("span");
-  document.body.appendChild(el);
-  return el;
-}
-
 const FIXED_NOW_MS = Date.parse("2026-11-27T12:00:00.000Z");
 
 describe("elapsedTimer", () => {
+  let view: DocumentRender;
+  useCockpitTestRoot((mounted) => (view = mounted));
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(FIXED_NOW_MS);
   });
 
   afterEach(() => {
-    document.body.innerHTML = "";
-    vi.useRealTimers();
+    // These spies wrap the fake clock and must be restored before the real clock.
+    vi.restoreAllMocks();
   });
+
+  function makeConnectedSpan(): HTMLSpanElement {
+    const el = document.createElement("span");
+    view.container.appendChild(el);
+    return el;
+  }
 
   it("formats compact tabular-nums durations across seconds, minutes, hours, and clamps negative diffs", () => {
     const start = FIXED_NOW_MS;
@@ -191,10 +194,7 @@ describe("elapsedTimer", () => {
       formatElapsedDuration(FIXED_NOW_MS, FIXED_NOW_MS + 52 * 60_000, FIXED_NOW_MS, "compact"),
     ).toBe("52m");
 
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
+    const { container: host, root, unmount } = view;
 
     try {
       act(() => {
@@ -224,10 +224,7 @@ describe("elapsedTimer", () => {
       expect(spans[0]?.textContent).toBe("1m 01s");
       expect(spans[1]?.textContent).toBe("1m");
     } finally {
-      act(() => {
-        root.unmount();
-      });
-      host.remove();
+      unmount();
       expect(getActiveElapsedTimerCount()).toBe(0);
     }
   });

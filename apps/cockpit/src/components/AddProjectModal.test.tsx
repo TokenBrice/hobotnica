@@ -6,12 +6,13 @@ import type {
   WireSourceControlLookupRepositoryResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { AddProjectModal } from "./AddProjectModal.tsx";
 import { ProjectSwitcher } from "./ProjectSwitcher.tsx";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T12:00:00.000Z";
 
@@ -96,20 +97,7 @@ describe("ProjectSwitcher", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    vi.restoreAllMocks();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   it("filters projects, disambiguates duplicate folder names by shortened path, triggers onAddProject, and restores focus on Escape", () => {
     const projects: ReadonlyArray<WireProject> = [
@@ -274,14 +262,10 @@ describe("ProjectSwitcher", () => {
 describe("AddProjectModal", () => {
   let container: HTMLDivElement;
   let root: Root;
-  const originalStoreState = useCockpitStore.getState();
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.getState().reset();
     const config = makeServerConfig();
     useCockpitStore.setState({
       serverConfig: {
@@ -291,16 +275,6 @@ describe("AddProjectModal", () => {
       },
       settings: config.settings,
     });
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   it("navigates all 4 sources via keyboard & click, supports smart paste/Enter jumps, and restores focus on close", async () => {

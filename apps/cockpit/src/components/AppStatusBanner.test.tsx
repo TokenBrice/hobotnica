@@ -9,8 +9,8 @@ import type {
   WireServerDrainState,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { App } from "../App.tsx";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -21,6 +21,7 @@ import { resolveAppStatus } from "./AppStatusBanner.tsx";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { QueueTray } from "./QueueTray.tsx";
+import { makeProjection, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-29T10:00:00.000Z";
 const SHA_A = "a".repeat(40);
@@ -87,51 +88,20 @@ const threadShell: WireOrchestrationV2ThreadShell = {
   deletedAt: null,
 };
 
-function makeProjection(
+function makeBlockingProjection(
   overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: "thread-1",
-      projectId: "proj-1",
+  return makeProjection(
+    "thread-1",
+    { updatedAt: T0, ...overrides },
+    {
       title: "Blocking Thread",
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
       runtimeMode: "auto",
-      interactionMode: "default",
       branch: "main",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
-      forkedFrom: null,
       createdAt: T0,
       updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
     },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-    ...overrides,
-  };
+  );
 }
 
 const provider: WireProviderStatus = {
@@ -235,23 +205,12 @@ describe("resolveAppStatus precedence", () => {
 });
 
 describe("App-level status banner", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    Object.defineProperty(window, "innerWidth", {
-      value: 1440,
-      configurable: true,
-      writable: true,
-    });
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
     useCockpitStore.setState({
       authStatus: "authenticated",
       connectionState: "connected",
@@ -265,17 +224,6 @@ describe("App-level status banner", () => {
       activeThreadId: null,
       serverConfig: withConfig({ buildInfo, drainState }),
     });
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
   });
 
   async function renderApp() {
@@ -301,7 +249,7 @@ describe("App-level status banner", () => {
         activeThread: {
           ...createInitialActiveThreadState(),
           threadId: "thread-1",
-          projection: makeProjection(),
+          projection: makeBlockingProjection(),
         },
       }),
     ],
@@ -441,7 +389,7 @@ describe("App-level status banner", () => {
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: "thread-1",
-        projection: makeProjection(),
+        projection: makeBlockingProjection(),
       },
     });
     await renderApp();
@@ -530,32 +478,16 @@ describe("App-level status banner", () => {
 });
 
 describe("operator surfaces while draining", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
     useCockpitStore.setState({
       connectionState: "connected",
       serverConfig: withConfig({ buildInfo, drainState }),
     });
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   function renderComposer(onSubmitMessage: (payload: ComposerSubmitPayload) => Promise<void>) {
@@ -645,7 +577,7 @@ describe("operator surfaces while draining", () => {
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: "thread-1",
-        projection: makeProjection({
+        projection: makeBlockingProjection({
           runs: [run],
           messages: [
             {
@@ -683,7 +615,7 @@ describe("operator surfaces while draining", () => {
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: "thread-1",
-        projection: makeProjection({
+        projection: makeBlockingProjection({
           runtimeRequests: [
             {
               id: "req-q-1",

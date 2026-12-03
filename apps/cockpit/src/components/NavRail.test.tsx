@@ -1,11 +1,10 @@
 import type {
   WireOrchestrationProjectShell,
-  WireOrchestrationV2ThreadShell,
   WireProviderStatus,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -21,6 +20,8 @@ import { NavRail } from "./NavRail.tsx";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import {
+  makeProvider,
+  makeNavThread,
   T0 as FIXTURE_T0,
   makeProject as fixtureMakeProject,
   makeProjection,
@@ -67,66 +68,24 @@ function makeProject(
   };
 }
 
-function makeThread(
-  id: string,
-  projectId: string,
-  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
-): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId,
-    title: `Thread ${id}`,
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: "main",
-    worktreePath: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-    ...overrides,
-  };
-}
-
-function makeProvider(
+function makeRailProvider(
   instanceId: string,
   driver: string,
   displayName: string,
   status: WireProviderStatus["status"],
   enabled = true,
 ): WireProviderStatus {
-  return {
+  return makeProvider({
     instanceId,
     driver,
     displayName,
     enabled,
     status,
-    installed: true,
     version: "1.0.0",
     checkedAt: T0,
     auth: { status: status === "ready" ? "authenticated" : "unauthenticated" },
     models: [],
-    slashCommands: [],
-    skills: [],
-  };
+  });
 }
 
 function makeTelemetryEntry(
@@ -223,37 +182,23 @@ function setNativeInputValue(element: HTMLInputElement, value: string): void {
 }
 
 describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
   beforeEach(async () => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     resetClaudeVillePortraitCacheForTest();
     const offlineFetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ available: false }), { status: 200 }));
     await refreshClaudeVillePortraitStatus();
     offlineFetchSpy.mockRestore();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
   });
 
   afterEach(() => {
-    vi.useRealTimers();
     closeContextMenu();
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
     resetClaudeVillePortraitCacheForTest();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   it("renders flat statically ordered active threads without jumping on updatedAt bumps", () => {
@@ -267,12 +212,12 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-scratch": makeProject("proj-scratch", "No project"),
       },
       threadsById: {
-        "t-act-old": makeThread("t-act-old", "proj-alpha", {
+        "t-act-old": makeNavThread("t-act-old", "proj-alpha", {
           title: "Older Active",
           createdAt: T1,
           updatedAt: "2026-11-28T01:00:00.000Z",
         }),
-        "t-act-new": makeThread("t-act-new", "proj-beta", {
+        "t-act-new": makeNavThread("t-act-new", "proj-beta", {
           title: "Newest Active",
           createdAt: T3,
           updatedAt: T3,
@@ -328,7 +273,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-1": makeProject("proj-1", "Hobotnica"),
       },
       threadsById: {
-        "t-goal": makeThread("t-goal", "proj-1", {
+        "t-goal": makeNavThread("t-goal", "proj-1", {
           title: "Goal runner",
           status: "running",
           activityRunStatus: "running",
@@ -361,7 +306,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
             },
           ],
         }),
-        "t-working": makeThread("t-working", "proj-1", {
+        "t-working": makeNavThread("t-working", "proj-1", {
           title: "Working task",
           status: "running",
           activityRunStatus: "running",
@@ -369,30 +314,30 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           updatedAt: T2,
           branch: "feat/sidebar",
         }),
-        "t-approval": makeThread("t-approval", "proj-1", {
+        "t-approval": makeNavThread("t-approval", "proj-1", {
           title: "Needs approval",
           pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: T2 },
           pendingOperatorActionCount: 2,
           updatedAt: T1,
         }),
-        "t-input": makeThread("t-input", "proj-1", {
+        "t-input": makeNavThread("t-input", "proj-1", {
           title: "Needs input",
           pendingRuntimeRequest: { id: "req-2", kind: "user_input", createdAt: T1 },
           pendingOperatorActionCount: 1,
           updatedAt: "2026-11-28T00:04:00.000Z",
         }),
-        "t-failed": makeThread("t-failed", "proj-1", {
+        "t-failed": makeNavThread("t-failed", "proj-1", {
           title: "Failed build",
           status: "failed",
           lastErrorClass: "provider_error",
           updatedAt: "2026-11-28T00:03:00.000Z",
         }),
-        "t-child-approval": makeThread("t-child-approval", "proj-1", {
+        "t-child-approval": makeNavThread("t-child-approval", "proj-1", {
           title: "Fleet child blocked",
           activeSubagentCount: 1,
           updatedAt: "2026-11-28T00:02:00.000Z",
         }),
-        "sub-blocked": makeThread("sub-blocked", "proj-1", {
+        "sub-blocked": makeNavThread("sub-blocked", "proj-1", {
           title: "Subagent",
           lineage: {
             parentThreadId: "t-child-approval",
@@ -490,7 +435,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-beta": makeProject("proj-beta", "Beta Repo"),
       },
       threadsById: {
-        "t-a1": makeThread("t-a1", "proj-alpha", {
+        "t-a1": makeNavThread("t-a1", "proj-alpha", {
           title: "Alpha Thread",
           updatedAt: T2,
         }),
@@ -595,7 +540,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           "proj-beta": makeProject("proj-beta", "Beta Repo"),
           "proj-scratch": makeProject("proj-scratch", "Scratch"),
         },
-        threadsById: { "t-a1": makeThread("t-a1", "proj-alpha", { title: "Alpha Thread" }) },
+        threadsById: { "t-a1": makeNavThread("t-a1", "proj-alpha", { title: "Alpha Thread" }) },
       },
       serverConfig: {
         ...useCockpitStore.getState().serverConfig,
@@ -733,16 +678,16 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-1": makeProject("proj-1", "Hobotnica"),
       },
       threadsById: {
-        "t-active": makeThread("t-active", "proj-1", {
+        "t-active": makeNavThread("t-active", "proj-1", {
           title: "Active Work",
           updatedAt: T3,
         }),
-        "t-settled-1": makeThread("t-settled-1", "proj-1", {
+        "t-settled-1": makeNavThread("t-settled-1", "proj-1", {
           title: "Settled Selected",
           settledAt: T2,
           updatedAt: T2,
         }),
-        "t-settled-2": makeThread("t-settled-2", "proj-1", {
+        "t-settled-2": makeNavThread("t-settled-2", "proj-1", {
           title: "Settled Hidden Until Expanded",
           settledAt: T1,
           updatedAt: T1,
@@ -855,7 +800,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       synchronized: true,
       projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
       threadsById: {
-        "t-del": makeThread("t-del", "proj-1", { title: "Delete Me", updatedAt: T2 }),
+        "t-del": makeNavThread("t-del", "proj-1", { title: "Delete Me", updatedAt: T2 }),
       },
     };
 
@@ -933,10 +878,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         capabilities: {},
       },
       providers: [
-        makeProvider("codex", "codex", "Codex", "ready"),
-        makeProvider("claudeAgent", "claudeAgent", "Claude", "ready"),
-        makeProvider("antigravity", "antigravity", "Antigravity", "warning"),
-        makeProvider("glm-acp", "acpRegistry", "GLM", "disabled", false),
+        makeRailProvider("codex", "codex", "Codex", "ready"),
+        makeRailProvider("claudeAgent", "claudeAgent", "Claude", "ready"),
+        makeRailProvider("antigravity", "antigravity", "Antigravity", "warning"),
+        makeRailProvider("glm-acp", "acpRegistry", "GLM", "disabled", false),
       ],
       openSettingsModal,
       setCommandPaletteOpen,
@@ -996,7 +941,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
     act(() => {
       useCockpitStore.setState({
-        providers: [makeProvider("codex", "codex", "Codex", "ready")],
+        providers: [makeRailProvider("codex", "codex", "Codex", "ready")],
       });
     });
     const healthySettingsBtn = container.querySelector<HTMLButtonElement>(
@@ -1038,7 +983,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-1": makeProject("proj-1", "Hobotnica"),
       },
       threadsById: {
-        "t-1": makeThread("t-1", "proj-1", { title: "Obsidian Polish", updatedAt: T2 }),
+        "t-1": makeNavThread("t-1", "proj-1", { title: "Obsidian Polish", updatedAt: T2 }),
       },
     };
 
@@ -1092,17 +1037,17 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           {
             snapshotSequence: 20,
             threads: [
-              makeThread("old-a1", "proj-a", {
+              makeNavThread("old-a1", "proj-a", {
                 title: "Alpha Settled 1",
                 settledOverride: "settled",
                 settledAt: "2026-11-27T20:00:00.000Z",
               }),
-              makeThread("old-a2", "proj-a", {
+              makeNavThread("old-a2", "proj-a", {
                 title: "Alpha Settled 2",
                 settledOverride: "settled",
                 settledAt: "2026-11-27T19:00:00.000Z",
               }),
-              makeThread("old-a3", "proj-a", {
+              makeNavThread("old-a3", "proj-a", {
                 title: "Alpha Settled 3",
                 settledOverride: "settled",
                 settledAt: "2026-11-27T18:00:00.000Z",
@@ -1120,12 +1065,12 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           {
             snapshotSequence: 21,
             threads: [
-              makeThread("old-b1", "proj-b", {
+              makeNavThread("old-b1", "proj-b", {
                 title: "Beta Settled 1",
                 settledOverride: "settled",
                 settledAt: "2026-11-27T17:00:00.000Z",
               }),
-              makeThread("old-b2", "proj-b", {
+              makeNavThread("old-b2", "proj-b", {
                 title: "Beta Settled 2",
                 settledOverride: "settled",
                 settledAt: "2026-11-27T16:00:00.000Z",
@@ -1209,7 +1154,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
   it("searches older settled history remotely from the sidebar and retains selected remote settled threads under the collapsed shelf", async () => {
     vi.useFakeTimers();
     const selectThread = vi.fn();
-    const remoteSettledThread = makeThread("t-remote-settled", "proj-1", {
+    const remoteSettledThread = makeNavThread("t-remote-settled", "proj-1", {
       title: "Ancient Migration Plan",
       settledOverride: "settled",
       settledAt: "2026-11-20T00:00:00.000Z",
@@ -1234,7 +1179,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         synchronized: true,
         projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
         threadsById: {
-          "t-act": makeThread("t-act", "proj-1", { title: "Current Work", updatedAt: T2 }),
+          "t-act": makeNavThread("t-act", "proj-1", { title: "Current Work", updatedAt: T2 }),
         },
         olderSettled: {
           before: T0,
@@ -1359,21 +1304,21 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       synchronized: true,
       projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
       threadsById: {
-        "t-parent-only": makeThread("t-parent-only", "proj-1", {
+        "t-parent-only": makeNavThread("t-parent-only", "proj-1", {
           title: "Parent Audience Only",
           status: "running",
           activityRunStatus: "running",
           activityRunStartedAt: T2,
           updatedAt: T3,
         }),
-        "t-child-input": makeThread("t-child-input", "proj-1", {
+        "t-child-input": makeNavThread("t-child-input", "proj-1", {
           title: "Shell User Input Child",
           status: "running",
           activityRunStatus: "running",
           activityRunStartedAt: T2,
           updatedAt: T2,
         }),
-        "sub-child-input": makeThread("sub-child-input", "proj-1", {
+        "sub-child-input": makeNavThread("sub-child-input", "proj-1", {
           title: "Secret Request Subagent",
           lineage: {
             parentThreadId: "t-child-input",
@@ -1387,7 +1332,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           },
           pendingOperatorActionCount: 1,
         }),
-        "t-child-approval": makeThread("t-child-approval", "proj-1", {
+        "t-child-approval": makeNavThread("t-child-approval", "proj-1", {
           title: "Operator Approval Child",
           status: "running",
           activityRunStatus: "running",
@@ -1459,11 +1404,11 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
   it("renders remotely matched active threads under Active (not Settled) and drops remote matches without a known thread shell", async () => {
     vi.useFakeTimers();
-    const activeBodyMatch = makeThread("t-active-body", "proj-1", {
+    const activeBodyMatch = makeNavThread("t-active-body", "proj-1", {
       title: "Deploy Pipeline",
       updatedAt: T2,
     });
-    const settledMatch = makeThread("t-settled-body", "proj-1", {
+    const settledMatch = makeNavThread("t-settled-body", "proj-1", {
       title: "Old Cluster Notes",
       settledOverride: "settled",
       settledAt: T0,
@@ -1556,7 +1501,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const dispatchCommand = vi.fn().mockResolvedValue({});
     const onStartDraft = vi.fn();
     const openSettingsModal = vi.fn();
-    const activeThread = makeThread("t-ctx", "proj-1", {
+    const activeThread = makeNavThread("t-ctx", "proj-1", {
       title: "Smooth Main Bridge",
       branch: "feat/hobotnica",
       updatedAt: T2,
@@ -1797,7 +1742,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-beta": makeProject("proj-beta", "Beta Repo"),
       },
       threadsById: {
-        "t-merged": makeThread("t-merged", "proj-alpha", {
+        "t-merged": makeNavThread("t-merged", "proj-alpha", {
           title: "Merged PR Thread",
           createdAt: T3,
           updatedAt: T3,
@@ -1833,12 +1778,12 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
             },
           ],
         }),
-        "t-active-failed": makeThread("t-active-failed", "proj-beta", {
+        "t-active-failed": makeNavThread("t-active-failed", "proj-beta", {
           title: "Broken Worker",
           status: "failed",
           updatedAt: T2,
         }),
-        "t-settled": makeThread("t-settled", "proj-alpha", {
+        "t-settled": makeNavThread("t-settled", "proj-alpha", {
           title: "Finished Work",
           settledAt: T1,
           updatedAt: T1,
@@ -1999,12 +1944,12 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       synchronized: true,
       projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
       threadsById: {
-        "t-active": makeThread("t-active", "proj-1", {
+        "t-active": makeNavThread("t-active", "proj-1", {
           title: "Active Offline Card",
           updatedAt: T3,
           activeProviderThreadId: "sess-1",
         }),
-        "t-settled": makeThread("t-settled", "proj-1", {
+        "t-settled": makeNavThread("t-settled", "proj-1", {
           title: "Settled Offline Row",
           settledAt: T2,
           updatedAt: T2,
@@ -2063,7 +2008,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       synchronized: true,
       projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
       threadsById: {
-        "t-active": makeThread("t-active", "proj-1", {
+        "t-active": makeNavThread("t-active", "proj-1", {
           title: "Villager Active Thread",
           status: "running",
           activityRunStatus: "running",
@@ -2078,7 +2023,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           activeProviderThreadId: "native-active-1",
           updatedAt: T3,
         }),
-        "t-approval": makeThread("t-approval", "proj-1", {
+        "t-approval": makeNavThread("t-approval", "proj-1", {
           title: "Villager Approval Thread",
           providerInstanceId: "antigravity",
           modelSelection: {
@@ -2091,7 +2036,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           activeProviderThreadId: "native-approval-3",
           updatedAt: T2,
         }),
-        "t-settled": makeThread("t-settled", "proj-1", {
+        "t-settled": makeNavThread("t-settled", "proj-1", {
           title: "Villager Settled Thread",
           providerInstanceId: "codex-work",
           modelSelection: {
@@ -2109,7 +2054,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     useCockpitStore.setState({
       shell,
       activeThreadId: "t-approval",
-      providers: [makeProvider("codex-work", "codex", "Codex Work", "ready")],
+      providers: [makeRailProvider("codex-work", "codex", "Codex Work", "ready")],
       uiPrefs: {
         showRawDelegationTools: false,
         streamWidth: "comfortable",
@@ -2247,11 +2192,11 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-1": makeProject("proj-1", "Hobotnica"),
       },
       threadsById: {
-        "t-fleet-1": makeThread("t-fleet-1", "proj-1", {
+        "t-fleet-1": makeNavThread("t-fleet-1", "proj-1", {
           title: "Fleet Diagnostics Alpha",
           updatedAt: T3,
         }),
-        "t-fleet-2": makeThread("t-fleet-2", "proj-1", {
+        "t-fleet-2": makeNavThread("t-fleet-2", "proj-1", {
           title: "Fleet Diagnostics Beta",
           updatedAt: T2,
         }),
@@ -2339,17 +2284,17 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         "proj-1": makeProject("proj-1", "Hobotnica"),
       },
       threadsById: {
-        "t-act-1": makeThread("t-act-1", "proj-1", {
+        "t-act-1": makeNavThread("t-act-1", "proj-1", {
           title: "Active 1",
           activeOrderKey: "eb",
           createdAt: T3,
         }),
-        "t-act-2": makeThread("t-act-2", "proj-1", {
+        "t-act-2": makeNavThread("t-act-2", "proj-1", {
           title: "Active 2",
           activeOrderKey: "mb",
           createdAt: T2,
         }),
-        "t-act-3": makeThread("t-act-3", "proj-1", {
+        "t-act-3": makeNavThread("t-act-3", "proj-1", {
           title: "Active 3",
           activeOrderKey: "tb",
           createdAt: T1,
@@ -2445,9 +2390,13 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         synchronized: true,
         projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
         threadsById: {
-          "t-bare": makeThread("t-bare", "proj-1", { title: "Bare", branch: null, updatedAt: T3 }),
-          "t-branch": makeThread("t-branch", "proj-1", { title: "Branchy", updatedAt: T2 }),
-          "t-settled": makeThread("t-settled", "proj-1", { title: "Done", settledAt: T1 }),
+          "t-bare": makeNavThread("t-bare", "proj-1", {
+            title: "Bare",
+            branch: null,
+            updatedAt: T3,
+          }),
+          "t-branch": makeNavThread("t-branch", "proj-1", { title: "Branchy", updatedAt: T2 }),
+          "t-settled": makeNavThread("t-settled", "proj-1", { title: "Done", settledAt: T1 }),
         },
       },
       uiPrefs: {
@@ -2503,10 +2452,19 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         synchronized: true,
         projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
         threadsById: {
-          "t-act-1": makeThread("t-act-1", "proj-1", { title: "Active 1", activeOrderKey: "eb" }),
-          "t-act-2": makeThread("t-act-2", "proj-1", { title: "Active 2", activeOrderKey: "mb" }),
-          "t-act-3": makeThread("t-act-3", "proj-1", { title: "Active 3", activeOrderKey: "tb" }),
-          "t-settled": makeThread("t-settled", "proj-1", { title: "Old", settledAt: T1 }),
+          "t-act-1": makeNavThread("t-act-1", "proj-1", {
+            title: "Active 1",
+            activeOrderKey: "eb",
+          }),
+          "t-act-2": makeNavThread("t-act-2", "proj-1", {
+            title: "Active 2",
+            activeOrderKey: "mb",
+          }),
+          "t-act-3": makeNavThread("t-act-3", "proj-1", {
+            title: "Active 3",
+            activeOrderKey: "tb",
+          }),
+          "t-settled": makeNavThread("t-settled", "proj-1", { title: "Old", settledAt: T1 }),
         },
       },
       uiPrefs: {
@@ -2594,9 +2552,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       return { sequence: dispatched.length };
     });
     const baseThreads = {
-      "t-a": makeThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
-      "t-b": makeThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
-      "t-c": makeThread("t-c", "proj-1", { title: "C", activeOrderKey: "tb" }),
+      "t-a": makeNavThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
+      "t-b": makeNavThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
+      "t-c": makeNavThread("t-c", "proj-1", { title: "C", activeOrderKey: "tb" }),
     };
     const shell = {
       ...createInitialShellState(),
@@ -2625,7 +2583,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           ...shell,
           threadsById: {
             ...baseThreads,
-            "t-x": makeThread("t-x", "proj-1", { title: "X", activeOrderKey: "pb" }),
+            "t-x": makeNavThread("t-x", "proj-1", { title: "X", activeOrderKey: "pb" }),
           },
         },
       });
@@ -2653,9 +2611,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       return { sequence: dispatched.length };
     });
     const baseThreads = {
-      "t-a": makeThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
-      "t-b": makeThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
-      "t-c": makeThread("t-c", "proj-1", { title: "C", activeOrderKey: "tb" }),
+      "t-a": makeNavThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
+      "t-b": makeNavThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
+      "t-c": makeNavThread("t-c", "proj-1", { title: "C", activeOrderKey: "tb" }),
     };
     const shell = {
       ...createInitialShellState(),
@@ -2684,7 +2642,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
           ...shell,
           threadsById: {
             ...baseThreads,
-            "t-x": makeThread("t-x", "proj-1", { title: "X", activeOrderKey: "pb" }),
+            "t-x": makeNavThread("t-x", "proj-1", { title: "X", activeOrderKey: "pb" }),
           },
         },
       });
@@ -2711,8 +2669,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         synchronized: true,
         projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
         threadsById: {
-          "t-a": makeThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
-          "t-b": makeThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
+          "t-a": makeNavThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
+          "t-b": makeNavThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
         },
       },
       dispatchCommand,

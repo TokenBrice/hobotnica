@@ -13,18 +13,12 @@ import {
   clearRecoveredModelRefreshErrors,
   createInitialServerConfigState,
 } from "./serverConfigReducer.ts";
+import { makeProvider } from "../testUtils/cockpitFixtures.ts";
 
-function makeProvider(overrides: Partial<WireProviderStatus> = {}): WireProviderStatus {
-  return {
-    instanceId: "codex",
-    driver: "codex",
-    displayName: "Codex",
-    enabled: true,
-    installed: true,
+function makeConfigProvider(overrides: Partial<WireProviderStatus> = {}): WireProviderStatus {
+  return makeProvider({
     version: "0.159.0",
-    status: "ready",
     auth: { status: "authenticated", email: "dev@example.com" },
-    checkedAt: "2026-11-27T10:00:00.000Z",
     models: [
       {
         slug: "gpt-6.1-sol",
@@ -43,7 +37,7 @@ function makeProvider(overrides: Partial<WireProviderStatus> = {}): WireProvider
       },
     ],
     ...overrides,
-  };
+  });
 }
 
 function makeConfig(providers: ReadonlyArray<WireProviderStatus>): WireServerConfig {
@@ -79,8 +73,8 @@ function makeConfig(providers: ReadonlyArray<WireProviderStatus>): WireServerCon
 
 describe("serverConfigReducer", () => {
   it("folds snapshot, settingsUpdated, and providerStatuses, and ignores unknown events", () => {
-    const codex = makeProvider();
-    const claude = makeProvider({
+    const codex = makeConfigProvider();
+    const claude = makeConfigProvider({
       instanceId: "claudeAgent",
       driver: "claudeAgent",
       displayName: "Claude",
@@ -106,7 +100,7 @@ describe("serverConfigReducer", () => {
     expect(state.settings?.defaultRuntimeMode).toBe("auto");
     expect(state.config?.settings.defaultRuntimeMode).toBe("auto");
 
-    const updatedCodex = makeProvider({ status: "warning", message: "Low quota" });
+    const updatedCodex = makeConfigProvider({ status: "warning", message: "Low quota" });
     state = applyServerConfigEvent(state, {
       version: 1,
       type: "providerStatuses",
@@ -125,7 +119,7 @@ describe("serverConfigReducer", () => {
   });
 
   it("merges providerStatusDeltas by instanceId without dropping untouched models, slashCommands, skills, or workspaceSnapshots", () => {
-    const codex = makeProvider({
+    const codex = makeConfigProvider({
       status: "warning",
       message: "Temporary issue",
       workspaceSnapshots: [
@@ -137,7 +131,7 @@ describe("serverConfigReducer", () => {
         },
       ],
     });
-    const claude = makeProvider({
+    const claude = makeConfigProvider({
       instanceId: "claudeAgent",
       driver: "claudeAgent",
       models: [
@@ -211,7 +205,7 @@ describe("serverConfigReducer", () => {
   });
 
   it("preserves machine catalog when applyRefreshedProviders receives cwd-only workspaceSnapshots", () => {
-    const codex = makeProvider();
+    const codex = makeConfigProvider();
     let state = applyServerConfigEvent(createInitialServerConfigState(), {
       version: 1,
       type: "snapshot",
@@ -219,7 +213,7 @@ describe("serverConfigReducer", () => {
     });
 
     state = applyRefreshedProviders(state, [
-      makeProvider({
+      makeConfigProvider({
         models: [],
         slashCommands: [],
         skills: [],
@@ -240,7 +234,7 @@ describe("serverConfigReducer", () => {
   });
 
   it("replaces providers with empty list on authoritative snapshot or providerStatuses while applyRefreshedProviders keeps partial semantics", () => {
-    const codex = makeProvider();
+    const codex = makeConfigProvider();
     let state = applyServerConfigEvent(createInitialServerConfigState(), {
       version: 1,
       type: "snapshot",
@@ -272,19 +266,19 @@ describe("serverConfigReducer", () => {
 
   it("clears only recovered providers' stale model refresh errors on pushed provider state", () => {
     const errors = { codex: "boom", claudeAgent: "nope" };
-    const claude = makeProvider({ instanceId: "claudeAgent", driver: "claudeAgent" });
+    const claude = makeConfigProvider({ instanceId: "claudeAgent", driver: "claudeAgent" });
     expect(
       clearRecoveredModelRefreshErrors(errors, {
         version: 1,
         type: "snapshot",
-        config: makeConfig([makeProvider(), { ...claude, modelRefreshError: "still down" }]),
+        config: makeConfig([makeConfigProvider(), { ...claude, modelRefreshError: "still down" }]),
       }),
     ).toEqual({ claudeAgent: "nope" });
     expect(
       clearRecoveredModelRefreshErrors(errors, {
         version: 1,
         type: "providerStatuses",
-        payload: { providers: [makeProvider({ instanceId: "other" })] },
+        payload: { providers: [makeConfigProvider({ instanceId: "other" })] },
       }),
     ).toBe(errors);
     expect(

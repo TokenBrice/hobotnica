@@ -6,7 +6,7 @@ import type {
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
@@ -24,21 +24,15 @@ import {
 import { SettingsModal } from "./SettingsModal.tsx";
 import type { CockpitRpcClient } from "../wire/rpcClient.ts";
 import {
+  makeProvider,
   makeProvider as fixtureMakeProvider,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T12:00:00.000Z";
 
-function makeProvider(overrides: Partial<WireProviderStatus>): WireProviderStatus {
-  return {
-    instanceId: "codex",
-    driver: "codex",
-    displayName: "Codex",
-    enabled: true,
-    installed: true,
-    version: "0.42.0",
-    status: "ready",
+function makeSettingsProvider(overrides: Partial<WireProviderStatus>): WireProviderStatus {
+  return makeProvider({
     auth: { status: "authenticated", email: "dev@example.com" },
     checkedAt: T0,
     models: [
@@ -50,10 +44,8 @@ function makeProvider(overrides: Partial<WireProviderStatus>): WireProviderStatu
         capabilities: null,
       },
     ],
-    slashCommands: [],
-    skills: [],
     ...overrides,
-  };
+  });
 }
 
 function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSettings {
@@ -251,30 +243,19 @@ function findButtonByText(root: ParentNode, text: string | RegExp): HTMLButtonEl
 describe("SettingsModal", () => {
   let container: HTMLDivElement;
   let root: Root;
-  const originalStoreState = useCockpitStore.getState();
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     resetClaudeVillePortraitCacheForTest();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.getState().reset();
   });
 
   afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
     resetClaudeVillePortraitCacheForTest();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   it("edits quota preferences and 3-layer failover chain dropdowns without raw JSON", async () => {
-    const codex = makeProvider({
+    const codex = makeSettingsProvider({
       instanceId: "codex",
       driver: "codex",
       displayName: "Codex",
@@ -301,7 +282,7 @@ describe("SettingsModal", () => {
         { slug: "gpt-5.3-codex", name: "GPT-5.3 Codex", isCustom: false, capabilities: {} },
       ],
     });
-    const claude = makeProvider({
+    const claude = makeSettingsProvider({
       instanceId: "claudeAgent",
       driver: "claudeAgent",
       displayName: "Claude",
@@ -418,15 +399,19 @@ describe("SettingsModal", () => {
   });
 
   it("renders all 4 tabs, switches cleanly, and subscribes/unsubscribes Antigravity auth on tab switch and close", () => {
-    const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
-    const claude = makeProvider({
+    const codex = makeSettingsProvider({
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+    });
+    const claude = makeSettingsProvider({
       instanceId: "claudeAgent",
       driver: "claudeAgent",
       displayName: "Claude",
       auth: { status: "unauthenticated" },
       status: "warning",
     });
-    const antigravity = makeProvider({
+    const antigravity = makeSettingsProvider({
       instanceId: "antigravity",
       driver: "antigravity",
       displayName: "Antigravity",
@@ -434,7 +419,7 @@ describe("SettingsModal", () => {
       status: "warning",
       models: [],
     });
-    const glm = makeProvider({
+    const glm = makeSettingsProvider({
       instanceId: "glm-acp",
       driver: "acpRegistry",
       displayName: "GLM",
@@ -526,7 +511,7 @@ describe("SettingsModal", () => {
   });
 
   it("renders Antigravity 3-part status, agy CLI import, Google OAuth code-paste, Cancel, Sign out, and never renders agy auth login", async () => {
-    const antigravity = makeProvider({
+    const antigravity = makeSettingsProvider({
       instanceId: "antigravity",
       driver: "antigravity",
       displayName: "Antigravity",
@@ -710,7 +695,7 @@ describe("SettingsModal", () => {
     act(() => {
       useCockpitStore.setState({
         providers: [
-          makeProvider({
+          makeSettingsProvider({
             instanceId: "antigravity",
             driver: "antigravity",
             displayName: "Antigravity",
@@ -742,7 +727,7 @@ describe("SettingsModal", () => {
   });
 
   it("saves custom GLM commandPath via updateSettings and refreshes provider without glm-acp-agent --help", async () => {
-    const glm = makeProvider({
+    const glm = makeSettingsProvider({
       instanceId: "glm-acp",
       driver: "acpRegistry",
       displayName: "GLM",
@@ -814,8 +799,8 @@ describe("SettingsModal", () => {
   });
 
   it("turns a missing provider CLI into calm install/PATH guidance and keeps installed, auth-needed, custom-path, and real error states intact", () => {
-    const codex = makeProvider({ version: null });
-    const claude = makeProvider({
+    const codex = makeSettingsProvider({ version: null });
+    const claude = makeSettingsProvider({
       instanceId: "claudeAgent",
       driver: "claudeAgent",
       displayName: "Claude",
@@ -826,7 +811,7 @@ describe("SettingsModal", () => {
       message: "Claude Agent CLI (`claude`) was not found on PATH.",
       models: [],
     });
-    const antigravity = makeProvider({
+    const antigravity = makeSettingsProvider({
       instanceId: "antigravity",
       driver: "antigravity",
       displayName: "Antigravity",
@@ -835,7 +820,7 @@ describe("SettingsModal", () => {
       message: "Sign in to Antigravity to load models.",
       models: [],
     });
-    const glm = makeProvider({
+    const glm = makeSettingsProvider({
       instanceId: "glm-acp",
       driver: "acpRegistry",
       displayName: "GLM",
@@ -846,7 +831,7 @@ describe("SettingsModal", () => {
       message: "Local ACP executable is not available on this environment's PATH.",
       models: [],
     });
-    const broken = makeProvider({
+    const broken = makeSettingsProvider({
       instanceId: "custom-acp",
       driver: "acpRegistry",
       displayName: "Custom ACP",
@@ -920,7 +905,7 @@ describe("SettingsModal", () => {
   });
 
   it("keeps unrelated not-installed errors red without CLI advice and treats Windows custom paths as paths", () => {
-    const codex = makeProvider({
+    const codex = makeSettingsProvider({
       installed: false,
       version: null,
       status: "error",
@@ -929,7 +914,7 @@ describe("SettingsModal", () => {
         "Could not start Codex CLI (`C:\\Tools\\codex.exe`). Make sure the configured executable exists and can be run.",
       models: [],
     });
-    const unknownAgent = makeProvider({
+    const unknownAgent = makeSettingsProvider({
       instanceId: "registry-unknown",
       driver: "acpRegistry",
       displayName: "Unknown Agent",
@@ -940,7 +925,7 @@ describe("SettingsModal", () => {
       message: "ACP Registry does not contain agent 'ghost-agent'.",
       models: [],
     });
-    const unsupportedPlatform = makeProvider({
+    const unsupportedPlatform = makeSettingsProvider({
       instanceId: "registry-unsupported",
       driver: "acpRegistry",
       displayName: "Unsupported Agent",
@@ -1001,7 +986,11 @@ describe("SettingsModal", () => {
   });
 
   it("updates defaultRuntimeMode and toggles showRawDelegationTools in the General tab", async () => {
-    const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
+    const codex = makeSettingsProvider({
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+    });
     const settings = makeSettings({ defaultRuntimeMode: "auto" });
     const updateSettings = vi
       .fn()
@@ -1186,21 +1175,21 @@ describe("SettingsModal", () => {
   });
 
   it("handles Antigravity starting/verifying/failed states, openExternal fallback, Codex/Claude login chips, and custom providers", async () => {
-    const codex = makeProvider({
+    const codex = makeSettingsProvider({
       instanceId: "codex",
       driver: "codex",
       displayName: "Codex",
       auth: { status: "unauthenticated" },
       status: "warning",
     });
-    const claude = makeProvider({
+    const claude = makeSettingsProvider({
       instanceId: "claudeAgent",
       driver: "claudeAgent",
       displayName: "Claude",
       auth: { status: "unauthenticated" },
       status: "warning",
     });
-    const antigravity = makeProvider({
+    const antigravity = makeSettingsProvider({
       instanceId: "antigravity",
       driver: "antigravity",
       displayName: "Antigravity",
@@ -1208,7 +1197,7 @@ describe("SettingsModal", () => {
       status: "warning",
       models: [],
     });
-    const custom = makeProvider({
+    const custom = makeSettingsProvider({
       instanceId: "custom-acp",
       driver: "acpRegistry",
       displayName: "Custom ACP",
@@ -1406,7 +1395,7 @@ describe("SettingsModal", () => {
   });
 
   it("opens remote Google sign-in once via window.open without calling openExternal, rejects non-https URLs, hardens code input, and hides agy CLI import when authenticated", async () => {
-    const antigravityUnauth = makeProvider({
+    const antigravityUnauth = makeSettingsProvider({
       instanceId: "antigravity",
       driver: "antigravity",
       displayName: "Antigravity",
@@ -1507,7 +1496,7 @@ describe("SettingsModal", () => {
     act(() => {
       useCockpitStore.setState({
         providers: [
-          makeProvider({
+          makeSettingsProvider({
             instanceId: "antigravity",
             driver: "antigravity",
             displayName: "Antigravity",
@@ -1603,7 +1592,7 @@ describe("SettingsModal", () => {
           ...settings,
           providerInstances: { ...settings.providerInstances, grok: instance },
         },
-        providers: [makeProvider({ instanceId: "grok", ...instance })],
+        providers: [makeSettingsProvider({ instanceId: "grok", ...instance })],
       });
     });
     await act(async () => {
@@ -1633,7 +1622,7 @@ describe("SettingsModal", () => {
       environment: [{ name: "GROK_HOME", value: "/opt/grok" }],
     };
     const config = { customModels: [{ slug: "grok-test" }] };
-    const provider = makeProvider({ instanceId: "grok-work", ...instance });
+    const provider = makeSettingsProvider({ instanceId: "grok-work", ...instance });
     const settings = makeSettings({ providerInstances: { "grok-work": { ...instance, config } } });
     const updateSettings = vi.fn().mockResolvedValue(settings);
     const refreshProviders = vi.fn().mockResolvedValue([provider]);
@@ -1691,8 +1680,8 @@ describe("SettingsModal", () => {
   });
 
   it("shows binary path settings and missing CLI guidance for an additional Grok instance", () => {
-    const grok = makeProvider({ instanceId: "grok", driver: "grok", displayName: "Grok" });
-    const additionalGrok = makeProvider({
+    const grok = makeSettingsProvider({ instanceId: "grok", driver: "grok", displayName: "Grok" });
+    const additionalGrok = makeSettingsProvider({
       instanceId: "work",
       driver: "grok",
       displayName: "Work",
@@ -1750,7 +1739,7 @@ describe("SettingsModal", () => {
       environment: [{ name: "DSH_LOG", value: "debug" }],
     };
     const config = { customModels: [{ slug: "deepseek-custom" }] };
-    const provider = makeProvider({ instanceId: "deepseek", ...instance });
+    const provider = makeSettingsProvider({ instanceId: "deepseek", ...instance });
     const settings = makeSettings({ providerInstances: { deepseek: { ...instance, config } } });
     const updateSettings = vi.fn().mockResolvedValue(settings);
     const refreshProviders = vi.fn().mockResolvedValue([provider]);
@@ -1818,7 +1807,7 @@ describe("SettingsModal", () => {
       environment: [savedKey],
       config: { binaryPath: "dsh", enableUsagePatchPlugin: true },
     };
-    const provider = makeProvider({ instanceId: "ds-work", driver: "deepseek" });
+    const provider = makeSettingsProvider({ instanceId: "ds-work", driver: "deepseek" });
     const settings = makeSettings({ providerInstances: { "ds-work": instance } });
     const updateSettings = vi.fn().mockResolvedValue(settings);
     const refreshProviders = vi.fn().mockResolvedValue([provider]);
@@ -1916,7 +1905,7 @@ describe("SettingsModal", () => {
         .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
-    const provider = makeProvider({
+    const provider = makeSettingsProvider({
       instanceId: "deepseek",
       driver: "deepseek",
       displayName: "DeepSeek",
@@ -1937,7 +1926,7 @@ describe("SettingsModal", () => {
   it("rejects the literal redaction marker as a DeepSeek API key and keeps the saved key", async () => {
     const savedKey = { name: "DEEPSEEK_API_KEY", value: "", sensitive: true, valueRedacted: true };
     const instance = { driver: "deepseek", displayName: "DeepSeek", enabled: true };
-    const provider = makeProvider({ instanceId: "deepseek", ...instance });
+    const provider = makeSettingsProvider({ instanceId: "deepseek", ...instance });
     const settings = makeSettings({
       providerInstances: { deepseek: { ...instance, environment: [savedKey] } },
     });
@@ -1979,7 +1968,7 @@ describe("SettingsModal", () => {
       enabled: true,
       config: { maxSessionsPerProcess: 48 },
     };
-    const provider = makeProvider({ instanceId: "deepseek", driver: "deepseek" });
+    const provider = makeSettingsProvider({ instanceId: "deepseek", driver: "deepseek" });
     const settings = makeSettings({ providerInstances: { deepseek: instance } });
     const updateSettings = vi.fn().mockResolvedValue(settings);
     const refreshProviders = vi.fn().mockResolvedValue([provider]);
@@ -2030,7 +2019,7 @@ describe("SettingsModal", () => {
       config: { binaryPath: "dsh" },
       environment: [savedKey],
     };
-    const provider = makeProvider({ instanceId: "deepseek", driver: "deepseek" });
+    const provider = makeSettingsProvider({ instanceId: "deepseek", driver: "deepseek" });
     const settings = makeSettings({ providerInstances: { deepseek: instance } });
     const updateSettings = vi.fn().mockResolvedValue(settings);
     const refreshProviders = vi.fn().mockResolvedValue([provider]);
@@ -2072,7 +2061,7 @@ describe("SettingsModal", () => {
       enabled: true,
       config: { maxSessionsPerProcess: 48 },
     };
-    const provider = makeProvider({ instanceId: "deepseek", ...instance });
+    const provider = makeSettingsProvider({ instanceId: "deepseek", ...instance });
     const settings = makeSettings({ providerInstances: { deepseek: instance } });
     let resolveUpdate: (value: WireServerSettings) => void = () => undefined;
     const updateSettings = vi.fn(
@@ -2166,7 +2155,7 @@ describe("SettingsModal", () => {
     act(() =>
       useCockpitStore.setState({
         settings: makeSettings({ providerInstances: { "ds-work": work } }),
-        providers: [makeProvider({ instanceId: "ds-work", ...work })],
+        providers: [makeSettingsProvider({ instanceId: "ds-work", ...work })],
       }),
     );
     expect(field("DeepSeek API key").value).toBe("");
@@ -2184,7 +2173,7 @@ describe("SettingsModal", () => {
   });
 
   it("preserves GLM commandArgs with spaces when only commandPath changes and quote-parses edited args", async () => {
-    const glm = makeProvider({
+    const glm = makeSettingsProvider({
       instanceId: "glm-acp",
       driver: "acpRegistry",
       displayName: "GLM",
@@ -2816,7 +2805,11 @@ describe("SettingsModal", () => {
   });
 
   it("creates, edits, and deletes team rosters with native selects, warns on generic keywords and unavailable providers, caps seats at 20, and guards dirty edits on Escape and close", async () => {
-    const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
+    const codex = makeSettingsProvider({
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+    });
     const existing = {
       id: "legacy-team",
       name: "Legacy Team",
@@ -3029,7 +3022,11 @@ describe("SettingsModal", () => {
   });
 
   it("lists read-only hobotnica.json rosters, overrides one locally without copying the rest, and disables saves until settings load", async () => {
-    const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
+    const codex = makeSettingsProvider({
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+    });
     const repoReview = {
       id: "repo-review",
       name: "Repo Review",

@@ -8,8 +8,8 @@ import type {
   WireServerSettings,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
@@ -18,35 +18,14 @@ import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { QueueTray } from "./QueueTray.tsx";
-import { makeProjection, makeThreadShell } from "../testUtils/cockpitFixtures.ts";
+import {
+  makeClaudeProvider,
+  useCockpitTestRoot,
+  makeProjection,
+  makeThreadShell,
+} from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
-
-function makeClaudeProvider(): WireProviderStatus {
-  return {
-    instanceId: "claudeAgent",
-    driver: "claudeAgent",
-    displayName: "Claude",
-    enabled: true,
-    installed: true,
-    version: "2.1.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: T0,
-    models: [
-      {
-        slug: "claude-opus-4-6",
-        name: "Claude Opus 4.6",
-        shortName: "Opus 4.6",
-        isDefault: true,
-        isCustom: false,
-        capabilities: null,
-      },
-    ],
-    slashCommands: [],
-    skills: [],
-  };
-}
 
 function makeProject(
   id: string,
@@ -155,29 +134,10 @@ function findButtonByText(root: ParentNode, substring: string): HTMLButtonElemen
 }
 
 describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   describe("Composer upload-in-flight guard and docked ModelPicker", () => {
     it("blocks Send, Queue, Steer, and Enter while uploadAttachment is pending, then submits once with the attachment after resolution", async () => {

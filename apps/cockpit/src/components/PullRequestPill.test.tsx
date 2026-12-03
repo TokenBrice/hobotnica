@@ -3,8 +3,8 @@ import type {
   WirePullRequestSummary,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -63,25 +63,8 @@ async function flushLazyPopover(): Promise<void> {
 describe("PullRequestPill lazy popover split and focus restoration", () => {
   let container: HTMLDivElement;
   let root: Root;
-  const originalStoreState = useCockpitStore.getState();
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.getState().reset();
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   it("mounts popover lazily only when open and restores focus on Escape and Close button", async () => {
     const summary: WirePullRequestSummary = {

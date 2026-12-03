@@ -10,8 +10,8 @@ import type {
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
@@ -114,24 +114,7 @@ describe("NeedsYouTray question box", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   it.each([false, true])(
     "submits direct secret values and declines without a secret provider option (%s)",

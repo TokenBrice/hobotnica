@@ -5,7 +5,7 @@ import type {
   WireOrchestrationV2ThreadShell,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { App, buildMessageDispatch } from "./App.tsx";
@@ -14,7 +14,11 @@ import { useCockpitStore } from "./state/cockpitStore.ts";
 import { getContextMenuState, openContextMenu } from "./state/contextMenu.ts";
 import { createInitialShellState } from "./state/shellReducer.ts";
 import { createInitialActiveThreadState } from "./state/threadSync.ts";
-import { makeThreadShell, makeProjection } from "./testUtils/cockpitFixtures.ts";
+import {
+  useCockpitTestRoot,
+  makeThreadShell,
+  makeProjection,
+} from "./testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:05:00.000Z";
@@ -86,23 +90,13 @@ function pressEscape(): void {
 }
 
 describe("App topmost-layer Escape arbiter", () => {
-  const originalStoreState = useCockpitStore.getState();
+  const { initialize } = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    Object.defineProperty(window, "innerWidth", {
-      value: 1440,
-      configurable: true,
-      writable: true,
-    });
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
     useCockpitStore.setState({
       authStatus: "authenticated",
       connectionState: "connected",
@@ -122,13 +116,6 @@ describe("App topmost-layer Escape arbiter", () => {
   });
 
   afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -168,7 +155,7 @@ describe("App topmost-layer Escape arbiter", () => {
     useCockpitStore.setState({
       authStatus: "unknown",
       connectionState: "idle",
-      initialize: originalStoreState.initialize,
+      initialize,
       shell: createInitialShellState(),
       activeThreadId: null,
       activeThread: createInitialActiveThreadState(),

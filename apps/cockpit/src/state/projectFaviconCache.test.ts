@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type { WireAssetCreateUrlResult } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { ProjectFavicon, type ProjectFaviconProject } from "../components/ProjectFavicon.tsx";
@@ -15,6 +15,7 @@ import {
   resetProjectFaviconCache,
   useProjectFaviconState,
 } from "./projectFaviconCache.ts";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -60,34 +61,21 @@ function HookProbe({
 const FIXED_NOW_MS = Date.parse("2026-11-28T10:00:00.000Z");
 
 describe("projectFaviconCache and ProjectFavicon", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.useFakeTimers();
     vi.setSystemTime(FIXED_NOW_MS);
     sessionStorage.clear();
     resetProjectFaviconCache();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
   });
 
   afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
     resetProjectFaviconCache();
     sessionStorage.clear();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
   });
 
   it("contains zero data-image URIs or Effect imports in cache and component source", () => {

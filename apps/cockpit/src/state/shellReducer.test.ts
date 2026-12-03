@@ -19,6 +19,7 @@ import {
   selectGlobalNeedsYouCount,
   selectOlderSettledCursorForScope,
 } from "./shellReducer.ts";
+import { CODEX_SOL_THREAD, makeThreadShell } from "../testUtils/cockpitFixtures.ts";
 
 function makeProject(
   id: string,
@@ -42,44 +43,14 @@ function makeThread(
   projectId: string,
   overrides: Partial<WireOrchestrationV2ThreadShell> = {},
 ): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
+  return makeThreadShell(id, {
     projectId,
-    title: `Thread ${id}`,
-    providerInstanceId: "codex",
-    modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: "main",
-    worktreePath: null,
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: id,
-    },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
+    ...CODEX_SOL_THREAD,
     activeSubagentCount: 0,
     pendingOperatorActionCount: 0,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
     createdAt: "2026-11-27T09:00:00.000Z",
-    updatedAt: "2026-11-27T10:00:00.000Z",
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
     ...overrides,
-  };
+  });
 }
 
 describe("shellReducer", () => {

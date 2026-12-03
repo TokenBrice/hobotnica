@@ -1,23 +1,25 @@
 import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { LocalMediaEmbed } from "./LocalMediaEmbed.tsx";
 
-it("retries a rejected media mint on reconnect and keeps the recovered URL", async () => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  const path = "/work/reconnect.png";
-  const relativeUrl = "/api/assets/recovered/reconnect.png";
-  const mintMarkdownMediaUrls = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("WebSocket disconnected"))
-    .mockResolvedValueOnce([{ path, relativeUrl, expiresAt: Date.now() + 60_000 }]);
-  const previous = useCockpitStore.getState();
-  useCockpitStore.setState({ connectionState: "connected", mintMarkdownMediaUrls });
-  try {
+describe("LocalMediaEmbed", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  it("retries a rejected media mint on reconnect and keeps the recovered URL", async () => {
+    const path = "/work/reconnect.png";
+    const relativeUrl = "/api/assets/recovered/reconnect.png";
+    const mintMarkdownMediaUrls = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("WebSocket disconnected"))
+      .mockResolvedValueOnce([{ path, relativeUrl, expiresAt: Date.now() + 60_000 }]);
+    useCockpitStore.setState({ connectionState: "connected", mintMarkdownMediaUrls });
     await act(async () => {
       root.render(
         <LocalMediaEmbed
@@ -41,11 +43,5 @@ it("retries a rejected media mint on reconnect and keeps the recovered URL", asy
     expect(container.querySelector("img")?.getAttribute("src")).toBe(relativeUrl);
     await reconnect();
     expect(mintMarkdownMediaUrls).toHaveBeenCalledTimes(2);
-  } finally {
-    act(() => root.unmount());
-    useCockpitStore.setState({
-      connectionState: previous.connectionState,
-      mintMarkdownMediaUrls: previous.mintMarkdownMediaUrls,
-    });
-  }
+  });
 });

@@ -6,9 +6,10 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { App } from "../App.tsx";
+import { makeProjection, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { closeContextMenu, getContextMenuState, openContextMenu } from "../state/contextMenu.ts";
@@ -106,51 +107,23 @@ const ITEM_BASE = {
   updatedAt: AT,
 } as const;
 
-function makeProjection(
+function makeSettledProjection(
   threadId: string,
   visibleTurnItems: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem> = [],
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-1",
+  return makeProjection(
+    threadId,
+    { turnItems: visibleTurnItems.map((row) => row.item), visibleTurnItems, updatedAt: AT },
+    {
       title: "Settled thread",
       providerInstanceId: "codex",
       modelSelection: { instanceId: "codex", model: "gpt-5.4" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
       branch: "main",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
       createdAt: AT,
       updatedAt: AT,
-      archivedAt: null,
-      settledOverride: null,
       settledAt: AT,
-      lastVisitedAt: null,
-      deletedAt: null,
     },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: visibleTurnItems.map((row) => row.item),
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems,
-    updatedAt: AT,
-  };
+  );
 }
 
 function showThread(threadId: string, projection: WireOrchestrationV2ThreadProjection | null) {
@@ -167,7 +140,7 @@ function showThread(threadId: string, projection: WireOrchestrationV2ThreadProje
 
 function cacheShellThread(threadId: string) {
   const shellThread: WireOrchestrationV2ThreadShell = {
-    ...makeProjection(threadId).thread,
+    ...makeSettledProjection(threadId).thread,
     status: "idle",
     latestRunId: null,
     activeRunId: null,
@@ -196,34 +169,25 @@ function projectRow(item: WireOrchestrationV2TurnItem): WireOrchestrationV2Proje
 }
 
 describe("cockpit crash containment", () => {
-  const originalStore = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    currentRoot: () => root,
+  });
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("innerWidth", 1440);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    vi.mocked(createRoot).mockClear();
-    useCockpitStore.getState().reset();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
+    onTestFinished(() => {
+      vi.resetAllMocks();
+      vi.unstubAllGlobals();
+    });
   });
 
   afterEach(() => {
-    act(() => {
-      for (const result of vi.mocked(createRoot).mock.results) {
-        if (result.type === "return") result.value.unmount();
-      }
-    });
-    container.remove();
     closeContextMenu();
     sessionStorage.clear();
-    useCockpitStore.setState(originalStore, true);
-    vi.resetAllMocks();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
   });
 
   function clickButton(label: string, within: Element = container) {
@@ -242,9 +206,14 @@ describe("cockpit crash containment", () => {
     act(() => root.unmount());
     vi.mocked(createRoot).mockClear();
 
-    await act(async () => {
-      await import("../main.tsx");
-    });
+    try {
+      await act(async () => {
+        await import("../main.tsx");
+      });
+    } finally {
+      const mounted = vi.mocked(createRoot).mock.results.at(-1);
+      if (mounted?.type === "return") root = mounted.value;
+    }
 
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "Cockpit: Root render failed",
@@ -269,14 +238,14 @@ describe("cockpit crash containment", () => {
     faults.stream.mockImplementation((threadId) => {
       if (threadId === "broken-stream") throw new Error("Stream render failed");
     });
-    showThread("broken-stream", makeProjection("broken-stream"));
+    showThread("broken-stream", makeSettledProjection("broken-stream"));
     await act(async () => root.render(<App />));
 
     expect(container.querySelector("main")?.textContent).toContain("Stream: Stream render failed");
     const navigation = container.querySelector("nav");
     expect(navigation).not.toBeNull();
 
-    act(() => showThread("history", makeProjection("history")));
+    act(() => showThread("history", makeSettledProjection("history")));
     expect(container.querySelector("main")?.textContent).toBe("Stream for history");
     expect(container.querySelector("nav")).toBe(navigation);
   });
@@ -330,7 +299,7 @@ describe("cockpit crash containment", () => {
     expect(container.querySelector("main [role='status']")?.textContent).toBe("Loading thread...");
     expect(container.textContent).not.toContain("New thread draft");
 
-    await act(async () => showThread("history", makeProjection("history")));
+    await act(async () => showThread("history", makeSettledProjection("history")));
     expect(container.querySelector("main")?.textContent).toBe("Stream for history");
   });
 
@@ -338,7 +307,7 @@ describe("cockpit crash containment", () => {
     vi.stubGlobal("innerWidth", 600);
     showThread("history", null);
     cacheShellThread("history");
-    const selectThread = vi.fn(originalStore.selectThread);
+    const selectThread = vi.fn(useCockpitStore.getState().selectThread);
     useCockpitStore.setState({ selectThread });
     const failThreadLoad = () =>
       useCockpitStore.setState((state) => ({
@@ -391,7 +360,7 @@ describe("cockpit crash containment", () => {
         title: "Broken command",
         input: "pwd",
       });
-      const projection = makeProjection("history", [
+      const projection = makeSettledProjection("history", [
         broken,
         ...(grouped
           ? [

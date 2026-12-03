@@ -5,10 +5,9 @@ import type {
   WireOrchestrationV2ThreadShell,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { FleetRail } from "./FleetRail.tsx";
@@ -25,7 +24,6 @@ import {
   useCockpitTestRoot,
   makeTelemetryEntry,
   setWindowWidth,
-  makeProjection as baseMakeProjection,
 } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
@@ -66,7 +64,7 @@ function makeTelemetry(key: string, overrides: Partial<WireSubagentTelemetryEntr
   return entry;
 }
 
-function makeProjection(): WireOrchestrationV2ThreadProjection {
+function makeWaveHeaderProjection(): WireOrchestrationV2ThreadProjection {
   const run: WireOrchestrationV2Run = {
     id: "run-3",
     threadId: THREAD_ID,
@@ -84,45 +82,20 @@ function makeProjection(): WireOrchestrationV2ThreadProjection {
     completedAt: null,
     contextHandoffId: null,
   };
-  return baseMakeProjection(
+  return makeCodexProjection(
     THREAD_ID,
     { runs: [run] },
     {
       title: "Wave header thread",
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
-      branch: "main",
-      worktreePath: "/repo",
     },
   );
 }
 
 describe("FleetRail wave header layout", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    resetClaudeVillePortraitCacheForTest();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    useCockpitStore.getState().setShowClaudeVillePortraits(false);
-    localStorage.clear();
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    resetClaudeVillePortraitCacheForTest();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view), { hidePortraits: true });
 
   it("keeps multi-count status text clipped inside the toggle, away from the timer, with hover/focus actions in a zero-width overlay", async () => {
     const stopSubagentWave = vi.fn().mockResolvedValue({ stopped: ["a1"], failed: [] });
@@ -138,7 +111,7 @@ describe("FleetRail wave header layout", () => {
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: THREAD_ID,
-        projection: makeProjection(),
+        projection: makeWaveHeaderProjection(),
       },
       subagentTelemetryByKey: telemetryByKey,
       threadSubagentsByThreadId: {
@@ -252,7 +225,7 @@ describe("FleetRail wave header layout", () => {
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: THREAD_ID,
-        projection: makeProjection(),
+        projection: makeWaveHeaderProjection(),
       },
       subagentTelemetryByKey: telemetryByKey,
       threadSubagentsByThreadId: {

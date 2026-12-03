@@ -39,7 +39,9 @@ import {
 } from "./subagentDetails.ts";
 import { describeAgentStatus, formatPausedReason, summarizeFleet } from "./subagentFormat.ts";
 import {
-  makeProjection as baseMakeProjection,
+  CODEX_SOL_THREAD,
+  makeLocalTurnItems,
+  makeProjection,
   makeSubagentRecord,
 } from "../testUtils/cockpitFixtures.ts";
 import { mergeSubagentSummaryPages } from "./store/storeHelpers.ts";
@@ -106,14 +108,14 @@ describe("T6 delegated task lifecycle reconciliation", () => {
     {
       event: "parent commits with the intermediate frame still cached",
       telemetry: intermediate,
-      projection: makeProjection(threadId, [resumed]),
+      projection: makeFleetProjection(threadId, [resumed]),
       paused: false,
       phase: "starting",
     },
     {
       event: "the old child run interrupts after the resume",
       telemetry: lateRun,
-      projection: makeProjection(threadId, [resumed]),
+      projection: makeFleetProjection(threadId, [resumed]),
       paused: false,
       phase: "thinking",
     },
@@ -221,7 +223,7 @@ describe("T6 delegated task lifecycle reconciliation", () => {
     });
     const agents = selectFleetAgentsForThread({
       threadId,
-      projection: makeProjection(threadId, [resumed]),
+      projection: makeFleetProjection(threadId, [resumed]),
       summaries: mergeSubagentSummaryPages([pausedPage], [earlier]),
       telemetryByKey: { [childThreadId]: lateRun },
     });
@@ -303,29 +305,19 @@ function makeSummary(
   };
 }
 
-function makeProjection(
+function makeFleetProjection(
   threadId: string,
   subagents: ReadonlyArray<WireOrchestrationV2Subagent>,
   turnItems: ReadonlyArray<WireOrchestrationV2SubagentTurnItem> = [],
 ): WireOrchestrationV2ThreadProjection {
-  return baseMakeProjection(
+  return makeProjection(
     threadId,
     {
       subagents,
       turnItems,
-      visibleTurnItems: turnItems.map((item, position) => ({
-        position,
-        visibility: "local",
-        sourceThreadId: threadId,
-        sourceItemId: item.id,
-        item,
-      })),
+      visibleTurnItems: makeLocalTurnItems(turnItems, threadId),
     },
-    {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      branch: "main",
-    },
+    CODEX_SOL_THREAD,
   );
 }
 
@@ -358,7 +350,7 @@ describe("fleetReducer", () => {
       threadId: "root",
       telemetryByKey,
       summaries: [],
-      projection: makeProjection("root", [], []),
+      projection: makeFleetProjection("root", [], []),
     };
     const fleet = selectFleetAgentsForThread(input);
     for (let caller = 0; caller < 7; caller += 1) {
@@ -495,7 +487,7 @@ describe("fleetReducer", () => {
       }),
     ];
 
-    const projection = makeProjection(
+    const projection = makeFleetProjection(
       "thread-1",
       [
         {
@@ -755,7 +747,7 @@ describe("fleetReducer", () => {
 
   it("uses 1-based runId:wave-1 fallback waveId and rebinds all map keys when merging two buckets", () => {
     // 1. Projection-only agent without telemetry/summary waveId matches server 1-based `${runId}:wave-1`.
-    const projectionOnly = makeProjection("thread-wave", [
+    const projectionOnly = makeFleetProjection("thread-wave", [
       {
         id: "sub-proj",
         threadId: "thread-wave",
@@ -803,7 +795,7 @@ describe("fleetReducer", () => {
     expect(groupedWaves[0]!.totalCount).toBe(2);
 
     // 2. Bucket merge rebinds every map key pointing to either dropped/replaced bucket so subsequent updates are never orphaned.
-    const mergeProjection = makeProjection(
+    const mergeProjection = makeFleetProjection(
       "thread-merge",
       [
         // Bucket A created with subagentId="sub-alias" + childThreadId="child-1"
@@ -1869,7 +1861,7 @@ it("keeps durable waves distinct from burst grouping and orders their seats on r
     threadId: root,
     telemetryByKey,
     summaries,
-    projection: makeProjection(root, []),
+    projection: makeFleetProjection(root, []),
   });
   const waves = groupFleetAgentsByWave(agents, "all");
   expect(waves.map(({ waveId }) => waveId).sort()).toEqual(["run-1:wave-1", "wave:a", "wave:b"]);
@@ -1912,7 +1904,7 @@ it("derives the wave topic beside a roster name and falls back to the roster nam
 
 it("propagates execution_timeout metadata and formats Timed out status across paused and cancelled agents", () => {
   const root = "thread-timeout";
-  const projection = makeProjection(root, [
+  const projection = makeFleetProjection(root, [
     {
       id: "sub-timed-cancelled",
       threadId: root,
@@ -2064,7 +2056,7 @@ it("propagates execution_timeout metadata and formats Timed out status across pa
         updatedAtMs: T0_MS + 5_000,
       }),
     ],
-    projection: makeProjection(root, [
+    projection: makeFleetProjection(root, [
       {
         id: "sub-reconciled",
         threadId: root,
@@ -2127,7 +2119,7 @@ it("propagates execution_timeout metadata and formats Timed out status across pa
         completedAtMs: null,
       }),
     ],
-    projection: makeProjection(root, []),
+    projection: makeFleetProjection(root, []),
   });
   const resumedAgent = resumedOverStaleTelemetry.find((agent) => agent.key === "child-resumed")!;
   expect(resumedAgent.status).toBe("running");

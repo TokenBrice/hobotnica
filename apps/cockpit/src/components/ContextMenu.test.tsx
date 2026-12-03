@@ -1,5 +1,5 @@
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,6 +15,7 @@ import {
 } from "../state/contextMenu.ts";
 import { ContextMenu } from "./ContextMenu.tsx";
 import { normalizeContextMenuItems, resolveContextMenuContent } from "./contextMenuBuilders.ts";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 function ContextMenuHost() {
   const menu = useContextMenuState();
@@ -129,19 +130,14 @@ describe("ContextMenu component", () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
   beforeEach(() => {
     closeContextMenu();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
   });
 
   afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
     closeContextMenu();
-    container.remove();
   });
 
   it("renders actions, invokes onSelect, and closes on click", () => {

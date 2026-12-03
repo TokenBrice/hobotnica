@@ -1,11 +1,12 @@
 import type { WireProviderStatus, WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
 import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 const T0_MS = Date.parse("2026-11-29T10:00:00.000Z");
 
@@ -74,28 +75,10 @@ function makeAgent(overrides: Partial<FleetAgentEntry>): FleetAgentEntry {
 }
 
 describe("DelegationWaveCard Save as roster", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   it("opens a review dialog from the expanded panel with grouped seats and no task prompt, then saves a valid roster", async () => {
     const agents = [

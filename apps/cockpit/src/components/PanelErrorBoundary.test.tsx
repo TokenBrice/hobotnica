@@ -1,6 +1,6 @@
 import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -9,6 +9,7 @@ import {
   type StorageLike,
 } from "../state/localPersistence.ts";
 import { PanelErrorBoundary, PanelErrorReloadContext } from "./PanelErrorBoundary.tsx";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 function makeMemoryStorage(): StorageLike {
   const data = new Map<string, string>();
@@ -41,21 +42,10 @@ describe("PanelErrorBoundary Reload app routing", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
   });
 
   it("invokes an explicit onReloadApp prop instead of calling window.location.reload directly", () => {

@@ -4,11 +4,12 @@ import type {
   WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 const provider: WireProviderStatus = {
   instanceId: "codex",
@@ -56,32 +57,16 @@ function typeInto(textarea: HTMLTextAreaElement, value: string): void {
 }
 
 describe("Composer matched rosters", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
     useCockpitStore.setState({
       providers: [provider],
       settings: { teamRosters: [roster] } as unknown as WireServerSettings,
     });
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   const renderComposer = (onSubmitMessage: (payload: ComposerSubmitPayload) => Promise<void>) =>

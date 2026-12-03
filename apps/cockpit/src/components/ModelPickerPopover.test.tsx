@@ -1,27 +1,16 @@
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { ModelPickerPopover } from "./ModelPickerPopover.tsx";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 describe("ModelPickerPopover", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
   it("shows Grok in the rail and lets users browse, search, and select its models", () => {
     const grok: WireProviderStatus = {

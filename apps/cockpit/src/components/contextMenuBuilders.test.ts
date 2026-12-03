@@ -10,6 +10,7 @@ import type { ContextMenuItem, ContextMenuPayload } from "../state/contextMenu.t
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
+import { makeNavThread } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-28T00:00:00.000Z";
 
@@ -25,42 +26,11 @@ function makeProject(id: string, title: string): WireOrchestrationProjectShell {
   };
 }
 
-function makeThread(
+function makeMenuThread(
   id: string,
   overrides: Partial<WireOrchestrationV2ThreadShell> = {},
 ): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: "proj-1",
-    title: `Thread ${id}`,
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: "main",
-    worktreePath: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-    ...overrides,
-  };
+  return makeNavThread(id, "proj-1", overrides);
 }
 
 function rowElement(attributes: Readonly<Record<string, string>>): HTMLElement {
@@ -106,8 +76,8 @@ describe("unified thread context menu builder", () => {
         ...createInitialShellState(),
         projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
         threadsById: {
-          active: makeThread("active"),
-          settled: makeThread("settled", { settledAt: T0 }),
+          active: makeMenuThread("active"),
+          settled: makeMenuThread("settled", { settledAt: T0 }),
         },
       },
       dispatchCommand,
@@ -176,7 +146,7 @@ describe("unified thread context menu builder", () => {
         ...createInitialActiveThreadState(),
         threadId: "active",
         projection: {
-          thread: { ...makeThread("active"), lastVisitedAt: null },
+          thread: { ...makeMenuThread("active"), lastVisitedAt: null },
           turnItems: [],
           visibleTurnItems: [
             {

@@ -8,7 +8,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { App } from "../App.tsx";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -28,8 +28,8 @@ import {
   makeLaunchShell,
   makeRepoProject,
   refsResult,
-  makeThreadShell as baseMakeThreadShell,
-  makeProjection as baseMakeProjection,
+  makeThreadShell,
+  makeProjection,
 } from "../testUtils/cockpitFixtures.ts";
 
 function StreamHeaderWithContextMenu() {
@@ -60,11 +60,11 @@ function makeProject(
   };
 }
 
-function makeThreadShell(
+function makeHeaderThread(
   id: string,
   overrides: Partial<WireOrchestrationV2ThreadShell> = {},
 ): WireOrchestrationV2ThreadShell {
-  return baseMakeThreadShell(id, {
+  return makeThreadShell(id, {
     title: "Implement single-row stream header",
     branch: "feat/single-row-header",
     worktreePath: "/workspace/hobotnica-wt",
@@ -72,11 +72,11 @@ function makeThreadShell(
   });
 }
 
-function makeProjection(
+function makeHeaderProjection(
   threadId: string,
   overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
 ): WireOrchestrationV2ThreadProjection {
-  return baseMakeProjection(
+  return makeProjection(
     threadId,
     {
       providerThreads: [
@@ -181,30 +181,13 @@ function setWindowWidth(width: number): void {
 }
 
 describe("StreamHeader single-row layout, overflow menu, and half-tile split behavior", () => {
-  const originalStoreState = useCockpitStore.getState();
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    setWindowWidth(1440);
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    localStorage.clear();
-  });
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
 
   afterEach(() => {
     closeContextMenu();
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   it("renders a guaranteed single-row h-12 breadcrumb header with ProjectFavicon monogram, borderless controls, zero flex-wrap, no Split button, and responsive container query classes", () => {
@@ -218,12 +201,12 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       shell: {
         ...createInitialShellState(),
         projectsById: { "proj-1": makeProject() },
-        threadsById: { [threadId]: makeThreadShell(threadId) },
+        threadsById: { [threadId]: makeHeaderThread(threadId) },
       },
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId),
+        projection: makeHeaderProjection(threadId),
       },
       subagentTelemetryByKey: {
         "child-1": makeTelemetry("child-1", "sub-1", threadId),
@@ -319,7 +302,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       configurable: true,
     });
 
-    const projectionWithActiveRun = makeProjection(threadId, {
+    const projectionWithActiveRun = makeHeaderProjection(threadId, {
       runs: [makeActiveRun(threadId, "run-live-1")],
     });
 
@@ -330,7 +313,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
         ...createInitialShellState(),
         projectsById: { "proj-1": makeProject() },
         threadsById: {
-          [threadId]: makeThreadShell(threadId),
+          [threadId]: makeHeaderThread(threadId),
         },
       },
       activeThread: {
@@ -478,10 +461,10 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     });
 
     // Settled + idle: quiet Settled chip, Move to active, no run controls.
-    const settledProjection = makeProjection(threadId, {
+    const settledProjection = makeHeaderProjection(threadId, {
       runs: [],
       thread: {
-        ...makeProjection(threadId).thread,
+        ...makeHeaderProjection(threadId).thread,
         settledAt: T0,
       },
     });
@@ -492,7 +475,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
           ...state.shell,
           threadsById: {
             ...state.shell.threadsById,
-            [threadId]: makeThreadShell(threadId, { settledAt: T0 }),
+            [threadId]: makeHeaderThread(threadId, { settledAt: T0 }),
           },
         },
       }));
@@ -524,12 +507,12 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       shell: {
         ...createInitialShellState(),
         projectsById: { "proj-1": makeProject() },
-        threadsById: { [threadId]: makeThreadShell(threadId) },
+        threadsById: { [threadId]: makeHeaderThread(threadId) },
       },
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId),
+        projection: makeHeaderProjection(threadId),
       },
     });
 
@@ -623,12 +606,12 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       shell: {
         ...createInitialShellState(),
         projectsById: { "proj-1": makeProject() },
-        threadsById: { [threadId]: makeThreadShell(threadId) },
+        threadsById: { [threadId]: makeHeaderThread(threadId) },
       },
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId),
+        projection: makeHeaderProjection(threadId),
       },
       subagentTelemetryByKey: {},
     });
@@ -672,12 +655,12 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
         ...createInitialShellState(),
         synchronized: true,
         projectsById: { "proj-1": makeProject() },
-        threadsById: { [threadId]: makeThreadShell(threadId) },
+        threadsById: { [threadId]: makeHeaderThread(threadId) },
       },
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId),
+        projection: makeHeaderProjection(threadId),
       },
       subagentTelemetryByKey: {},
     });
@@ -742,10 +725,10 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     const threadId = "thread-ctx-1";
     const setFleetRailOpen = vi.fn();
 
-    const projectionHighContext = makeProjection(threadId, {
+    const projectionHighContext = makeHeaderProjection(threadId, {
       providerThreads: [
         {
-          ...makeProjection(threadId).providerThreads[0]!,
+          ...makeHeaderProjection(threadId).providerThreads[0]!,
           contextUsage: {
             usedTokens: 188_000,
             maxTokens: 200_000,
@@ -764,7 +747,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       shell: {
         ...createInitialShellState(),
         projectsById: { "proj-1": makeProject() },
-        threadsById: { [threadId]: makeThreadShell(threadId) },
+        threadsById: { [threadId]: makeHeaderThread(threadId) },
       },
       activeThread: {
         ...createInitialActiveThreadState(),
@@ -863,8 +846,8 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
         ...createInitialShellState(),
         projectsById: { "proj-1": makeProject() },
         threadsById: {
-          [threadId]: makeThreadShell(threadId, { latestRunStopRequested: true }),
-          [otherThreadId]: makeThreadShell(otherThreadId, {
+          [threadId]: makeHeaderThread(threadId, { latestRunStopRequested: true }),
+          [otherThreadId]: makeHeaderThread(otherThreadId, {
             title: "Other thread needing approval",
             pendingRuntimeRequest: { id: "req-other", kind: "command", createdAt: T0 },
           }),
@@ -873,7 +856,9 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
-        projection: makeProjection(threadId, { runs: [makeActiveRun(threadId, "run-stop-1")] }),
+        projection: makeHeaderProjection(threadId, {
+          runs: [makeActiveRun(threadId, "run-stop-1")],
+        }),
       },
       subagentTelemetryByKey: {
         "child-ny": needsYouAgent,
@@ -1023,8 +1008,8 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
 
   it("renders a visible warning badge with compact token count below 760px when contextWarn is true and percent is null", () => {
     const threadId = "thread-ctx-null-pct";
-    const baseProjection = makeProjection(threadId);
-    const projectionThresholdWarn = makeProjection(threadId, {
+    const baseProjection = makeHeaderProjection(threadId);
+    const projectionThresholdWarn = makeHeaderProjection(threadId, {
       providerThreads: [
         {
           ...baseProjection.providerThreads[0]!,
@@ -1042,7 +1027,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       shell: {
         ...createInitialShellState(),
         projectsById: { "proj-1": makeProject() },
-        threadsById: { [threadId]: makeThreadShell(threadId) },
+        threadsById: { [threadId]: makeHeaderThread(threadId) },
       },
       activeThread: {
         ...createInitialActiveThreadState(),

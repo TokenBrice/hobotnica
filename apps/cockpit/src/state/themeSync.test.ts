@@ -1,6 +1,6 @@
 import type { WireServerTheme } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { COCKPIT_HTML_RENDER_THEME, HtmlRenderFrame } from "../components/HtmlRenderFrame.tsx";
@@ -13,6 +13,7 @@ import {
   sanitizeThemeTokenMap,
   syncServerTheme,
 } from "./themeSync.ts";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 function makeMemoryStorage(initial: Record<string, string> = {}): StorageLike {
   const map = new Map<string, string>(Object.entries(initial));
@@ -45,23 +46,14 @@ describe("themeSync and live HtmlRenderFrame re-theming", () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     resetThemeSyncForTest();
-    useCockpitStore.getState().reset();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
   });
 
   afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
     resetThemeSyncForTest();
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   it("validates cached Caelestia tokens before mount, rejecting url(), bad keys, control chars, and non-6-digit hex", () => {

@@ -1,11 +1,13 @@
 import type {
   WireDelegatedTaskPause,
   WireOrchestrationProjectShell,
+  WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2Run,
   WireOrchestrationV2Subagent,
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
+  WireOrchestrationV2TurnItem,
   WireProviderStatus,
   WireSubagentTelemetryEntry,
   WireVcsListRefsResult,
@@ -56,7 +58,8 @@ export interface CockpitTestRootOptions {
 
 /**
  * Mounts a fresh root before each test and resets the cockpit store, local storage, timers and
- * mocks around it. `assign` receives each test's root so a suite can keep `container`/`root` locals.
+ * mocks around it. Register this before suite hooks so setup precedes fake timers and cleanup
+ * runs after suite teardown.
  */
 export function useCockpitTestRoot(
   assign: (view: DocumentRender) => void,
@@ -148,6 +151,12 @@ export function makeProject(
   };
 }
 
+export const CODEX_SOL_THREAD = {
+  providerInstanceId: "codex",
+  modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+  branch: "main",
+} as const;
+
 /** Thread fields for a Codex thread checked out on `main` in `/repo`. */
 const CODEX_THREAD = {
   providerInstanceId: "codex",
@@ -178,8 +187,9 @@ export function makeChildShell(
 export function makeCodexProjection(
   threadId: string,
   overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
+  threadOverrides: Partial<WireOrchestrationV2ThreadProjection["thread"]> = {},
 ): WireOrchestrationV2ThreadProjection {
-  return makeProjection(threadId, overrides, CODEX_THREAD);
+  return makeProjection(threadId, overrides, { ...CODEX_THREAD, ...threadOverrides });
 }
 
 export function makeActiveRun(threadId: string, runId: string): WireOrchestrationV2Run {
@@ -334,10 +344,9 @@ export function makeSubagentSummary(
   };
 }
 
-export function makeThreadShell(
+function makeThread(
   id: string,
-  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
-): WireOrchestrationV2ThreadShell {
+): Omit<WireOrchestrationV2ThreadProjection["thread"], "lastVisitedAt"> {
   return {
     createdBy: "user",
     creationSource: "web",
@@ -350,9 +359,24 @@ export function makeThreadShell(
     interactionMode: "default",
     branch: "feat/cockpit",
     worktreePath: null,
+    activeProviderThreadId: null,
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
     forkedFrom: null,
-    activeProviderThreadId: null,
+    createdAt: T0,
+    updatedAt: T0,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    deletedAt: null,
+  };
+}
+
+export function makeThreadShell(
+  id: string,
+  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
+): WireOrchestrationV2ThreadShell {
+  return {
+    ...makeThread(id),
     latestRunId: null,
     activeRunId: null,
     status: "idle",
@@ -362,14 +386,23 @@ export function makeThreadShell(
     hasActionableProposedPlan: false,
     itemCount: 0,
     visibleItemCount: 0,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
     ...overrides,
   };
+}
+
+export function makeNavThread(
+  id: string,
+  projectId: string,
+  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
+): WireOrchestrationV2ThreadShell {
+  const timestamp = "2026-11-28T00:00:00.000Z";
+  return makeThreadShell(id, {
+    projectId,
+    branch: "main",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    ...overrides,
+  });
 }
 
 export function makeProjection(
@@ -379,27 +412,8 @@ export function makeProjection(
 ): WireOrchestrationV2ThreadProjection {
   return {
     thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-1",
-      title: `Thread ${threadId}`,
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: "feat/cockpit",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
+      ...makeThread(threadId),
       lastVisitedAt: null,
-      deletedAt: null,
       ...threadOverrides,
     },
     runs: [],
@@ -420,6 +434,19 @@ export function makeProjection(
     updatedAt: T0,
     ...overrides,
   };
+}
+
+export function makeLocalTurnItems(
+  items: ReadonlyArray<WireOrchestrationV2TurnItem>,
+  sourceThreadId?: string,
+): ReadonlyArray<WireOrchestrationV2ProjectedTurnItem> {
+  return items.map((item, position) => ({
+    position,
+    visibility: "local",
+    sourceThreadId: sourceThreadId ?? item.threadId,
+    sourceItemId: item.id,
+    item,
+  }));
 }
 
 export function makeProvider(overrides: Partial<WireProviderStatus> = {}): WireProviderStatus {
@@ -446,6 +473,28 @@ export function makeProvider(overrides: Partial<WireProviderStatus> = {}): WireP
     skills: [],
     ...overrides,
   };
+}
+
+export function makeClaudeProvider(
+  overrides: Partial<WireProviderStatus> = {},
+): WireProviderStatus {
+  return makeProvider({
+    instanceId: "claudeAgent",
+    driver: "claudeAgent",
+    displayName: "Claude",
+    version: "2.1.0",
+    models: [
+      {
+        slug: "claude-opus-4-6",
+        name: "Claude Opus 4.6",
+        shortName: "Opus 4.6",
+        isDefault: true,
+        isCustom: false,
+        capabilities: null,
+      },
+    ],
+    ...overrides,
+  });
 }
 
 export const PARENT_THREAD_ID = "thread-parent";

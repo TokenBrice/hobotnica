@@ -14,6 +14,7 @@ import {
   planThreadReorder,
   type ThreadDropPlacement,
 } from "./threadOrder.ts";
+import { makeNavThread } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-28T00:00:00.000Z";
 
@@ -26,45 +27,6 @@ function makeProject(id: string, title = id): WireOrchestrationProjectShell {
     scripts: [],
     createdAt: T0,
     updatedAt: T0,
-  };
-}
-
-function makeThread(
-  id: string,
-  projectId: string,
-  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
-): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId,
-    title: `Thread ${id}`,
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: "main",
-    worktreePath: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-    ...overrides,
   };
 }
 
@@ -127,51 +89,51 @@ describe("threadOrder", () => {
       {
         label: "all-unkeyed",
         threads: [
-          makeThread("t-1", "proj-1", { createdAt: "2026-11-28T04:00:00.000Z" }),
-          makeThread("t-2", "proj-1", { createdAt: "2026-11-28T03:00:00.000Z" }),
-          makeThread("t-3", "proj-1", { createdAt: "2026-11-28T02:00:00.000Z" }),
-          makeThread("t-4", "proj-1", { createdAt: "2026-11-28T01:00:00.000Z" }),
+          makeNavThread("t-1", "proj-1", { createdAt: "2026-11-28T04:00:00.000Z" }),
+          makeNavThread("t-2", "proj-1", { createdAt: "2026-11-28T03:00:00.000Z" }),
+          makeNavThread("t-3", "proj-1", { createdAt: "2026-11-28T02:00:00.000Z" }),
+          makeNavThread("t-4", "proj-1", { createdAt: "2026-11-28T01:00:00.000Z" }),
         ],
       },
       {
         label: "all-plain-keyed",
         threads: [
-          makeThread("t-1", "proj-1", { activeOrderKey: "eb" }),
-          makeThread("t-2", "proj-1", { activeOrderKey: "jb" }),
-          makeThread("t-3", "proj-1", { activeOrderKey: "pb" }),
-          makeThread("t-4", "proj-1", { activeOrderKey: "vb" }),
+          makeNavThread("t-1", "proj-1", { activeOrderKey: "eb" }),
+          makeNavThread("t-2", "proj-1", { activeOrderKey: "jb" }),
+          makeNavThread("t-3", "proj-1", { activeOrderKey: "pb" }),
+          makeNavThread("t-4", "proj-1", { activeOrderKey: "vb" }),
         ],
       },
       {
         label: "mixed-unkeyed-and-plain",
         threads: [
-          makeThread("t-new-1", "proj-1", { createdAt: "2026-11-28T05:00:00.000Z" }),
-          makeThread("t-new-2", "proj-1", { createdAt: "2026-11-28T04:00:00.000Z" }),
-          makeThread("t-old-1", "proj-1", { activeOrderKey: "hb" }),
-          makeThread("t-old-2", "proj-1", { activeOrderKey: "rb" }),
+          makeNavThread("t-new-1", "proj-1", { createdAt: "2026-11-28T05:00:00.000Z" }),
+          makeNavThread("t-new-2", "proj-1", { createdAt: "2026-11-28T04:00:00.000Z" }),
+          makeNavThread("t-old-1", "proj-1", { activeOrderKey: "hb" }),
+          makeNavThread("t-old-2", "proj-1", { activeOrderKey: "rb" }),
         ],
       },
       {
         label: "mixed-leading-unkeyed-and-plain",
         threads: [
-          makeThread("t-lead", "proj-1", { activeOrderKey: "0m" }),
-          makeThread("t-new", "proj-1", { createdAt: "2026-11-28T05:00:00.000Z" }),
-          makeThread("t-old-1", "proj-1", { activeOrderKey: "hb" }),
-          makeThread("t-old-2", "proj-1", { activeOrderKey: "rb" }),
+          makeNavThread("t-lead", "proj-1", { activeOrderKey: "0m" }),
+          makeNavThread("t-new", "proj-1", { createdAt: "2026-11-28T05:00:00.000Z" }),
+          makeNavThread("t-old-1", "proj-1", { activeOrderKey: "hb" }),
+          makeNavThread("t-old-2", "proj-1", { activeOrderKey: "rb" }),
         ],
       },
       {
         label: "corrupt-duplicate-keys",
         threads: [
-          makeThread("t-1", "proj-1", {
+          makeNavThread("t-1", "proj-1", {
             activeOrderKey: "a",
             createdAt: "2026-11-28T03:00:00.000Z",
           }),
-          makeThread("t-2", "proj-1", {
+          makeNavThread("t-2", "proj-1", {
             activeOrderKey: "a",
             createdAt: "2026-11-28T02:00:00.000Z",
           }),
-          makeThread("t-3", "proj-1", {
+          makeNavThread("t-3", "proj-1", {
             activeOrderKey: "m",
             createdAt: "2026-11-28T01:00:00.000Z",
           }),
@@ -219,9 +181,18 @@ describe("threadOrder", () => {
 
   it("uses a single update on plain-keyed active drags and keeps future new threads at the top", () => {
     const threads = [
-      makeThread("t-1", "proj-1", { activeOrderKey: "eb", createdAt: "2026-11-28T03:00:00.000Z" }),
-      makeThread("t-2", "proj-1", { activeOrderKey: "mb", createdAt: "2026-11-28T02:00:00.000Z" }),
-      makeThread("t-3", "proj-1", { activeOrderKey: "tb", createdAt: "2026-11-28T01:00:00.000Z" }),
+      makeNavThread("t-1", "proj-1", {
+        activeOrderKey: "eb",
+        createdAt: "2026-11-28T03:00:00.000Z",
+      }),
+      makeNavThread("t-2", "proj-1", {
+        activeOrderKey: "mb",
+        createdAt: "2026-11-28T02:00:00.000Z",
+      }),
+      makeNavThread("t-3", "proj-1", {
+        activeOrderKey: "tb",
+        createdAt: "2026-11-28T01:00:00.000Z",
+      }),
     ];
     const ordered = selectFlatNavThreads(makeShell(threads)).active.map((entry) => entry.thread);
     const ids = ordered.map((thread) => thread.id);
@@ -239,7 +210,7 @@ describe("threadOrder", () => {
     const reordered = applyUpdatesToThreads(threads, updates);
     const withBrandNewThread = [
       ...reordered,
-      makeThread("t-fresh", "proj-1", { createdAt: "2026-11-28T04:00:00.000Z" }),
+      makeNavThread("t-fresh", "proj-1", { createdAt: "2026-11-28T04:00:00.000Z" }),
     ];
     expect(
       selectFlatNavThreads(makeShell(withBrandNewThread)).active.map((entry) => entry.thread.id),
@@ -249,11 +220,11 @@ describe("threadOrder", () => {
   it("preserves hidden projects' relative order when dragging inside a project-filtered view", () => {
     const projects = [makeProject("proj-a", "Alpha"), makeProject("proj-b", "Beta")];
     const threads = [
-      makeThread("a-1", "proj-a", { activeOrderKey: "db" }),
-      makeThread("b-1", "proj-b", { activeOrderKey: "hb" }),
-      makeThread("a-2", "proj-a", { activeOrderKey: "mb" }),
-      makeThread("b-2", "proj-b", { activeOrderKey: "rb" }),
-      makeThread("a-3", "proj-a", { activeOrderKey: "wb" }),
+      makeNavThread("a-1", "proj-a", { activeOrderKey: "db" }),
+      makeNavThread("b-1", "proj-b", { activeOrderKey: "hb" }),
+      makeNavThread("a-2", "proj-a", { activeOrderKey: "mb" }),
+      makeNavThread("b-2", "proj-b", { activeOrderKey: "rb" }),
+      makeNavThread("a-3", "proj-a", { activeOrderKey: "wb" }),
     ];
     const fullOrdered = selectFlatNavThreads(makeShell(threads, projects)).active.map(
       (entry) => entry.thread,

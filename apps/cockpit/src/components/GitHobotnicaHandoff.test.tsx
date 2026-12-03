@@ -6,7 +6,7 @@ import type {
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -28,6 +28,11 @@ import { GitHobotnicaDraftBanner } from "./GitHobotnicaDraftUI.tsx";
 import { NavRail } from "./NavRail.tsx";
 import { PullRequestPopover } from "./PullRequestPopover.tsx";
 import { StreamHeader } from "./StreamHeader.tsx";
+import {
+  makeProjection,
+  makeThreadShell,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-29T10:00:00.000Z";
 
@@ -56,56 +61,36 @@ function makeProject(
   };
 }
 
-function makeThreadShell(
+function makeHandoffThread(
+  id: string,
   overrides: Partial<WireOrchestrationV2ThreadShell> = {},
 ): WireOrchestrationV2ThreadShell {
-  const id = overrides.id ?? "thread-1";
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: "proj-1",
+  return makeThreadShell(id, {
     title: "Alpha Feature",
-    status: "idle",
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
     activeOrderKey: "a0",
     providerInstanceId: "codex",
     modelSelection: { instanceId: "codex", model: "gpt-5.4" },
     runtimeMode: "auto",
-    interactionMode: "default",
     branch: "feat/phase-5",
     worktreePath: "/repo/worktrees/phase-5",
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
     pullRequests: [],
     linkedPullRequest: null,
     branchPullRequest: null,
     createdAt: T0,
     updatedAt: T0,
     ...overrides,
-  };
+  });
 }
 
-function makeProjection(
+function makeHandoffProjection(
   thread: WireOrchestrationV2ThreadShell,
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
+  return makeProjection(
+    thread.id,
+    { updatedAt: T0 },
+    {
       createdBy: thread.createdBy,
       creationSource: thread.creationSource,
-      id: thread.id,
       projectId: thread.projectId,
       title: thread.title,
       providerInstanceId: thread.providerInstanceId,
@@ -129,26 +114,9 @@ function makeProjection(
       archivedAt: thread.archivedAt,
       settledOverride: thread.settledOverride ?? null,
       settledAt: thread.settledAt ?? null,
-      lastVisitedAt: null,
       deletedAt: thread.deletedAt ?? null,
     },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-  };
+  );
 }
 
 function seedServerConfig(availableEditors: WireServerConfig["availableEditors"]) {
@@ -190,23 +158,14 @@ describe("GitHobotnica bidirectional handoff UI (Phase 5C)", () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     closeContextMenu();
-    useCockpitStore.getState().reset();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
   });
 
   afterEach(() => {
     closeContextMenu();
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    useCockpitStore.getState().reset();
-    vi.restoreAllMocks();
   });
 
   it("preserves StreamHeader branch left-click editor action and opens GitHobotnica via branch context menu", async () => {
@@ -230,7 +189,7 @@ describe("GitHobotnica bidirectional handoff UI (Phase 5C)", () => {
       },
       stack: null,
     };
-    const thread = makeThreadShell({ pullRequests: [prLink] });
+    const thread = makeHandoffThread("thread-1", { pullRequests: [prLink] });
     const openInEditor = vi.fn(async () => undefined);
 
     seedServerConfig(["githobotnica", "vscode", "file-manager"]);
@@ -245,7 +204,7 @@ describe("GitHobotnica bidirectional handoff UI (Phase 5C)", () => {
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: thread.id,
-        projection: makeProjection(thread),
+        projection: makeHandoffProjection(thread),
       },
     });
 
@@ -453,8 +412,8 @@ describe("GitHobotnica bidirectional handoff UI (Phase 5C)", () => {
 
   it("renders ambiguous chooser banner and off-thread badge without silently switching threads", async () => {
     const project = makeProject();
-    const t1 = makeThreadShell({ id: "thread-1", title: "Thread One" });
-    const t2 = makeThreadShell({ id: "thread-2", title: "Thread Two" });
+    const t1 = makeHandoffThread("thread-1", { title: "Thread One" });
+    const t2 = makeHandoffThread("thread-2", { title: "Thread Two" });
 
     const ambiguousDraft: PendingGitHobotnicaDraft = {
       id: "ghdraft-ambig",

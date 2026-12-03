@@ -4,6 +4,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { FakeWebSocket } from "../testUtils/FakeWebSocket.ts";
 import {
   COCKPIT_WS_PING_INTERVAL_MS,
   COCKPIT_WS_WATCHDOG_TIMEOUT_MS,
@@ -13,64 +14,7 @@ import {
   decodeRpcExitFailure,
   resolveCockpitWsUrl,
   type CockpitRpcConnectionState,
-  type WebSocketLike,
 } from "./rpcClient.ts";
-
-class FakeWebSocket implements WebSocketLike {
-  readyState = 0;
-  readonly url: string;
-  readonly sentFrames: Array<Record<string, unknown>> = [];
-  readonly closeCalls: Array<{ readonly code?: number; readonly reason?: string }> = [];
-  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
-
-  constructor(url: string) {
-    this.url = url;
-  }
-
-  addEventListener(type: string, listener: (event: never) => void): void {
-    let set = this.listeners.get(type);
-    if (set === undefined) {
-      set = new Set();
-      this.listeners.set(type, set);
-    }
-    set.add(listener as (event: unknown) => void);
-  }
-
-  removeEventListener(type: string, listener: (event: never) => void): void {
-    this.listeners.get(type)?.delete(listener as (event: unknown) => void);
-  }
-
-  send(data: string): void {
-    this.sentFrames.push(JSON.parse(data) as Record<string, unknown>);
-  }
-
-  close(code = 1000, reason = ""): void {
-    this.closeCalls.push({ code, reason });
-    if (this.readyState === 3) return;
-    this.readyState = 3;
-    this.emit("close", { code, reason, wasClean: code === 1000 });
-  }
-
-  open(): void {
-    this.readyState = 1;
-    this.emit("open", undefined);
-  }
-
-  receiveJson(payload: unknown): void {
-    this.emit("message", { data: JSON.stringify(payload) });
-  }
-
-  dropConnection(code = 1006, reason = "Network dropped"): void {
-    this.readyState = 3;
-    this.emit("close", { code, reason, wasClean: false });
-  }
-
-  private emit(type: string, event: unknown): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-  }
-}
 
 describe("rpcClient", () => {
   beforeEach(() => {

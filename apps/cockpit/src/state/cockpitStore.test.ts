@@ -12,8 +12,9 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { CockpitHttpError } from "../wire/httpClient.ts";
-import { CockpitRpcClient, type WebSocketLike } from "../wire/rpcClient.ts";
+import { FakeWebSocket } from "../testUtils/FakeWebSocket.ts";
+import { CockpitHttpError, fetchAuthSession } from "../wire/httpClient.ts";
+import { CockpitRpcClient, type CockpitRpcClientOptions } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { createCockpitStore } from "./cockpitStore.ts";
 import { createInitialShellState } from "./shellReducer.ts";
@@ -24,69 +25,18 @@ import {
   writePersistedNavigation,
   type StorageLike,
 } from "./localPersistence.ts";
+import { defaultSetDocumentTitle } from "./store/storeHelpers.ts";
+import type { CockpitStoreDependencies } from "./store/types.ts";
 import { resetThemeSyncForTest } from "./themeSync.ts";
 import {
+  CODEX_SOL_THREAD,
+  makeProvider,
+  makeLocalTurnItems,
   makeThreadShell as baseMakeThreadShell,
-  makeProjection as baseMakeProjection,
+  makeProjection,
   makeSubagentSummary,
   makeTelemetryEntry,
 } from "../testUtils/cockpitFixtures.ts";
-
-class FakeWebSocket implements WebSocketLike {
-  readyState = 0;
-  readonly sentFrames: Array<Record<string, unknown>> = [];
-  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
-
-  addEventListener(type: string, listener: (event: never) => void): void {
-    let set = this.listeners.get(type);
-    if (set === undefined) {
-      set = new Set();
-      this.listeners.set(type, set);
-    }
-    set.add(listener as (event: unknown) => void);
-  }
-
-  send(data: string): void {
-    this.sentFrames.push(JSON.parse(data) as Record<string, unknown>);
-  }
-
-  close(code = 1000, reason = ""): void {
-    if (this.readyState === 3) return;
-    this.readyState = 3;
-    this.emit("close", { code, reason, wasClean: code === 1000 });
-  }
-
-  open(): void {
-    this.readyState = 1;
-    this.emit("open", undefined);
-  }
-
-  receiveJson(payload: unknown): void {
-    this.emit("message", { data: JSON.stringify(payload) });
-  }
-
-  drop(): void {
-    this.readyState = 3;
-    this.emit("close", { code: 1006, reason: "Dropped", wasClean: false });
-  }
-
-  findRequests(
-    tag: string,
-  ): Array<{ readonly id: string; readonly payload: Record<string, unknown> }> {
-    return this.sentFrames
-      .filter((frame) => frame._tag === "Request" && frame.tag === tag)
-      .map((frame) => ({
-        id: String(frame.id),
-        payload: (frame.payload ?? {}) as Record<string, unknown>,
-      }));
-  }
-
-  private emit(type: string, event: unknown): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-  }
-}
 
 function makeMemoryStorage(): StorageLike {
   const data = new Map<string, string>();
@@ -107,21 +57,14 @@ function makeMemoryStorage(): StorageLike {
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
-function makeProvider(instanceId = "codex", driver = "codex"): WireProviderStatus {
-  return {
+function makeStoreProvider(instanceId = "codex", driver = "codex"): WireProviderStatus {
+  return makeProvider({
     instanceId,
     driver,
     displayName: instanceId,
-    enabled: true,
-    installed: true,
     version: "1.0.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: T0,
     models: [{ slug: "gpt-6.1-sol", name: "GPT-6.1 Sol", isCustom: false, capabilities: null }],
-    slashCommands: [],
-    skills: [],
-  };
+  });
 }
 
 function makeThreadShell(
@@ -129,36 +72,24 @@ function makeThreadShell(
   overrides: Partial<WireOrchestrationV2ThreadShell> = {},
 ): WireOrchestrationV2ThreadShell {
   return baseMakeThreadShell(id, {
-    providerInstanceId: "codex",
-    modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-    branch: "main",
+    ...CODEX_SOL_THREAD,
     activeSubagentCount: 0,
     pendingOperatorActionCount: 0,
     ...overrides,
   });
 }
 
-function makeProjection(
+function makeCommandProjection(
   threadId: string,
   items: ReadonlyArray<WireOrchestrationV2CommandExecutionTurnItem> = [],
 ): WireOrchestrationV2ThreadProjection {
-  return baseMakeProjection(
+  return makeProjection(
     threadId,
     {
       turnItems: items,
-      visibleTurnItems: items.map((item, position) => ({
-        position,
-        visibility: "local",
-        sourceThreadId: threadId,
-        sourceItemId: item.id,
-        item,
-      })),
+      visibleTurnItems: makeLocalTurnItems(items, threadId),
     },
-    {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      branch: "main",
-    },
+    CODEX_SOL_THREAD,
   );
 }
 
@@ -190,31 +121,41 @@ function makeCmd(
   };
 }
 
-function makeLaunchHarness(pendingThreadId?: string) {
-  const storage = makeMemoryStorage();
+const SOCKET_URL = "ws://127.0.0.1:13873/ws";
+
+function socketRpcClient(
+  webSocketFactory: NonNullable<CockpitRpcClientOptions["webSocketFactory"]>,
+  overrides: CockpitRpcClientOptions = {},
+): NonNullable<CockpitStoreDependencies["createRpcClient"]> {
+  return (options) =>
+    new CockpitRpcClient({ ...options, url: SOCKET_URL, ...overrides, webSocketFactory });
+}
+
+function makeStoreHarness(
+  {
+    storage = makeMemoryStorage(),
+    ...deps
+  }: Omit<CockpitStoreDependencies, "storage"> & {
+    storage?: StorageLike;
+  } = {},
+  rpcOptions: CockpitRpcClientOptions = {},
+) {
   const sockets: FakeWebSocket[] = [];
   const createStore = () =>
     createCockpitStore({
       storage,
-      bootstrapLocalAuth: async () => ({
-        authenticated: true,
-        mode: "local",
-        ...(pendingThreadId === undefined ? {} : { pendingThreadId }),
-      }),
-      fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
+      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
       setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws",
-          reconnectJitterRatio: 0,
-          watchdogTimeoutMs: 120_000,
-          webSocketFactory: () => {
-            const socket = new FakeWebSocket();
-            sockets.push(socket);
-            return socket;
-          },
-        }),
+      createRpcClient: socketRpcClient(
+        (url) => {
+          const socket = new FakeWebSocket(url);
+          sockets.push(socket);
+          return socket;
+        },
+        { url: `${SOCKET_URL}?orchestrationProtocol=2`, reconnectJitterRatio: 0, ...rpcOptions },
+      ),
+      ...deps,
     });
   const initialize = async (store: ReturnType<typeof createStore>) => {
     await store.getState().initialize();
@@ -223,6 +164,19 @@ function makeLaunchHarness(pendingThreadId?: string) {
     return ws;
   };
   return { createStore, initialize, sockets, storage };
+}
+
+function makeLaunchHarness(pendingThreadId?: string) {
+  return makeStoreHarness(
+    {
+      bootstrapLocalAuth: async () => ({
+        authenticated: true,
+        mode: "local",
+        ...(pendingThreadId === undefined ? {} : { pendingThreadId }),
+      }),
+    },
+    { url: SOCKET_URL, watchdogTimeoutMs: 120_000 },
+  );
 }
 
 const launchInput = {
@@ -295,29 +249,18 @@ describe("cockpitStore", () => {
   });
 
   it("keeps an unavailable thread selected for recovery without persisting or resubscribing it", async () => {
-    const sockets: FakeWebSocket[] = [];
     const storage = makeMemoryStorage();
     writePersistedNavigation({ activeThreadId: "missing" }, storage);
-    const store = createCockpitStore({
-      storage,
-      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
-      fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize, sockets } = makeStoreHarness(
+      {
+        storage,
+        setDocumentTitle: defaultSetDocumentTitle,
+      },
+      { url: SOCKET_URL },
+    );
+    const store = createStore();
 
-    await store.getState().initialize();
-    const socket = sockets[0]!;
-    socket.open();
+    const socket = await initialize(store);
     const subscription = socket.findRequests("orchestration.subscribeThread")[0]!;
     socket.receiveJson({
       _tag: "Chunk",
@@ -326,7 +269,7 @@ describe("cockpitStore", () => {
         {
           kind: "snapshot",
           snapshotSequence: 10,
-          projection: makeProjection("missing", []),
+          projection: makeCommandProjection("missing", []),
         },
       ],
     });
@@ -360,7 +303,7 @@ describe("cockpitStore", () => {
     });
     await vi.advanceTimersByTimeAsync(15_000);
     expect(socket.findRequests("orchestration.subscribeThread")).toHaveLength(1);
-    socket.drop();
+    socket.dropConnection();
     await vi.advanceTimersByTimeAsync(250);
     const reconnected = sockets[1]!;
     reconnected.open();
@@ -385,12 +328,7 @@ describe("cockpitStore", () => {
     const store = createCockpitStore({
       storage: makeMemoryStorage(),
       bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws",
-          webSocketFactory: () => socket,
-        }),
+      createRpcClient: socketRpcClient(() => socket),
     });
     await store.getState().initialize();
     socket.open();
@@ -443,12 +381,7 @@ describe("cockpitStore", () => {
     const store = createCockpitStore({
       storage,
       bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws",
-          webSocketFactory: () => socket,
-        }),
+      createRpcClient: socketRpcClient(() => socket),
     });
     await store.getState().initialize();
     socket.open();
@@ -501,7 +434,7 @@ describe("cockpitStore", () => {
     }
 
     const activeThreadRequest = socket.findRequests("orchestration.subscribeThread")[0]!;
-    const projection = makeProjection("active");
+    const projection = makeCommandProjection("active");
     socket.receiveJson({
       _tag: "Chunk",
       requestId: activeThreadRequest.id,
@@ -561,27 +494,18 @@ describe("cockpitStore", () => {
   });
 
   it("retains loaded projections and resumes from the last cursor after transient failures", async () => {
-    const sockets: FakeWebSocket[] = [];
     const storage = makeMemoryStorage();
-    const store = createCockpitStore({
-      storage,
-      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const socket = new FakeWebSocket();
-            sockets.push(socket);
-            return socket;
-          },
-        }),
-    });
+    const { createStore, initialize, sockets } = makeStoreHarness(
+      {
+        storage,
+        fetchAuthSession,
+        setDocumentTitle: defaultSetDocumentTitle,
+      },
+      { url: SOCKET_URL },
+    );
+    const store = createStore();
 
-    await store.getState().initialize();
-    const socket = sockets[0]!;
-    socket.open();
+    const socket = await initialize(store);
     store.getState().selectThread("thread-1");
     store.getState().inspectSubagent({
       key: "child",
@@ -630,7 +554,7 @@ describe("cockpitStore", () => {
           {
             kind: "snapshot",
             snapshotSequence: 10,
-            projection: makeProjection(String(payload.threadId), []),
+            projection: makeCommandProjection(String(payload.threadId), []),
           },
           { kind: "synchronized" },
         ],
@@ -722,7 +646,7 @@ describe("cockpitStore", () => {
     });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(reconnected.findRequests("orchestration.subscribeThread")).toHaveLength(2);
-    reconnected.drop();
+    reconnected.dropConnection();
     await vi.advanceTimersByTimeAsync(250);
     sockets[2]!.open();
     expect(
@@ -739,8 +663,7 @@ describe("cockpitStore", () => {
     const store = createCockpitStore({
       storage: makeMemoryStorage(),
       bootstrapLocalAuth,
-      createRpcClient: (options) =>
-        new CockpitRpcClient({ ...options, url: "ws://127.0.0.1:13873/ws", webSocketFactory }),
+      createRpcClient: socketRpcClient(webSocketFactory),
     });
 
     const first = store.getState().initialize();
@@ -776,7 +699,7 @@ describe("cockpitStore", () => {
         .fn()
         .mockResolvedValueOnce({
           snapshotSequence: 10,
-          items: makeProjection(threadId, [makeCmd("older", 1)]).visibleTurnItems,
+          items: makeCommandProjection(threadId, [makeCmd("older", 1)]).visibleTurnItems,
           nextCursor: "expired",
           hasMoreHistory: true,
         })
@@ -785,12 +708,7 @@ describe("cockpitStore", () => {
         storage: makeMemoryStorage(),
         bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
         fetchThreadHistory,
-        createRpcClient: (options) =>
-          new CockpitRpcClient({
-            ...options,
-            url: "ws://127.0.0.1:13873/ws",
-            webSocketFactory: () => socket,
-          }),
+        createRpcClient: socketRpcClient(() => socket),
       });
 
       await store.getState().initialize();
@@ -823,7 +741,7 @@ describe("cockpitStore", () => {
               snapshotSequence: 10,
               historyCursor,
               hasMoreHistory: true,
-              projection: makeProjection(id, [makeCmd("window", 10)]),
+              projection: makeCommandProjection(id, [makeCmd("window", 10)]),
             },
           ],
         });
@@ -887,12 +805,7 @@ describe("cockpitStore", () => {
       fetchThreadHistory: async () => {
         throw failure;
       },
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws",
-          webSocketFactory: () => socket,
-        }),
+      createRpcClient: socketRpcClient(() => socket),
     });
 
     await store.getState().initialize();
@@ -907,7 +820,7 @@ describe("cockpitStore", () => {
           snapshotSequence: 10,
           historyCursor: "older",
           hasMoreHistory: true,
-          projection: makeProjection("thread-1", []),
+          projection: makeCommandProjection("thread-1", []),
         },
       ],
     });
@@ -956,7 +869,7 @@ describe("cockpitStore", () => {
             snapshotSequence: 10,
             historyCursor: "older",
             hasMoreHistory: true,
-            projection: makeProjection("thread-1", []),
+            projection: makeCommandProjection("thread-1", []),
           },
         ],
       });
@@ -977,7 +890,6 @@ describe("cockpitStore", () => {
   );
 
   it("bootstraps auth, subscribes config/shell/thread, syncs document.title, and handles view=work + history + command output + worktree setup", async () => {
-    const sockets: FakeWebSocket[] = [];
     const titles: string[] = [];
     const storage = makeMemoryStorage();
 
@@ -1018,7 +930,7 @@ describe("cockpitStore", () => {
 
     const uploadAttachmentFile = vi.fn(async () => undefined);
 
-    const store = createCockpitStore({
+    const { createStore, sockets } = makeStoreHarness({
       bootstrapLocalAuth: vi.fn(async () => ({
         authenticated: true,
         mode: "local" as const,
@@ -1028,18 +940,9 @@ describe("cockpitStore", () => {
       uploadAttachmentFile,
       storage,
       setDocumentTitle: (title) => titles.push(title),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
+      fetchAuthSession,
     });
+    const store = createStore();
 
     await store.getState().initialize();
     expect(store.getState().authStatus).toBe("authenticated");
@@ -1068,7 +971,10 @@ describe("cockpitStore", () => {
       },
       cwd: "/repo",
       settingsPath: "/repo/settings.json",
-      providers: [makeProvider("codex", "codex"), makeProvider("claudeAgent", "claudeAgent")],
+      providers: [
+        makeStoreProvider("codex", "codex"),
+        makeStoreProvider("claudeAgent", "claudeAgent"),
+      ],
       availableEditors: ["vscode"],
       observability: {
         logsDirectoryPath: "/tmp",
@@ -1095,7 +1001,7 @@ describe("cockpitStore", () => {
         {
           version: 1,
           type: "providerStatusDeltas",
-          payload: { providers: [makeProvider("codex", "codex")] },
+          payload: { providers: [makeStoreProvider("codex", "codex")] },
         },
       ],
     });
@@ -1109,7 +1015,10 @@ describe("cockpitStore", () => {
           type: "providerStatuses",
           payload: {
             providers: [
-              { ...makeProvider("claudeAgent", "claudeAgent"), modelRefreshError: "still down" },
+              {
+                ...makeStoreProvider("claudeAgent", "claudeAgent"),
+                modelRefreshError: "still down",
+              },
             ],
           },
         },
@@ -1162,7 +1071,7 @@ describe("cockpitStore", () => {
           historyCursor: "hist-cur-1",
           hasMoreHistory: true,
           latestLocalTurnOrdinal: 10,
-          projection: makeProjection("thread-1", [anchor]),
+          projection: makeCommandProjection("thread-1", [anchor]),
         },
       ],
     });
@@ -1271,7 +1180,7 @@ describe("cockpitStore", () => {
         _tag: "Success",
         value: {
           threadId: "thread-wt-2",
-          projection: makeProjection("thread-wt-2"),
+          projection: makeCommandProjection("thread-wt-2"),
           resumed: false,
         },
       },
@@ -1328,7 +1237,7 @@ describe("cockpitStore", () => {
     };
     recordRequests(ws);
     if (recovery === "reconnect") {
-      ws.drop();
+      ws.dropConnection();
       await vi.advanceTimersByTimeAsync(15_000);
       await rejected;
       ws = sockets[1]!;
@@ -1402,7 +1311,7 @@ describe("cockpitStore", () => {
     });
     await expect(attempt).rejects.toMatchObject({ kind: "fail" });
     expect(store.getState().pendingLaunch).toBeNull();
-    ws.drop();
+    ws.dropConnection();
     await vi.advanceTimersByTimeAsync(15_000);
     const reconnected = sockets.at(-1)!;
     expect(reconnected).not.toBe(ws);
@@ -1698,29 +1607,14 @@ describe("cockpitStore", () => {
   });
 
   it("dispatches commands idempotently across reconnect, clears submitted draft without clobbering concurrent edits, and wires auxiliary RPC actions", async () => {
-    const sockets: FakeWebSocket[] = [];
     const storage = makeMemoryStorage();
     const setItemSpy = vi.spyOn(storage, "setItem");
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+    const { createStore, initialize, sockets } = makeStoreHarness({
       storage,
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
     });
+    const store = createStore();
 
-    await store.getState().initialize();
-    sockets[0]!.open();
+    await initialize(store);
 
     // Seed draft with Claude ultrathink enabled and two attachments; typing is debounced.
     store.getState().updateThreadDraft("thread-1", () => ({
@@ -1761,7 +1655,7 @@ describe("cockpitStore", () => {
     });
 
     // Drop socket mid-dispatch -> checkSession returns true -> reconnect -> exact same commandId retried!
-    sockets[0]!.drop();
+    sockets[0]!.dropConnection();
     await Promise.resolve();
     await Promise.resolve();
     vi.advanceTimersByTime(250);
@@ -1847,28 +1741,10 @@ describe("cockpitStore", () => {
   });
 
   it("folds bounded 64KiB terminal output with carriage-return redraws, restores command & worktree streams on reconnect, ignores initial null/stale terminal worktree snapshots, and guards fork getTurnItem hydration", async () => {
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize, sockets } = makeStoreHarness();
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws1 = sockets[0]!;
-    ws1.open();
+    const ws1 = await initialize(store);
 
     // 1. Terminal output carriage-return folding + 64 KiB bound.
     store.getState().subscribeCommandOutput("thread-1", "cmd-live");
@@ -1927,7 +1803,7 @@ describe("cockpitStore", () => {
 
     // 3. Reconnect restores both desiredCommandOutputs and desiredWorktreeSetups and clears lastError.
     store.getState().setLastError("Transient disconnect");
-    ws1.drop();
+    ws1.dropConnection();
     await Promise.resolve();
     await Promise.resolve();
     vi.advanceTimersByTime(250);
@@ -1985,7 +1861,7 @@ describe("cockpitStore", () => {
       output: "",
       outputOmitted: true,
     });
-    const forkProjection = makeProjection("thread-fork");
+    const forkProjection = makeCommandProjection("thread-fork");
     ws2.receiveJson({
       _tag: "Chunk",
       requestId: forkSub.id,
@@ -2081,7 +1957,6 @@ describe("cockpitStore", () => {
   });
 
   it("wires Stage 3 fleet subagents, max-1 inspected child stream + reconnect resume, native work, ClaudeVille focus commands, PR refresh ticks, stopSubagentWave, and auxiliary RPCs", async () => {
-    const sockets: FakeWebSocket[] = [];
     let viewportWidth = 1250;
 
     const fetchThreadHistory = vi.fn(
@@ -2119,29 +1994,13 @@ describe("cockpitStore", () => {
       },
     );
 
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+    const { createStore, initialize, sockets } = makeStoreHarness({
       fetchThreadHistory,
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
       getViewportWidth: () => viewportWidth,
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
     });
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws1 = sockets[0]!;
-    ws1.open();
+    const ws1 = await initialize(store);
 
     // Core Stage 3 streams are opened automatically on connect.
     const uiCmdReq1 = ws1.findRequests("cockpit.subscribeUiCommands")[0]!;
@@ -2304,7 +2163,7 @@ describe("cockpitStore", () => {
           historyCursor: "child-hist-cur",
           hasMoreHistory: true,
           latestLocalTurnOrdinal: 5,
-          projection: makeProjection("child-a", [childAnchor]),
+          projection: makeCommandProjection("child-a", [childAnchor]),
         },
       ],
     });
@@ -2338,13 +2197,13 @@ describe("cockpitStore", () => {
         {
           kind: "snapshot",
           snapshotSequence: 14,
-          projection: makeProjection("child-c"),
+          projection: makeCommandProjection("child-c"),
         },
       ],
     });
 
     // Reconnect resumes inspected child with afterSequence = 14!
-    ws1.drop();
+    ws1.dropConnection();
     await Promise.resolve();
     await Promise.resolve();
     vi.advanceTimersByTime(250);
@@ -2571,28 +2430,10 @@ describe("cockpitStore", () => {
   });
 
   it("runs independent parent + bound-child stop paths in stopSubagent with forceStopThread fallback and never falls back to unrelated parent runId", async () => {
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws = sockets[0]!;
-    ws.open();
+    const ws = await initialize(store);
 
     // Populate shell with parent thread having an UNRELATED activeRunId plus two bound child threads:
     // - child-with-run has activeRunId="child-run-1"
@@ -2789,7 +2630,6 @@ describe("cockpitStore", () => {
   });
 
   it("keeps inspectedChild snapshotGeneration monotonic across close/reopen and bails cleanly on stale older-history and deferred-work responses/errors", async () => {
-    const sockets: FakeWebSocket[] = [];
     let resolveStaleHistory!: (value: unknown) => void;
     let rejectStaleDeferred!: (reason: Error) => void;
 
@@ -2804,28 +2644,12 @@ describe("cockpitStore", () => {
         }),
     );
 
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
+    const { createStore, initialize } = makeStoreHarness({
       fetchThreadHistory,
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
     });
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws = sockets[0]!;
-    ws.open();
+    const ws = await initialize(store);
 
     // Open child-a and deliver snapshot with older history + deferred work anchor.
     store.getState().inspectSubagent({
@@ -2847,7 +2671,7 @@ describe("cockpitStore", () => {
           snapshotSequence: 5,
           historyCursor: "cur-a",
           hasMoreHistory: true,
-          projection: makeProjection("child-a", [
+          projection: makeCommandProjection("child-a", [
             makeCmd("anchor-a", 10, {
               threadId: "child-a",
               deferredWork: { cursor: "work-a", itemCount: 1, lastOrdinal: 11 },
@@ -2885,7 +2709,9 @@ describe("cockpitStore", () => {
         {
           kind: "snapshot",
           snapshotSequence: 3,
-          projection: makeProjection("child-b", [makeCmd("item-b-1", 1, { threadId: "child-b" })]),
+          projection: makeCommandProjection("child-b", [
+            makeCmd("item-b-1", 1, { threadId: "child-b" }),
+          ]),
         },
       ],
     });
@@ -2925,28 +2751,10 @@ describe("cockpitStore", () => {
   });
 
   it("streams provider_native children that have a childThreadId live and never falls back to children[0] in getNativeChildWork", async () => {
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize, sockets } = makeStoreHarness();
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws1 = sockets[0]!;
-    ws1.open();
+    const ws1 = await initialize(store);
 
     // 1. provider_native child WITH childThreadId (e.g. Claude/Codex native child) streams via subscribeThread!
     store.getState().inspectSubagent({
@@ -2969,13 +2777,13 @@ describe("cockpitStore", () => {
         {
           kind: "snapshot",
           snapshotSequence: 22,
-          projection: makeProjection("child-native-live"),
+          projection: makeCommandProjection("child-native-live"),
         },
       ],
     });
 
     // Reconnect resumes the provider_native child thread with afterSequence=22.
-    ws1.drop();
+    ws1.dropConnection();
     await Promise.resolve();
     await Promise.resolve();
     vi.advanceTimersByTime(250);
@@ -3022,28 +2830,10 @@ describe("cockpitStore", () => {
   });
 
   it("validates cockpit.subscribeUiCommands payloads and reconciles early focus commands once metadata arrives", async () => {
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws = sockets[0]!;
-    ws.open();
+    const ws = await initialize(store);
 
     const uiCmdReq = ws.findRequests("cockpit.subscribeUiCommands")[0]!;
     const telemetryReq = ws.findRequests("orchestration.subscribeSubagentTelemetry")[0]!;
@@ -3296,7 +3086,7 @@ describe("cockpitStore", () => {
           kind: "snapshot",
           snapshotSequence: 1,
           projection: {
-            ...makeProjection("thread-from-proj"),
+            ...makeCommandProjection("thread-from-proj"),
             subagents: [
               {
                 id: "sub-from-proj",
@@ -3395,33 +3185,16 @@ describe("cockpitStore", () => {
   });
 
   it("handles v1.1 quarter-tile inspectSubagent, targeted requestFocusNeedsYou, modal/filter state, steer drafts, and persisted uiPrefs", async () => {
-    const sockets: FakeWebSocket[] = [];
     const storage = makeMemoryStorage();
     let viewportWidth = 900;
 
-    const createTestStore = () =>
-      createCockpitStore({
-        bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-        fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-        storage,
-        setDocumentTitle: vi.fn(),
-        getViewportWidth: () => viewportWidth,
-        createRpcClient: (options) =>
-          new CockpitRpcClient({
-            ...options,
-            url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-            reconnectJitterRatio: 0,
-            webSocketFactory: () => {
-              const ws = new FakeWebSocket();
-              sockets.push(ws);
-              return ws;
-            },
-          }),
-      });
+    const { createStore: createTestStore, initialize } = makeStoreHarness({
+      storage,
+      getViewportWidth: () => viewportWidth,
+    });
 
     const store = createTestStore();
-    await store.getState().initialize();
-    sockets[0]!.open();
+    await initialize(store);
 
     // Quarter-tile inspectSubagent(target) flips halfTileMode to "inspect".
     expect(store.getState().halfTileMode).toBe("orchestrate");
@@ -3533,28 +3306,10 @@ describe("cockpitStore", () => {
   });
 
   it("wires browseDirectories showHidden, optimistic toggleModelFavorite with rollback, provider auth, project clones, and new project RPCs", async () => {
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize, sockets } = makeStoreHarness();
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws1 = sockets[0]!;
-    ws1.open();
+    const ws1 = await initialize(store);
 
     // Seed settings via subscribeServerConfig snapshot.
     const cfgReq = ws1.findRequests("subscribeServerConfig")[0]!;
@@ -3578,7 +3333,7 @@ describe("cockpitStore", () => {
       },
       cwd: "/repo",
       settingsPath: "/repo/settings.json",
-      providers: [makeProvider("codex", "codex")],
+      providers: [makeStoreProvider("codex", "codex")],
       availableEditors: ["vscode"],
       observability: {
         logsDirectoryPath: "/tmp",
@@ -3863,7 +3618,7 @@ describe("cockpitStore", () => {
     expect(store.getState().providerAuthByInstanceId["codex"]?.phase).toBe("idle");
 
     // Reconnect restores both desired subscribeProjectClones and provider.auth.subscribe!
-    ws1.drop();
+    ws1.dropConnection();
     await Promise.resolve();
     await Promise.resolve();
     vi.advanceTimersByTime(250);
@@ -3970,12 +3725,7 @@ describe("cockpitStore", () => {
       storage: makeMemoryStorage(),
       bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
       fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws",
-          webSocketFactory: () => socket,
-        }),
+      createRpcClient: socketRpcClient(() => socket),
     });
     await store.getState().initialize();
     socket.open();
@@ -3987,7 +3737,7 @@ describe("cockpitStore", () => {
     }));
     const seatKeys = ["child-a", "child-b"];
     const projection: WireOrchestrationV2ThreadProjection = {
-      ...makeProjection("origin"),
+      ...makeCommandProjection("origin"),
       subagents: seatKeys.map((childThreadId) => ({
         id: `seat-${childThreadId}`,
         threadId: "origin",
@@ -4085,28 +3835,10 @@ describe("cockpitStore", () => {
   });
 
   it("closes Compare on requestFocusNeedsYou, tracks consumable focus/modelPicker nonces, ref-counts streams, guards stale provider auth replies, serializes concurrent favorites, and guards cancelled draft uploads", async () => {
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws = sockets[0]!;
-    ws.open();
+    const ws = await initialize(store);
 
     // 1. Consumable focusNeedsYou + Compare close + selectThread expiration + modelPickerOpenNonce.
     store.getState().selectThread("thread-a");
@@ -4264,7 +3996,10 @@ describe("cockpitStore", () => {
             },
             cwd: "/repo",
             settingsPath: "/repo/settings.json",
-            providers: [makeProvider("codex", "codex"), makeProvider("claudeAgent", "claudeAgent")],
+            providers: [
+              makeStoreProvider("codex", "codex"),
+              makeStoreProvider("claudeAgent", "claudeAgent"),
+            ],
             availableEditors: ["vscode"],
             observability: {
               logsDirectoryPath: "/tmp",
@@ -4500,28 +4235,10 @@ describe("cockpitStore", () => {
   });
 
   it("tracks droppedLines on command output, run control bar & plan dismissal state, decoupled compare seat keys, highlightWave auto-clear, and clears navOverlayOpen on sidebar collapse", async () => {
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws = sockets[0]!;
-    ws.open();
+    const ws = await initialize(store);
 
     // 1. W5 droppedLines flows through replace and append command output frames.
     store.getState().subscribeCommandOutput("thread-1", "cmd-dropped");
@@ -4605,30 +4322,13 @@ describe("cockpitStore", () => {
   });
 
   it("dismisses covering Fleet, Inspector, Nav, and Compare overlays on requestFocusNeedsYou at <= 980px and preserves per-project settled cursors", async () => {
-    const sockets: FakeWebSocket[] = [];
     let viewportWidth = 900;
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
+    const { createStore, initialize } = makeStoreHarness({
       getViewportWidth: () => viewportWidth,
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
     });
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws = sockets[0]!;
-    ws.open();
+    const ws = await initialize(store);
 
     // 1. At 900px (<= 980px), requestFocusNeedsYou dismisses Fleet, Inspector, Nav overlay, and Compare.
     store.getState().selectThread("thread-overlay");
@@ -4760,28 +4460,10 @@ describe("cockpitStore", () => {
   });
 
   it("auto-skips already-loaded pages on All-projects Show 25 more and advances multi-project scope cursors cleanly", async () => {
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws = sockets[0]!;
-    ws.open();
+    const ws = await initialize(store);
 
     const shellSubReq = ws.findRequests("orchestration.subscribeShell")[0]!;
     const baseMs = Date.parse("2026-11-20T00:00:00.000Z");
@@ -4992,28 +4674,10 @@ describe("cockpitStore", () => {
   });
 
   it("discards an in-flight older-settled page when a resync snapshot moves the cutoff so all 105 settled threads remain reachable", async () => {
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
 
-    await store.getState().initialize();
-    const ws = sockets[0]!;
-    ws.open();
+    const ws = await initialize(store);
 
     const shellSubReq = ws.findRequests("orchestration.subscribeShell")[0]!;
     const baseMs = Date.parse("2026-11-01T00:00:00.000Z");
@@ -5184,31 +4848,14 @@ describe("cockpitStore", () => {
       }),
     );
 
-    const sockets: FakeWebSocket[] = [];
-    const store = createCockpitStore({
-      bootstrapLocalAuth: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      fetchAuthSession: vi.fn(async () => ({ authenticated: true, mode: "local" as const })),
-      storage: makeMemoryStorage(),
-      setDocumentTitle: vi.fn(),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
-          initialReconnectDelayMs: 50,
-          maxReconnectDelayMs: 50,
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
+    const { createStore, initialize, sockets } = makeStoreHarness(
+      {},
+      { initialReconnectDelayMs: 50, maxReconnectDelayMs: 50 },
+    );
+    const store = createStore();
 
     try {
-      await store.getState().initialize();
-      const ws1 = sockets[0]!;
-      ws1.open();
+      const ws1 = await initialize(store);
       expect(fetchSpy).not.toHaveBeenCalled();
 
       // Drop WS -> reconnect -> triggers /api/claudeville/status?force=1 when enabled.
@@ -5289,28 +4936,17 @@ describe("cockpitStore drain, build and verification RPCs", () => {
   }
 
   async function connectedStore(reloadPage = vi.fn()) {
-    const sockets: FakeWebSocket[] = [];
     const storage = makeMemoryStorage();
-    const store = createCockpitStore({
-      storage,
-      reloadPage,
-      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
-      fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
-      createRpcClient: (options) =>
-        new CockpitRpcClient({
-          ...options,
-          url: "ws://127.0.0.1:13873/ws",
-          reconnectJitterRatio: 0,
-          webSocketFactory: () => {
-            const ws = new FakeWebSocket();
-            sockets.push(ws);
-            return ws;
-          },
-        }),
-    });
-    await store.getState().initialize();
-    const ws = sockets[0]!;
-    ws.open();
+    const { createStore, initialize } = makeStoreHarness(
+      {
+        storage,
+        reloadPage,
+        setDocumentTitle: defaultSetDocumentTitle,
+      },
+      { url: SOCKET_URL },
+    );
+    const store = createStore();
+    const ws = await initialize(store);
     return { store, ws, storage, reloadPage };
   }
 
@@ -5510,7 +5146,7 @@ describe("cockpitStore drain, build and verification RPCs", () => {
       values: [projectRemovalSnapshot(10, ["proj-a", "proj-b"]), { kind: "synchronized" }],
     });
     store.getState().selectThread("t-a");
-    const projection = makeProjection("t-a");
+    const projection = makeCommandProjection("t-a");
     ws.receiveJson({
       _tag: "Chunk",
       requestId: ws.findRequests("orchestration.subscribeThread")[0]!.id,
@@ -5672,23 +5308,14 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     const storage = makeMemoryStorage();
     resetThemeSyncForTest({ storage });
     try {
-      const sockets: FakeWebSocket[] = [];
-      const store = createCockpitStore({
-        storage,
-        bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
-        fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
-        createRpcClient: (options) =>
-          new CockpitRpcClient({
-            ...options,
-            url: "ws://127.0.0.1:13873/ws",
-            reconnectJitterRatio: 0,
-            webSocketFactory: () => {
-              const ws = new FakeWebSocket();
-              sockets.push(ws);
-              return ws;
-            },
-          }),
-      });
+      const { createStore, initialize, sockets } = makeStoreHarness(
+        {
+          storage,
+          setDocumentTitle: defaultSetDocumentTitle,
+        },
+        { url: SOCKET_URL },
+      );
+      const store = createStore();
 
       const caelestiaTheme: WireServerTheme = {
         active: "caelestia",
@@ -5710,9 +5337,7 @@ describe("cockpitStore drain, build and verification RPCs", () => {
         },
       };
 
-      await store.getState().initialize();
-      const ws1 = sockets[0]!;
-      ws1.open();
+      const ws1 = await initialize(store);
       const cfgReq1 = ws1.findRequests("subscribeServerConfig")[0]!;
       ws1.receiveJson({
         _tag: "Chunk",
@@ -5731,7 +5356,7 @@ describe("cockpitStore drain, build and verification RPCs", () => {
       expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toContain("Twilight");
 
       // Transient WS disconnect must preserve root overrides, store state, and localStorage cache.
-      ws1.drop();
+      ws1.dropConnection();
       expect(store.getState().connectionState).toBe("reconnecting");
       expect(store.getState().serverTheme).toEqual(caelestiaTheme);
       expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("#141218");
