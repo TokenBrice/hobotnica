@@ -71,7 +71,10 @@ settled task, and a cancelled delivery run may immediately reserve a successor.
 - **R1–R3.** Explicit cancellation can supersede an in-flight timeout even after the child run
   ends. A natural result projected before a timeout claim wins. A committed timeout claim holds
   ordinary settlement until the marker resolves, and a completed child cannot become a timeout
-  pause.
+  pause. An explicit parent Stop takes precedence when the owning cohort is stopped and either
+  the child has a non-timeout interrupt request or the outbox still holds a matching delegated
+  Stop. A task interrupted this way keeps its disposed delivery and remains eligible for the
+  stopped-task restart note.
 - **R4–R6.** A stopping or settled wave blocks new pauses and resumes. A timeout claim survives
   the gap before its Stop marker. Stop on a paused task records the pause source as the cancelled
   run when it has no cancellation marker.

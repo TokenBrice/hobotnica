@@ -302,6 +302,24 @@ describe("delegated task lifecycle codec", () => {
     );
   });
 
+  it.each(["claim", "marker"] as const)(
+    "settles a parent-stopped task after the timeout %s",
+    (cut) => {
+      const base = { ...running, completionDelivery: disposed };
+      const previous =
+        cut === "claim"
+          ? base
+          : { ...base, cancelledRunId: child, cancellationReason: "execution_timeout" as const };
+      expectPayload(
+        { _tag: "ChildSettled", outcome: "completed", runId: child },
+        previous,
+        { ...previous, completedAt: at },
+        { ...base, status: "interrupted", completedAt: at },
+        { timeoutClaimed: true, parentStoppingChild: true },
+      );
+    },
+  );
+
   it("preserves W13 follow-up JSON with active pending delivery and the prior observation", () => {
     const followUp = { ...active, observedPauseRunId: continuation, cancelledRunId: undefined };
     const expected = {
@@ -468,6 +486,14 @@ function* signals(model: Model): Iterable<readonly [DelegatedTaskSignal, Guards?
         "cancelledRunId" in state && state.cancelledRunId !== null ? state.cancelledRunId : source,
     },
   ];
+  yield [
+    {
+      _tag: "ChildSettled",
+      runId: state._tag === "StoppingForTimeout" ? state.cancelledRunId : source,
+      outcome: "completed",
+    },
+    { parentStoppingChild: true },
+  ];
   for (const outcome of ["failed", "cancelled", "interrupted", "rolled_back"] as const) {
     yield [{ _tag: "ChildSettled", outcome }];
   }
@@ -611,8 +637,8 @@ it("T2 checks the canonical lifecycle graph", () => {
   expect(canReach(settled, incomingCancel)).toBe(queue.length);
   expect({ states: queue.length, nextEdges, decisions, environmentEdges }).toEqual({
     states: 11_008,
-    nextEdges: 126_083,
-    decisions: 352_256,
+    nextEdges: 127_683,
+    decisions: 363_264,
     environmentEdges: 8_344,
   });
 });

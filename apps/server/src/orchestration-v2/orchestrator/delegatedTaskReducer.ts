@@ -198,6 +198,7 @@ export type DelegatedTaskSignal =
 type Guards = {
   readonly waveClosed?: boolean;
   readonly timeoutClaimed?: boolean;
+  readonly parentStoppingChild?: boolean;
   readonly childActive?: boolean;
   readonly childInterrupted?: boolean;
   readonly sourceOutcome?: Outcome;
@@ -510,12 +511,18 @@ export function transitionDelegatedTask(
     case "ChildSettled": {
       if (
         guards.readyToSettle === false ||
-        (state._tag === "Paused" && !signal.rolledBackBarrier && !guards.pauseSourceRolledBack) ||
-        (state._tag === "Active" && guards.timeoutClaimed && delivery._tag !== "Disposed")
+        (state._tag === "Paused" && !signal.rolledBackBarrier && !guards.pauseSourceRolledBack)
       )
         return unchanged;
       if (state._tag === "StoppingForTimeout" && state.cancelledRunId !== signal.runId)
         return unchanged;
+      if (
+        delivery._tag === "Disposed" &&
+        guards.parentStoppingChild &&
+        (state._tag === "StoppingForTimeout" || (state._tag === "Active" && guards.timeoutClaimed))
+      )
+        return settle(state, "interrupted", null, null);
+      if (state._tag === "Active" && guards.timeoutClaimed) return unchanged;
       const cancelled = state._tag === "Cancelling" && state.cancelledRunId === signal.runId;
       const pausedCancel = state._tag === "Cancelling" && state.wasPaused;
       const stopped = delivery._tag === "Disposed" && guards.childInterrupted;

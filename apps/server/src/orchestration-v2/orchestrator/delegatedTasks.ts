@@ -37,12 +37,14 @@ import { capSubagentForStorage, capTurnItemForStorage } from "../storageCaps.ts"
 import { isActiveRun } from "../CommandPolicy.ts";
 import { pinDelegatedFork } from "../ContextHandoffService.ts";
 import {
+  cohortWasStopped,
   delegatedTaskAwaitsWork,
   isUndeliveredCapContinuationFailure,
   delegatedTaskResultRun,
   delegatedTaskRuns,
   runOutcome,
 } from "../RestartBackgroundNote.ts";
+import { EXECUTION_TIMEOUT_INTERRUPT_REASON, type TaskTimeoutAttempt } from "../TaskTimeouts.ts";
 import * as WaveCoordinator from "../WaveCoordinator.ts";
 import { RUN_TOOL_ITEM_TYPES } from "../RunLedger.ts";
 import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
@@ -147,6 +149,28 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     wakeGroups,
     writeSystemEvents,
   } = ctx;
+
+  // Callers hold both the parent and child dispatch locks.
+  const parentStopIsStoppingChild = Effect.fn("Orchestrator.parentStopIsStoppingChild")(function* (
+    task: OrchestrationV2Subagent,
+    childRunId: RunId,
+  ) {
+    if (task.runId === null || task.childThreadId === null) return false;
+    const owner = yield* projectionStore.getRun(task.threadId, task.runId);
+    if (owner === undefined || !cohortWasStopped(owner)) return false;
+    const { turnItems } = yield* projectionStore.getThreadRecords(
+      task.childThreadId,
+      ["turnItems"],
+      { turnItemRunIds: [childRunId], turnItemTypes: ["run_interrupt_request"] },
+    );
+    return (
+      turnItems.some(
+        (item) =>
+          item.type === "run_interrupt_request" &&
+          item.message !== EXECUTION_TIMEOUT_INTERRUPT_REASON,
+      ) || (yield* effectOutbox.hasUnsettledDelegatedStop(task.threadId, task.runId, task.waveId))
+    );
+  });
 
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
     function* (
@@ -1895,6 +1919,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         readonly syncRunId?: RunId;
         readonly task: OrchestrationV2Subagent;
         readonly resultRun?: OrchestrationV2Run;
+        readonly parentStoppingChild?: boolean;
       },
     ) {
       const childThreadId = childControls.thread.id;
@@ -1917,7 +1942,8 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           : "lastPause" in initialLifecycle
             ? initialLifecycle.lastPause
             : null;
-      let childRun = timedOut
+      const settlingTimeout = timedOut || options.parentStoppingChild === true;
+      let childRun = settlingTimeout
         ? options.resultRun
         : taskRuns.length === 0
           ? options.task.id === forkedFrom.nodeId
@@ -1936,7 +1962,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         return;
       }
       if (childRun === undefined) return;
-      if (!timedOut && childRun.status === "rolled_back" && usesBarrier) {
+      if (!settlingTimeout && childRun.status === "rolled_back" && usesBarrier) {
         childRun =
           delegatedTaskResultRun(taskRuns.filter((run) => run.status !== "rolled_back")) ??
           childRun;
@@ -2012,7 +2038,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       // A follow-up ends with the work it awaits, as the original task does. A cancelled task
       // does not wait for the background work its cancel is stopping.
       if (
-        !timedOut &&
+        !settlingTimeout &&
         delegatedTaskAwaitsWork(
           taskRuns,
           cancelled ? { subagents: childControls.subagents, providerThreads: [] } : childControls,
@@ -2020,7 +2046,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       )
         return;
       if (
-        !timedOut &&
+        !settlingTimeout &&
         (yield* childAwaitsRestartContinuation(
           taskRuns.length === 0 ? childControls.runs : taskRuns,
           childRun,
@@ -2030,7 +2056,8 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         return;
       }
 
-      if (!cancelled && (yield* hasOutstandingDelegationBarrier(childThreadId))) return;
+      if (!cancelled && !settlingTimeout && (yield* hasOutstandingDelegationBarrier(childThreadId)))
+        return;
 
       // A run queued behind the report can end the task without saying anything.
       const reportFrom = { ...childRun, status: outcome };
@@ -2096,7 +2123,6 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       const timeoutClaimed =
         task.executionTimeoutMs !== undefined &&
         lifecycle._tag === "Active" &&
-        lifecycle.delivery._tag !== "Disposed" &&
         (yield* taskTimeouts.isClaimed(task.id));
       const settlement = transitionDelegatedTask(
         lifecycle,
@@ -2108,6 +2134,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         },
         {
           timeoutClaimed,
+          parentStoppingChild: options.parentStoppingChild === true,
           pauseSourceRolledBack: rolledBackPause,
           childInterrupted: childResult.turnItems.some(
             (item) =>
@@ -2191,7 +2218,8 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           null);
       if (
         timeoutPause ||
-        (!owningWaveStopping &&
+        (!settlingTimeout &&
+          !owningWaveStopping &&
           !rolledBackBarrierMember &&
           lifecycle._tag === "Active" &&
           (capped || startupFailed))
@@ -2496,7 +2524,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
 
   const finalizeAppOwnedSubagent = Effect.fn("Orchestrator.finalizeAppOwnedSubagent")(function* (
     childThreadId: ThreadId,
-    options?: { readonly settledContinuationOf?: RunId; readonly syncRunId?: RunId },
+    options?: {
+      readonly settledContinuationOf?: RunId;
+      readonly syncRunId?: RunId;
+      readonly parentStoppedTimeout?: TaskTimeoutAttempt;
+    },
   ) {
     const child = yield* projectionStore.getThreadRecords(childThreadId, ["contextTransfers"]);
     const parentThreadId = child.thread.lineage.parentThreadId;
@@ -2540,15 +2572,40 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     );
     const cancelAwaitsWork = progress.state === "working" && !progress.onlyAwaitsUserRun;
     for (const { task, lifecycle } of openTasks) {
-      if (lifecycle._tag === "StoppingForTimeout") {
+      const timeoutRunId =
+        lifecycle._tag === "StoppingForTimeout"
+          ? lifecycle.cancelledRunId
+          : lifecycle._tag === "Active" &&
+              lifecycle.delivery._tag === "Disposed" &&
+              task.executionTimeoutMs !== undefined
+            ? yield* taskTimeouts.claimedRunId(task.id)
+            : undefined;
+      const parentStoppingChild =
+        timeoutRunId !== undefined &&
+        lifecycle.delivery._tag === "Disposed" &&
+        ((options?.parentStoppedTimeout?.task_id === task.id &&
+          options.parentStoppedTimeout.child_run_id === timeoutRunId) ||
+          (yield* threadDispatch.withLock(
+            childThreadId,
+            parentStopIsStoppingChild(task, timeoutRunId),
+          )));
+      if (
+        timeoutRunId !== undefined &&
+        (lifecycle._tag === "StoppingForTimeout" || parentStoppingChild)
+      ) {
         const resultRun =
-          childControls.runs.find((run) => run.id === lifecycle.cancelledRunId) ??
-          (yield* projectionStore.getRun(childThreadId, lifecycle.cancelledRunId));
+          childControls.runs.find((run) => run.id === timeoutRunId) ??
+          (yield* projectionStore.getRun(childThreadId, timeoutRunId));
         if (
           resultRun !== undefined &&
           delegatedTaskTerminalStatus(runOutcome(resultRun)) !== null
         ) {
-          yield* finalizeAppOwnedSubagentTask(childControls, { ...options, task, resultRun });
+          yield* finalizeAppOwnedSubagentTask(childControls, {
+            ...options,
+            task,
+            resultRun,
+            parentStoppingChild,
+          });
         }
         continue;
       }
@@ -2829,6 +2886,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     dispatchDelegatedTaskWakePolicy,
     dispatchSecretRequestRecord,
     offerPausedTaskWake,
+    parentStopIsStoppingChild,
     progressAfterTurn,
     finalizeAppOwnedSubagent,
     finalizeDelegatedCompletionDelivery,

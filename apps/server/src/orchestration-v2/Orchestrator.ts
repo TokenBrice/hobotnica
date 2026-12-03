@@ -488,6 +488,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     offerDelegatedCompletionDeliveries,
     offerDelegatedCompletionDelivery,
     offerPausedTaskWake,
+    parentStopIsStoppingChild,
     planWakeGroupSettlement,
     progressAfterTurn,
     quotaSwitchCandidates,
@@ -2281,7 +2282,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           progressAfterTurn(child).state !== "result_available"
         : delegatedTaskTerminalStatus(runOutcome(followUpRun)) === null ||
           delegatedTaskAwaitsWork(delegatedTaskRuns(child, input.taskId), child));
-    yield* threadDispatch.withLock(
+    const parentStoppedTimeout = yield* threadDispatch.withLock(
       command.threadId,
       Effect.gen(function* () {
         // Hold intake closed until descendants stop and this thread's Stop commits.
@@ -2312,6 +2313,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           timeout?.child_run_id ??
           (followUpRun ?? activeRun ?? progressAfterTurn(child).resultRun)?.id;
         const now = yield* DateTime.now;
+        const stopTarget = child.runs.findLast(isLiveRun);
+        if (timeout !== undefined) {
+          const claimedRun = child.runs.find((run) => run.id === timeout.child_run_id);
+          if (
+            claimedRun === undefined ||
+            (isLiveRun(claimedRun) && claimedRun.activeAttemptId !== timeout.attempt_id)
+          ) {
+            yield* taskTimeouts.disarm(timeout, now).pipe(mapDispatchError(command));
+            return;
+          }
+        }
+        if (
+          timeout !== undefined &&
+          task !== undefined &&
+          (yield* parentStopIsStoppingChild(task, timeout.child_run_id).pipe(
+            mapDispatchError(command),
+          ))
+        ) {
+          if (
+            stopTarget?.id === timeout.child_run_id &&
+            stopTarget.activeAttemptId === timeout.attempt_id
+          ) {
+            // Keep the receipt key while recording why this Stop reached the child.
+            yield* dispatchWithReceiptEffect({ ...command, reason: "Stopped with its parent." });
+          }
+          return timeout;
+        }
         const decision =
           lifecycle !== undefined && unsettled && cancelledRunId !== undefined
             ? transitionDelegatedTask(
@@ -2326,18 +2354,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           task !== undefined && decision?._tag === "Next"
             ? encodeDelegatedTaskLifecycle(decision.next, { ...task, updatedAt: now })
             : undefined;
-        const stopTarget = child.runs.findLast(isLiveRun);
         if (
           timeout !== undefined &&
           (stopTarget?.id !== timeout.child_run_id ||
             stopTarget.activeAttemptId !== timeout.attempt_id)
         ) {
-          const claimedRun = child.runs.find((run) => run.id === timeout.child_run_id);
-          if (
-            claimedRun === undefined ||
-            (isLiveRun(claimedRun) && claimedRun.activeAttemptId !== timeout.attempt_id) ||
-            (cancelledTask === undefined && lifecycle?._tag !== "StoppingForTimeout")
-          ) {
+          if (cancelledTask === undefined && lifecycle?._tag !== "StoppingForTimeout") {
             yield* taskTimeouts.disarm(timeout, now).pipe(mapDispatchError(command));
           } else if (
             cancelledTask !== undefined &&
@@ -2360,7 +2382,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchWithReceiptEffect(command, [], cancelledTask);
       }),
     );
-    yield* finalizeAppOwnedSubagent(command.threadId).pipe(mapDispatchError(command));
+    yield* finalizeAppOwnedSubagent(
+      command.threadId,
+      parentStoppedTimeout === undefined ? undefined : { parentStoppedTimeout },
+    ).pipe(mapDispatchError(command));
+    if (parentStoppedTimeout !== undefined)
+      yield* taskTimeouts
+        .disarm(parentStoppedTimeout, yield* DateTime.now)
+        .pipe(mapDispatchError(command));
     yield* readCommandProjection(input.parentThreadId).pipe(
       Effect.flatMap(cancelStaleTaskWakes),
       mapDispatchError(command),
@@ -2390,7 +2419,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
           threadId,
           cancelQueuedTaskIds: [taskId],
-          reason: "Delegated task execution timed out.",
+          reason: TaskTimeouts.EXECUTION_TIMEOUT_INTERRUPT_REASON,
         };
         yield* cancelDelegatedTaskUnderParentLock(
           {

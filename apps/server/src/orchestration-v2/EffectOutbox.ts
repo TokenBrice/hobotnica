@@ -275,6 +275,11 @@ export interface EffectOutboxV2Shape {
   ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly hasUnsettledWork: (threadId: ThreadId) => Effect.Effect<boolean, EffectOutboxError>;
   readonly hasUnsettledSteer: (threadId: ThreadId) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly hasUnsettledDelegatedStop: (
+    threadId: ThreadId,
+    ownerRunId: RunId,
+    waveId: string | undefined,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
@@ -830,6 +835,24 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           Effect.map((rows) => rows.length > 0),
           Effect.mapError(
             (cause) => new EffectOutboxError({ operation: "has-unsettled-steer", cause }),
+          ),
+        ),
+      hasUnsettledDelegatedStop: (threadId, ownerRunId, waveId) =>
+        sql`
+          SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId} AND effect_type = 'delegated-tasks.stop'
+            AND status IN ('pending', 'running')
+            AND (json_extract(payload_json, '$.waveId') IS NULL
+              OR json_extract(payload_json, '$.waveId') = ${waveId ?? null})
+            AND (json_extract(payload_json, '$.ownerRunIds') IS NULL OR EXISTS (
+              SELECT 1 FROM json_each(payload_json, '$.ownerRunIds') WHERE value = ${ownerRunId}
+            ))
+          LIMIT 1
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(
+            (cause) => new EffectOutboxError({ operation: "has-unsettled-delegated-stop", cause }),
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(

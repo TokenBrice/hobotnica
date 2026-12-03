@@ -11,6 +11,8 @@ import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+export const EXECUTION_TIMEOUT_INTERRUPT_REASON = "Delegated task execution timed out.";
+
 export interface TaskTimeoutAttempt {
   readonly task_id: NodeId;
   readonly parent_thread_id: ThreadId;
@@ -285,6 +287,14 @@ export const make = (sql: SqlClient.SqlClient) => {
     `.pipe(
         NodeSqliteClient.readOnly,
         Effect.map((rows) => rows.length > 0),
+      ),
+    claimedRunId: (taskId: NodeId) =>
+      sql<{ readonly child_run_id: RunId }>`
+        SELECT child_run_id FROM orchestration_v2_projection_task_timeouts
+        WHERE task_id = ${taskId} AND claimed_attempt_id IS NOT NULL
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map((rows) => rows[0]?.child_run_id),
       ),
     deadlines: sql<TaskTimeoutDeadline>`
       SELECT task_id, parent_thread_id, child_thread_id, child_run_id, attempt_id, timeout_at

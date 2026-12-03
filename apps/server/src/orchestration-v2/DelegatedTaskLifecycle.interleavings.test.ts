@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ProviderSession,
   type OrchestrationV2Subagent,
   ProviderSessionId,
+  RunAttemptId,
   type RunId,
   type ThreadId,
   TurnItemId,
@@ -35,6 +36,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { pendingStoppedDelegatedTasks } from "./RestartBackgroundNote.ts";
 import { restartStopRequested } from "./RestartContinuation.ts";
 import type { TaskTimeoutAttempt } from "./TaskTimeouts.ts";
 import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
@@ -103,6 +105,34 @@ const paused = (reason: Reason, sourceRunId: RunId, occurrenceRunId?: RunId) =>
     delivery: unsetDelivery,
     budget: { autoResumePending: false },
   }) as const satisfies Lifecycle;
+
+const holdProviderResponse = Effect.fnUntraced(function* (session: OrchestrationV2ProviderSession) {
+  // Hold the provider response until a test commits it. Stop can still enqueue a real interrupt.
+  const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const get = sessions.get;
+  const unused = () => Effect.die("provider response is controlled by the race fixture");
+  const spy = vi.spyOn(sessions, "get").mockImplementation((id) =>
+    id !== session.id
+      ? get(id)
+      : Effect.succeedSome({
+          driver,
+          instanceId: modelSelection.instanceId,
+          providerSessionId: session.id,
+          providerSession: session,
+          events: Stream.empty,
+          ensureThread: unused,
+          resumeThread: unused,
+          startTurn: unused,
+          steerTurn: unused,
+          interruptTurn: () => Effect.void,
+          respondToRuntimeRequest: unused,
+          readThreadSnapshot: unused,
+          rollbackThread: unused,
+          forkThread: unused,
+        }),
+  );
+  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+});
 
 const startFixture = Effect.fnUntraced(function* (options: {
   readonly wave?: boolean;
@@ -210,31 +240,7 @@ const startFixture = Effect.fnUntraced(function* (options: {
     ],
   });
 
-  // Hold the provider response until a test commits it. Stop can still enqueue a real interrupt.
-  const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-  const get = sessions.get;
-  const unused = () => Effect.die("provider response is controlled by the race fixture");
-  const spy = vi.spyOn(sessions, "get").mockImplementation((id) =>
-    id !== sessionId
-      ? get(id)
-      : Effect.succeedSome({
-          driver,
-          instanceId: modelSelection.instanceId,
-          providerSessionId: sessionId,
-          providerSession: session,
-          events: Stream.empty,
-          ensureThread: unused,
-          resumeThread: unused,
-          startTurn: unused,
-          steerTurn: unused,
-          interruptTurn: () => Effect.void,
-          respondToRuntimeRequest: unused,
-          readThreadSnapshot: unused,
-          rollbackThread: unused,
-          forkThread: unused,
-        }),
-  );
-  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  yield* holdProviderResponse(session);
 
   if (waveId !== undefined) {
     // The fixture already launched the seat and started its turn.
@@ -279,7 +285,7 @@ const startFixture = Effect.fnUntraced(function* (options: {
       ],
     });
   });
-  return { ...setup, task, child, runId, deadline, waveId, endChild };
+  return { ...setup, task, child, runId, deadline, waveId, endChild, session };
 });
 
 type Fixture = Effect.Success<ReturnType<typeof startFixture>>;
@@ -382,6 +388,78 @@ const check = Effect.fnUntraced(function* (
     assert.equal(wave?.wave.status, expected.wave);
     assert.equal(wave?.wave.settled_members, expected.wave === "settled" ? 1 : 0);
   }
+});
+
+const stopParent = (fixture: Fixture) =>
+  fixture.orchestrator.dispatch({
+    type: "thread.stop",
+    commandId: CommandId.make("race:parent-stop"),
+    threadId: fixture.parentThreadId,
+    reason: "Stop the parent and its delegated work.",
+  });
+
+const checkParentStop = Effect.fnUntraced(function* (
+  fixture: Pick<Fixture, "task" | "child" | "parentThreadId" | "parentRunId" | "waveId" | "runId">,
+  interrupts: number,
+  stopEffect: "pending" | "succeeded" = "pending",
+) {
+  yield* check(fixture, {
+    lifecycle: settled("interrupted", null, disposed),
+    interrupts,
+    waveStop: stopEffect,
+  });
+  const { task, child, parentThreadId, parentRunId, runId } = fixture;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const { turnItems } = yield* orchestrator.getThreadRecords(child, ["turnItems"], {
+    turnItemTypes: ["run_interrupt_request"],
+  });
+  assert.deepStrictEqual(
+    turnItems.map((item) => item.runId),
+    interrupts > 0 ? [runId] : [],
+  );
+  const parent = yield* orchestrator.getThreadRecords(parentThreadId, [
+    "runs",
+    "subagents",
+    "messages",
+    "attempts",
+    "providerTurns",
+    "nodes",
+    "turnItems",
+  ]);
+  const row = parent.subagents.find(({ id }) => id === task.id)!;
+  assert.isUndefined(row.cancellationReason);
+  assert.isUndefined(row.cancelledRunId);
+  assert.equal(parent.nodes.find(({ id }) => id === task.id)?.status, "interrupted");
+  assert.equal(
+    parent.turnItems.find((item) => item.type === "subagent" && item.subagentId === task.id)
+      ?.status,
+    "interrupted",
+  );
+  assert.isFalse(parent.messages.some((message) => message.delegatedCompletion !== undefined));
+  assert.deepStrictEqual(
+    pendingStoppedDelegatedTasks({
+      ...parent,
+      providerThreadId: parent.runs.find(({ id }) => id === parentRunId)!.providerThreadId,
+      compactionMessageIds: new Set(),
+    }).map(({ id }) => id),
+    [task.id],
+  );
+});
+
+const timeoutCommandId = ({ task, deadline }: Pick<Fixture, "task" | "deadline">) =>
+  CommandId.make(`command:system:execution-timeout:${task.id}:${deadline!.attempt_id}`);
+
+const runParentStopDuringInterrupt = Effect.fnUntraced(function* (child: ThreadId) {
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  yield* outbox.cancelUnsettled({
+    threadId: child,
+    effectTypes: ["provider-turn.start"],
+    reason: "Fixture started turn",
+  });
+  const interrupt = Option.getOrThrow(yield* outbox.claimNext({ workerId: "provider-transport" }));
+  assert.equal(interrupt.request.type, "provider-turn.interrupt");
+  const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+  assert.isTrue(yield* worker.runOnce());
 });
 
 const cancel = ({ orchestrator, parentThreadId, task, child }: Fixture) =>
@@ -570,6 +648,249 @@ describe("delegated task lifecycle interleavings", () => {
           ),
           ...(wake === "always" ? { generation: 2 } : {}),
           interrupts: order === "marker before projection" ? 1 : 0,
+        });
+      }).pipe(Effect.provide(runtime)),
+    ),
+  );
+
+  it.effect.each(["live", "ended", "marker first", "Stop worker done", "replacement"] as const)(
+    "A7 settles a child as parent-stopped with the timeout cut at %s",
+    (cut) =>
+      audited((runtime) =>
+        Effect.gen(function* () {
+          const fixture = yield* startFixture({});
+          const { child, runId, orchestrator, endChild, settle, timeouts } = fixture;
+          const markerFirst = cut === "marker first" || cut === "Stop worker done";
+          if (!markerFirst) yield* stopParent(fixture);
+          yield* TestClock.adjust(timeoutMs);
+          yield* claim(fixture, true);
+          if (markerFirst) {
+            yield* orchestrator.startTaskTimeouts;
+            yield* check(fixture, {
+              lifecycle: stopping(runId),
+              claim: (yield* timeouts.claimed)[0]!,
+              interrupts: 1,
+            });
+            yield* stopParent(fixture);
+          }
+          if (cut === "Stop worker done") {
+            yield* runParentStopDuringInterrupt(child);
+            const { turnItems } = yield* orchestrator.getThreadRecords(child, ["turnItems"], {
+              turnItemRunIds: [runId],
+              turnItemTypes: ["run_interrupt_request"],
+            });
+            assert.deepInclude(turnItems[0], {
+              message: "Stop the parent and its delegated work.",
+            });
+          }
+          const interrupt = cut === "live" || markerFirst;
+          if (cut === "live") {
+            yield* orchestrator.startTaskTimeouts;
+            const [effect] = yield* EffectOutbox.EffectOutboxV2.use((outbox) =>
+              outbox.listByCommandId(timeoutCommandId(fixture)),
+            );
+            assert.equal(effect?.request.type, "provider-turn.interrupt");
+            assert.deepStrictEqual(yield* timeouts.claimed, []);
+          }
+          let replacement: RunId | undefined;
+          if (cut === "replacement") {
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make("race:replace"),
+                threadId: child,
+                messageId: MessageId.make("race:replace"),
+                text: "New user work",
+                dispatchMode: { type: "queue_after_active" },
+              }),
+            );
+            replacement = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs.find(
+              (run) => run.id !== runId,
+            )!.id;
+            yield* fixture.setChildRun(child, "running", replacement);
+          }
+          yield* endChild(markerFirst ? "interrupted" : "completed");
+          if (!interrupt) yield* orchestrator.startTaskTimeouts;
+          yield* settle(child, runId);
+          yield* checkParentStop(
+            fixture,
+            cut === "Stop worker done" ? 2 : Number(interrupt),
+            cut === "Stop worker done" ? "succeeded" : "pending",
+          );
+          if (!markerFirst) {
+            const timeoutEvents = yield* fixture.sink
+              .readByCommandId({
+                commandId: timeoutCommandId(fixture),
+              })
+              .pipe(Stream.runCollect);
+            assert.isFalse(
+              timeoutEvents.some(
+                ({ event }) =>
+                  event.type === "subagent.updated" &&
+                  event.payload.id === fixture.task.id &&
+                  (event.payload.cancelledRunId !== undefined ||
+                    event.payload.cancellationReason !== undefined),
+              ),
+            );
+          }
+          if (replacement !== undefined)
+            assert.equal((yield* fixture.projection.getRun(child, replacement))?.status, "running");
+        }).pipe(Effect.provide(runtime)),
+      ),
+  );
+
+  it.effect.each(["claim", "child Stop receipt"] as const)(
+    "A7 recovers a parent-stopped child after crashing at the %s",
+    (cut) =>
+      audited((runtime) =>
+        Effect.gen(function* () {
+          const fixture = yield* Effect.gen(function* () {
+            const fixture = yield* startFixture({});
+            const { orchestrator, timeouts } = fixture;
+            yield* stopParent(fixture);
+            yield* TestClock.adjust(timeoutMs);
+            yield* claim(fixture, true);
+            if (cut === "child Stop receipt") {
+              const paused = yield* Deferred.make<void>();
+              const spy = vi
+                .spyOn(timeouts, "disarm")
+                .mockImplementation(() =>
+                  Deferred.succeed(paused, undefined).pipe(
+                    Effect.andThen(Effect.interruptible(Effect.never)),
+                  ),
+                );
+              yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+              yield* Effect.raceFirst(
+                Deferred.await(paused),
+                orchestrator.startTaskTimeouts.pipe(
+                  Effect.andThen(Effect.die("timeout exited without disarming the A7 claim")),
+                ),
+              );
+              assert.lengthOf(yield* timeouts.claimed, 1);
+            }
+            return fixture;
+          }).pipe(Effect.scoped, Effect.provide(Layer.fresh(runtime)));
+
+          yield* Effect.gen(function* () {
+            const { child, runId, session } = fixture;
+            yield* holdProviderResponse(session);
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const projection = yield* ProjectionStore.ProjectionStoreV2;
+            const sink = yield* EventSink.EventSinkV2;
+            const commandId = timeoutCommandId(fixture);
+            const read = vi.spyOn(sink, "readByCommandId");
+            yield* Effect.addFinalizer(() => Effect.sync(() => read.mockRestore()));
+            yield* orchestrator.startTaskTimeouts;
+            if (cut === "child Stop receipt")
+              assert.isTrue(read.mock.calls.some(([query]) => query.commandId === commandId));
+            const timeouts = yield* projection.taskTimeouts;
+            assert.deepStrictEqual(yield* timeouts.claimed, []);
+            const run = (yield* projection.getRun(child, runId))!;
+            const now = yield* DateTime.now;
+            yield* sink.write({
+              events: [
+                events.runUpdated({
+                  id: "race:run-ended-after-restart",
+                  threadId: child,
+                  runId,
+                  occurredAt: now,
+                  payload: { ...run, status: "interrupted", completedAt: now },
+                }),
+              ],
+            });
+            yield* orchestrator.recoverDelegatedTask(child, { sourceRunId: runId });
+            yield* checkParentStop(fixture, 1);
+          }).pipe(Effect.provide(Layer.fresh(runtime)));
+        }),
+      ),
+  );
+
+  it.effect.each(["run interrupt", "Stop without children"] as const)(
+    "enforces a live child's execution timeout after parent %s",
+    (disposal) =>
+      audited((runtime) =>
+        Effect.gen(function* () {
+          const fixture = yield* startFixture({});
+          const { child, runId, orchestrator, endChild, settle, parentThreadId, parentRunId } =
+            fixture;
+          if (disposal === "run interrupt") {
+            const parent = (yield* fixture.projection.getRun(parentThreadId, parentRunId))!;
+            const now = yield* DateTime.now;
+            const attemptId = RunAttemptId.make("race:parent-attempt");
+            yield* fixture.sink.write({
+              events: [
+                events.runUpdated({
+                  id: "race:parent-attempt-active",
+                  threadId: parentThreadId,
+                  runId: parentRunId,
+                  occurredAt: now,
+                  payload: { ...parent, activeAttemptId: attemptId },
+                }),
+                {
+                  type: "run-attempt.updated",
+                  id: EventId.make("race:parent-attempt"),
+                  threadId: parentThreadId,
+                  runId: parentRunId,
+                  occurredAt: now,
+                  payload: {
+                    id: attemptId,
+                    runId: parentRunId,
+                    attemptOrdinal: 1,
+                    rootNodeId: parent.rootNodeId!,
+                    providerInstanceId: parent.providerInstanceId,
+                    providerThreadId: parent.providerThreadId!,
+                    providerTurnId: null,
+                    reason: "initial",
+                    status: "running",
+                    startedAt: now,
+                    completedAt: null,
+                  },
+                },
+              ],
+            });
+          }
+          const command = { commandId: CommandId.make("race:dispose"), threadId: parentThreadId };
+          yield* orchestrator.dispatch(
+            disposal === "run interrupt"
+              ? { ...command, type: "run.interrupt", runId: parentRunId }
+              : { ...command, type: "thread.stop", stopDelegatedTasks: false },
+          );
+          yield* TestClock.adjust(timeoutMs);
+          yield* claim(fixture, true);
+          yield* orchestrator.startTaskTimeouts;
+          const { turnItems } = yield* orchestrator.getThreadRecords(child, ["turnItems"], {
+            turnItemTypes: ["run_interrupt_request"],
+          });
+          assert.deepStrictEqual(
+            turnItems.map((item) => item.runId),
+            [runId],
+          );
+          yield* endChild("interrupted");
+          yield* settle(child, runId);
+          yield* check(fixture, {
+            lifecycle: settled("cancelled", runId, disposed, "execution_timeout"),
+            interrupts: 1,
+          });
+        }).pipe(Effect.provide(runtime)),
+      ),
+  );
+
+  it.effect("preserves the execution timeout when parent Stop reaches an already paused task", () =>
+    audited((runtime) =>
+      Effect.gen(function* () {
+        const fixture = yield* startFixture({});
+        const { child, runId, orchestrator, endChild, settle } = fixture;
+        yield* TestClock.adjust(timeoutMs);
+        yield* claim(fixture, true);
+        yield* orchestrator.startTaskTimeouts;
+        yield* endChild("interrupted");
+        yield* settle(child, runId);
+        yield* check(fixture, { lifecycle: paused("execution_timeout", runId), interrupts: 1 });
+        yield* stopParent(fixture);
+        yield* runParentStopDuringInterrupt(child);
+        yield* check(fixture, {
+          lifecycle: settled("cancelled", runId, disposed, "execution_timeout"),
+          interrupts: 1,
+          waveStop: "succeeded",
         });
       }).pipe(Effect.provide(runtime)),
     ),

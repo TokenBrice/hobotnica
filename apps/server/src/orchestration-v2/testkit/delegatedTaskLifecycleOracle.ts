@@ -4,6 +4,7 @@ import type { OrchestrationV2DomainEvent, OrchestrationV2Subagent } from "@hobot
 import { auditDelegatedTaskLifecycle } from "@hobotnica/shared/testing/delegatedTaskLifecycleAudit";
 import * as Effect from "effect/Effect";
 import type { ProjectionStoreV2Shape } from "../ProjectionStore.ts";
+import { cohortWasStopped } from "../RestartBackgroundNote.ts";
 
 import {
   decodeDelegatedTaskRow,
@@ -37,6 +38,7 @@ function legalEdge(
   guards: {
     readonly waveClosed: boolean;
     readonly pauseSourceRolledBack: boolean;
+    readonly ownerWasStopped: boolean;
     readonly sourceOutcome?: LifecycleOutcome;
   },
 ): boolean {
@@ -98,7 +100,11 @@ function legalEdge(
       )
         return true;
       if (matches({ _tag: "ExplicitCancel" })) return true;
-      return [undefined, current.cancelledRunId ?? undefined].some((runId) => {
+      return [
+        undefined,
+        "cancelledRunId" in previous ? (previous.cancelledRunId ?? undefined) : undefined,
+        current.cancelledRunId ?? undefined,
+      ].some((runId) => {
         const settlement = {
           _tag: "ChildSettled",
           outcome: current.outcome,
@@ -107,6 +113,7 @@ function legalEdge(
         } satisfies DelegatedTaskSignal;
         return (
           matches(settlement) ||
+          (guards.ownerWasStopped && matches(settlement, { parentStoppingChild: true })) ||
           (delivery?._tag === "Delivery" &&
             (delivery.op === "claim" ||
               delivery.op === "dispose" ||
@@ -150,6 +157,7 @@ function makeHistory() {
     rows: new Map<OrchestrationV2Subagent["id"], OrchestrationV2Subagent>(),
     closedWaves: new Set<string>(),
     childOutcomes: new Map<string, LifecycleOutcome>(),
+    stoppedOwners: new Set<string>(),
   };
 }
 
@@ -163,7 +171,7 @@ export function makeDelegatedTaskLifecycleOracle(options?: {
   const history = options?.preserveHistoryAcrossStores ? makeHistory() : undefined;
 
   const wrapProjectionStore = (store: ProjectionStoreV2Shape): ProjectionStoreV2Shape => {
-    const { rows, closedWaves, childOutcomes } = history ?? makeHistory();
+    const { rows, closedWaves, childOutcomes, stoppedOwners } = history ?? makeHistory();
     const apply = store.apply;
     return {
       ...store,
@@ -177,6 +185,7 @@ export function makeDelegatedTaskLifecycleOracle(options?: {
                   closedWaves.add(event.payload.waveId);
                 if (event.type === "run.updated") {
                   const { id, status } = event.payload;
+                  if (cohortWasStopped(event.payload)) stoppedOwners.add(id);
                   switch (status) {
                     case "rolled_back":
                     case "interrupted":
@@ -242,6 +251,7 @@ export function makeDelegatedTaskLifecycleOracle(options?: {
                   !legalEdge(previous, lifecycle, {
                     ...(sourceOutcome === undefined ? {} : { sourceOutcome }),
                     waveClosed: next.waveId !== undefined && closedWaves.has(next.waveId),
+                    ownerWasStopped: next.runId !== null && stoppedOwners.has(next.runId),
                     pauseSourceRolledBack:
                       (next.completionWake === "wave_barrier" ||
                         next.completionWake === "group_barrier") &&

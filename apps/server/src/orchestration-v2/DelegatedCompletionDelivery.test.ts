@@ -7943,6 +7943,61 @@ describe("ad hoc wake groups and execution timeouts", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each(["no delegated Stop", "different owner", "different wave"] as const)(
+    "keeps a committed timeout claim after Stop with %s",
+    (scope) =>
+      Effect.gen(function* () {
+        const { orchestrator, parentThreadId, request, delegate, setChildRun, settle, timeouts } =
+          yield* setup;
+        const task = yield* delegate(request("disposed-timeout", undefined, 1_000));
+        const child = task.childThreadId!;
+        const runId = yield* setChildRun(child, "running");
+        const [deadline] = yield* timeouts.deadlines;
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("command:stop-parent-keep-delegate"),
+          threadId: parentThreadId,
+          stopDelegatedTasks: false,
+        });
+        if (scope !== "no delegated Stop") {
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          yield* outbox.enqueue([
+            {
+              id: "unrelated-delegated-stop",
+              commandId: CommandId.make("command:unrelated-delegated-stop"),
+              threadId: parentThreadId,
+              request: {
+                type: "delegated-tasks.stop",
+                ...(scope === "different owner"
+                  ? { ownerRunIds: [RunId.make("run:another-owner")] }
+                  : { waveId: "wave:another-wave" }),
+              },
+            },
+          ]);
+        }
+        yield* TestClock.adjust(1_000);
+        assert.isTrue(yield* timeouts.claim(deadline!, yield* DateTime.now));
+        yield* setChildRun(child, "completed", runId);
+        yield* settle(child, runId);
+        yield* orchestrator.startTaskTimeouts;
+        const parent = yield* orchestrator.getThreadRecords(parentThreadId, [
+          "subagents",
+          "messages",
+        ]);
+        const result = parent.subagents.find(({ id }) => id === task.id);
+        assert.include(result, {
+          status: "cancelled",
+          cancelledRunId: runId,
+          cancellationReason: "execution_timeout",
+        });
+        assert.equal(result?.completionDelivery?.state, "disposed");
+        assert.deepEqual(yield* timeouts.claimed, []);
+        assert.isFalse(
+          parent.messages.some(({ delegatedCompletion }) => delegatedCompletion !== undefined),
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("does not claim a timeout after manual Stop commits", () =>
     Effect.gen(function* () {
       const { orchestrator, timeouts, request, delegate, setChildRun } = yield* setup;

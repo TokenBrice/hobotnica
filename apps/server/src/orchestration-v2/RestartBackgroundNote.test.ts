@@ -301,10 +301,15 @@ it("tells the next completed turn about delegated tasks its Stop interrupted, on
       completedAt: at(1),
       ...extra,
     }) as OrchestrationV2Subagent;
-  const stopped = task("stopped", { title: "Build A" });
+  const stopped = task("stopped", { title: "Build A", executionTimeoutMs: 1_000 });
   const subagents = [
     stopped,
     task("cancelled", { cancelledRunId: RunId.make("run:child") }),
+    task("timeout", {
+      status: "cancelled",
+      cancellationReason: "execution_timeout",
+      cancelledRunId: RunId.make("run:timed-out-child"),
+    }),
     task("finished", { status: "completed" }),
     task("delivered", { completionDelivery: { state: "delivered", observedByRunId: null } }),
   ];
@@ -319,6 +324,20 @@ it("tells the next completed turn about delegated tasks its Stop interrupted, on
     });
 
   assert.deepEqual(pending([spawning]), [stopped]);
+  assert.deepEqual(
+    pending([
+      {
+        ...spawning,
+        delegatedCompletion: {
+          disposition: "open",
+          reopenedAfterStop: true,
+          nextGeneration: 1,
+          delivery: null,
+        },
+      },
+    ]),
+    [stopped],
+  );
   // A /clear turn starts a fresh provider thread that never saw the stopped tasks.
   assert.deepEqual(pending([spawning], codexThread), []);
   assert.equal(stoppedDelegatedTasksNote([stopped]).split("\n")[1], "- Build A (task stopped)");
