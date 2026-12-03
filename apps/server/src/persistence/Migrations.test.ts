@@ -155,7 +155,10 @@ describe("runMigrations", () => {
         VALUES ('historical', 'thread', 1, 'codex', 'codex', 'completed', '2026-01-01', '2026-01-02', '{}'),
           ('rewound', 'thread', 2, 'codex', 'codex', 'rolled_back', '2026-01-01', '2026-01-03T00:00:00.000Z', '{}')
       `;
-      assert.deepEqual(yield* runMigrations(), migrationManifest.slice(7));
+      assert.deepEqual(
+        yield* runMigrations({ toMigrationInclusive: 15 }),
+        migrationManifest.slice(7, 15),
+      );
       assert.deepEqual(
         yield* sql`
         SELECT rolled_back_at, json_extract(payload_json, '$.rolledBackAt') AS payload
@@ -257,7 +260,10 @@ describe("runMigrations", () => {
           scopeId: "scope",
         });
 
-        assert.deepEqual(yield* runMigrations(), migrationManifest.slice(14));
+        assert.deepEqual(
+          yield* runMigrations({ toMigrationInclusive: 15 }),
+          migrationManifest.slice(14, 15),
+        );
 
         assert.deepEqual(yield* sql`SELECT phase FROM orchestration_v2_checkpoint_operations`, [
           { phase: "failed" },
@@ -399,7 +405,10 @@ describe("runMigrations", () => {
       yield* providerThread("fork-provider", "fork-thread");
       yield* operation("fork", "fork-thread", "fork", "restoring");
 
-      assert.deepEqual(yield* runMigrations(), migrationManifest.slice(14));
+      assert.deepEqual(
+        yield* runMigrations({ toMigrationInclusive: 15 }),
+        migrationManifest.slice(14, 15),
+      );
 
       assert.deepEqual(
         yield* sql`
@@ -448,6 +457,122 @@ describe("runMigrations", () => {
       assert.match(operations[0]!.error, /provider session was reset/u);
       assert.notMatch(operations[1]!.error, /provider session was reset/u);
       assert.notMatch(operations[2]!.error, /provider session was reset/u);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("removes retired storage from a seeded migration 015 database", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA foreign_keys = ON`;
+      yield* runMigrations({ toMigrationInclusive: 15 });
+
+      const thread =
+        '{"activeProviderThreadId":"provider-thread","runtimeMode":"full-access","interactionMode":"default"}';
+      const request = '{"resolvedAt":"2026-01-02T00:00:00.000Z"}';
+      const scope = '{"advancesAppRunCount":false,"parentScopeId":"parent"}';
+      const handoff = '{"toProviderThreadId":"provider-thread"}';
+      const transfer =
+        '{"sourceProviderInstanceId":"codex","targetProviderInstanceId":"claudeAgent"}';
+      const node = '{"checkpointScopeId":"scope"}';
+
+      yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          active_provider_thread_id, created_at, updated_at, payload_json)
+        VALUES ('thread', 'project', 'Thread', 'codex', 'full-access', 'default',
+          'provider-thread', '2026-01-01', '2026-01-02', ${thread})`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+        (runtime_request_id, thread_id, node_id, kind, status, created_at, resolved_at, payload_json)
+        VALUES ('request', 'thread', 'node', 'approval', 'resolved', '2026-01-01', '2026-01-02', ${request})`;
+      yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes
+        (scope_id, thread_id, node_id, parent_scope_id, kind, ordinal_within_parent,
+          advances_app_run_count, created_at, payload_json)
+        VALUES ('scope', 'thread', 'node', 'parent', 'run', 1, 0, '2026-01-01', ${scope})`;
+      yield* sql`INSERT INTO orchestration_v2_projection_context_handoffs
+        (context_handoff_id, thread_id, target_run_id, to_provider_thread_id, strategy,
+          status, updated_at, payload_json)
+        VALUES ('handoff', 'thread', 'run', 'provider-thread', 'full_thread_summary',
+          'ready', '2026-01-02', ${handoff})`;
+      yield* sql`INSERT INTO orchestration_v2_projection_context_transfers
+        (context_transfer_id, source_thread_id, target_thread_id, type, status,
+          source_provider, target_provider, source_provider_instance_id, target_provider_instance_id,
+          updated_at, payload_json)
+        VALUES ('transfer', 'source-thread', 'thread', 'fork', 'resolved_portable',
+          'codex', 'claudeAgent', 'codex', 'claudeAgent', '2026-01-02', ${transfer})`;
+      yield* sql`INSERT INTO orchestration_v2_projection_nodes
+        (node_id, thread_id, root_node_id, kind, status, checkpoint_scope_id, payload_json)
+        VALUES ('node', 'thread', 'node', 'provider_turn', 'completed', 'scope', ${node})`;
+
+      yield* sql`INSERT INTO issue_tracker_accounts (tracker, account_id, created_at)
+        VALUES ('github', 'account', '2026-01-01')`;
+      yield* sql`INSERT INTO issue_tracker_bindings (project_id, tracker, scope, updated_at)
+        VALUES ('project', 'github', 'owner/repo', '2026-01-01')`;
+      yield* sql`INSERT INTO layout_command_approvals (project_id, kind, command_hash, approved_at)
+        VALUES ('project', 'startup', 'hash', '2026-01-01')`;
+      yield* sql`INSERT INTO provider_session_runtime
+        (thread_id, provider_name, adapter_key, status, last_seen_at)
+        VALUES ('thread', 'codex', 'codex', 'stopped', '2026-01-02')`;
+      yield* sql`INSERT INTO orchestration_v2_turn_checkpoints
+        (thread_id, run_id, scope_id, checkpoint_id, state, manifest_json, capture_session)
+        VALUES ('thread', 'run', 'scope', 'checkpoint', 'failed', '{}', 'session')`;
+      yield* sql`INSERT INTO orchestration_v2_checkpoint_operations
+        (request_id, thread_id, kind, phase, journal_json)
+        VALUES ('operation', 'thread', 'rollback', 'completed', '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        VALUES ('item', 'thread', 1, 'command_execution', 'completed', '2026-01-02', '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_verification_logs (thread_id, item_id, output, truncated)
+        VALUES ('thread', 'item', 'output', 0)`;
+
+      assert.deepEqual(yield* runMigrations(), [[16, "DropRetiredStorage"]]);
+      assert.deepEqual(
+        yield* sql`SELECT name FROM sqlite_schema WHERE name IN (
+          'issue_tracker_accounts', 'issue_tracker_bindings', 'layout_command_approvals',
+          'provider_session_runtime', 'orchestration_v2_turn_checkpoints',
+          'orchestration_v2_checkpoint_operations', 'orchestration_v2_verification_logs',
+          'orchestration_v2_projection_checkpoint_scopes_parent_idx'
+        )`,
+        [],
+      );
+
+      for (const [suffix, payload, droppedColumns] of [
+        [
+          "threads",
+          thread,
+          ["default_provider", "runtime_mode", "interaction_mode", "active_provider_thread_id"],
+        ],
+        ["runtime_requests", request, ["resolved_at"]],
+        ["checkpoint_scopes", scope, ["advances_app_run_count", "parent_scope_id"]],
+        ["context_handoffs", handoff, ["to_provider_thread_id"]],
+        [
+          "context_transfers",
+          transfer,
+          [
+            "source_provider",
+            "target_provider",
+            "source_provider_instance_id",
+            "target_provider_instance_id",
+          ],
+        ],
+        ["nodes", node, ["checkpoint_scope_id"]],
+      ] as const) {
+        const table = `orchestration_v2_projection_${suffix}`;
+        assert.deepEqual(yield* sql`SELECT payload_json FROM ${sql(table)}`, [
+          { payload_json: payload },
+        ]);
+        const columns = yield* sql<{
+          readonly name: string;
+        }>`SELECT name FROM pragma_table_info(${table})`;
+        for (const column of droppedColumns) {
+          assert.notInclude(
+            columns.map(({ name }) => name),
+            column,
+            table,
+          );
+        }
+      }
+      assert.deepEqual(yield* sql`PRAGMA foreign_keys`, [{ foreign_keys: 1 }]);
+      assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
+      assert.deepEqual(yield* sql`PRAGMA foreign_key_check`, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

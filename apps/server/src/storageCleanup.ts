@@ -1871,7 +1871,6 @@ export const make = Effect.gen(function* () {
   // The removed verify gates kept failure logs and private scratch folders in the server home.
   const cleanVerificationLeftovers = Effect.fn("StorageCleanup.cleanVerificationLeftovers")(
     function* () {
-      yield* sql`DELETE FROM orchestration_v2_verification_logs`;
       const home = yield* fs.realPath(config.baseDir);
       for (const name of ["verify-tmp", "verify-runs"]) {
         const directory = path.join(home, name);

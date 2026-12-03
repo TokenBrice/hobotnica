@@ -30,10 +30,10 @@ it.effect("finds every thread linked to exactly one issue, newest activity first
       const payload = yield* encodePayload({ ...fixture.payload, issues: fixture.issues });
       yield* sql`
         INSERT INTO orchestration_v2_projection_threads (
-          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          thread_id, project_id, title,
           created_at, updated_at, archived_at, deleted_at, payload_json
         ) VALUES (
-          ${fixture.id}, 'project-1', ${fixture.id}, 'codex', 'full-access', 'default',
+          ${fixture.id}, 'project-1', ${fixture.id},
           ${at(1)}, ${at(fixture.day)}, ${fixture.archived ? at(fixture.day) : null},
           ${fixture.deleted ? at(fixture.day) : null}, ${payload}
         )
@@ -77,10 +77,10 @@ it.effect("finds legacy rows stored as #9 when asked for 9, and the reverse", ()
       const payload = yield* encodePayload({ issues: fixture.issues });
       yield* sql`
         INSERT INTO orchestration_v2_projection_threads (
-          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          thread_id, project_id, title,
           created_at, updated_at, archived_at, deleted_at, payload_json
         ) VALUES (
-          ${fixture.id}, 'project-1', ${fixture.id}, 'codex', 'full-access', 'default',
+          ${fixture.id}, 'project-1', ${fixture.id},
           '2026-11-01T00:00:00.000Z', ${`2026-11-0${fixture.day}T00:00:00.000Z`}, NULL, NULL,
           ${payload}
         )

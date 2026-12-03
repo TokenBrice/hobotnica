@@ -758,8 +758,8 @@ it.effect(
         (plan_id, thread_id, run_id, node_id, kind, status, payload_json)
         VALUES ('obsolete-plan', ${threadId}, NULL, 'old-node', 'proposed', 'completed', '{"obsolete":true}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_context_handoffs
-        (context_handoff_id, thread_id, target_run_id, to_provider_thread_id, strategy, status, updated_at, payload_json)
-        VALUES ('obsolete-handoff', ${threadId}, 'old-run', 'old-provider-thread', 'full_thread_summary', 'ready', ${DateTime.formatIso(now)}, '{"obsolete":true}')`;
+        (context_handoff_id, thread_id, target_run_id, strategy, status, updated_at, payload_json)
+        VALUES ('obsolete-handoff', ${threadId}, 'old-run', 'full_thread_summary', 'ready', ${DateTime.formatIso(now)}, '{"obsolete":true}')`;
       for (const status of [
         "resolved_native",
         "resolved_portable",

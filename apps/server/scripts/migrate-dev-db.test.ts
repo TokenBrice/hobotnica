@@ -122,8 +122,8 @@ const createFixtureSource = Effect.fn("createMigrateDevDbFixtureSource")(functio
       ] as const;
       for (const [threadId, projectId, runStatus, payload, updatedAt] of threads) {
         yield* sql`INSERT INTO orchestration_v2_projection_threads
-          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
-          VALUES (${threadId}, ${projectId}, ${threadId}, 'codex', 'full-access', 'default', '2026-08-01', ${updatedAt}, ${payload})`;
+          (thread_id, project_id, title, created_at, updated_at, payload_json)
+          VALUES (${threadId}, ${projectId}, ${threadId}, '2026-08-01', ${updatedAt}, ${payload})`;
         yield* sql`INSERT INTO orchestration_v2_projection_runs
           (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
           VALUES (${`run-${threadId}`}, ${threadId}, 1, 'codex', ${runStatus}, '2026-08-01', '{}')`;

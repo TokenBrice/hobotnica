@@ -186,11 +186,7 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
                 thread_id: event.payload.id,
                 project_id: event.payload.projectId,
                 title: event.payload.title,
-                default_provider: event.payload.providerInstanceId,
                 provider_instance_id: event.payload.providerInstanceId,
-                runtime_mode: event.payload.runtimeMode,
-                interaction_mode: event.payload.interactionMode,
-                active_provider_thread_id: event.payload.activeProviderThreadId,
                 created_at: stringField(payload, "createdAt"),
                 updated_at: stringField(payload, "updatedAt"),
                 archived_at: nullableStringField(payload, "archivedAt"),
@@ -496,7 +492,6 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
                 yield* sql`
                   UPDATE orchestration_v2_projection_threads
                   SET
-                    active_provider_thread_id = ${event.payload.id},
                     updated_at = ${stringField(parseEncodedPayload(updatedThreadPayloadJson), "updatedAt")},
                     payload_json = ${updatedThreadPayloadJson}
                   WHERE thread_id = ${event.payload.appThreadId}
@@ -572,7 +567,6 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
                 kind: event.payload.kind,
                 status: event.payload.status,
                 created_at: stringField(payload, "createdAt"),
-                resolved_at: nullableStringField(payload, "resolvedAt"),
                 payload_json: payloadJson,
               },
             );
@@ -654,7 +648,6 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
                 provider_thread_id: event.payload.providerThreadId,
                 kind: event.payload.kind,
                 ordinal_within_parent: event.payload.ordinalWithinParent,
-                advances_app_run_count: booleanInt(event.payload.advancesAppRunCount),
                 created_at: stringField(payload, "createdAt"),
                 payload_json: payloadJson,
               },
@@ -672,7 +665,6 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
                 context_handoff_id: event.payload.id,
                 thread_id: event.payload.threadId,
                 target_run_id: event.payload.targetRunId,
-                to_provider_thread_id: event.payload.toProviderThreadId,
                 strategy: event.payload.strategy,
                 status: event.payload.status,
                 updated_at: stringField(payload, "updatedAt"),

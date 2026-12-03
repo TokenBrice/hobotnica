@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+> SQLite migration `016_DropRetiredStorage` is one-way. It removes retired tables and unused projection columns. Back up `userdata/statev2.sqlite*` before upgrading.
+
 ## [0.3.0] - 2026-12-03
 
 > Upgrading from `v0.2.9`: zero SQLite migrations (`001` to `015` unchanged). Every historical delegated-task row decodes losslessly with no database schema changes.

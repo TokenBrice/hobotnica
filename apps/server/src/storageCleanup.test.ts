@@ -3798,7 +3798,6 @@ it.effect("drops the logs and scratch folders left by removed verify gates", () 
       yield* fixture.service.sweepNow;
       expect(yield* fixture.fs.exists(path.join(home, "verify-runs"))).toBe(false);
       expect(yield* fixture.fs.exists(path.join(home, "verify-tmp"))).toBe(false);
-      expect(queries).toContain("DELETE FROM orchestration_v2_verification_logs");
     }),
   ),
 );

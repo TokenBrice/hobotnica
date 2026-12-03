@@ -278,21 +278,22 @@ function makeLifecycleAdapter(input: {
 }
 
 describe("GoldenSchema", () => {
-  it.effect("allows only one blocking checkpoint operation per thread", () =>
+  it.effect("omits the retired storage tables and checkpoint scope parent index", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const operation = (requestId: string, threadId: string, phase: string) => sql`
-        INSERT INTO orchestration_v2_checkpoint_operations
-          (request_id, thread_id, kind, phase, journal_json)
-        VALUES (${requestId}, ${threadId}, 'rollback', ${phase}, '{}')
+      const retired = yield* sql`
+        SELECT name FROM sqlite_schema WHERE name IN (
+          'issue_tracker_accounts',
+          'issue_tracker_bindings',
+          'layout_command_approvals',
+          'provider_session_runtime',
+          'orchestration_v2_turn_checkpoints',
+          'orchestration_v2_checkpoint_operations',
+          'orchestration_v2_verification_logs',
+          'orchestration_v2_projection_checkpoint_scopes_parent_idx'
+        )
       `;
-      yield* operation("first", "thread", "running");
-      assert.isTrue(yield* operation("second", "thread", "pending").pipe(Effect.isFailure));
-      yield* operation("another", "other-thread", "pending");
-      yield* operation("failed", "thread", "failed");
-      yield* sql`UPDATE orchestration_v2_checkpoint_operations SET phase = 'completed'
-        WHERE request_id = 'first'`;
-      yield* operation("second", "thread", "pending");
+      assert.deepEqual(retired, []);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 
@@ -450,12 +451,10 @@ describe("GoldenSchema", () => {
         // Seed a fork thread (triggers selectShellRunItemCounts) and a deleted thread (triggers purge).
         yield* sql`
           INSERT INTO orchestration_v2_projection_threads (
-            thread_id, project_id, title, default_provider, provider_instance_id,
-            runtime_mode, interaction_mode, fork_run_ids_json, created_at, updated_at,
+            thread_id, project_id, title, provider_instance_id, fork_run_ids_json, created_at, updated_at,
             archived_at, deleted_at, payload_json
           ) VALUES (
-            ${forkThreadId}, ${projectId}, 'Fork thread', 'codex', ${instanceId},
-            'full-access', 'default', ${JSON.stringify([runCompletedId])}, ${nowIso}, ${nowIso},
+            ${forkThreadId}, ${projectId}, 'Fork thread', ${instanceId}, ${JSON.stringify([runCompletedId])}, ${nowIso}, ${nowIso},
             NULL, NULL,
             ${threadPayload({
               id: forkThreadId,
@@ -473,8 +472,8 @@ describe("GoldenSchema", () => {
               },
             })}
           ), (
-            ${deletedThreadId}, ${projectId}, 'Deleted thread to purge', 'codex', ${instanceId},
-            'full-access', 'default', NULL, ${nowIso}, ${nowIso},
+            ${deletedThreadId}, ${projectId}, 'Deleted thread to purge', ${instanceId},
+            NULL, ${nowIso}, ${nowIso},
             NULL, ${nowIso},
             ${threadPayload({
               id: deletedThreadId,

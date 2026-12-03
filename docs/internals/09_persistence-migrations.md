@@ -25,6 +25,10 @@ and upgrade, backup, and rollback flow is in [07_server-updates.md](./07_server-
   reports the database head as `databaseMigration`, which can exceed this build's head after a newer
   build ran. An unreadable database reports no head instead of a guess.
 
+Migration `016` drops the retired checkpoint tables after `015` settles pending work. It also
+removes unused storage and projection columns while preserving the event log and projection JSON.
+Returning to a build that expects the retired schema requires restoring a pre-upgrade backup.
+
 ## Authoring a migration
 
 1. Add `NNN_Name.ts` under `Migrations/` with the next ID and register it at the end of the manifest.

@@ -267,7 +267,6 @@ const RECOVERY_KINDS = Object.keys(
 const CLEARED_TABLES: ReadonlyArray<string> = [
   "orchestration_v2_effect_outbox",
   "orchestration_command_receipts",
-  "provider_session_runtime",
 ];
 
 const PROVIDER_SESSIONS_TABLE = "orchestration_v2_projection_provider_sessions";

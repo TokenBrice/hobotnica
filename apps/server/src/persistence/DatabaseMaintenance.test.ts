@@ -128,8 +128,8 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
           `;
             yield* sql`
             INSERT INTO orchestration_v2_projection_threads
-              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
-            VALUES ('thread', 'project', 'Thread', 'codex', 'full-access', 'default',
+              (thread_id, project_id, title, created_at, updated_at, payload_json)
+            VALUES ('thread', 'project', 'Thread',
               '2026-09-01', '2026-09-01',
               '{"id":"thread","projectId":"project","title":"Thread","createdBy":"user",
                 "creationSource":"web","providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"gpt-5"},

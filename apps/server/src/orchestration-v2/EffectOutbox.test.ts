@@ -131,11 +131,6 @@ it.effect("never holds a thread's work behind a turn checkpoint recorded before 
       VALUES (${runId}, ${threadId}, 1, 'codex', 'codex', 'completed', '2026-01-01',
         '{"checkpoint":{"state":"pending"}}')
     `;
-    yield* sql`
-      INSERT INTO orchestration_v2_checkpoint_operations
-        (request_id, thread_id, kind, phase, journal_json)
-      VALUES ('legacy-rewind', ${threadId}, 'rewind', 'repair_required', '{}')
-    `;
     yield* outbox.enqueue([
       {
         id: "continue",

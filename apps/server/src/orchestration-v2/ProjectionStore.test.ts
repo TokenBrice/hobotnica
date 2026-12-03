@@ -4314,10 +4314,10 @@ it.effect("lists only active subagent IDs without loading shell data", () =>
     ] as const) {
       yield* sql`
         INSERT INTO orchestration_v2_projection_threads (
-          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          thread_id, project_id, title,
           created_at, updated_at, archived_at, deleted_at, payload_json
         ) VALUES (
-          ${id}, 'project:test', ${id}, 'codex', 'full-access', 'default',
+          ${id}, 'project:test', ${id},
           ${createdAt}, ${createdAt}, ${archivedAt}, ${deletedAt},
           ${JSON.stringify({ lineage: { relationshipToParent: relationship }, archivedAt })}
         )

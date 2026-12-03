@@ -21,10 +21,6 @@ const CONTEXT_LINK = new RegExp(
   "g",
 );
 
-function formatComposerContextHref(kind: ComposerContextKind, contextId: ComposerContextId) {
-  return `${COMPOSER_CONTEXT_HREF_PREFIX}${kind}/${contextId}`;
-}
-
 export function parseComposerContextHref(
   href: string,
 ): { kind: ComposerContextKind; contextId: ComposerContextId } | null {
@@ -48,16 +44,6 @@ function sanitizeComposerContextLabel(label: string, kind: ComposerContextKind):
   if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) end--;
   const cleaned = normalized.slice(0, end);
   return cleaned.length > 0 ? cleaned : kind;
-}
-
-export function formatComposerContextReference(reference: {
-  kind: ComposerContextKind;
-  contextId: ComposerContextId;
-  label: string;
-}): string {
-  const label = sanitizeComposerContextLabel(reference.label, reference.kind);
-  const href = formatComposerContextHref(reference.kind, reference.contextId);
-  return `${reference.kind === "image" ? "!" : ""}[${label}](${href})`;
 }
 
 interface ComposerContextReferenceOccurrence {
