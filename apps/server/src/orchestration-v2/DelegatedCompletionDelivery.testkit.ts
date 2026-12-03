@@ -1,3 +1,4 @@
+import { afterAll, assert } from "@effect/vitest";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -50,8 +51,9 @@ import {
   providerThreadFixture,
   runFixture,
   subagentFixture,
+  threadFixture,
 } from "./testkit/OrchestrationBuilders.ts";
-import type { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
+import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
 
 const layerPlatformTest = Layer.merge(
   Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, ProviderRegistryMock.layer()),
@@ -168,6 +170,16 @@ export function layerOrchestratorOverSql(
     Layer.provide(layerTestProviderInstanceRegistry),
     Layer.provide(layerPlatformTest),
   );
+}
+
+export function makeDelegatedCompletionDeliveryTest() {
+  const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
+  afterAll(() => {
+    assert.isAbove(lifecycleOracle.observedEvents, 0);
+    lifecycleOracle.assertLegal();
+  });
+  const layerTest = layerOrchestratorOverSql(lifecycleOracle).pipe(Layer.provideMerge(layerSql));
+  return { lifecycleOracle, layerTest };
 }
 
 export const seedParentWithTerminalTask = (input: {
@@ -495,3 +507,99 @@ export const setupWithWorkspace = Effect.fnUntraced(function* (workspaceRoot?: s
     group,
   };
 });
+
+export const seedRestartCancelledChild = (input: {
+  readonly parentThreadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly parentRunId: RunId;
+  readonly rootNodeId: NodeId;
+  readonly name: string;
+  readonly completionWake: "always" | "settled_only";
+  readonly continuationPending: boolean;
+  readonly runStatus?: "cancelled" | "completed" | "interrupted";
+  readonly lostWork?: OrchestrationV2Run["restartCancelledBackgroundWork"];
+  readonly now: DateTime.Utc;
+}) =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const taskId = NodeId.make(`node:${input.name}`);
+    const childThreadId = ThreadId.make(`thread:${input.name}`);
+    const childRunId = RunId.make(`run:${input.name}:1`);
+    yield* eventSink.write({
+      commandId: CommandId.make(`command:seed-child:${input.name}`),
+      events: [
+        testEvents.threadCreated({
+          id: `event:${input.name}:thread`,
+          occurredAt: input.now,
+          payload: threadFixture({
+            createdBy: "agent",
+            creationSource: "server",
+            id: childThreadId,
+            projectId: input.projectId,
+            title: input.name,
+            modelSelection,
+            lineage: {
+              parentThreadId: input.parentThreadId,
+              relationshipToParent: "subagent",
+              rootThreadId: input.parentThreadId,
+            },
+            forkedFrom: { type: "node", nodeId: taskId },
+            createdAt: input.now,
+          }),
+        }),
+        testEvents.subagentUpdated({
+          id: `event:${input.name}:task`,
+          runId: input.parentRunId,
+          nodeId: taskId,
+          driver,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: input.now,
+          payload: subagentFixture({
+            id: taskId,
+            threadId: input.parentThreadId,
+            runId: input.parentRunId,
+            parentNodeId: input.rootNodeId,
+            origin: "app_owned",
+            createdBy: "agent",
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            childThreadId,
+            prompt: `Run ${input.name}.`,
+            completionWake: input.completionWake,
+            status: "running",
+            startedAt: input.now,
+            updatedAt: input.now,
+          }),
+        }),
+      ],
+    });
+    const childRun = runEvent({
+      threadId: childThreadId,
+      runId: childRunId,
+      ordinal: 1,
+      status: input.runStatus ?? "cancelled",
+      now: input.now,
+    });
+    yield* eventSink.writeWithEffects({
+      commandId: reconcileCommandId(input.name),
+      events: [
+        input.lostWork === undefined
+          ? childRun
+          : {
+              ...childRun,
+              payload: { ...childRun.payload, restartCancelledBackgroundWork: input.lostWork },
+            },
+      ],
+      effects: input.continuationPending
+        ? [
+            {
+              id: `effect:restart-continuation:${childRunId}`,
+              commandId: reconcileCommandId(input.name),
+              threadId: childThreadId,
+              request: { type: "provider-runtime.continue", sourceRunId: childRunId },
+            },
+          ]
+        : [],
+    });
+    return { taskId, childThreadId, childRunId };
+  });
