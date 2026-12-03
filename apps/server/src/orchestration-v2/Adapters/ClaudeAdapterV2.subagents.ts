@@ -74,7 +74,6 @@ import * as Clock from "effect/Clock";
 // stays the source of its answer this long after it settles.
 const WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS = 500;
 
-// How long a Stop waits for the CLI to exit before the user is offered Force stop.
 const CLAUDE_FORKED_SKILL_TRANSCRIPT_POLL = "1 second";
 
 export function makeClaudeSubagentIdentity(ctx: ClaudeSessionContext) {

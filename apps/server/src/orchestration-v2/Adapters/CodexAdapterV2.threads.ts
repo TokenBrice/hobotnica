@@ -24,8 +24,6 @@ import * as Ref from "effect/Ref";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
-// How long Stop waits for Codex to end the turn before the user is offered Force stop.
-
 export function normalizeCodexThreadLoadModelSelection(selection: ModelSelection): ModelSelection {
   // Codex applies effort on turn/start; resume discards its pinned request effort.
   const { options, ...rest } = selection;

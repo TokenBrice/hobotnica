@@ -119,7 +119,7 @@ Enforced by [`QuotaRoutingService.test.ts`](../../apps/server/src/orchestration-
   provider may have truncated its conversation leaves turns shown as kept that the native session
   lost. Migration 015 clears that provider thread's `nativeThreadRef`, and turn start treats a
   cleared ref with delivered turns as a failed resume: a fresh native session gets the recovered
-  transcript ([`ProviderTurnStartService.ts`](../../apps/server/src/orchestration-v2/ProviderTurnStartService.ts)).
+  transcript ([`loadNativeThread.ts`](../../apps/server/src/orchestration-v2/turnStart/loadNativeThread.ts)).
 - **Their history still decodes.** `run.checkpoint.updated` and
   `thread.checkpoint-operation.updated` events in the retained log decode and replay as no-ops.
   Any `checkpoint.apply` or `checkpoint.cleanup` effect left behind fails at claim because this
