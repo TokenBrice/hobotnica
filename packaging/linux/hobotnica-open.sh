@@ -220,6 +220,45 @@ if ! [[ "$HOBOTNICA_PORT" =~ ^[1-9][0-9]*$ ]] || ((10#$HOBOTNICA_PORT < 1 || 10#
   exit 1
 fi
 
+DESKTOP_BIN=""
+case "$HOBOTNICA_LAUNCHER" in
+  auto)
+    if [[ -z "${HOBOTNICA_BROWSER_EXECUTABLE:-}" ]]; then
+      DESKTOP_BIN="$(resolve_desktop_binary || true)"
+    fi
+    ;;
+  desktop)
+    DESKTOP_BIN="$(resolve_desktop_binary || true)"
+    if [[ -z "$DESKTOP_BIN" ]]; then
+      printf 'Error: hobotnica-desktop binary not found (build with: vp run desktop:build, or set HOBOTNICA_LAUNCHER=chrome).\n' >&2
+      exit 1
+    fi
+    ;;
+  chrome)
+    DESKTOP_BIN=""
+    ;;
+  *)
+    printf 'Error: invalid HOBOTNICA_LAUNCHER=%s (expected auto, desktop, or chrome).\n' \
+      "$HOBOTNICA_LAUNCHER" >&2
+    exit 1
+    ;;
+esac
+
+# hobotnica-desktop validates thread targets and resolves --needs-you over the verified
+# local-control.sock itself, so the desktop path needs no Node.js.
+if [[ -n "$DESKTOP_BIN" ]]; then
+  TARGET_ARGS=()
+  case "$TARGET_KIND" in
+    uri) TARGET_ARGS=(--desktop-entry "$TARGET_VALUE") ;;
+    thread) TARGET_ARGS=(--thread "$TARGET_VALUE") ;;
+    *) if [[ "$NEEDS_YOU" == 1 ]]; then TARGET_ARGS=(--needs-you); fi ;;
+  esac
+  export HOBOTNICA_HOME HOBOTNICA_HOST HOBOTNICA_PORT
+  exec "$DESKTOP_BIN" "${TARGET_ARGS[@]}" "$@"
+fi
+
+# The Chrome --app fallback still uses Node.js to decode thread URIs, read the presence file for
+# --needs-you, mint the launch URL, and merge the thread into the launch fragment.
 resolve_node_and_cli_bins
 if [[ "$NEEDS_YOU" == 1 && -z "$TARGET_KIND" && "${XDG_RUNTIME_DIR:-}" == /* ]]; then
   reject_stock_t3_path XDG_RUNTIME_DIR "$XDG_RUNTIME_DIR" "$(resolve_canonical_path "$XDG_RUNTIME_DIR")"
@@ -300,47 +339,6 @@ JS
     fi
     exit 1
   fi
-fi
-THREAD_ARGS=()
-if [[ -n "$THREAD_ID" ]]; then THREAD_ARGS=(--thread "$THREAD_ID"); fi
-
-DESKTOP_BIN=""
-case "$HOBOTNICA_LAUNCHER" in
-  auto)
-    if [[ -z "${HOBOTNICA_BROWSER_EXECUTABLE:-}" ]]; then
-      DESKTOP_BIN="$(resolve_desktop_binary || true)"
-    fi
-    ;;
-  desktop)
-    DESKTOP_BIN="$(resolve_desktop_binary || true)"
-    if [[ -z "$DESKTOP_BIN" ]]; then
-      printf 'Error: hobotnica-desktop binary not found (build with: vp run desktop:build, or set HOBOTNICA_LAUNCHER=chrome).\n' >&2
-      exit 1
-    fi
-    ;;
-  chrome)
-    DESKTOP_BIN=""
-    ;;
-  *)
-    printf 'Error: invalid HOBOTNICA_LAUNCHER=%s (expected auto, desktop, or chrome).\n' \
-      "$HOBOTNICA_LAUNCHER" >&2
-    exit 1
-    ;;
-esac
-
-if [[ -n "$DESKTOP_BIN" ]]; then
-  export HOBOTNICA_HOME HOBOTNICA_HOST HOBOTNICA_PORT
-  if [[ -n "$RESOLVED_NODE_BIN" && -x "$RESOLVED_NODE_BIN" ]]; then
-    export HOBOTNICA_NODE_BIN="$RESOLVED_NODE_BIN"
-  else
-    unset HOBOTNICA_NODE_BIN || true
-  fi
-  if [[ -n "$RESOLVED_CLI_BIN" && -f "$RESOLVED_CLI_BIN" ]]; then
-    export HOBOTNICA_BIN="$RESOLVED_CLI_BIN"
-  else
-    unset HOBOTNICA_BIN || true
-  fi
-  exec "$DESKTOP_BIN" "${THREAD_ARGS[@]}" "$@"
 fi
 
 for arg in "$@"; do

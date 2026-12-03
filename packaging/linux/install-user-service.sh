@@ -277,47 +277,6 @@ if [[ "$NODE_BIN" =~ $VERSION_MANAGER_PATH || "$(resolve_canonical_path "$NODE_B
   printf 'Warning: systemd ExecStart uses a version-manager Node path (%s). Rerun the installer after changing Node versions, or install Node at a stable path.\n' "$NODE_BIN" >&2
 fi
 
-find_xdg_glm_acp_binary() {
-  local data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
-  local glm_root="${data_home%/}/glm-acp-agent"
-  local newest=""
-  local candidate
-  if [[ -d "$glm_root" ]]; then
-    for candidate in "$glm_root"/*/glm-acp-agent; do
-      if [[ -f "$candidate" && -x "$candidate" ]]; then
-        if is_forbidden_stock_path "$candidate"; then
-          continue
-        fi
-        if [[ -z "$newest" || "$candidate" -nt "$newest" ]]; then
-          newest="$candidate"
-        elif [[ ! "$newest" -nt "$candidate" ]]; then
-          local cand_dir newest_dir
-          cand_dir="$(dirname "$candidate")"
-          newest_dir="$(dirname "$newest")"
-          if [[ "$cand_dir" -nt "$newest_dir" ]]; then
-            newest="$candidate"
-          elif [[ ! "$newest_dir" -nt "$cand_dir" && "$candidate" > "$newest" ]]; then
-            newest="$candidate"
-          fi
-        fi
-      fi
-    done
-  fi
-  if [[ -n "$newest" ]]; then
-    printf '%s\n' "$newest"
-    return 0
-  fi
-  return 1
-}
-
-print_glm_diagnostic() {
-  local glm_bin
-  glm_bin="$(find_xdg_glm_acp_binary || true)"
-  if [[ -n "$glm_bin" ]]; then
-    printf 'Detected local GLM ACP binary (newest mtime, resolved dynamically at runtime): %s\n' "$glm_bin"
-  fi
-}
-
 collect_extra_path() {
   local -a dirs=()
   local -A seen=()
@@ -606,7 +565,6 @@ if ((DRY_RUN == 1)); then
   printf '\n'
   printf -- '--- %s ---\n%s\n\n' "$TARGET_SERVICE" "$RENDERED_SERVICE"
   printf -- '--- %s ---\n%s\n' "$TARGET_DESKTOP" "$RENDERED_DESKTOP"
-  print_glm_diagnostic
   warn_missing_systemd_env
   print_hyprland_hint
   exit 0
@@ -733,6 +691,5 @@ else
   printf '  systemctl --user daemon-reload && systemctl --user enable --now hobotnica.service\n'
 fi
 printf '  systemctl --user status hobotnica.service\n'
-print_glm_diagnostic
 warn_missing_systemd_env
 print_hyprland_hint

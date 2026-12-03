@@ -317,6 +317,21 @@ describe("Linux production cutover packaging", () => {
           ["--thread", "demo", "hobotnica://thread/demo"],
           ["--thread", "hobotnica://thread/demo"],
           ["--needs-you", "--desktop-entry", "hobotnica://thread/demo"],
+          ...[
+            "",
+            "a/b",
+            "a?b",
+            "a#b",
+            "a\n",
+            "a%",
+            "%FF",
+            "%00",
+            "%0A",
+            "%C2%85",
+            "-demo",
+            "%2Ddemo",
+            "a".repeat(513),
+          ].map((segment) => ["--desktop-entry", `hobotnica://thread/${segment}`]),
         ]) {
           const invalid = launchChromium(args);
           expect(invalid.status, JSON.stringify(args)).toBe(1);
@@ -591,8 +606,9 @@ describe("Linux production cutover packaging", () => {
         expect(launchOut).toContain(`HOME=${customDataHome}`);
         expect(launchOut).toContain("HOST=127.0.0.1");
         expect(launchOut).toContain("PORT=3915");
-        expect(launchOut).toContain(`NODE=${NodeFS.realpathSync(stubNode)}`);
-        expect(launchOut).toContain(`BIN=${stubBin}`);
+        // The desktop resolves thread targets natively, so the launcher no longer forwards Node.
+        expect(launchOut).toContain("NODE=\n");
+        expect(launchOut).toContain("BIN=\n");
         expect(launchOut).toContain("ARGS=--thread delegated:seat%3A1 --flag");
 
         const threadId = `thread:delegated-task:command%3Amcp%3A${"d".repeat(150)}%3Aseat+🦑`;
@@ -605,26 +621,13 @@ describe("Linux production cutover packaging", () => {
         const emptyEntry = desktopEntry([]);
         expect(emptyEntry.status, emptyEntry.stderr).toBe(0);
         expect(NodeFS.readFileSync(desktopLog, "utf8")).toContain("ARGS=\n");
-        const deepLink = desktopEntry([`hobotnica://thread/${encodeURIComponent(threadId)}`]);
+        const deepLinkUri = `hobotnica://thread/${encodeURIComponent(threadId)}`;
+        const deepLink = desktopEntry([deepLinkUri]);
         expect(deepLink.status, deepLink.stderr).toBe(0);
         const launchedThread = NodeFS.readFileSync(desktopLog, "utf8");
-        expect(launchedThread).toContain(`ARGS=--thread ${threadId}\n`);
+        // hobotnica-desktop decodes and validates the URI itself (see its Rust tests).
+        expect(launchedThread).toContain(`ARGS=--desktop-entry ${deepLinkUri}\n`);
         for (const args of [
-          ...[
-            "",
-            "a/b",
-            "a?b",
-            "a#b",
-            "a\n",
-            "a%",
-            "%FF",
-            "%00",
-            "%0A",
-            "%C2%85",
-            "-demo",
-            "%2Ddemo",
-            "a".repeat(513),
-          ].map((segment) => [`hobotnica://thread/${segment}`]),
           ["https://example.test/thread/a"],
           ["hobotnica://thread/a", "--needs-you"],
         ]) {
@@ -633,6 +636,18 @@ describe("Linux production cutover packaging", () => {
           expect(malformed.stderr).toContain("invalid Hobotnica thread URI");
         }
         expect(NodeFS.readFileSync(desktopLog, "utf8")).toBe(launchedThread);
+        for (const [args, forwarded] of [
+          [["--needs-you"], "--needs-you"],
+          [["--needs-you", "--thread", "demo"], "--thread demo"],
+        ] as const) {
+          const launched = NodeChildProcess.spawnSync(openBinPath, args, {
+            cwd: tempHome,
+            env: { HOME: tempHome, PATH: "/usr/bin:/bin" },
+            encoding: "utf8",
+          });
+          expect(launched.status, launched.stderr).toBe(0);
+          expect(NodeFS.readFileSync(desktopLog, "utf8")).toContain(`ARGS=${forwarded}\n`);
+        }
 
         // Explicit HOBOTNICA_LAUNCHER=chrome bypasses desktop shell and launches browser fallback.
         const chromeLaunch = NodeChildProcess.spawnSync(openBinPath, [], {
@@ -676,7 +691,7 @@ describe("Linux production cutover packaging", () => {
   );
 
   it.effect(
-    "discovers agy, avoids pinning XDG glm-acp-agent hash dirs into unit PATH, reports newest-mtime GLM diagnostic, warns on missing Z_AI_API_KEY, and prints Lua dofile hint for Hyprland >= 0.57",
+    "discovers agy, avoids pinning XDG glm-acp-agent hash dirs into unit PATH, warns on missing Z_AI_API_KEY, and prints Lua dofile hint for Hyprland >= 0.57",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -686,7 +701,6 @@ describe("Linux production cutover packaging", () => {
         const legacyAntigravityDir = NodePath.join(tempRoot, "legacy-antigravity-bin");
         const stubToolDir = NodePath.join(tempRoot, "stub-tools");
         const xdgDataHome = NodePath.join(tempRoot, "xdg-data");
-        // Lexically-later commit hash with older mtime vs lexically-earlier commit hash with newer mtime.
         const glmOlderHashDir = NodePath.join(xdgDataHome, "glm-acp-agent", "zzzz999");
         const glmNewerHashDir = NodePath.join(xdgDataHome, "glm-acp-agent", "0000111");
         const glmOlderBin = NodePath.join(glmOlderHashDir, "glm-acp-agent");
@@ -713,8 +727,6 @@ describe("Linux production cutover packaging", () => {
         writeStub(NodePath.join(legacyAntigravityDir, "antigravity"), "exit 0");
         writeStub(glmOlderBin, "exit 0");
         writeStub(glmNewerBin, "exit 0");
-        NodeFS.utimesSync(glmOlderBin, 1_700_000_000, 1_700_000_000);
-        NodeFS.utimesSync(glmNewerBin, 1_760_000_000, 1_760_000_000);
 
         const stubSystemctl = NodePath.join(stubToolDir, "systemctl");
         const stubHyprctl = NodePath.join(stubToolDir, "hyprctl");
@@ -735,7 +747,7 @@ describe("Linux production cutover packaging", () => {
           PATH: `${stubToolDir}:${agyDir}:${legacyAntigravityDir}:${glmOlderHashDir}:/usr/bin:/bin`,
         };
 
-        // 1. agy in unit PATH; XDG glm-acp-agent hash dirs NOT pinned into unit PATH; diagnostic reports newest mtime; missing Z_AI_API_KEY warns without failing; Hyprland 0.57 prints dofile hint.
+        // 1. agy in unit PATH; XDG glm-acp-agent hash dirs NOT pinned into unit PATH; missing Z_AI_API_KEY warns without failing; Hyprland 0.57 prints dofile hint.
         const resLua = runScript(INSTALL_SCRIPT, ["--dry-run"], {
           ...baseEnv,
           TEST_SD_ENV: "PATH=/usr/bin",
@@ -751,8 +763,7 @@ describe("Linux production cutover packaging", () => {
         expect(unitPathLine).not.toContain(glmOlderHashDir);
         expect(unitPathLine).not.toContain(glmNewerHashDir);
         expect(unitPathLine).not.toContain("glm-acp-agent");
-        expect(resLua.stdout).toContain(glmNewerBin);
-        expect(resLua.stdout).not.toContain(glmOlderBin);
+        expect(resLua.stdout).not.toContain(glmNewerBin);
         expect(resLua.stderr).toMatch(/Z_AI_API_KEY|ZAI_API_KEY/);
         expect(resLua.stdout).toContain(`dofile("${HYPRLAND_RULES}")`);
 

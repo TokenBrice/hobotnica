@@ -6,7 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Native `--needs-you` in the desktop shell:** `hobotnica-desktop --needs-you` opens the verified instance's oldest Needs You thread, also when forwarded to a running window. `hobotnica-open` passes `--needs-you`, `--thread` and `hobotnica://thread/...` links straight to the shell, which now exits with an error on a malformed thread ID or link, so the desktop path no longer needs Node.js. The Chromium fallback keeps its Node.js resolver.
+
 ### Removed
+
+- **Desktop shell remote and HTTPS modes:** `hobotnica-desktop` now opens only a loopback `http://` server. It refuses `https://` and non-loopback `HOBOTNICA_URL` or `HOBOTNICA_HOST` values, ignores `HOBOTNICA_ALLOW_NON_LOOPBACK` (the server still honors it) and `HOBOTNICA_NODE_BIN`, and no longer runs a Node.js readiness probe. The shell now builds for Linux only. Use the Chromium fallback (`HOBOTNICA_LAUNCHER=chrome`) or a browser to reach a server behind a TLS proxy.
+- **Installer GLM diagnostic:** `install-user-service.sh` no longer prints the newest local `glm-acp-agent` binary; the server still discovers it at runtime, and the installer still keeps its hash directories out of the unit `PATH`.
 
 - **Verify gates:** Removes `verifyGates` from `hobotnica.json`, the `hobotnica_verify_gate` and `hobotnica_verify_gate_list` MCP tools, the `threads.runVerifyGate`, `threads.verifyGateHistory`, `threads.verifyGateStatus` and `threads.verifyGateDiff` RPCs, and the Cockpit gate settings, pills and diff view. Pull request creation and merges no longer require gates. Older `hobotnica.json` files that still list `verifyGates` load with their scripts, stored approvals stay in `settings.json`, history still replays, and storage cleanup removes leftover `refs/hobotnica/verify/*` pins after seven days.
 - **Multi-repo task folders and `worktreeLayout`:** New worktrees hold only the project's own repository. Removes the `worktreeLayout` commands from `hobotnica.json` and their approvals, the `hobotnica_worktree_add_repo` MCP tool, the `workspace.addTaskFolderRepository` RPC, and adding or removing tracked folders when creating or editing a project. Older `hobotnica.json` files that still set `worktreeLayout` load with their scripts, projects keep the tracked folders they already had, and task folders created with several repositories still clean up.

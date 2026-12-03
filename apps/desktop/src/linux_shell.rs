@@ -1,4 +1,4 @@
-use crate::config::{
+use crate::profile::{
     WindowState, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
 use crate::{show_window, LaunchRecovery, APP_TITLE};
@@ -107,19 +107,10 @@ impl Tray {
                 "quit" => app.exit(0),
                 "show" | "needs-you" => {
                     if let Some(window) = app.get_webview_window("main") {
-                        let recovery = Arc::clone(app.state::<Arc<LaunchRecovery>>().inner());
+                        let recovery = app.state::<Arc<LaunchRecovery>>();
                         show_window(&window);
                         if event.id().as_ref() == "needs-you" {
-                            tauri::async_runtime::spawn_blocking(move || {
-                                if let Some(thread) = recovery
-                                    .config
-                                    .presence_status(&recovery.env)
-                                    .and_then(|status| status.needs_you_thread_id)
-                                {
-                                    *recovery.pending_thread.lock().unwrap() = Some(thread);
-                                }
-                                recovery.try_launch(&window, true);
-                            });
+                            recovery.open_needs_you(&window);
                         } else {
                             recovery.try_launch(&window, true);
                         }

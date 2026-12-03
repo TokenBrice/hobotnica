@@ -49,7 +49,7 @@ To keep the service off the checkout you edit, stage builds instead: `hobotnica 
 
 `hobotnica-open` honors `HOBOTNICA_LAUNCHER` (`auto`, `desktop`, or `chrome`; default `auto`):
 
-- **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`, overridable via `HOBOTNICA_WEBVIEW_DATA_DIR`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting via `hobotnica open --print`.
+- **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`, overridable via `HOBOTNICA_WEBVIEW_DATA_DIR`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting over the verified `local-control.sock`. The shell only opens a loopback `http://` server and handles `--thread`, `hobotnica://thread/...` links, and `--needs-you` itself, without Node.js.
 - **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** runs Chromium with its own profile directory (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica` (window class `chrome-127.0.0.1__-Hobotnica`), requesting a fresh `#nonce=` launch URL via `hobotnica open --print`.
 
 When using the Chrome fallback, control Wayland vs X11 selection with `HOBOTNICA_OZONE_PLATFORM` (`auto`, `wayland`, or `x11`; default `auto`):

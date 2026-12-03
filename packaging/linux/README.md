@@ -57,8 +57,8 @@ Launch the Hobotnica cockpit window:
 
 `hobotnica-open` honors `HOBOTNICA_LAUNCHER` (`auto`, `desktop`, or `chrome`; default `auto`):
 
-- **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting via `hobotnica open --print`.
-- **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** launches Chromium with a dedicated user data dir (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica`. The portless class `chrome-127.0.0.1__-Hobotnica` can apply to app windows on any loopback port. The launcher also requests a fresh single-use `#nonce=` launch URL via `hobotnica open --print` (falling back to `http://127.0.0.1:3873` if already signed in).
+- **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting over the verified `local-control.sock`. The shell only opens a loopback `http://` server (`HOBOTNICA_URL`, or `HOBOTNICA_HOST` and `HOBOTNICA_PORT`). It validates `--thread`, `hobotnica://thread/...` links, and `--needs-you` itself, so this path does not need Node.js.
+- **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** launches Chromium with a dedicated user data dir (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica`. The portless class `chrome-127.0.0.1__-Hobotnica` can apply to app windows on any loopback port. The launcher also requests a fresh single-use `#nonce=` launch URL via `hobotnica open --print` (falling back to `http://127.0.0.1:3873` if already signed in). This fallback still uses Node.js to mint that URL, decode thread links, resolve `--needs-you`, and add the thread to the launch fragment.
 
 `hobotnica-open --thread <id>` opens a specific thread. `hobotnica focus <id>`
 first asks a visible local Cockpit to focus it.
@@ -196,8 +196,9 @@ the presence status class into Waybar's `class` field:
 The managed service owns the `status.json` symlink. To show a development instance,
 point its Waybar module at that instance's `status-<hash>.json` and set
 `HOBOTNICA_HOME`, `HOBOTNICA_URL`, and `HOBOTNICA_PORT` for its click command. The status
-contains counts, a drain indicator, and the oldest thread needing attention. The
-launcher resolves the thread from the selected instance at click time. The status
+contains counts, a drain indicator, and the oldest thread needing attention. At click
+time, `hobotnica-desktop --needs-you` (or the Chromium fallback) opens that thread from the
+selected instance after verifying its control socket peer. The status
 file is removed when presence is disabled or the server shuts down.
 
 ### Caelestia and GitHobotnica
