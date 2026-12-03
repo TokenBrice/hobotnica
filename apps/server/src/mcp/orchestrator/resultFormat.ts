@@ -11,7 +11,7 @@ import {
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadTimelineItem,
-  ThreadId,
+  type ThreadId,
   latestProviderTurnForAttempt,
 } from "@hobotnica/contracts";
 import { backgroundWorkHoldsCompletion } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";

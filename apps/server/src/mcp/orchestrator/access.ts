@@ -1,13 +1,13 @@
 import {
   CommandId,
   MessageId,
-  NodeId,
+  type NodeId,
   type OrchestrationV2ThreadProjection,
   OrchestratorMcpFailure,
   type ProjectId,
-  ThreadId,
+  type ThreadId,
 } from "@hobotnica/contracts";
-import * as SecureRandom from "effect/crypto/SecureRandom";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -16,7 +16,7 @@ import type {
   ProjectionRecordFilter,
 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import * as ProjectService from "../../project/ProjectService.ts";
+import type * as ProjectService from "../../project/ProjectService.ts";
 import {
   clientModeCeiling,
   type McpInvocationScope,

@@ -4,13 +4,13 @@ import {
   withWorkspaceModels,
 } from "../../provider/modelSupport.ts";
 import { resolveRosters } from "@hobotnica/shared/rosterMatch";
-import * as ProjectFileLoader from "../../project/ProjectFileLoader.ts";
+import type * as ProjectFileLoader from "../../project/ProjectFileLoader.ts";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
   isProviderAvailable,
   type ModelSelection,
   type OrchestrationV2ThreadProjection,
-  OrchestratorMcpFailure,
+  type OrchestratorMcpFailure,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpTarget,
   type ProjectId,
@@ -20,7 +20,7 @@ import {
   type ServerProvider,
   type ServerProviderModel,
   type TeamRoster,
-  ThreadId,
+  type ThreadId,
   resolveProjectProviderInstanceEnabled,
 } from "@hobotnica/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@hobotnica/shared/model";
@@ -32,13 +32,13 @@ import {
   capabilityQuotaHeadroom,
   providerQuotaBlockedUntil,
 } from "../../orchestration-v2/QuotaRoutingService.ts";
-import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import type * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import type * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { findBusyCheckoutThreads } from "../../git/sharedCheckoutGuard.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
-import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
-import * as ServerSettings from "../../serverSettings.ts";
+import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import type * as ServerSettings from "../../serverSettings.ts";
 import { refuseAgentModePick } from "../delegatedTaskModes.ts";
 import { failure } from "./access.ts";
 import type { makeAccess } from "./access.ts";
