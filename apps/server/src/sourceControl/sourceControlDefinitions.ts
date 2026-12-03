@@ -1,12 +1,11 @@
-import { builtInSourceControlDefinitions } from "@hobotnica/source-control-definitions/registry";
+import { makeSourceControlDefinitionRegistry } from "@hobotnica/source-control-core/shared/definition";
 import * as GitHubDriver from "@hobotnica/source-control-github/server/driver";
+import * as GitHub from "@hobotnica/source-control-github/shared/definition";
 
-/**
- * In the shared registry's order, which is the order hosts are listed and probed in.
- */
+/** The order hosts are listed and probed in. */
 export const BUILT_IN_SOURCE_CONTROL_DRIVER_LIST = [GitHubDriver.driver];
 
-export const sourceControlDefinitions = builtInSourceControlDefinitions;
+export const sourceControlDefinitions = makeSourceControlDefinitionRegistry([GitHub.definition]);
 
 /** A host CLI command that merges or closes a change request, such as `gh pr merge`. */
 export const isChangeRequestCloseCommand = (command: string) =>

@@ -188,50 +188,6 @@ export declare namespace PullRequestSummary {
 }
 
 /** A repository pull request. */
-export const PullRequestStatsRepositoryPullRequestPullRequest = Schema.Struct({
-  /** The number of additions in this pull request. */
-  additions: Shared.Int,
-  /** The number of deletions in this pull request. */
-  deletions: Shared.Int
-})
-export interface PullRequestStatsRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof PullRequestStatsRepositoryPullRequestPullRequest.fields> {}
-
-/** A repository contains the content for a project. */
-export const PullRequestStatsRepositoryRepository = Schema.Struct({
-  /** Returns a single pull request from the current repository by number. */
-  pullRequest: Schema.NullOr(PullRequestStatsRepositoryPullRequestPullRequest)
-})
-export interface PullRequestStatsRepositoryRepository extends Schema.Struct.Type<typeof PullRequestStatsRepositoryRepository.fields> {}
-
-/** `query PullRequestStats` */
-export const PullRequestStats = GraphQL.query("PullRequestStats", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "number", body: "Int!" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){additions deletions}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    number: Shared.Int
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(PullRequestStatsRepositoryRepository)
-  })
-})
-export declare namespace PullRequestStats {
-  export type Variables = typeof PullRequestStats.variables.Type
-  export type Result = typeof PullRequestStats.result.Type
-}
-
-/** A repository pull request. */
 export const PullRequestStackMembershipRepositoryPullRequestPullRequest = Schema.Struct({
   /** The stack this Pull Request belongs to, or null if it is not part of a stack */
   stack: Schema.NullOr(PullRequestStack),
@@ -435,4 +391,4 @@ export declare namespace PullRequestWatchFingerprint {
 }
 
 /** Every operation in pullRequestBatches.graphql. */
-export const PullRequestBatchesGraphQLGroup = GraphQLGroup.make(PullRequestSummary, PullRequestStats, PullRequestStackMembership, PullRequestWatchFingerprint)
+export const PullRequestBatchesGraphQLGroup = GraphQLGroup.make(PullRequestSummary, PullRequestStackMembership, PullRequestWatchFingerprint)

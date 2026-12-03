@@ -47,7 +47,6 @@
   "src/httpResponseErrorGuard.test.ts": 0.065,
   "src/imageMime.test.ts": 0.005,
   "src/issue/IssueService.test.ts": 0.054,
-  "src/issue/IssueTrackerConnections.test.ts": 0.06,
   "src/issue/linkedThreads.test.ts": 0.029,
   "src/launcherWatch.test.ts": 0.016,
   "src/mcp/AcpDeferredTools.test.ts": 2.934,

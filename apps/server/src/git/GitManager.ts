@@ -226,11 +226,7 @@ export class GitManager extends Context.Service<
       readonly body: string;
       readonly baseBranch?: string | undefined;
       readonly draft?: boolean | undefined;
-      /**
-       * Opens it where only people with write access see it. The branch goes to the host's
-       * private companion repository and never to the repository itself. Fails on a host
-       * without private pull requests.
-       */
+      /** Refused before anything is pushed: no supported host opens private pull requests. */
       readonly private?: boolean | undefined;
       /**
        * For a caller whose own commands wait for a person: the push runs the repository's hooks
@@ -3017,147 +3013,17 @@ export const make = Effect.gen(function* () {
         }),
     );
 
-  const openPrivatePullRequest = Effect.fn("GitManager.openPrivatePullRequest")(function* (
-    input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
+  // No supported host opens private change requests, so the request is refused before any push.
+  const refusePrivatePullRequest = Effect.fn("GitManager.refusePrivatePullRequest")(function* (
+    cwd: string,
   ) {
-    const { cwd } = input;
     const provider = yield* sourceControlProvider(cwd);
     const definition = sourceControlDefinitions.get(provider.kind);
-    const terms = definition.changeRequest;
-    const fail = (detail: string, cause?: unknown) =>
-      new GitManagerError({
-        operation: "createPullRequest",
-        cwd,
-        detail,
-        ...(cause === undefined ? {} : { cause }),
-      });
-    if (provider.privateChangeRequestRemote === undefined) {
-      return yield* fail(
-        `${definition.label} has no private ${terms.plural}. Nothing was pushed. Leave out private to open a public one.`,
-      );
-    }
-    const status = yield* gitCore.statusDetails(cwd);
-    const branch = status.branch;
-    if (!branch) return yield* fail("Cannot create a pull request from detached HEAD.");
-    const resolved = yield* resolvePrBase(cwd, branch, status.upstreamRef, {
-      isCrossRepository: false,
-      remoteName: publishedRemoteName(
-        yield* readConfigValueNullable(cwd, `branch.${branch}.remote`),
-      ),
-    });
-    const baseBranch = input.baseBranch ?? resolved.baseBranch;
-    if (baseBranch === branch) {
-      return yield* fail(
-        `${branch} is the base branch. Check out a feature branch to create ${terms.shortLabelWithArticle}.`,
-      );
-    }
-    yield* requireApprovedPushHooks(cwd, branch);
-    const companion = yield* provider.privateChangeRequestRemote({ cwd });
-    const remoteName = yield* gitCore.ensureRemote({
+    return yield* new GitManagerError({
+      operation: "createPullRequest",
       cwd,
-      preferredName: companion.repository.split("/")[0] || "private",
-      url: companion.url,
+      detail: `${definition.label} has no private ${definition.changeRequest.plural}. Nothing was pushed. Leave out private to open a public one.`,
     });
-    // Recorded before the push, so a later push of this branch, by T3 or by plain `git push`,
-    // goes to the companion too and never publishes the branch.
-    const pushRemoteKey = `branch.${branch}.pushRemote`;
-    const readPushRemote = gitCore
-      .readConfigValue(cwd, pushRemoteKey)
-      .pipe(Effect.orElseSucceed(() => null));
-    const previousPushRemote = yield* readPushRemote;
-    yield* gitCore.writeConfigValue({ cwd, key: pushRemoteKey, value: remoteName });
-    // A push refused for its hooks never started, so the branch goes back to pushing where it
-    // did, unless something else has set that since.
-    const restorePushRemote = Effect.gen(function* () {
-      if (previousPushRemote === remoteName || (yield* readPushRemote) !== remoteName) return;
-      yield* previousPushRemote === null
-        ? gitCore.execute({
-            operation: "GitManager.openPrivatePullRequest.restorePushRemote",
-            cwd,
-            args: ["config", "--unset", pushRemoteKey],
-          })
-        : gitCore.writeConfigValue({ cwd, key: pushRemoteKey, value: previousPushRemote });
-    }).pipe(Effect.ignore);
-    yield* gitCore
-      .execute({
-        operation: "GitManager.openPrivatePullRequest.push",
-        cwd,
-        args: ["push", "--", remoteName, `refs/heads/${branch}:refs/heads/${branch}`],
-        timeoutMs: null,
-        pushes: true,
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            pushHooksUnapproved(branch, cause) ??
-            fail(`Could not push ${branch} to ${companion.repository}: ${cause.detail}`, cause),
-        ),
-        Effect.tapError((error) =>
-          error._tag === "GitPushHooksUnapprovedError" ? restorePushRemote : Effect.void,
-        ),
-        Effect.tapError(() => invalidateStatus(cwd)),
-      );
-    // The companion branch is the pull request's head, so status finds it through the upstream.
-    yield* gitCore
-      .setBranchUpstream({ cwd, branch, remoteName, remoteBranch: branch })
-      .pipe(Effect.ensuring(invalidateStatus(cwd)));
-    const findOpen = provider
-      .listChangeRequests({ cwd, headSelector: branch, state: "open" })
-      .pipe(
-        Effect.map(
-          (listed) =>
-            listed.find(
-              (pr) =>
-                pr.headRefName === branch &&
-                pr.headRepositoryNameWithOwner?.toLowerCase() ===
-                  companion.repository.toLowerCase(),
-            ) ?? null,
-        ),
-      );
-    const existing = yield* findOpen;
-    if (existing) {
-      return {
-        status: "opened_existing" as const,
-        url: existing.url,
-        number: existing.number,
-        headSha: existing.headSha ?? null,
-        baseBranch: existing.baseRefName,
-        headBranch: existing.headRefName,
-        title: existing.title,
-      };
-    }
-    const bodyFile = path.join(
-      tempDir,
-      `hobotnica-pr-body-${process.pid}-${yield* randomUUIDv4(cwd)}.md`,
-    );
-    yield* fileSystem
-      .writeFileString(bodyFile, input.body)
-      .pipe(
-        Effect.mapError((cause) => fail("Failed to write pull request body temp file.", cause)),
-      );
-    const creation = yield* provider
-      .createChangeRequest({
-        cwd,
-        baseRefName: baseBranch,
-        headSelector: branch,
-        title: input.title,
-        bodyFile,
-        private: true,
-        ...(input.draft === true ? { draft: true } : {}),
-      })
-      .pipe(
-        Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)),
-        Effect.ensuring(invalidateStatus(cwd)),
-      );
-    // The PR already exists at this point, so a failed lookup only loses its metadata.
-    const created = yield* findOpen.pipe(Effect.orElseSucceed(() => null));
-    return {
-      status: "created" as const,
-      ...createdHead(creation, created),
-      baseBranch: created?.baseRefName ?? baseBranch,
-      headBranch: created?.headRefName ?? branch,
-      title: created?.title ?? input.title,
-    };
   });
 
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
@@ -3223,7 +3089,7 @@ export const make = Effect.gen(function* () {
     "GitManager.createPullRequest",
   )(function* (input) {
     const opening =
-      input.private === true ? openPrivatePullRequest(input) : pushAndOpenPullRequest(input);
+      input.private === true ? refusePrivatePullRequest(input.cwd) : pushAndOpenPullRequest(input);
     const result = yield* input.pushHooks === undefined
       ? opening
       : opening.pipe(

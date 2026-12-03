@@ -486,15 +486,6 @@ export const make = Effect.gen(function* () {
           ),
         ),
 
-    listChangeRequestStats: (input) =>
-      cli
-        .listPullRequestStats({
-          cwd: input.cwd,
-          host: input.host,
-          changeRequests: input.changeRequests,
-        })
-        .pipe(Effect.mapError(fail("listChangeRequestStats"))),
-
     getChangeRequestSummary: (input) =>
       cli.getPullRequestSummary(input).pipe(
         Effect.map((summary) => ({
@@ -515,9 +506,6 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(fail("getChangeRequestWatchFingerprint"))),
 
     changeRequestEvents: (input) => cli.pullRequestEvents(input),
-
-    getChangeRequestPreview: (input) =>
-      cli.getPullRequestPreview(input).pipe(Effect.mapError(fail("getChangeRequestPreview"))),
 
     getChangeRequestChecks: (input) =>
       cli.revalidateChecks(input, readChecks(input)).pipe(
@@ -695,17 +683,6 @@ export const make = Effect.gen(function* () {
 
     getDiff: (input) => cli.getPullRequestDiff(input).pipe(Effect.mapError(fail("getDiff"))),
 
-    getDiffFileContents: (input) =>
-      cli.getPullRequestDiffFileContents(input).pipe(Effect.mapError(fail("getDiffFileContents"))),
-
-    getFilesViewed: (input) =>
-      cli.getPullRequestFilesViewed(input).pipe(Effect.mapError(fail("getFilesViewed"))),
-
-    getFileStats: (input) =>
-      cli.getPullRequestFileStats(input).pipe(Effect.mapError(fail("getFileStats"))),
-    setFilesViewed: (input) =>
-      cli.setPullRequestFilesViewed(input).pipe(Effect.mapError(fail("setFilesViewed"))),
-
     listReviewerCandidates: (input) =>
       cli.listReviewerCandidates(input).pipe(Effect.mapError(fail("listReviewerCandidates"))),
 
@@ -720,20 +697,6 @@ export const make = Effect.gen(function* () {
           requested: input.requested,
         })
         .pipe(Effect.mapError(fail("setReviewerRequest"))),
-
-    listLabelCandidates: (input) =>
-      cli.listLabelCandidates(input).pipe(Effect.mapError(fail("listLabelCandidates"))),
-
-    listRepositoryLabels: (input) =>
-      cli.listRepositoryLabels(input).pipe(Effect.mapError(fail("listRepositoryLabels"))),
-
-    searchRepositoryAuthors: (input) =>
-      cli.searchRepositoryAuthors(input).pipe(Effect.mapError(fail("searchRepositoryAuthors"))),
-
-    searchRepositoryReferences: (input) =>
-      cli
-        .searchRepositoryReferences(input)
-        .pipe(Effect.mapError(fail("searchRepositoryReferences"))),
 
     setLabels: (input) =>
       cli
@@ -788,19 +751,6 @@ export const make = Effect.gen(function* () {
 
     comment: (input) => cli.commentOnPullRequest(input).pipe(Effect.mapError(fail("comment"))),
 
-    updateComment: (input) =>
-      cli
-        .updateComment({
-          cwd: input.cwd,
-          repository: input.repository,
-          host: input.host,
-          number: input.number,
-          commentId: input.commentId,
-          kind: input.kind,
-          body: input.body,
-        })
-        .pipe(Effect.mapError(fail("updateComment"))),
-
     submitReview: (input) => cli.submitReview(input).pipe(Effect.mapError(fail("submitReview"))),
 
     replyToThread: (input) =>
@@ -814,19 +764,6 @@ export const make = Effect.gen(function* () {
           body: input.body,
         })
         .pipe(Effect.mapError(fail("replyToThread"))),
-
-    setReaction: (input) =>
-      cli
-        .setReaction({
-          cwd: input.cwd,
-          repository: input.repository,
-          host: input.host,
-          number: input.number,
-          ...(input.subjectId === undefined ? {} : { subjectId: input.subjectId }),
-          content: input.content,
-          reacted: input.reacted,
-        })
-        .pipe(Effect.mapError(fail("setReaction"))),
 
     setThreadResolution: (input) =>
       cli

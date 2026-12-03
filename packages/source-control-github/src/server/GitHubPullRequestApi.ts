@@ -28,25 +28,19 @@ import {
   type PullRequestAction,
   type PullRequestStackHead,
   type PullRequestActor,
-  type PullRequestReferenceCandidate,
   type PullRequestComment,
   type PullRequestCommit,
-  type PullRequestFileViewed,
   type PullRequestInvolvement,
   type PullRequestListFilters,
   type PullRequestListState,
   type PullRequestMergeMethod,
   type PullRequestOmittedFileStat,
-  type PullRequestReactionContent,
   type PullRequestReviewCommentDraft,
   type PullRequestReviewVerdict,
   type PullRequestReviewerCandidateList,
   type PullRequestReviewerKind,
-  type PullRequestLabel,
-  type PullRequestLabelCandidateList,
   type PullRequestThreadCommentsResult,
   type PullRequestUpdateMethod,
-  type PullRequestPreview,
 } from "@hobotnica/contracts";
 
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
@@ -75,29 +69,20 @@ import {
   decodeWorkflowRunsJson,
   decodeUnfinishedWorkflowRunsJson,
   type GitHubPullRequestCore,
-  type GitHubPullRequestFileStat,
   type GitHubPullRequestWatchFingerprint,
   isSubjectOfPullRequest,
   LenientPullRequestList,
   LenientPullRequestSearch,
   pageRows,
   pullRequestLookup,
-  toLabelCandidates,
-  toRepositoryAuthors,
-  toRepositoryReferences,
-  referenceSearchQuery,
   searchPhrase,
-  toRepositoryLabels,
   toPullRequestActivityPage,
   toPullRequestActionSummary,
   toPullRequestCommitStats,
   toPullRequestCheckContextsPage,
   toPullRequestCore,
-  toPullRequestFilesViewedPage,
-  toPullRequestFileStatsPage,
   toPullRequestHeads,
   toPullRequestNodeId,
-  toPullRequestPreview,
   toPullRequestRows,
   toPullRequestSummary,
   toPullRequestWatchFingerprint,
@@ -112,7 +97,6 @@ import {
   decodePullRequestStacksJson,
   buildLabelRequest,
   PULL_REQUEST_SEARCH_MAX_ROWS,
-  gitHubReactionContent,
   reviewThreadConversation,
   type GitHubPullRequestActivity,
   type GitHubPullRequestActivityPage,
@@ -396,7 +380,6 @@ const WITHHELD_FILE_DIFF_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 // Withheld files are mostly minified bundles; megabyte lines would freeze the client's layout.
 const WITHHELD_FILE_MAX_LINE_LENGTH = 1_000;
 const DIFF_TIMEOUT = Duration.seconds(60);
-const DIFF_FILE_MAX_OUTPUT_BYTES = 1024 * 1024;
 
 const LIST_STATES: Record<PullRequestListState, ReadonlyArray<"OPEN" | "CLOSED" | "MERGED">> = {
   all: ["OPEN", "CLOSED", "MERGED"],
@@ -449,10 +432,8 @@ const PULL_REQUEST_FALLBACK_MAX_ROWS = 1_000;
 
 // Larger pages make GitHub drop patches and report those files as 0/0.
 const DIFF_FILES_PAGE_SIZE = 30;
-const FILES_VIEWED_MAX_PAGES = 5;
-const FILES_VIEWED_PER_REQUEST = 100;
 
-export const NODE_ID_CACHE_CAPACITY = 128;
+const NODE_ID_CACHE_CAPACITY = 128;
 
 const REVIEW_THREAD_PAGES = 10;
 
@@ -463,13 +444,6 @@ export interface GitHubPullRequestListBatch {
   readonly truncated: boolean;
   /** False for unsearchable pages returned in `gh` order. */
   readonly continues: boolean;
-}
-
-export interface GitHubPullRequestStat {
-  readonly repository: string;
-  readonly number: number;
-  readonly additions: number;
-  readonly deletions: number;
 }
 
 /** Four parallel batches of 25 took ~2.1s; one batch of 100 took ~5.2s. */
@@ -491,16 +465,6 @@ export interface GitHubPullRequestDiffSlice {
   readonly nextCursor: string | null;
   readonly omittedFileStats?: ReadonlyArray<PullRequestOmittedFileStat>;
   readonly withheldFilesReadable?: boolean;
-}
-
-export interface GitHubPullRequestFilesViewed {
-  readonly files: ReadonlyArray<PullRequestFileViewed>;
-  readonly truncated: boolean;
-}
-
-export interface GitHubPullRequestFileStats {
-  readonly files: ReadonlyArray<GitHubPullRequestFileStat>;
-  readonly truncated: boolean;
 }
 
 export class GitHubPullRequestApi extends Context.Service<
@@ -552,15 +516,6 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly filters?: PullRequestListFilters | undefined;
     }) => Effect.Effect<GitHubPullRequestSearchBatch, GitHubPullRequestApiError>;
 
-    readonly listPullRequestStats: (input: {
-      readonly cwd: string;
-      readonly host: string;
-      readonly changeRequests: ReadonlyArray<{
-        readonly repository: string;
-        readonly number: number;
-      }>;
-    }) => Effect.Effect<ReadonlyArray<GitHubPullRequestStat>, GitHubPullRequestApiError>;
-
     readonly getPullRequestSummary: (input: {
       readonly cwd: string;
       readonly repository: string;
@@ -584,16 +539,6 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly host: string;
       readonly number: number;
     }) => Effect.Effect<GitHubPullRequestCore, GitHubPullRequestApiError>;
-
-    readonly getPullRequestPreview: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-    }) => Effect.Effect<
-      Omit<PullRequestPreview, "projectId" | "repository">,
-      GitHubPullRequestApiError
-    >;
 
     readonly listWorkflowRunsRequiringApproval: (input: {
       readonly cwd: string;
@@ -640,46 +585,6 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly raw?: boolean;
     }) => Effect.Effect<GitHubPullRequestDiffSlice, GitHubPullRequestApiError>;
 
-    readonly getPullRequestDiffFileContents: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-      readonly commit?: string | undefined;
-      readonly changeType: "change" | "rename-pure" | "rename-changed" | "new" | "deleted";
-      readonly oldPath: string;
-      readonly newPath: string;
-    }) => Effect.Effect<
-      { readonly oldContents: string; readonly newContents: string },
-      GitHubPullRequestApiError
-    >;
-
-    readonly getPullRequestFilesViewed: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-    }) => Effect.Effect<GitHubPullRequestFilesViewed, GitHubPullRequestApiError>;
-
-    readonly getPullRequestFileStats: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-    }) => Effect.Effect<GitHubPullRequestFileStats, GitHubPullRequestApiError>;
-
-    /**
-     * GitHub takes a single path per mutation, so a burst is batched with aliases into one
-     * document rather than one subprocess per press.
-     */
-    readonly setPullRequestFilesViewed: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-      readonly files: ReadonlyArray<{ readonly path: string; readonly viewed: boolean }>;
-    }) => Effect.Effect<void, GitHubPullRequestApiError>;
-
     readonly listReviewThreadComments: (input: {
       readonly cwd: string;
       readonly repository: string;
@@ -723,46 +628,6 @@ export class GitHubPullRequestApi extends Context.Service<
       }>;
       readonly requested: boolean;
     }) => Effect.Effect<void, GitHubPullRequestApiError>;
-
-    readonly listLabelCandidates: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-    }) => Effect.Effect<PullRequestLabelCandidateList, GitHubPullRequestApiError>;
-
-    readonly listRepositoryLabels: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly query?: string | undefined;
-    }) => Effect.Effect<
-      { readonly items: ReadonlyArray<PullRequestLabel>; readonly truncated: boolean },
-      GitHubPullRequestApiError
-    >;
-
-    readonly searchRepositoryAuthors: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly query?: string | undefined;
-    }) => Effect.Effect<
-      { readonly items: ReadonlyArray<PullRequestActor>; readonly truncated: boolean },
-      GitHubPullRequestApiError
-    >;
-
-    readonly searchRepositoryReferences: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly query?: string | undefined;
-    }) => Effect.Effect<
-      {
-        readonly items: ReadonlyArray<PullRequestReferenceCandidate>;
-        readonly truncated: boolean;
-      },
-      GitHubPullRequestApiError
-    >;
 
     readonly setLabels: (input: {
       readonly cwd: string;
@@ -837,16 +702,6 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly resolved: boolean;
     }) => Effect.Effect<void, GitHubPullRequestApiError>;
 
-    readonly setReaction: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-      readonly subjectId?: string | undefined;
-      readonly content: PullRequestReactionContent;
-      readonly reacted: boolean;
-    }) => Effect.Effect<void, GitHubPullRequestApiError>;
-
     readonly updatePullRequest: (input: {
       readonly maintainerCanModify?: boolean | undefined;
       readonly cwd: string;
@@ -855,16 +710,6 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly number: number;
       readonly title?: string | undefined;
       readonly body?: string | undefined;
-    }) => Effect.Effect<void, GitHubPullRequestApiError>;
-
-    readonly updateComment: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-      readonly commentId: string;
-      readonly kind: "issue-comment" | "review-comment";
-      readonly body: string;
     }) => Effect.Effect<void, GitHubPullRequestApiError>;
   }
 >()("@hobotnica/source-control-github/server/GitHubPullRequestApi") {}
@@ -1057,24 +902,6 @@ function searchQuery(input: {
     ...repositories.map((repository) => `repo:${repository}`),
   ].join(" ");
 }
-
-const decodeRevisionRefs = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      sha: Schema.optional(Schema.String),
-      parents: Schema.optional(Schema.Array(Schema.Struct({ sha: Schema.String }))),
-      base: Schema.optional(Schema.Struct({ sha: Schema.String })),
-      head: Schema.optional(Schema.Struct({ sha: Schema.String })),
-    }),
-  ),
-);
-
-/** Where a pull request's head forked off its base, the commit its patch is computed from. */
-const decodeMergeBase = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({ merge_base_commit: Schema.Struct({ sha: Schema.String }) }),
-  ),
-);
 
 // GitHub has no fast-forward-only merge; the service refuses methods a host does not advertise.
 const GRAPHQL_MERGE_METHODS: Partial<
@@ -1490,106 +1317,6 @@ export const make = Effect.gen(function* () {
       );
   };
 
-  const getPullRequestDiffFileContents: GitHubPullRequestApi["Service"]["getPullRequestDiffFileContents"] =
-    Effect.fn("GitHubPullRequestApi.getPullRequestDiffFileContents")(function* (input) {
-      if (input.commit !== undefined && !isCommitSha(input.commit)) {
-        return yield* new GitHubDiffCommitError({ cwd: input.cwd });
-      }
-      const { owner, name } = parseRepositorySelector(input.repository);
-      const refsResponse = yield* api.rest({
-        host: input.host,
-        operation: "getPullRequestDiffFileContents",
-        path:
-          input.commit === undefined
-            ? `repos/${owner}/${name}/pulls/${input.number}`
-            : `repos/${owner}/${name}/commits/${input.commit}`,
-        timeout: DIFF_TIMEOUT,
-      });
-      const refs = decodeRevisionRefs(refsResponse.body);
-      const baseRef = Option.isSome(refs)
-        ? input.commit === undefined
-          ? refs.value.base?.sha
-          : (refs.value.parents?.[0]?.sha ?? "")
-        : undefined;
-      const headRef = Option.isSome(refs)
-        ? input.commit === undefined
-          ? refs.value.head?.sha
-          : refs.value.sha
-        : undefined;
-      const rootCommitNewFile =
-        input.commit !== undefined && input.changeType === "new" && baseRef === "";
-      if (
-        headRef === undefined ||
-        (!rootCommitNewFile && (baseRef === undefined || !isCommitSha(baseRef))) ||
-        !isCommitSha(headRef)
-      ) {
-        return yield* new GitHubDiffRevisionsUnavailableError({
-          cwd: input.cwd,
-          number: input.number,
-          ...(input.commit === undefined ? {} : { commit: input.commit }),
-        });
-      }
-      // A pull request's patch runs from the merge base, and the base branch may have moved on
-      // since, so its old side is read there. Page 2 of a compare leaves out the file list; a
-      // failed read falls back to the base branch tip.
-      const oldRef =
-        input.commit === undefined && input.changeType !== "new"
-          ? yield* api
-              .rest({
-                host: input.host,
-                operation: "getPullRequestDiffFileContents",
-                path: `repos/${owner}/${name}/compare/${baseRef}...${headRef}?per_page=1&page=2`,
-                timeout: DIFF_TIMEOUT,
-              })
-              .pipe(
-                Effect.map((response) =>
-                  decodeMergeBase(response.body).pipe(
-                    Option.map((compare) => compare.merge_base_commit.sha),
-                    Option.filter(isCommitSha),
-                    Option.getOrElse(() => baseRef ?? ""),
-                  ),
-                ),
-                Effect.orElseSucceed(() => baseRef ?? ""),
-              )
-          : (baseRef ?? "");
-
-      const readFile = (revision: string, filePath: string) =>
-        api
-          .rest({
-            host: input.host,
-            operation: "getPullRequestDiffFileContents",
-            accept: "application/vnd.github.raw+json",
-            path: `repos/${owner}/${name}/contents/${filePath
-              .split("/")
-              .map(encodeURIComponent)
-              .join("/")}?ref=${encodeURIComponent(revision)}`,
-            maxResponseBytes: DIFF_FILE_MAX_OUTPUT_BYTES,
-            timeout: DIFF_TIMEOUT,
-          })
-          .pipe(
-            Effect.flatMap((response) =>
-              response.truncated || response.body.includes("\0") || response.invalidUtf8
-                ? Effect.fail(
-                    new GitHubDiffFileContentsUnavailableError({
-                      cwd: input.cwd,
-                      path: filePath,
-                      reason: response.truncated ? "oversized" : "binary",
-                    }),
-                  )
-                : Effect.succeed(response.body),
-            ),
-          );
-
-      const [oldContents, newContents] = yield* Effect.all(
-        [
-          input.changeType === "new" ? Effect.succeed("") : readFile(oldRef, input.oldPath),
-          input.changeType === "deleted" ? Effect.succeed("") : readFile(headRef, input.newPath),
-        ],
-        { concurrency: 2 },
-      );
-      return { oldContents, newContents };
-    });
-
   /** Older Enterprise servers may lack `isRequired`. */
   const asksRequired = (host: string) => host.toLowerCase() === "github.com";
 
@@ -1986,16 +1713,9 @@ export const make = Effect.gen(function* () {
       );
     };
 
-  const statsResolver = GraphQLResolver.aliased(client.PullRequestStats, {
-    batchKey: GitHubGraphQlClient.batchKey,
-  }).pipe(RequestResolver.batchN(STAT_ALIASES_PER_REQUEST));
   const stackMembershipResolver = GraphQLResolver.aliased(client.PullRequestStackMembership, {
     batchKey: GitHubGraphQlClient.batchKey,
   }).pipe(RequestResolver.batchN(STAT_ALIASES_PER_REQUEST));
-  // GitHub has no bulk viewed-file mutation; aliases combine individual paths into one request.
-  const setFileViewedResolver = GraphQLResolver.aliased(client.SetFileViewed, {
-    batchKey: GitHubGraphQlClient.batchKey,
-  }).pipe(RequestResolver.batchN(FILES_VIEWED_PER_REQUEST));
 
   return GitHubPullRequestApi.of({
     withVerifiedCredential,
@@ -2211,58 +1931,11 @@ export const make = Effect.gen(function* () {
       };
     }),
 
-    listPullRequestStats: Effect.fn("GitHubPullRequestApi.listPullRequestStats")(
-      function* (input) {
-        const lookups = input.changeRequests.map((changeRequest) => ({
-          changeRequest,
-          lookup: pullRequestLookup(changeRequest),
-        }));
-        if (lookups.some(({ lookup }) => lookup === null)) {
-          return yield* new GitHubRepositorySelectorError({
-            cwd: input.cwd,
-            operation: "listPullRequestStats",
-          });
-        }
-        const stats = yield* Effect.forEach(
-          lookups,
-          ({ changeRequest, lookup }) =>
-            GraphQLResolver.request(lookup!, statsResolver).pipe(
-              Effect.map((result) => {
-                const pullRequest = result.repository?.pullRequest;
-                return pullRequest == null
-                  ? []
-                  : [{ ...changeRequest, ...pullRequest } satisfies GitHubPullRequestStat];
-              }),
-              Effect.catchIf(isNotFoundOnly, () => Effect.succeed([])),
-            ),
-          { concurrency: "unbounded" },
-        );
-        return stats.flat();
-      },
-      (effect, input) =>
-        effect.pipe((effect) =>
-          batchedRead({ ...input, operation: "listPullRequestStats" }, effect),
-        ),
-    ),
-
     getPullRequestSummary,
     getPullRequestWatchFingerprint,
     pullRequestEvents: yield* GitHubPullRequestEvents.make,
 
     getPullRequestDetail,
-    getPullRequestPreview: Effect.fn("GitHubPullRequestApi.getPullRequestPreview")(
-      function (input) {
-        const { owner, name } = parseRepositorySelector(input.repository);
-        const operation = "getPullRequestPreview";
-        return client
-          .PullRequestPreview({ owner, name, number: input.number })
-          .pipe(
-            graphql({ ...input, operation }),
-            Effect.map(toPullRequestPreview),
-            Effect.flatMap(found({ ...input, operation })),
-          );
-      },
-    ),
     listWorkflowRunsRequiringApproval,
     listUnfinishedWorkflowRuns: Effect.fn("GitHubPullRequestApi.listUnfinishedWorkflowRuns")(
       function (input) {
@@ -2482,8 +2155,6 @@ export const make = Effect.gen(function* () {
       );
     }),
 
-    getPullRequestDiffFileContents,
-
     getReviewThreadComments: Effect.fn("GitHubPullRequestApi.getReviewThreadComments")(
       function (input) {
         const { owner, name } = parseRepositorySelector(input.repository);
@@ -2641,70 +2312,6 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.asVoid);
     }),
-
-    listLabelCandidates: Effect.fn("GitHubPullRequestApi.listLabelCandidates")(function (input) {
-      const { owner, name } = parseRepositorySelector(input.repository);
-      const operation = "listLabelCandidates";
-      return client
-        .LabelCandidates({ owner, name, number: input.number })
-        .pipe(
-          graphql({ ...input, operation, allowReserve: true }),
-          Effect.map(toLabelCandidates),
-          Effect.flatMap(found({ ...input, operation })),
-        );
-    }),
-
-    listRepositoryLabels: Effect.fn("GitHubPullRequestApi.listRepositoryLabels")(function (input) {
-      const { owner, name } = parseRepositorySelector(input.repository);
-      const operation = "listRepositoryLabels";
-      return client
-        .RepositoryLabels({ owner, name, query: input.query ?? null })
-        .pipe(
-          graphql({ ...input, operation, allowReserve: true }),
-          Effect.map(toRepositoryLabels),
-          Effect.flatMap(found({ ...input, operation })),
-        );
-    }),
-
-    searchRepositoryAuthors: Effect.fn("GitHubPullRequestApi.searchRepositoryAuthors")(
-      function (input) {
-        const { owner, name } = parseRepositorySelector(input.repository);
-        const operation = "searchRepositoryAuthors";
-        return client
-          .RepositoryAuthors({ owner, name, query: input.query ?? null })
-          .pipe(
-            graphql({ ...input, operation, allowReserve: true }),
-            Effect.map(toRepositoryAuthors),
-            Effect.flatMap(found({ ...input, operation })),
-          );
-      },
-    ),
-
-    searchRepositoryReferences: Effect.fn("GitHubPullRequestApi.searchRepositoryReferences")(
-      function (input) {
-        const { owner, name } = parseRepositorySelector(input.repository);
-        const parsed = /^\d+$/.test(input.query ?? "") ? Number(input.query) : 0;
-        // GraphQL validates `$number: Int!` even when `@include` skips the lookup.
-        const exact = parsed > 0 && parsed <= 2_147_483_647;
-        const search = (lookup: boolean) =>
-          client.RepositoryReferences({
-            owner,
-            name,
-            q: referenceSearchQuery(input.repository, input.query),
-            number: lookup ? parsed : 0,
-            exact: lookup,
-          });
-        return search(exact).pipe(
-          // A missing number fails the whole query, which would discard the search results.
-          Effect.catchIf(
-            (error) => exact && isNotFoundOnly(error),
-            () => search(false),
-          ),
-          graphql({ ...input, operation: "searchRepositoryReferences", allowReserve: true }),
-          Effect.map(toRepositoryReferences),
-        );
-      },
-    ),
 
     setLabels: Effect.fn("GitHubPullRequestApi.setLabels")(function (input) {
       const { owner, name } = parseRepositorySelector(input.repository);
@@ -3297,88 +2904,6 @@ export const make = Effect.gen(function* () {
       );
     }),
 
-    getPullRequestFilesViewed: Effect.fn("GitHubPullRequestApi.getPullRequestFilesViewed")(
-      function (input) {
-        const { owner, name } = parseRepositorySelector(input.repository);
-        const target = { ...input, operation: "getPullRequestFilesViewed" };
-        return readPages(
-          GraphQLClient.pages(client.PullRequestFilesViewed, {
-            variables: { owner, name, number: input.number },
-            connection: (result) => {
-              const page = toPullRequestFilesViewedPage(result);
-              return {
-                ...page,
-                pageInfo: { hasNextPage: page.nextCursor !== null, endCursor: page.nextCursor },
-              };
-            },
-          }),
-          {
-            ...target,
-            maxPages: FILES_VIEWED_MAX_PAGES,
-            hasNextPage: (page) => page.nextCursor !== null,
-          },
-        ).pipe(
-          graphql(target),
-          Effect.map(({ pages, truncated }) => ({
-            files: pages.flatMap((page) => page.files),
-            truncated,
-          })),
-        );
-      },
-    ),
-
-    getPullRequestFileStats: Effect.fn("GitHubPullRequestApi.getPullRequestFileStats")(
-      function (input) {
-        const { owner, name } = parseRepositorySelector(input.repository);
-        const target = { ...input, operation: "getPullRequestFileStats" };
-        return readPages(
-          GraphQLClient.pages(client.PullRequestFileStats, {
-            variables: { owner, name, number: input.number },
-            connection: (result) => {
-              const page = toPullRequestFileStatsPage(result);
-              return {
-                ...page,
-                pageInfo: { hasNextPage: page.nextCursor !== null, endCursor: page.nextCursor },
-              };
-            },
-          }),
-          {
-            ...target,
-            maxPages: FILES_VIEWED_MAX_PAGES,
-            hasNextPage: (page) => page.nextCursor !== null,
-          },
-        ).pipe(
-          graphql(target),
-          Effect.map(({ pages, truncated }) => ({
-            files: pages.flatMap((page) => page.files),
-            truncated,
-          })),
-        );
-      },
-    ),
-
-    setPullRequestFilesViewed: Effect.fn("GitHubPullRequestApi.setPullRequestFilesViewed")(
-      function (input) {
-        if (input.files.length === 0) return Effect.void;
-        const target = { ...input, operation: "setPullRequestFilesViewed" };
-        return pullRequestNodeId(target).pipe(
-          Effect.flatMap((pullRequestId) =>
-            // Top-level mutation fields run in order, so the last toggle for a path wins.
-            Effect.forEach(
-              input.files,
-              (file) =>
-                GraphQLResolver.request(
-                  { pullRequestId, path: file.path, viewed: file.viewed },
-                  setFileViewedResolver,
-                ),
-              { concurrency: "unbounded", discard: true },
-            ),
-          ),
-          graphql(target),
-        );
-      },
-    ),
-
     setReviewThreadResolution: Effect.fn("GitHubPullRequestApi.setReviewThreadResolution")(
       function (input) {
         const target = { ...input, operation: "setReviewThreadResolution" };
@@ -3392,39 +2917,6 @@ export const make = Effect.gen(function* () {
         );
       },
     ),
-
-    setReaction: Effect.fn("GitHubPullRequestApi.setReaction")(function (input) {
-      const givenSubjectId = input.subjectId;
-      const subjectId =
-        givenSubjectId === undefined
-          ? pullRequestNodeId({ ...input, operation: "setReaction" })
-          : subjectBelongsToPullRequest({
-              ...input,
-              subjectId: givenSubjectId,
-              operation: "setReaction",
-            }).pipe(
-              Effect.flatMap((belongs) =>
-                belongs
-                  ? Effect.succeed(givenSubjectId)
-                  : Effect.fail(
-                      new GitHubSubjectScopeError({
-                        cwd: input.cwd,
-                        operation: "setReaction",
-                      }),
-                    ),
-              ),
-            );
-      return subjectId.pipe(
-        Effect.flatMap((subjectId) => {
-          const variables = { subjectId, content: gitHubReactionContent(input.content) };
-          return (
-            input.reacted
-              ? client.AddReaction(variables).pipe(Effect.asVoid)
-              : client.RemoveReaction(variables).pipe(Effect.asVoid)
-          ).pipe(graphql({ ...input, operation: "setReaction" }));
-        }),
-      );
-    }),
 
     updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function (input) {
       return pullRequestNodeId({ ...input, operation: "updatePullRequest" }).pipe(
@@ -3441,36 +2933,6 @@ export const make = Effect.gen(function* () {
             .pipe(graphql({ ...input, operation: "updatePullRequest" })),
         ),
         Effect.asVoid,
-      );
-    }),
-
-    updateComment: Effect.fn("GitHubPullRequestApi.updateComment")(function (input) {
-      return subjectBelongsToPullRequest({
-        cwd: input.cwd,
-        repository: input.repository,
-        host: input.host,
-        number: input.number,
-        subjectId: input.commentId,
-        operation: "updateComment",
-      }).pipe(
-        Effect.flatMap((belongs) =>
-          belongs
-            ? Effect.succeed(input.commentId)
-            : Effect.fail(
-                new GitHubSubjectScopeError({
-                  cwd: input.cwd,
-                  operation: "updateComment",
-                }),
-              ),
-        ),
-        Effect.flatMap((commentId) => {
-          const variables = { commentId, body: input.body };
-          return (
-            input.kind === "issue-comment"
-              ? client.UpdateIssueComment(variables).pipe(Effect.asVoid)
-              : client.UpdateReviewComment(variables).pipe(Effect.asVoid)
-          ).pipe(graphql({ ...input, operation: "updateComment" }));
-        }),
       );
     }),
   });

@@ -83,7 +83,7 @@ import { runRanAfter } from "@hobotnica/shared/orchestrationV2ThreadError";
 import { formatThreadLink } from "@hobotnica/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@hobotnica/shared/threadPullRequests";
 import {
-  normalizeThreadPullRequestKey,
+  threadPullRequestIdentityOf,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as Cause from "effect/Cause";
@@ -1028,9 +1028,7 @@ function threadPullRequests(
       )
       .slice(0, THREAD_PULL_REQUEST_PREVIEW_LIMIT)
       .map((link) => ({
-        host: normalizeThreadPullRequestKey(link).host,
-        repository: link.repository,
-        number: link.number,
+        ...threadPullRequestIdentityOf(link),
         url: link.url,
         source: link.source,
         state: link.snapshot?.state ?? null,

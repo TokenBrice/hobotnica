@@ -14,6 +14,8 @@ import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import {
   threadPullRequestKeyOf,
   normalizeThreadPullRequestKey,
+  threadPullRequestIdentityOf,
+  threadPullRequestReferenceOf,
   threadPullRequestKeysEqual,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
@@ -192,12 +194,8 @@ interface LinkEntry {
   readonly link: ThreadPullRequestLink;
 }
 
-const referenceOf = ({ thread, link }: LinkEntry) => ({
-  projectId: thread.projectId,
-  host: normalizeThreadPullRequestKey(link).host,
-  repository: link.repository,
-  number: link.number,
-});
+const referenceOf = ({ thread, link }: LinkEntry) =>
+  threadPullRequestReferenceOf(thread.projectId, link);
 
 /** Pauses and batching both belong to a project's host. */
 const pauseKeyOf = (entry: LinkEntry) => {
@@ -465,11 +463,7 @@ export const make = Effect.gen(function* () {
         !stacksEqual(link.stack, nextStack);
       // Persist siblings before terminal snapshots trigger settlement; settled threads get snapshots without new links.
       for (const layer of isUnsettled(thread) ? (fetchedStack?.stack?.layers ?? []) : []) {
-        const layerKey = {
-          host: normalizeThreadPullRequestKey(link).host,
-          repository: link.repository,
-          number: layer.number,
-        };
+        const layerKey = { ...threadPullRequestIdentityOf(link), number: layer.number };
         const dedupeKey = `${thread.id}:${threadPullRequestKeyOf(layerKey)}`;
         if (linkedThisSweep.has(dedupeKey)) continue;
         // Tombstones count as present: a dismissed layer is never re-added.
@@ -499,9 +493,7 @@ export const make = Effect.gen(function* () {
           type: "thread.pull-request-link.sync",
           commandId: CommandId.make(`server:pr-sync:${thread.id}:${uuid}`),
           threadId: thread.id,
-          host: normalizeThreadPullRequestKey(link).host,
-          repository: link.repository,
-          number: link.number,
+          ...threadPullRequestIdentityOf(link),
           snapshot: { ...fields, syncedAt: nowIso },
           stack: nextStack,
         });

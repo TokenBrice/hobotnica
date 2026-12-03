@@ -76,13 +76,13 @@ export const AssigneesNodesUser = Schema.Struct({
 export interface AssigneesNodesUser extends Schema.Struct.Type<typeof AssigneesNodesUser.fields> {}
 
 /** A label for categorizing Issues, Pull Requests, Milestones, or Discussions with a given Repository. */
-export const NodesLabelsNodesLabel = Schema.Struct({
+export const NodesLabel = Schema.Struct({
   /** Identifies the label name. */
   name: Schema.String,
   /** Identifies the label color. */
   color: Schema.String
 })
-export interface NodesLabelsNodesLabel extends Schema.Struct.Type<typeof NodesLabelsNodesLabel.fields> {}
+export interface NodesLabel extends Schema.Struct.Type<typeof NodesLabel.fields> {}
 
 /** A list of users. */
 export const IssueDetailFieldsAssigneesUserConnection = Schema.Struct({
@@ -98,7 +98,7 @@ export const IssueDetailFieldsLabelsLabelConnection = Schema.Struct({
   /** Information to aid in pagination. */
   pageInfo: SearchPageInfoPageInfo,
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesLabelsNodesLabel)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesLabel)))
 })
 export interface IssueDetailFieldsLabelsLabelConnection extends Schema.Struct.Type<typeof IssueDetailFieldsLabelsLabelConnection.fields> {}
 
@@ -186,7 +186,7 @@ export const Actor = Schema.Struct({
 export interface Actor extends Schema.Struct.Type<typeof Actor.fields> {}
 
 /** Represents a comment on an Issue. */
-export const NodesIssueComment = Schema.Struct({
+export const IssueComment = Schema.Struct({
   /** The Node ID of the IssueComment object */
   id: Shared.ID,
   /** The actor who authored the comment. */
@@ -200,7 +200,7 @@ export const NodesIssueComment = Schema.Struct({
   /** A list of reactions grouped by content left on the subject. */
   reactionGroups: Schema.NullOr(Schema.Array(ReactionGroup))
 })
-export interface NodesIssueComment extends Schema.Struct.Type<typeof NodesIssueComment.fields> {}
+export interface IssueComment extends Schema.Struct.Type<typeof IssueComment.fields> {}
 
 /** The connection type for IssueComment. */
 export const IssueDetailFieldsCommentsIssueCommentConnection = Schema.Struct({
@@ -209,7 +209,7 @@ export const IssueDetailFieldsCommentsIssueCommentConnection = Schema.Struct({
   /** Information to aid in pagination. */
   pageInfo: CommentsPageInfoPageInfo,
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesIssueComment)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(IssueComment)))
 })
 export interface IssueDetailFieldsCommentsIssueCommentConnection extends Schema.Struct.Type<typeof IssueDetailFieldsCommentsIssueCommentConnection.fields> {}
 
@@ -521,7 +521,7 @@ export interface NodesAssigneesUserConnection extends Schema.Struct.Type<typeof 
 /** The connection type for Label. */
 export const NodesLabelsLabelConnection = Schema.Struct({
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesLabelsNodesLabel)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesLabel)))
 })
 export interface NodesLabelsLabelConnection extends Schema.Struct.Type<typeof NodesLabelsLabelConnection.fields> {}
 
@@ -653,7 +653,7 @@ export const IssueCommentsIssueCommentConnection = Schema.Struct({
   /** Information to aid in pagination. */
   pageInfo: CommentsPageInfoPageInfo,
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesIssueComment)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(IssueComment)))
 })
 export interface IssueCommentsIssueCommentConnection extends Schema.Struct.Type<typeof IssueCommentsIssueCommentConnection.fields> {}
 
@@ -796,254 +796,6 @@ export const IssueNodeId = GraphQL.query("IssueNodeId", {
 export declare namespace IssueNodeId {
   export type Variables = typeof IssueNodeId.variables.Type
   export type Result = typeof IssueNodeId.result.Type
-}
-
-/** An Issue is a place to discuss ideas, enhancements, tasks, and bugs for a project. */
-export const IssueCommentScopeRepositoryIssueIssue = Schema.Struct({
-  /** The Node ID of the Issue object */
-  id: Shared.ID
-})
-export interface IssueCommentScopeRepositoryIssueIssue extends Schema.Struct.Type<typeof IssueCommentScopeRepositoryIssueIssue.fields> {}
-
-/** A repository contains the content for a project. */
-export const IssueCommentScopeRepositoryRepository = Schema.Struct({
-  /** Returns a single issue from the current repository by number. */
-  issue: Schema.NullOr(IssueCommentScopeRepositoryIssueIssue)
-})
-export interface IssueCommentScopeRepositoryRepository extends Schema.Struct.Type<typeof IssueCommentScopeRepositoryRepository.fields> {}
-
-/** Represents a comment on an Issue. */
-export const NodeIssueComment = Schema.Struct({
-  __typename: Schema.Literal("IssueComment"),
-  /** Identifies the issue associated with the comment. */
-  issue: IssueCommentScopeRepositoryIssueIssue
-})
-export interface NodeIssueComment extends Schema.Struct.Type<typeof NodeIssueComment.fields> {}
-
-/** An object with an ID. */
-export const NodeOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.Node>()(["IssueComment"])
-})
-export interface NodeOther extends Schema.Struct.Type<typeof NodeOther.fields> {}
-
-/** `query IssueCommentScope` */
-export const IssueCommentScope = GraphQL.query("IssueCommentScope", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "number", body: "Int!" },
-      { name: "commentId", body: "ID!" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){issue(number:$", "number", "){id}}"] },
-      { name: "node", body: ["(id:$", "commentId", "){__typename...on IssueComment{issue{id}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    number: Shared.Int,
-    commentId: Shared.ID
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(IssueCommentScopeRepositoryRepository),
-    /** Fetches an object given its ID. */
-    node: Schema.NullOr(Schema.Union([
-      NodeIssueComment,
-      NodeOther
-    ]))
-  })
-})
-export declare namespace IssueCommentScope {
-  export type Variables = typeof IssueCommentScope.variables.Type
-  export type Result = typeof IssueCommentScope.result.Type
-}
-
-/** Information about pagination in a connection. */
-export const LabelsPageInfoPageInfo = Schema.Struct({
-  /** When paginating forwards, are there more items? */
-  hasNextPage: Schema.Boolean
-})
-export interface LabelsPageInfoPageInfo extends Schema.Struct.Type<typeof LabelsPageInfoPageInfo.fields> {}
-
-/** A label for categorizing Issues, Pull Requests, Milestones, or Discussions with a given Repository. */
-export const RepositoryLabelsNodesLabel = Schema.Struct({
-  /** Identifies the label name. */
-  name: Schema.String,
-  /** Identifies the label color. */
-  color: Schema.String,
-  /** A brief description of this label. */
-  description: Schema.NullOr(Schema.String)
-})
-export interface RepositoryLabelsNodesLabel extends Schema.Struct.Type<typeof RepositoryLabelsNodesLabel.fields> {}
-
-/** The connection type for Label. */
-export const RepositoryLabelsLabelConnection = Schema.Struct({
-  /** Information to aid in pagination. */
-  pageInfo: LabelsPageInfoPageInfo,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(RepositoryLabelsNodesLabel)))
-})
-export interface RepositoryLabelsLabelConnection extends Schema.Struct.Type<typeof RepositoryLabelsLabelConnection.fields> {}
-
-/** A list of users. */
-export const AssignableUsersUserConnection = Schema.Struct({
-  /** Information to aid in pagination. */
-  pageInfo: LabelsPageInfoPageInfo,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(AssigneesNodesUser)))
-})
-export interface AssignableUsersUserConnection extends Schema.Struct.Type<typeof AssignableUsersUserConnection.fields> {}
-
-/** A repository contains the content for a project. */
-export const IssueCandidatesRepositoryRepository = Schema.Struct({
-  /** A list of labels associated with the repository. */
-  labels: Schema.NullOr(RepositoryLabelsLabelConnection),
-  /** A list of users that can be assigned to issues in this repository. */
-  assignableUsers: AssignableUsersUserConnection
-})
-export interface IssueCandidatesRepositoryRepository extends Schema.Struct.Type<typeof IssueCandidatesRepositoryRepository.fields> {}
-
-/** `query IssueCandidates` */
-export const IssueCandidates = GraphQL.query("IssueCandidates", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){labels(first:100){pageInfo{hasNextPage}nodes{name color description}}assignableUsers(first:100){pageInfo{hasNextPage}nodes{login name avatarUrl}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(IssueCandidatesRepositoryRepository)
-  })
-})
-export declare namespace IssueCandidates {
-  export type Variables = typeof IssueCandidates.variables.Type
-  export type Result = typeof IssueCandidates.result.Type
-}
-
-/** Represents a Git blob. */
-export const Blob = Schema.Struct({
-  __typename: Schema.Literal("Blob"),
-  /** UTF8 text data or null if the Blob is binary */
-  text: Schema.NullOr(Schema.String),
-  /** Indicates whether the contents is truncated */
-  isTruncated: Schema.Boolean
-})
-export interface Blob extends Schema.Struct.Type<typeof Blob.fields> {}
-
-/** Represents a Git object. */
-export const ObjectGitObjectOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.GitObject>()(["Blob"])
-})
-export interface ObjectGitObjectOther extends Schema.Struct.Type<typeof ObjectGitObjectOther.fields> {}
-
-/** Represents a Git tree entry. */
-export const TreeEntry = Schema.Struct({
-  /** Entry file name. */
-  name: Schema.String,
-  /** Entry file object. */
-  object: Schema.NullOr(Schema.Union([
-    Blob,
-    ObjectGitObjectOther
-  ]))
-})
-export interface TreeEntry extends Schema.Struct.Type<typeof TreeEntry.fields> {}
-
-/** Represents a Git tree. */
-export const Tree = Schema.Struct({
-  __typename: Schema.Literal("Tree"),
-  /** A list of tree entries. */
-  entries: Schema.NullOr(Schema.Array(TreeEntry))
-})
-export interface Tree extends Schema.Struct.Type<typeof Tree.fields> {}
-
-/** Represents a Git object. */
-export const TemplateDirectoryGitObjectOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.GitObject>()(["Tree"])
-})
-export interface TemplateDirectoryGitObjectOther extends Schema.Struct.Type<typeof TemplateDirectoryGitObjectOther.fields> {}
-
-/** A list of users. */
-export const IssueTemplatesAssigneesUserConnection = Schema.Struct({
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(ViewerUser)))
-})
-export interface IssueTemplatesAssigneesUserConnection extends Schema.Struct.Type<typeof IssueTemplatesAssigneesUserConnection.fields> {}
-
-/** The connection type for Label. */
-export const IssueTemplatesLabelsLabelConnection = Schema.Struct({
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(LabelLabel)))
-})
-export interface IssueTemplatesLabelsLabelConnection extends Schema.Struct.Type<typeof IssueTemplatesLabelsLabelConnection.fields> {}
-
-/** A repository issue template. */
-export const IssueTemplate = Schema.Struct({
-  /** The template filename. */
-  filename: Schema.String,
-  /** The template name. */
-  name: Schema.String,
-  /** The template purpose. */
-  about: Schema.NullOr(Schema.String),
-  /** The suggested issue title. */
-  title: Schema.NullOr(Schema.String),
-  /** The suggested issue body. */
-  body: Schema.NullOr(Schema.String),
-  /** The suggested assignees. */
-  assignees: IssueTemplatesAssigneesUserConnection,
-  /** The suggested issue labels */
-  labels: Schema.NullOr(IssueTemplatesLabelsLabelConnection)
-})
-export interface IssueTemplate extends Schema.Struct.Type<typeof IssueTemplate.fields> {}
-
-/** A repository contains the content for a project. */
-export const IssueTemplatesRepositoryRepository = Schema.Struct({
-  /** A Git object in the repository */
-  templateDirectory: Schema.NullOr(Schema.Union([
-    Tree,
-    TemplateDirectoryGitObjectOther
-  ])),
-  /** Returns a list of issue templates associated to the repository */
-  issueTemplates: Schema.NullOr(Schema.Array(IssueTemplate))
-})
-export interface IssueTemplatesRepositoryRepository extends Schema.Struct.Type<typeof IssueTemplatesRepositoryRepository.fields> {}
-
-/** `query IssueTemplates` */
-export const IssueTemplates = GraphQL.query("IssueTemplates", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){templateDirectory:object(expression:\"HEAD:.github/ISSUE_TEMPLATE\"){__typename...on Tree{entries{name object{__typename...on Blob{text isTruncated}}}}}issueTemplates{filename name about title body assignees(first:25){nodes{login}}labels(first:50){nodes{name}}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(IssueTemplatesRepositoryRepository)
-  })
-})
-export declare namespace IssueTemplates {
-  export type Variables = typeof IssueTemplates.variables.Type
-  export type Result = typeof IssueTemplates.result.Type
 }
 
 /** `query IssueViewer` */
@@ -1362,4 +1114,4 @@ export declare namespace SetIssueStatus {
 }
 
 /** Every operation in issues.graphql. */
-export const IssuesGraphQLGroup = GraphQLGroup.make(IssueSearch, IssueDetail, IssueComments, IssueLinkMetadata, IssueNodeId, IssueCommentScope, IssueCandidates, IssueTemplates, IssueViewer, IssueCollections, IssueSearchWithStatus, IssueDetailWithStatus, IssueStatuses, SetIssueStatus)
+export const IssuesGraphQLGroup = GraphQLGroup.make(IssueSearch, IssueDetail, IssueComments, IssueLinkMetadata, IssueNodeId, IssueViewer, IssueCollections, IssueSearchWithStatus, IssueDetailWithStatus, IssueStatuses, SetIssueStatus)

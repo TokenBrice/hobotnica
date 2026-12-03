@@ -33,22 +33,6 @@ mutation AddReviewThreadReply($threadId: ID!, $body: String!) {
   }
 }
 
-mutation AddReaction($subjectId: ID!, $content: ReactionContent!) {
-  addReaction(input: { subjectId: $subjectId, content: $content }) {
-    reaction {
-      content
-    }
-  }
-}
-
-mutation RemoveReaction($subjectId: ID!, $content: ReactionContent!) {
-  removeReaction(input: { subjectId: $subjectId, content: $content }) {
-    reaction {
-      content
-    }
-  }
-}
-
 mutation ResolveReviewThread($threadId: ID!) {
   resolveReviewThread(input: { threadId: $threadId }) {
     thread {
@@ -94,36 +78,6 @@ mutation RevertPullRequest($pullRequestId: ID!) {
     revertPullRequest {
       id
     }
-  }
-}
-
-# The two comment mutations name their comment differently; the variable is spelled the same in
-# both, so a rewrite sends one set of variables whichever kind of remark it is.
-mutation UpdateIssueComment($commentId: ID!, $body: String!) {
-  updateIssueComment(input: { id: $commentId, body: $body }) {
-    issueComment {
-      id
-    }
-  }
-}
-
-mutation UpdateReviewComment($commentId: ID!, $body: String!) {
-  updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $commentId, body: $body }) {
-    pullRequestReviewComment {
-      id
-    }
-  }
-}
-
-# Clears one file, or puts it back. GitHub has no bulk form of either mutation, so
-# `GraphQLResolver.aliased` repeats this under an alias per file and a burst of ticks is one
-# request; `$viewed` picks which of the two each alias runs.
-mutation SetFileViewed($pullRequestId: ID!, $path: String!, $viewed: Boolean!) {
-  markFileAsViewed(input: { pullRequestId: $pullRequestId, path: $path }) @include(if: $viewed) {
-    clientMutationId
-  }
-  unmarkFileAsViewed(input: { pullRequestId: $pullRequestId, path: $path }) @skip(if: $viewed) {
-    clientMutationId
   }
 }
 

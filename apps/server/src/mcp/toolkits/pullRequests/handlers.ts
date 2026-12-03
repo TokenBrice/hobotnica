@@ -41,6 +41,7 @@ import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPos
 import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
 import {
   normalizeThreadPullRequestKey,
+  threadPullRequestIdentityOf,
   resolveThreadPullRequestChains,
   threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
@@ -211,9 +212,7 @@ function entryOf(
     }
   }
   return {
-    host: normalizeThreadPullRequestKey(link).host,
-    repository: link.repository,
-    number: link.number,
+    ...threadPullRequestIdentityOf(link),
     url: link.url,
     source: link.source,
     watching: link.watch !== undefined,

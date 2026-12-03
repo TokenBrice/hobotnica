@@ -19,8 +19,9 @@ import {
   isChangeRequestCloseCommand,
 } from "../sourceControl/sourceControlDefinitions.ts";
 import {
-  normalizeThreadPullRequestKey,
+  threadPullRequestIdentityOf,
   threadPullRequestKeyOf,
+  threadPullRequestReferenceOf,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as Cause from "effect/Cause";
@@ -361,12 +362,6 @@ export const make = Effect.gen(function* () {
     }
   >();
 
-  const identityOf = (link: ThreadPullRequestLink) => ({
-    host: normalizeThreadPullRequestKey(link).host,
-    repository: link.repository,
-    number: link.number,
-  });
-
   /**
    * The orchestrator applies this only while the same watch is on, so a stop or restart
    * that lands during the host read wins.
@@ -382,7 +377,7 @@ export const make = Effect.gen(function* () {
       type: "thread.pull-request-watch.sync",
       commandId: CommandId.make(`server:pr-watch:${target.thread.id}:${uuid}`),
       threadId: target.thread.id,
-      ...identityOf(target.link),
+      ...threadPullRequestIdentityOf(target.link),
       startedAt: target.watch.startedAt,
       ...(target.watch.generation === undefined ? {} : { generation: target.watch.generation }),
       watch: next,
@@ -544,7 +539,7 @@ export const make = Effect.gen(function* () {
       type: "thread.pull-request-watch.sync",
       commandId: CommandId.make(`server:pr-watch:${first.target.thread.id}:${uuid}`),
       threadId: first.target.thread.id,
-      ...identityOf(first.target.link),
+      ...threadPullRequestIdentityOf(first.target.link),
       startedAt: first.target.watch.startedAt,
       ...(first.target.watch.generation === undefined
         ? {}
@@ -553,7 +548,7 @@ export const make = Effect.gen(function* () {
       ...checksPendingBeforeOf(first.target),
       ...(first.endedWatch === undefined ? {} : { endedWatch: first.endedWatch }),
       others: rest.map((item) => ({
-        ...identityOf(item.target.link),
+        ...threadPullRequestIdentityOf(item.target.link),
         startedAt: item.target.watch.startedAt,
         ...(item.target.watch.generation === undefined
           ? {}
@@ -683,7 +678,7 @@ export const make = Effect.gen(function* () {
 
   const referenceOf = (group: WatchGroup) => {
     const first = group.targets[0]!;
-    return { projectId: first.thread.projectId, ...identityOf(first.link) };
+    return threadPullRequestReferenceOf(first.thread.projectId, first.link);
   };
 
   const fingerprintOf = (group: WatchGroup) =>

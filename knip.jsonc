@@ -78,8 +78,8 @@
       "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
     },
     "packages/source-control-github": {
-      "entry": ["graphql.config.ts", "scripts/measure-pr-preview.ts"],
-      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!scripts/**!"],
+      "entry": ["graphql.config.ts"],
+      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!"],
       "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
     },
   },

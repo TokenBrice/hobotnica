@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { GraphQLClient, GraphQLClientError, GraphQLGroup } from "effect/graphql";
+import { GraphQLClient, GraphQLClientError } from "effect/graphql";
 import {
   IssueTrackerKind,
   normalizeIssueKey,
@@ -18,19 +18,15 @@ import {
 } from "@hobotnica/source-control-core/server/IssueTracker";
 
 import * as GitHubRest from "./GitHubRest.ts";
-import { readIssueTemplates } from "./gitHubIssueTemplates.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
 import { IssuesGraphQLGroup } from "./issues.graphql.ts";
-import { AddReaction, RemoveReaction } from "./pullRequestMutations.graphql.ts";
-import { gitHubReactionContent } from "./gitHubPullRequestJson.ts";
 import {
   ISSUE_STATES,
   planningStatusesOf,
   toPlanningState,
   decodeCreatedIssueJson,
   decodeIssueMetadataJson,
-  toIssueCandidates,
   toIssueComments,
   toIssueDetail,
   toIssueSearch,
@@ -45,7 +41,6 @@ const CAPABILITIES: IssueCapabilities = {
   labels: true,
   assignees: true,
   reactions: true,
-  templates: true,
   linkedPullRequests: true,
   events: true,
   search: true,
@@ -137,10 +132,7 @@ const FAILURE_DETAIL: Record<IssueTrackerError["reason"], string> = {
   failed: "The GitHub issue request failed.",
 };
 
-const group = GraphQLGroup.merge(
-  IssuesGraphQLGroup,
-  GraphQLGroup.make(AddReaction, RemoveReaction),
-).middleware(GitHubGraphQlClient.GitHubGraphQlAuth);
+const group = IssuesGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth);
 
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
@@ -547,61 +539,5 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(fail("setState")));
     }),
-
-    setReaction: Effect.fn("GitHubIssueTracker.setReaction")(function* (input) {
-      let subjectId: string;
-      if (input.subjectId === undefined) {
-        const target = yield* verifiedIssue(input, "setReaction");
-        subjectId = target.id;
-      } else {
-        const { owner, name, number } = yield* issue(input, "setReaction");
-        // Node ids are global: prove the comment belongs to this issue before writing.
-        const result = yield* client
-          .IssueCommentScope({ owner, name, number, commentId: input.subjectId })
-          .pipe(graphql(input.host, "setReaction"));
-        const expected = result.repository?.issue?.id;
-        if (
-          expected === undefined ||
-          result.node?.__typename !== "IssueComment" ||
-          result.node.issue.id !== expected
-        ) {
-          return yield* invalid(
-            "setReaction",
-            "The comment does not belong to the selected issue.",
-          );
-        }
-        subjectId = input.subjectId;
-      }
-      const variables = { subjectId, content: gitHubReactionContent(input.content) };
-      yield* (
-        input.reacted
-          ? client.AddReaction(variables).pipe(Effect.asVoid)
-          : client.RemoveReaction(variables).pipe(Effect.asVoid)
-      ).pipe(graphql(input.host, "setReaction"));
-    }),
-
-    listTemplates: (input) =>
-      repository(input.scope, "listTemplates").pipe(
-        Effect.flatMap(({ owner, name }) =>
-          client.IssueTemplates({ owner, name }).pipe(graphql(input.host, "listTemplates")),
-        ),
-        Effect.flatMap(({ repository }) =>
-          repository === null
-            ? Effect.fail(notFound("listTemplates"))
-            : readIssueTemplates(repository),
-        ),
-      ),
-
-    listCandidates: (input) =>
-      repository(input.scope, "listCandidates").pipe(
-        Effect.flatMap(({ owner, name }) =>
-          client.IssueCandidates({ owner, name }).pipe(graphql(input.host, "listCandidates")),
-        ),
-        Effect.flatMap(({ repository }) =>
-          repository === null
-            ? Effect.fail(notFound("listCandidates"))
-            : Effect.succeed(toIssueCandidates(repository)),
-        ),
-      ),
   } satisfies IssueTrackerApi;
 });

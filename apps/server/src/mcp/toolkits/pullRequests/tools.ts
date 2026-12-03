@@ -585,7 +585,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     watch: Schema.optionalKey(Schema.Literals(["checks", "merged"])),
     draft: Schema.optional(Schema.Boolean),
     private: Schema.optional(Schema.Boolean).annotate({
-      description: "Writers only. No push.",
+      description: "Refused before any push.",
     }),
   }),
   success: CreatePullRequestResult,

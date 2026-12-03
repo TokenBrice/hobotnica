@@ -4,9 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 import {
-  IssueTrackerAccountId,
   IssueTrackerKind,
-  type IssueTrackerProjectBinding,
   SourceControlProviderKind,
   type OrchestrationProjectShell,
   type ProjectId,
@@ -14,13 +12,9 @@ import {
 import {
   IssueTrackerError,
   type IssueTrackerApi,
-  type StandaloneIssueTrackerApi,
   type TrackerIssueDetail,
 } from "@hobotnica/source-control-core/server/IssueTracker";
-import { IssueTrackerAccount } from "@hobotnica/source-control-core/server/IssueTrackerHost";
 
-import { PersistenceSqlError } from "../persistence/Errors.ts";
-import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import { normalizeGitRemoteUrl } from "@hobotnica/shared/git";
 
 import * as ProjectService from "../project/ProjectService.ts";
@@ -29,48 +23,6 @@ import * as IssueService from "./IssueService.ts";
 import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
 
 const GITHUB = IssueTrackerKind.make("github");
-const LINEAR = IssueTrackerKind.make("linear");
-
-/** A standalone tracker shaped like Linear: its own host, team keys for scopes, `ENG-1` keys. */
-function fakeStandaloneTracker(
-  overrides: Partial<IssueTrackerApi> = {},
-): StandaloneIssueTrackerApi {
-  return {
-    ...fakeTracker({
-      getViewer: () => Effect.succeed("usr_julius"),
-      getIssue: (input) =>
-        Effect.succeed({
-          ...issue(input.key),
-          url: `https://linear.app/acme/issue/${input.key}/canonical-title`,
-          displayKey: input.key,
-          viewer: "usr_julius",
-        }),
-      ...overrides,
-    }),
-    kind: LINEAR,
-    standalone: {
-      tracker: LINEAR,
-      displayName: "Linear",
-      host: "linear.app",
-      scopeNoun: "team",
-      credential: { label: "Personal API key", helpUrl: null },
-    },
-    parseIssueUrl: (url) => {
-      const links = new Map([
-        ["https://linear.app/acme/issue/ENG-1/old-title", "acme"],
-        ["https://linear.app/acme/issue/ENG-1/issue-title", "acme"],
-        ["https://linear.app/acme/issue/ENG-1/canonical-title", "acme"],
-        ["https://linear.app/other-workspace/issue/ENG-1/old-title", "other-workspace"],
-        ["https://linear.app/other-workspace/issue/ENG-1/canonical-title", "other-workspace"],
-      ]);
-      const workspace = links.get(url.href);
-      return workspace === undefined
-        ? null
-        : { host: "linear.app", workspace, scope: "ENG", key: "ENG-1" };
-    },
-    probeCredential: () => Effect.succeed({ account: "julius", scopes: [] }),
-  };
-}
 
 function project(input: {
   readonly id: string;
@@ -139,7 +91,6 @@ function fakeTracker(overrides: Partial<IssueTrackerApi> = {}): IssueTrackerApi 
       labels: true,
       assignees: true,
       reactions: false,
-      templates: false,
       linkedPullRequests: true,
       events: true,
       search: true,
@@ -158,28 +109,12 @@ function fakeTracker(overrides: Partial<IssueTrackerApi> = {}): IssueTrackerApi 
 function makeService(input: {
   readonly projects: ReadonlyArray<OrchestrationProjectShell>;
   readonly trackers: ReadonlyArray<IssueTrackerApi>;
-  readonly bindings?: Record<string, IssueTrackerProjectBinding>;
-  readonly readBindings?: ReturnType<
-    IssueTrackerBindings.IssueTrackerBindingsRepository["Service"]["list"]
-  >;
 }) {
   return IssueService.IssueService.pipe(
     Effect.provide(
       IssueService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
-            Layer.mock(IssueTrackerBindings.IssueTrackerBindingsRepository)({
-              list: () =>
-                input.readBindings ??
-                Effect.succeed(
-                  new Map(
-                    Object.entries(input.bindings ?? {}).map(([id, binding]) => [
-                      id as ProjectId,
-                      binding,
-                    ]),
-                  ),
-                ),
-            }),
             Layer.succeed(
               IssueTrackerRegistry.IssueTrackerRegistry,
               IssueTrackerRegistry.fromTrackers(input.trackers),
@@ -384,11 +319,12 @@ describe("IssueService", () => {
         projects: [project({ id: "web", repository: "acme/web" })],
         trackers: [
           fakeTracker({
+            capabilities: { ...fakeTracker().capabilities, labels: false },
             setState: () =>
               Effect.sync(() => {
                 calls += 1;
               }),
-            setReaction: () =>
+            update: () =>
               Effect.sync(() => {
                 calls += 1;
               }),
@@ -399,10 +335,8 @@ describe("IssueService", () => {
 
       // The state is the tracker's own name, passed through: the tracker is what proves it.
       yield* service.setState({ ...ref, state: "In Review" });
-      const reaction = yield* Effect.flip(
-        service.react({ ...ref, content: "heart", reacted: true }),
-      );
-      expect(reaction._tag).toBe("IssueOperationError");
+      const labels = yield* Effect.flip(service.update({ ...ref, labels: ["bug"] }));
+      expect(labels._tag).toBe("IssueOperationError");
       expect(calls).toBe(1);
     }),
   );
@@ -524,335 +458,6 @@ describe("IssueService", () => {
       });
       expect(listed).toEqual(["acme/web"]);
       expect(through.entries.map((entry) => entry.key)).toEqual(["4"]);
-    }),
-  );
-});
-
-describe("IssueService with a standalone tracker", () => {
-  it.effect("reads bindings once per listing and sees changes on the next listing", () =>
-    Effect.gen(function* () {
-      const web = project({ id: "web", repository: "acme/web" });
-      const docs = project({ id: "docs", repository: "acme/docs" });
-      let reads = 0;
-      let scope = "ENG";
-      const service = yield* makeService({
-        projects: [web, docs],
-        trackers: [fakeTracker(), fakeStandaloneTracker()],
-        readBindings: Effect.sync(() => {
-          reads += 1;
-          return new Map([[web.id, { tracker: LINEAR, scope }]]);
-        }),
-      });
-
-      const first = yield* service.list({ state: "open" });
-      expect(first.scopes?.map((entry) => entry.scope)).toEqual(["ENG", "acme/web", "acme/docs"]);
-      expect(reads).toBe(1);
-
-      scope = "OPS";
-      const next = yield* service.list({ state: "open", refresh: true });
-      expect(next.scopes?.map((entry) => entry.scope)).toEqual(["OPS", "acme/web", "acme/docs"]);
-      expect(reads).toBe(2);
-
-      const missing = yield* service.list({ state: "open", projectId: "missing" as ProjectId });
-      expect(missing.scopes).toEqual([]);
-      expect(reads).toBe(2);
-    }),
-  );
-
-  it.effect("reads each project's team as the account it is bound with", () =>
-    Effect.gen(function* () {
-      const asWhom = Effect.map(IssueTrackerAccount, (account) => account ?? "first");
-      const fail = (reason: IssueTrackerError["reason"], retryAt?: number) =>
-        new IssueTrackerError({
-          tracker: LINEAR,
-          operation: "read",
-          reason,
-          detail: reason,
-          ...(retryAt === undefined ? {} : { retryAt }),
-        });
-      const twoAccounts = (overrides: Partial<IssueTrackerApi>) =>
-        makeService({
-          projects: [project({ id: "work" }), project({ id: "home" })],
-          trackers: [fakeStandaloneTracker(overrides)],
-          bindings: {
-            work: { tracker: LINEAR, scope: "ENG" },
-            home: {
-              tracker: LINEAR,
-              accountId: IssueTrackerAccountId.make("second"),
-              scope: "ENG",
-            },
-          },
-        });
-      const calls: string[] = [];
-      const service = yield* twoAccounts({
-        getViewer: () => Effect.map(asWhom, (account) => `viewer-${account}`),
-        listIssues: (input) =>
-          Effect.map(asWhom, (account) => {
-            calls.push(`${account} ${input.cursor ?? ""}`);
-            return { items: [issue("ENG-1")], nextCursor: `${account}-next` };
-          }),
-        getIssue: (input) =>
-          Effect.map(asWhom, (account) => ({
-            ...issue(input.key),
-            title: account,
-            url: `https://linear.app/${account === "first" ? "acme" : "other-workspace"}/issue/${input.key}/canonical-title`,
-          })),
-      });
-
-      // The same team key on two accounts is two scopes, each with its own cursor and viewer.
-      const listed = yield* service.list({ state: "open", involvement: "assigned" });
-      expect(calls.sort()).toEqual(["first ", "second "]);
-      expect(listed).toMatchObject({
-        viewers: { "linear.app": "viewer-first", "linear.app second": "viewer-second" },
-        nextCursors: { "linear.app eng": "first-next", "linear.app second/eng": "second-next" },
-      });
-      calls.length = 0;
-      yield* service.list({ state: "open", cursors: { "linear.app second/eng": "second-next" } });
-      expect(calls).toEqual(["second second-next"]);
-      const ref = { tracker: LINEAR, scope: "ENG", key: "ENG-1", projectId: "home" as ProjectId };
-      expect(yield* service.detail(ref)).toMatchObject({ title: "second" });
-
-      // A link resolves through the account whose workspace it names, whichever is preferred.
-      expect(
-        yield* service.resolveUrl(
-          "https://linear.app/other-workspace/issue/ENG-1/old-title",
-          "work" as ProjectId,
-        ),
-      ).toMatchObject({ projectId: "home", issue: { title: "second" } });
-
-      // One refused key leaves the group usable, even on a continuation that skips the other.
-      const refusing = (refused: ReadonlyArray<string>) =>
-        twoAccounts({
-          listIssues: () =>
-            Effect.flatMap(asWhom, (account) =>
-              refused.includes(account)
-                ? Effect.fail(fail("unauthenticated"))
-                : Effect.succeed({ items: [], nextCursor: null }),
-            ),
-        });
-      const partly = yield* (yield* refusing(["second"])).list({ state: "open" });
-      expect(partly).toMatchObject({
-        trackers: [{ configured: true }],
-        errors: [{ projectId: "home" }],
-      });
-      const continued = yield* (yield* refusing(["second"])).list({
-        state: "open",
-        cursors: { "linear.app second/eng": "second-next" },
-      });
-      expect(continued.trackers).toMatchObject([{ configured: true }]);
-      const none = yield* (yield* refusing(["first", "second"])).list({ state: "open" });
-      expect(none.trackers).toMatchObject([{ configured: false }]);
-
-      // The preferred account missing the key does not hide why the link's own account failed.
-      const limited = yield* twoAccounts({
-        getIssue: () =>
-          Effect.flatMap(asWhom, (account) =>
-            Effect.fail(account === "first" ? fail("not-found") : fail("rate-limited", 60)),
-          ),
-      });
-      expect(
-        yield* Effect.flip(
-          limited.resolveUrl(
-            "https://linear.app/other-workspace/issue/ENG-1/old-title",
-            "work" as ProjectId,
-          ),
-        ),
-      ).toMatchObject({ reason: "rate-limited", retryAt: 60 });
-
-      // Two users of one workspace: the account bound to the link's exact team serves it.
-      const sameWorkspace = yield* makeService({
-        projects: [project({ id: "ops" }), project({ id: "eng" })],
-        trackers: [fakeStandaloneTracker()],
-        bindings: {
-          ops: { tracker: LINEAR, scope: "OPS" },
-          eng: { tracker: LINEAR, accountId: IssueTrackerAccountId.make("second"), scope: "ENG" },
-        },
-      });
-      expect(
-        yield* sameWorkspace.resolveUrl(
-          "https://linear.app/acme/issue/ENG-1/old-title",
-          "ops" as ProjectId,
-        ),
-      ).toMatchObject({ projectId: "eng", writable: true });
-    }),
-  );
-
-  it.effect("rejects a URL from another workspace with the same team and issue key", () =>
-    Effect.gen(function* () {
-      const service = yield* makeService({
-        projects: [project({ id: "web" })],
-        trackers: [fakeStandaloneTracker()],
-        bindings: { web: { tracker: LINEAR, scope: "ENG" } },
-      });
-      expect(
-        yield* service.resolveUrl("https://linear.app/acme/issue/ENG-1/old-title"),
-      ).toMatchObject({ key: "ENG-1", writable: true });
-      const refused = yield* service
-        .resolveUrl("https://linear.app/other-workspace/issue/ENG-1/old-title")
-        .pipe(Effect.result);
-      expect(refused).toMatchObject({
-        _tag: "Failure",
-        failure: {
-          _tag: "IssueOperationError",
-          operation: "resolveUrl",
-          reason: "not-found",
-          detail: "This issue URL does not belong to the connected workspace.",
-        },
-      });
-    }),
-  );
-
-  it.effect("lists a bound project's standalone scopes beside its git host and serves them", () =>
-    Effect.gen(function* () {
-      const listed: string[] = [];
-      const record = (tracker: IssueTrackerKind): Partial<IssueTrackerApi> => ({
-        listIssues: (input) =>
-          Effect.sync(() => {
-            listed.push(`${tracker} ${input.host} ${input.scope}`);
-            return {
-              items: [issue(tracker === LINEAR ? `${input.scope}-1` : "1")],
-              nextCursor: null,
-            };
-          }),
-      });
-      const projects = [project({ id: "web", repository: "acme/web" }), project({ id: "notes" })];
-      const trackers = [fakeTracker(record(GITHUB)), fakeStandaloneTracker(record(LINEAR))];
-      const bound = yield* makeService({
-        projects: [...projects, project({ id: "api", repository: "acme/api" })],
-        trackers,
-        bindings: {
-          ["web" as ProjectId]: { tracker: LINEAR, scope: "ENG", additionalScopes: ["OPS"] },
-        },
-      });
-
-      const result = yield* bound.list({ state: "open" });
-      expect(listed.sort()).toEqual([
-        "github github.com acme/api",
-        "github github.com acme/web",
-        "linear linear.app ENG",
-        "linear linear.app OPS",
-      ]);
-      expect(result.entries.map((entry) => [entry.tracker, entry.scope, entry.key]).sort()).toEqual(
-        [
-          ["github", "acme/api", "1"],
-          ["github", "acme/web", "1"],
-          ["linear", "ENG", "ENG-1"],
-          ["linear", "OPS", "OPS-1"],
-        ],
-      );
-      expect(
-        result.trackers
-          .map((tracker) => [tracker.tracker, tracker.host, tracker.projectCount])
-          .sort(),
-      ).toEqual([
-        ["github", "github.com", 2],
-        ["linear", "linear.app", 1],
-      ]);
-      expect(result.scopes).toContainEqual({
-        projectId: "web",
-        tracker: "linear",
-        host: "linear.app",
-        scope: "ENG",
-      });
-      // Narrowed to one project, both of its trackers are still read.
-      listed.length = 0;
-      const selected = yield* bound.list({ state: "open", projectId: "web" as ProjectId });
-      expect(listed.sort()).toEqual([
-        "github github.com acme/web",
-        "linear linear.app ENG",
-        "linear linear.app OPS",
-      ]);
-      expect(selected.entries.map((entry) => [entry.projectId, entry.scope]).sort()).toEqual([
-        ["web", "ENG"],
-        ["web", "OPS"],
-        ["web", "acme/web"],
-      ]);
-      listed.length = 0;
-      yield* bound.list({ state: "open", excludeProjectIds: ["web" as ProjectId] });
-      expect(listed).toEqual(["github github.com acme/api"]);
-      // A reference picks the project's tracker by kind; both are the project's own, so writable.
-      const linearRef = {
-        projectId: "web" as ProjectId,
-        tracker: LINEAR,
-        scope: "ENG",
-        key: "ENG-1",
-      };
-      expect(yield* bound.detail(linearRef)).toMatchObject({ host: "linear.app", writable: true });
-      expect(yield* bound.detail({ ...linearRef, scope: "OPS", key: "OPS-1" })).toMatchObject({
-        writable: true,
-      });
-      expect(yield* bound.detail({ ...linearRef, scope: "QA", key: "QA-1" })).toMatchObject({
-        writable: false,
-      });
-      expect((yield* bound.projectScope("web" as ProjectId)).scope).toBe("ENG");
-      expect((yield* bound.projectScope("web" as ProjectId, { key: "ops-12" })).scope).toBe("OPS");
-      expect(yield* bound.projectScope("web" as ProjectId, { scope: "ACME/Web" })).toMatchObject({
-        tracker: GITHUB,
-        host: "github.com",
-        scope: "acme/web",
-      });
-      expect(
-        yield* bound.detail({
-          projectId: "web" as ProjectId,
-          tracker: GITHUB,
-          scope: "acme/web",
-          key: "1",
-        }),
-      ).toMatchObject({ host: "github.com", writable: true });
-
-      const resolved = yield* bound
-        .resolveUrl("https://linear.app/acme/issue/ENG-1/issue-title", "web" as ProjectId)
-        .pipe(Effect.result);
-      expect(resolved).toMatchObject({
-        _tag: "Success",
-        success: {
-          projectId: "web",
-          tracker: LINEAR,
-          host: "linear.app",
-          scope: "ENG",
-          key: "ENG-1",
-          writable: true,
-        },
-      });
-
-      // Unbound, the standalone scope is gone and its references are unsupported.
-      listed.length = 0;
-      const unbound = yield* makeService({ projects, trackers });
-      const after = yield* unbound.list({ state: "open" });
-      expect(listed).toEqual(["github github.com acme/web"]);
-      expect(after.trackers.map((tracker) => tracker.tracker)).toEqual(["github"]);
-      const refused = yield* Effect.flip(unbound.detail(linearRef));
-      expect(refused).toMatchObject({
-        _tag: "IssueUnavailableError",
-        reason: "tracker-unsupported",
-      });
-
-      // A project with no remote at all can still be bound, and then has only the standalone one.
-      const standaloneOnly = yield* makeService({
-        projects,
-        trackers,
-        bindings: { ["notes" as ProjectId]: { tracker: LINEAR, scope: "OPS" } },
-      });
-      const notes = yield* standaloneOnly.list({ state: "open", projectId: "notes" as ProjectId });
-      expect(notes.entries.map((entry) => [entry.projectId, entry.scope])).toEqual([
-        ["notes", "OPS"],
-      ]);
-
-      // Bindings that cannot be read fail the listing; they are not taken for "none bound".
-      const unreadable = yield* makeService({
-        projects,
-        trackers,
-        readBindings: Effect.fail(
-          new PersistenceSqlError({
-            operation: "IssueTrackerBindingsRepository.list",
-            detail: "disk I/O error",
-          }),
-        ),
-      });
-      expect(yield* Effect.flip(unreadable.list({ state: "open" }))).toMatchObject({
-        _tag: "IssueOperationError",
-        operation: "listProjects",
-      });
     }),
   );
 

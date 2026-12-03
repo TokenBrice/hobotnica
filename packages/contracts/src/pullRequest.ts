@@ -239,19 +239,6 @@ export const PullRequestReviewerCandidateList = Schema.Struct({
 });
 export type PullRequestReviewerCandidateList = typeof PullRequestReviewerCandidateList.Type;
 
-export const PullRequestLabelCandidate = Schema.Struct({
-  ...PullRequestLabel.fields,
-  description: Schema.NullOr(Schema.String),
-  isApplied: Schema.Boolean,
-});
-export type PullRequestLabelCandidate = typeof PullRequestLabelCandidate.Type;
-
-export const PullRequestLabelCandidateList = Schema.Struct({
-  candidates: Schema.Array(PullRequestLabelCandidate),
-  truncated: Schema.Boolean,
-});
-export type PullRequestLabelCandidateList = typeof PullRequestLabelCandidateList.Type;
-
 export const PullRequestCommit = Schema.Struct({
   oid: TrimmedNonEmptyString,
   messageHeadline: Schema.String,
@@ -512,21 +499,6 @@ export const PullRequestLinkedThreadsResult = Schema.Struct({
 });
 export type PullRequestLinkedThreadsResult = typeof PullRequestLinkedThreadsResult.Type;
 
-export const PullRequestPreview = Schema.Struct({
-  projectId: ProjectId,
-  repository: TrimmedNonEmptyString,
-  number: PositiveInt,
-  title: TrimmedNonEmptyString,
-  url: TrimmedNonEmptyString,
-  author: Schema.NullOr(PullRequestActor),
-  state: PullRequestState,
-  isDraft: Schema.Boolean,
-  createdAt: IsoDateTime,
-  updatedAt: Schema.optional(IsoDateTime),
-  observedAt: Schema.optional(Schema.Finite),
-});
-export type PullRequestPreview = typeof PullRequestPreview.Type;
-
 export const PullRequestSummary = Schema.Struct({
   provider: SourceControlProviderKind,
   projectId: ProjectId,
@@ -577,61 +549,6 @@ export const PullRequestStack = Schema.Struct({
   ),
 });
 export type PullRequestStack = typeof PullRequestStack.Type;
-
-export const PullRequestDiffStat = Schema.Struct({
-  projectId: ProjectId,
-  repository: TrimmedNonEmptyString,
-  number: PositiveInt,
-  additions: NonNegativeInt,
-  deletions: NonNegativeInt,
-});
-export type PullRequestDiffStat = typeof PullRequestDiffStat.Type;
-
-export const PullRequestListStatsInput = Schema.Struct({
-  refs: Schema.Array(PullRequestRef).check(Schema.isMaxLength(500)),
-});
-export type PullRequestListStatsInput = typeof PullRequestListStatsInput.Type;
-
-export const PullRequestListStatsResult = Schema.Struct({
-  stats: Schema.Array(PullRequestDiffStat),
-});
-export type PullRequestListStatsResult = typeof PullRequestListStatsResult.Type;
-
-export const PullRequestFilterOptionKind = Schema.Literals(["labels", "authors", "references"]);
-export type PullRequestFilterOptionKind = typeof PullRequestFilterOptionKind.Type;
-
-/** Scoped like `PullRequestListInput`, so the options come from the repositories it lists. */
-export const PullRequestFilterOptionsInput = Schema.Struct({
-  kind: PullRequestFilterOptionKind,
-  projectId: Schema.optional(ProjectId),
-  projectIds: Schema.optional(Schema.Array(ProjectId).check(Schema.isMaxLength(100))),
-  host: Schema.optional(TrimmedNonEmptyString),
-  query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
-  /** For `references`, the sigil typed, so a host can search only what it links. */
-  sigil: Schema.optional(PullRequestReferenceSigil),
-});
-export type PullRequestFilterOptionsInput = typeof PullRequestFilterOptionsInput.Type;
-
-/** An issue or change request a composer can reference, with the text the host links. */
-export const PullRequestReferenceCandidate = Schema.Struct({
-  reference: TrimmedNonEmptyString,
-  kind: Schema.Literals(["issue", "change-request"]),
-  number: PositiveInt,
-  title: Schema.String,
-  state: Schema.Literals(["open", "closed", "merged"]),
-});
-export type PullRequestReferenceCandidate = typeof PullRequestReferenceCandidate.Type;
-
-export const PullRequestFilterOptions = Schema.Struct({
-  labels: Schema.Array(PullRequestLabel),
-  authors: Schema.Array(PullRequestActor),
-  // Servers from before reference completion send no key.
-  references: Schema.Array(PullRequestReferenceCandidate).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
-  ),
-  truncated: Schema.Boolean,
-});
-export type PullRequestFilterOptions = typeof PullRequestFilterOptions.Type;
 
 /**
  * A separate request rather than a flag on the reads, so an explicit "refresh" one person
@@ -772,41 +689,6 @@ export const PullRequestDiffResult = Schema.Struct({
 });
 export type PullRequestDiffResult = typeof PullRequestDiffResult.Type;
 
-export const PullRequestDiffFileContentsInput = Schema.Struct({
-  ...PullRequestRef.fields,
-  commit: Schema.optional(TrimmedNonEmptyString),
-  changeType: Schema.Literals(["change", "rename-pure", "rename-changed", "new", "deleted"]),
-  oldPath: Schema.NonEmptyString,
-  newPath: Schema.NonEmptyString,
-});
-export type PullRequestDiffFileContentsInput = typeof PullRequestDiffFileContentsInput.Type;
-
-export const PullRequestDiffFileContentsResult = Schema.Struct({
-  oldContents: Schema.String,
-  newContents: Schema.String,
-});
-export type PullRequestDiffFileContentsResult = typeof PullRequestDiffFileContentsResult.Type;
-
-const MAX_FILE_PATH_LENGTH = 4096;
-// Preserve filename whitespace so viewed marks match host paths.
-const FilePath = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(MAX_FILE_PATH_LENGTH));
-
-export const PullRequestFileViewedState = Schema.Literals(["unviewed", "viewed", "dismissed"]);
-export type PullRequestFileViewedState = typeof PullRequestFileViewedState.Type;
-
-export const PullRequestFileViewed = Schema.Struct({
-  path: FilePath,
-  state: PullRequestFileViewedState,
-});
-export type PullRequestFileViewed = typeof PullRequestFileViewed.Type;
-
-export const PullRequestFilesViewedResult = Schema.Struct({
-  /** Only the files the host reported a state for. A file missing from this list is unviewed. */
-  files: Schema.Array(PullRequestFileViewed),
-  truncated: Schema.Boolean,
-});
-export type PullRequestFilesViewedResult = typeof PullRequestFilesViewedResult.Type;
-
 const PullRequestLineCount = Schema.Struct({
   additions: NonNegativeInt,
   deletions: NonNegativeInt,
@@ -830,21 +712,6 @@ export const PullRequestChangeBreakdown = Schema.NullOr(
   }),
 );
 export type PullRequestChangeBreakdown = typeof PullRequestChangeBreakdown.Type;
-
-const MAX_FILES_VIEWED_PRESSES = 500;
-
-export const PullRequestSetFilesViewedInput = Schema.Struct({
-  ...PullRequestRef.fields,
-  files: Schema.Array(
-    Schema.Struct({
-      path: FilePath,
-      viewed: Schema.Boolean,
-      /** The file's version in the diff the reader was shown; without it the head's is recorded. */
-      revision: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
-    }),
-  ).check(Schema.isMaxLength(MAX_FILES_VIEWED_PRESSES)),
-});
-export type PullRequestSetFilesViewedInput = typeof PullRequestSetFilesViewedInput.Type;
 
 export const PullRequestStackHead = Schema.Struct({
   number: PositiveInt,
@@ -884,15 +751,6 @@ export const PullRequestUpdateInput = Schema.Struct({
   maintainerCanModify: Schema.optional(Schema.Boolean),
 });
 export type PullRequestUpdateInput = typeof PullRequestUpdateInput.Type;
-
-/** Comment kind selects the endpoint; GitHub uses separate mutations for conversation and line comments. */
-export const PullRequestCommentUpdateInput = Schema.Struct({
-  ...PullRequestRef.fields,
-  commentId: TrimmedNonEmptyString,
-  kind: Schema.Literals(["issue-comment", "review-comment"]),
-  body: CommentBody,
-});
-export type PullRequestCommentUpdateInput = typeof PullRequestCommentUpdateInput.Type;
 
 export const PullRequestReviewPosition = Schema.Union([
   Schema.Struct({
@@ -964,14 +822,6 @@ export const PullRequestThreadResolutionInput = Schema.Struct({
   resolved: Schema.Boolean,
 });
 export type PullRequestThreadResolutionInput = typeof PullRequestThreadResolutionInput.Type;
-
-export const PullRequestReactionInput = Schema.Struct({
-  ...PullRequestRef.fields,
-  subjectId: Schema.optional(TrimmedNonEmptyString),
-  content: PullRequestReactionContent,
-  reacted: Schema.Boolean,
-});
-export type PullRequestReactionInput = typeof PullRequestReactionInput.Type;
 
 /** The most labels or reviewers one write may change. */
 const PULL_REQUEST_CHANGE_BATCH_LIMIT = 25;

@@ -29,8 +29,7 @@
     "@hobotnica/provider-core": "workspace:*",
     "@hobotnica/shared": "workspace:*",
     "@hobotnica/source-control-core": "workspace:*",
-    "effect": "catalog:",
-    "yaml": "catalog:"
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@effect/graphql-generator": "catalog:",

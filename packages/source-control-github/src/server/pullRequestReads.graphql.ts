@@ -90,48 +90,6 @@ export const CheckContext = Schema.Union([
 ])
 export type CheckContext = typeof CheckContext.Type
 
-/** An Issue is a place to discuss ideas, enhancements, tasks, and bugs for a project. */
-export const Issue = Schema.Struct({
-  __typename: Schema.Literal("Issue"),
-  /** Identifies the issue number. */
-  number: Shared.Int,
-  /** Identifies the issue title. */
-  title: Schema.String,
-  /** Identifies the state of the issue. */
-  issueState: GraphQL.enumLiterals(Shared.IssueState.literals)
-})
-export interface Issue extends Schema.Struct.Type<typeof Issue.fields> {}
-
-/** A repository pull request. */
-export const ReferenceCandidatePullRequest = Schema.Struct({
-  __typename: Schema.Literal("PullRequest"),
-  /** Identifies the pull request number. */
-  number: Shared.Int,
-  /** Identifies the pull request title. */
-  title: Schema.String,
-  /** Identifies the state of the pull request. */
-  pullRequestState: GraphQL.enumLiterals(Shared.PullRequestState.literals)
-})
-export interface ReferenceCandidatePullRequest extends Schema.Struct.Type<typeof ReferenceCandidatePullRequest.fields> {}
-
-/** Used for return value of Repository.issueOrPullRequest. */
-export const IssueOrPullRequestOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.IssueOrPullRequest>()(["Issue", "PullRequest"])
-})
-export interface IssueOrPullRequestOther extends Schema.Struct.Type<typeof IssueOrPullRequestOther.fields> {}
-
-/**
- * `fragment ReferenceCandidate on IssueOrPullRequest`
- *
- * Used for return value of Repository.issueOrPullRequest.
- */
-export const ReferenceCandidate = Schema.Union([
-  Issue,
-  ReferenceCandidatePullRequest,
-  IssueOrPullRequestOther
-])
-export type ReferenceCandidate = typeof ReferenceCandidate.Type
-
 /** A user is an individual's account on GitHub that owns repositories and can make new content. */
 export const ViewerUser = Schema.Struct({
   /** Identifies the primary key from the database. */
@@ -158,60 +116,6 @@ export const RoutingIdentityViewer = GraphQL.query("RoutingIdentityViewer", {
 export declare namespace RoutingIdentityViewer {
   export type Variables = typeof RoutingIdentityViewer.variables.Type
   export type Result = typeof RoutingIdentityViewer.result.Type
-}
-
-/** A user is an individual's account on GitHub that owns repositories and can make new content. */
-export const ActorAvatarsNodesUser = Schema.Struct({
-  __typename: Schema.Literal("User"),
-  /** The username used to login. */
-  login: Schema.String,
-  /** A URL pointing to the user's public avatar. */
-  avatarUrl: Shared.URI
-})
-export interface ActorAvatarsNodesUser extends Schema.Struct.Type<typeof ActorAvatarsNodesUser.fields> {}
-
-/** A special type of user which takes actions on behalf of GitHub Apps. */
-export const NodesBot = Schema.Struct({
-  __typename: Schema.Literal("Bot"),
-  /** The username of the actor. */
-  login: Schema.String,
-  /** A URL pointing to the GitHub App's public avatar. */
-  avatarUrl: Shared.URI
-})
-export interface NodesBot extends Schema.Struct.Type<typeof NodesBot.fields> {}
-
-/** An object with an ID. */
-export const ActorAvatarsNodesNodeOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.Node>()(["User", "Bot"])
-})
-export interface ActorAvatarsNodesNodeOther extends Schema.Struct.Type<typeof ActorAvatarsNodesNodeOther.fields> {}
-
-/** `query ActorAvatars` */
-export const ActorAvatars = GraphQL.query("ActorAvatars", {
-  document: {
-    variables: [
-      { name: "ids", body: "[ID!]!" }
-    ],
-    selections: [
-      { name: "nodes", body: ["(ids:$", "ids", "){__typename...on User{login avatarUrl}...on Bot{login avatarUrl}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    ids: Schema.Array(Shared.ID)
-  },
-  result: Schema.Struct({
-    /** Lookup nodes by a list of IDs. */
-    nodes: Schema.Array(Schema.NullOr(Schema.Union([
-      ActorAvatarsNodesUser,
-      NodesBot,
-      ActorAvatarsNodesNodeOther
-    ])))
-  })
-})
-export declare namespace ActorAvatars {
-  export type Variables = typeof ActorAvatars.variables.Type
-  export type Result = typeof ActorAvatars.result.Type
 }
 
 /** Represents a Git commit. */
@@ -344,12 +248,12 @@ export const RequestedReviewerUser = Schema.Struct({
 export interface RequestedReviewerUser extends Schema.Struct.Type<typeof RequestedReviewerUser.fields> {}
 
 /** A special type of user which takes actions on behalf of GitHub Apps. */
-export const RequestedReviewerBot = Schema.Struct({
+export const PullRequestCoreRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot = Schema.Struct({
   __typename: Schema.Literal("Bot"),
   /** The username of the actor. */
   login: Schema.String
 })
-export interface RequestedReviewerBot extends Schema.Struct.Type<typeof RequestedReviewerBot.fields> {}
+export interface PullRequestCoreRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot.fields> {}
 
 /** A team of users in an organization. */
 export const Team = Schema.Struct({
@@ -376,7 +280,7 @@ export const PullRequestCoreRepositoryPullRequestReviewRequestsNodesReviewReques
   /** The reviewer that is requested. */
   requestedReviewer: Schema.NullOr(Schema.Union([
     RequestedReviewerUser,
-    RequestedReviewerBot,
+    PullRequestCoreRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot,
     Team,
     RequestedReviewerOther
   ]))
@@ -391,7 +295,7 @@ export const PullRequestCoreRepositoryPullRequestReviewRequestsReviewRequestConn
 export interface PullRequestCoreRepositoryPullRequestReviewRequestsReviewRequestConnection extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestReviewRequestsReviewRequestConnection.fields> {}
 
 /** A label for categorizing Issues, Pull Requests, Milestones, or Discussions with a given Repository. */
-export const PullRequestCoreRepositoryPullRequestLabelsNodesLabel = Schema.Struct({
+export const Label = Schema.Struct({
   /** Identifies the label name. */
   name: Schema.String,
   /** Identifies the label color. */
@@ -399,14 +303,14 @@ export const PullRequestCoreRepositoryPullRequestLabelsNodesLabel = Schema.Struc
   /** A brief description of this label. */
   description: Schema.NullOr(Schema.String)
 })
-export interface PullRequestCoreRepositoryPullRequestLabelsNodesLabel extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestLabelsNodesLabel.fields> {}
+export interface Label extends Schema.Struct.Type<typeof Label.fields> {}
 
 /** The connection type for Label. */
-export const PullRequestCoreRepositoryPullRequestLabelsLabelConnection = Schema.Struct({
+export const LabelConnection = Schema.Struct({
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestCoreRepositoryPullRequestLabelsNodesLabel)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Label)))
 })
-export interface PullRequestCoreRepositoryPullRequestLabelsLabelConnection extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestLabelsLabelConnection.fields> {}
+export interface LabelConnection extends Schema.Struct.Type<typeof LabelConnection.fields> {}
 
 /** Information about pagination in a connection. */
 export const ContextsPageInfoPageInfo = Schema.Struct({
@@ -536,7 +440,7 @@ export const PullRequestCoreRepositoryPullRequestPullRequest = Schema.Struct({
   /** A list of review requests associated with the pull request. */
   reviewRequests: Schema.NullOr(PullRequestCoreRepositoryPullRequestReviewRequestsReviewRequestConnection),
   /** A list of labels associated with the object. */
-  labels: Schema.NullOr(PullRequestCoreRepositoryPullRequestLabelsLabelConnection),
+  labels: Schema.NullOr(LabelConnection),
   /** A list of commits present in this pull request's head branch not present in the base branch. */
   commits: PullRequestCoreRepositoryPullRequestCommitsPullRequestCommitConnection
 })
@@ -648,63 +552,6 @@ export const PullRequestCheckContexts = GraphQL.query("PullRequestCheckContexts"
 export declare namespace PullRequestCheckContexts {
   export type Variables = typeof PullRequestCheckContexts.variables.Type
   export type Result = typeof PullRequestCheckContexts.result.Type
-}
-
-/** A repository pull request. */
-export const PullRequestPreviewRepositoryPullRequestPullRequest = Schema.Struct({
-  /** Identifies the pull request number. */
-  number: Shared.Int,
-  /** Identifies the pull request title. */
-  title: Schema.String,
-  /** The HTTP URL for this pull request. */
-  url: Shared.URI,
-  /** Identifies the state of the pull request. */
-  state: GraphQL.enumLiterals(Shared.PullRequestState.literals),
-  /** Identifies if the pull request is a draft. */
-  isDraft: Schema.Boolean,
-  /** Identifies the date and time when the object was created. */
-  createdAt: Shared.DateTime,
-  /** The actor who authored the comment. */
-  author: Schema.NullOr(Schema.Union([
-    MergedByUser,
-    ActorOther
-  ]))
-})
-export interface PullRequestPreviewRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof PullRequestPreviewRepositoryPullRequestPullRequest.fields> {}
-
-/** A repository contains the content for a project. */
-export const PullRequestPreviewRepositoryRepository = Schema.Struct({
-  /** Returns a single pull request from the current repository by number. */
-  pullRequest: Schema.NullOr(PullRequestPreviewRepositoryPullRequestPullRequest)
-})
-export interface PullRequestPreviewRepositoryRepository extends Schema.Struct.Type<typeof PullRequestPreviewRepositoryRepository.fields> {}
-
-/** `query PullRequestPreview` */
-export const PullRequestPreview = GraphQL.query("PullRequestPreview", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "number", body: "Int!" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){number title url state isDraft createdAt author{__typename login avatarUrl...on User{name}}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    number: Shared.Int
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(PullRequestPreviewRepositoryRepository)
-  })
-})
-export declare namespace PullRequestPreview {
-  export type Variables = typeof PullRequestPreview.variables.Type
-  export type Result = typeof PullRequestPreview.result.Type
 }
 
 /** The connection type for Commit. */
@@ -911,10 +758,10 @@ export const NodesCommit = Schema.Struct({
 export interface NodesCommit extends Schema.Struct.Type<typeof NodesCommit.fields> {}
 
 /** An object with an ID. */
-export const PullRequestCommitStatsNodesNodeOther = Schema.Struct({
+export const NodesNodeOther = Schema.Struct({
   __typename: GraphQL.otherTypename<Shared.Typename.Node>()(["Commit"])
 })
-export interface PullRequestCommitStatsNodesNodeOther extends Schema.Struct.Type<typeof PullRequestCommitStatsNodesNodeOther.fields> {}
+export interface NodesNodeOther extends Schema.Struct.Type<typeof NodesNodeOther.fields> {}
 
 /** `query PullRequestCommitStats` */
 export const PullRequestCommitStats = GraphQL.query("PullRequestCommitStats", {
@@ -934,7 +781,7 @@ export const PullRequestCommitStats = GraphQL.query("PullRequestCommitStats", {
     /** Lookup nodes by a list of IDs. */
     nodes: Schema.Array(Schema.NullOr(Schema.Union([
       NodesCommit,
-      PullRequestCommitStatsNodesNodeOther
+      NodesNodeOther
     ])))
   })
 })
@@ -1205,7 +1052,7 @@ export const AssignableUsersPageInfoPageInfo = Schema.Struct({
 export interface AssignableUsersPageInfoPageInfo extends Schema.Struct.Type<typeof AssignableUsersPageInfoPageInfo.fields> {}
 
 /** A user is an individual's account on GitHub that owns repositories and can make new content. */
-export const AssignableUsersNodesUser = Schema.Struct({
+export const NodesUser = Schema.Struct({
   /** The username used to login. */
   login: Schema.String,
   /** The user's public profile name. */
@@ -1213,14 +1060,14 @@ export const AssignableUsersNodesUser = Schema.Struct({
   /** A URL pointing to the user's public avatar. */
   avatarUrl: Shared.URI
 })
-export interface AssignableUsersNodesUser extends Schema.Struct.Type<typeof AssignableUsersNodesUser.fields> {}
+export interface NodesUser extends Schema.Struct.Type<typeof NodesUser.fields> {}
 
 /** A list of users. */
 export const UserConnection = Schema.Struct({
   /** Information to aid in pagination. */
   pageInfo: AssignableUsersPageInfoPageInfo,
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(AssignableUsersNodesUser)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesUser)))
 })
 export interface UserConnection extends Schema.Struct.Type<typeof UserConnection.fields> {}
 
@@ -1232,13 +1079,23 @@ export const Actor = Schema.Struct({
 })
 export interface Actor extends Schema.Struct.Type<typeof Actor.fields> {}
 
+/** A special type of user which takes actions on behalf of GitHub Apps. */
+export const ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot = Schema.Struct({
+  __typename: Schema.Literal("Bot"),
+  /** The username of the actor. */
+  login: Schema.String,
+  /** A URL pointing to the GitHub App's public avatar. */
+  avatarUrl: Shared.URI
+})
+export interface ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot extends Schema.Struct.Type<typeof ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot.fields> {}
+
 /** A request for a user to review a pull request. */
 export const ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesReviewRequest = Schema.Struct({
   /** The reviewer that is requested. */
   requestedReviewer: Schema.NullOr(Schema.Union([
     MergedByUser,
     Team,
-    NodesBot,
+    ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot,
     RequestedReviewerOther
   ]))
 })
@@ -1297,354 +1154,6 @@ export const ReviewerCandidates = GraphQL.query("ReviewerCandidates", {
 export declare namespace ReviewerCandidates {
   export type Variables = typeof ReviewerCandidates.variables.Type
   export type Result = typeof ReviewerCandidates.result.Type
-}
-
-/** The connection type for Label. */
-export const LabelCandidatesRepositoryLabelsLabelConnection = Schema.Struct({
-  /** Information to aid in pagination. */
-  pageInfo: AssignableUsersPageInfoPageInfo,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestCoreRepositoryPullRequestLabelsNodesLabel)))
-})
-export interface LabelCandidatesRepositoryLabelsLabelConnection extends Schema.Struct.Type<typeof LabelCandidatesRepositoryLabelsLabelConnection.fields> {}
-
-/** A label for categorizing Issues, Pull Requests, Milestones, or Discussions with a given Repository. */
-export const LabelCandidatesRepositoryPullRequestLabelsNodesLabel = Schema.Struct({
-  /** Identifies the label name. */
-  name: Schema.String
-})
-export interface LabelCandidatesRepositoryPullRequestLabelsNodesLabel extends Schema.Struct.Type<typeof LabelCandidatesRepositoryPullRequestLabelsNodesLabel.fields> {}
-
-/** The connection type for Label. */
-export const LabelCandidatesRepositoryPullRequestLabelsLabelConnection = Schema.Struct({
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(LabelCandidatesRepositoryPullRequestLabelsNodesLabel)))
-})
-export interface LabelCandidatesRepositoryPullRequestLabelsLabelConnection extends Schema.Struct.Type<typeof LabelCandidatesRepositoryPullRequestLabelsLabelConnection.fields> {}
-
-/** A repository pull request. */
-export const LabelCandidatesRepositoryPullRequestPullRequest = Schema.Struct({
-  /** A list of labels associated with the object. */
-  labels: Schema.NullOr(LabelCandidatesRepositoryPullRequestLabelsLabelConnection)
-})
-export interface LabelCandidatesRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof LabelCandidatesRepositoryPullRequestPullRequest.fields> {}
-
-/** A repository contains the content for a project. */
-export const LabelCandidatesRepositoryRepository = Schema.Struct({
-  /** A list of labels associated with the repository. */
-  labels: Schema.NullOr(LabelCandidatesRepositoryLabelsLabelConnection),
-  /** Returns a single pull request from the current repository by number. */
-  pullRequest: Schema.NullOr(LabelCandidatesRepositoryPullRequestPullRequest)
-})
-export interface LabelCandidatesRepositoryRepository extends Schema.Struct.Type<typeof LabelCandidatesRepositoryRepository.fields> {}
-
-/** `query LabelCandidates` */
-export const LabelCandidates = GraphQL.query("LabelCandidates", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "number", body: "Int!" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){labels(first:100 orderBy:{field:NAME direction:ASC}){pageInfo{hasNextPage}nodes{name color description}}pullRequest(number:$", "number", "){labels(first:100){nodes{name}}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    number: Shared.Int
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(LabelCandidatesRepositoryRepository)
-  })
-})
-export declare namespace LabelCandidates {
-  export type Variables = typeof LabelCandidates.variables.Type
-  export type Result = typeof LabelCandidates.result.Type
-}
-
-/** A label for categorizing Issues, Pull Requests, Milestones, or Discussions with a given Repository. */
-export const RepositoryLabelsNodesLabel = Schema.Struct({
-  /** Identifies the label name. */
-  name: Schema.String,
-  /** Identifies the label color. */
-  color: Schema.String
-})
-export interface RepositoryLabelsNodesLabel extends Schema.Struct.Type<typeof RepositoryLabelsNodesLabel.fields> {}
-
-/** The connection type for Label. */
-export const RepositoryLabelsRepositoryLabelsLabelConnection = Schema.Struct({
-  /** Information to aid in pagination. */
-  pageInfo: AssignableUsersPageInfoPageInfo,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(RepositoryLabelsNodesLabel)))
-})
-export interface RepositoryLabelsRepositoryLabelsLabelConnection extends Schema.Struct.Type<typeof RepositoryLabelsRepositoryLabelsLabelConnection.fields> {}
-
-/** A repository contains the content for a project. */
-export const RepositoryLabelsRepositoryRepository = Schema.Struct({
-  /** A list of labels associated with the repository. */
-  labels: Schema.NullOr(RepositoryLabelsRepositoryLabelsLabelConnection)
-})
-export interface RepositoryLabelsRepositoryRepository extends Schema.Struct.Type<typeof RepositoryLabelsRepositoryRepository.fields> {}
-
-/** `query RepositoryLabels` */
-export const RepositoryLabels = GraphQL.query("RepositoryLabels", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "query", body: "String" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){labels(first:100 query:$", "query", " orderBy:{field:NAME direction:ASC}){pageInfo{hasNextPage}nodes{name color}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    query: Schema.optional(Schema.NullOr(Schema.String))
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(RepositoryLabelsRepositoryRepository)
-  })
-})
-export declare namespace RepositoryLabels {
-  export type Variables = typeof RepositoryLabels.variables.Type
-  export type Result = typeof RepositoryLabels.result.Type
-}
-
-/** The results of a search. */
-export const SearchResultItemOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.SearchResultItem>()(["Issue", "PullRequest"])
-})
-export interface SearchResultItemOther extends Schema.Struct.Type<typeof SearchResultItemOther.fields> {}
-
-/**
- * A list of results that matched against a search query. Regardless of the number
- * of matches, a maximum of 1,000 results will be available across all types,
- * potentially split across many pages.
- */
-export const SearchResultItemConnection = Schema.Struct({
-  /** Information to aid in pagination. */
-  pageInfo: AssignableUsersPageInfoPageInfo,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
-    Issue,
-    ReferenceCandidatePullRequest,
-    SearchResultItemOther
-  ]))))
-})
-export interface SearchResultItemConnection extends Schema.Struct.Type<typeof SearchResultItemConnection.fields> {}
-
-/** A repository contains the content for a project. */
-export const RepositoryReferencesRepositoryRepository = Schema.Struct({
-  /** Returns a single issue-like object from the current repository by number. */
-  issueOrPullRequest: Schema.NullOr(ReferenceCandidate)
-})
-export interface RepositoryReferencesRepositoryRepository extends Schema.Struct.Type<typeof RepositoryReferencesRepositoryRepository.fields> {}
-
-/** `query RepositoryReferences` */
-export const RepositoryReferences = GraphQL.query("RepositoryReferences", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "q", body: "String!" },
-      { name: "number", body: "Int!" },
-      { name: "exact", body: "Boolean!" }
-    ],
-    selections: [
-      { name: "search", body: ["(query:$", "q", " type:ISSUE first:20){pageInfo{hasNextPage}nodes{__typename...ReferenceCandidate}}"] },
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", ")@include(if:$", "exact", "){issueOrPullRequest(number:$", "number", "){__typename...ReferenceCandidate}}"] }
-    ],
-    fragments: [
-      { name: "ReferenceCandidate", body: ["on IssueOrPullRequest{__typename...on Issue{number title issueState:state}...on PullRequest{number title pullRequestState:state}}"] }
-    ]
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    q: Schema.String,
-    number: Shared.Int,
-    exact: Schema.Boolean
-  },
-  result: Schema.Struct({
-    /** Perform a search across resources, returning a maximum of 1,000 results. */
-    search: SearchResultItemConnection,
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.optionalKey(Schema.NullOr(RepositoryReferencesRepositoryRepository))
-  })
-})
-export declare namespace RepositoryReferences {
-  export type Variables = typeof RepositoryReferences.variables.Type
-  export type Result = typeof RepositoryReferences.result.Type
-}
-
-/** A repository contains the content for a project. */
-export const RepositoryAuthorsRepositoryRepository = Schema.Struct({
-  /** A list of Users that can be mentioned in the context of the repository. */
-  mentionableUsers: UserConnection
-})
-export interface RepositoryAuthorsRepositoryRepository extends Schema.Struct.Type<typeof RepositoryAuthorsRepositoryRepository.fields> {}
-
-/** `query RepositoryAuthors` */
-export const RepositoryAuthors = GraphQL.query("RepositoryAuthors", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "query", body: "String" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){mentionableUsers(first:50 query:$", "query", "){pageInfo{hasNextPage}nodes{login name avatarUrl}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    query: Schema.optional(Schema.NullOr(Schema.String))
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(RepositoryAuthorsRepositoryRepository)
-  })
-})
-export declare namespace RepositoryAuthors {
-  export type Variables = typeof RepositoryAuthors.variables.Type
-  export type Result = typeof RepositoryAuthors.result.Type
-}
-
-/** A file changed in a pull request. */
-export const PullRequestFilesViewedRepositoryPullRequestFilesNodesPullRequestChangedFile = Schema.Struct({
-  /** The path of the file. */
-  path: Schema.String,
-  /** The state of the file for the viewer. */
-  viewerViewedState: GraphQL.enumLiterals(Shared.FileViewedState.literals)
-})
-export interface PullRequestFilesViewedRepositoryPullRequestFilesNodesPullRequestChangedFile extends Schema.Struct.Type<typeof PullRequestFilesViewedRepositoryPullRequestFilesNodesPullRequestChangedFile.fields> {}
-
-/** The connection type for PullRequestChangedFile. */
-export const PullRequestFilesViewedRepositoryPullRequestFilesPullRequestChangedFileConnection = Schema.Struct({
-  /** Information to aid in pagination. */
-  pageInfo: ContextsPageInfoPageInfo,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestFilesViewedRepositoryPullRequestFilesNodesPullRequestChangedFile)))
-})
-export interface PullRequestFilesViewedRepositoryPullRequestFilesPullRequestChangedFileConnection extends Schema.Struct.Type<typeof PullRequestFilesViewedRepositoryPullRequestFilesPullRequestChangedFileConnection.fields> {}
-
-/** A repository pull request. */
-export const PullRequestFilesViewedRepositoryPullRequestPullRequest = Schema.Struct({
-  /** Lists the files changed within this pull request. */
-  files: Schema.NullOr(PullRequestFilesViewedRepositoryPullRequestFilesPullRequestChangedFileConnection)
-})
-export interface PullRequestFilesViewedRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof PullRequestFilesViewedRepositoryPullRequestPullRequest.fields> {}
-
-/** A repository contains the content for a project. */
-export const PullRequestFilesViewedRepositoryRepository = Schema.Struct({
-  /** Returns a single pull request from the current repository by number. */
-  pullRequest: Schema.NullOr(PullRequestFilesViewedRepositoryPullRequestPullRequest)
-})
-export interface PullRequestFilesViewedRepositoryRepository extends Schema.Struct.Type<typeof PullRequestFilesViewedRepositoryRepository.fields> {}
-
-/** `query PullRequestFilesViewed` */
-export const PullRequestFilesViewed = GraphQL.query("PullRequestFilesViewed", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "number", body: "Int!" },
-      { name: "after", body: "String" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){files(first:100 after:$", "after", "){pageInfo{hasNextPage endCursor}nodes{path viewerViewedState}}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    number: Shared.Int,
-    after: Schema.optional(Schema.NullOr(Schema.String))
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(PullRequestFilesViewedRepositoryRepository)
-  })
-})
-export declare namespace PullRequestFilesViewed {
-  export type Variables = typeof PullRequestFilesViewed.variables.Type
-  export type Result = typeof PullRequestFilesViewed.result.Type
-}
-
-/** A file changed in a pull request. */
-export const PullRequestFileStatsRepositoryPullRequestFilesNodesPullRequestChangedFile = Schema.Struct({
-  /** The path of the file. */
-  path: Schema.String,
-  /** The number of additions to the file. */
-  additions: Shared.Int,
-  /** The number of deletions to the file. */
-  deletions: Shared.Int
-})
-export interface PullRequestFileStatsRepositoryPullRequestFilesNodesPullRequestChangedFile extends Schema.Struct.Type<typeof PullRequestFileStatsRepositoryPullRequestFilesNodesPullRequestChangedFile.fields> {}
-
-/** The connection type for PullRequestChangedFile. */
-export const PullRequestFileStatsRepositoryPullRequestFilesPullRequestChangedFileConnection = Schema.Struct({
-  /** Information to aid in pagination. */
-  pageInfo: ContextsPageInfoPageInfo,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestFileStatsRepositoryPullRequestFilesNodesPullRequestChangedFile)))
-})
-export interface PullRequestFileStatsRepositoryPullRequestFilesPullRequestChangedFileConnection extends Schema.Struct.Type<typeof PullRequestFileStatsRepositoryPullRequestFilesPullRequestChangedFileConnection.fields> {}
-
-/** A repository pull request. */
-export const PullRequestFileStatsRepositoryPullRequestPullRequest = Schema.Struct({
-  /** Lists the files changed within this pull request. */
-  files: Schema.NullOr(PullRequestFileStatsRepositoryPullRequestFilesPullRequestChangedFileConnection)
-})
-export interface PullRequestFileStatsRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof PullRequestFileStatsRepositoryPullRequestPullRequest.fields> {}
-
-/** A repository contains the content for a project. */
-export const PullRequestFileStatsRepositoryRepository = Schema.Struct({
-  /** Returns a single pull request from the current repository by number. */
-  pullRequest: Schema.NullOr(PullRequestFileStatsRepositoryPullRequestPullRequest)
-})
-export interface PullRequestFileStatsRepositoryRepository extends Schema.Struct.Type<typeof PullRequestFileStatsRepositoryRepository.fields> {}
-
-/** `query PullRequestFileStats` */
-export const PullRequestFileStats = GraphQL.query("PullRequestFileStats", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "number", body: "Int!" },
-      { name: "after", body: "String" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){files(first:100 after:$", "after", "){pageInfo{hasNextPage endCursor}nodes{path additions deletions}}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    number: Shared.Int,
-    after: Schema.optional(Schema.NullOr(Schema.String))
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(PullRequestFileStatsRepositoryRepository)
-  })
-})
-export declare namespace PullRequestFileStats {
-  export type Variables = typeof PullRequestFileStats.variables.Type
-  export type Result = typeof PullRequestFileStats.result.Type
 }
 
 /** A repository pull request. */
@@ -1872,4 +1381,4 @@ export declare namespace PullRequestSourceBranch {
 }
 
 /** Every operation in pullRequestReads.graphql. */
-export const PullRequestReadsGraphQLGroup = GraphQLGroup.make(RoutingIdentityViewer, ActorAvatars, PullRequestCore, PullRequestCheckContexts, PullRequestPreview, PullRequestActivity, PullRequestCommitStats, PullRequestHeads, PullRequestNodeId, PullRequestSubject, ViewerPermissions, ReviewerCandidates, LabelCandidates, RepositoryLabels, RepositoryReferences, RepositoryAuthors, PullRequestFilesViewed, PullRequestFileStats, PullRequestMergeMessage, PullRequestActionState, PullRequestBranchToDelete, PullRequestSourceBranch)
+export const PullRequestReadsGraphQLGroup = GraphQLGroup.make(RoutingIdentityViewer, PullRequestCore, PullRequestCheckContexts, PullRequestActivity, PullRequestCommitStats, PullRequestHeads, PullRequestNodeId, PullRequestSubject, ViewerPermissions, ReviewerCandidates, PullRequestMergeMessage, PullRequestActionState, PullRequestBranchToDelete, PullRequestSourceBranch)

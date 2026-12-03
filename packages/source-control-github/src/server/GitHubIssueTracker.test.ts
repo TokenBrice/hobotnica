@@ -5,7 +5,6 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { IssueTemplateList } from "@hobotnica/contracts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubRest from "./GitHubRest.ts";
@@ -231,8 +230,6 @@ function tracker(onRequest: (variables: unknown) => void, templateRepository?: u
   );
 }
 
-const encodeTemplateList = Schema.encodeSync(IssueTemplateList);
-
 const decodeBody = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -301,26 +298,13 @@ describe("GitHubIssueTracker", () => {
           const operation = query.match(/(?:query|mutation)\s+(\w+)/)?.[1];
           if (operation === "IssueStatuses") {
             response = NO_STATUSES;
-          } else if (operation === "IssueNodeId" || operation === "IssueCommentScope") {
+          } else {
+            expect(operation).toBe("IssueNodeId");
             expect(variables).toMatchObject({ owner: "acme", name: "web" });
             response = {
               data: {
                 repository: {
                   issue: variables["number"] === 42 ? { id: "I_42", ...issueState } : null,
-                },
-                ...(operation === "IssueCommentScope"
-                  ? { node: { __typename: "IssueComment", issue: { id: "I_other" } } }
-                  : {}),
-              },
-            };
-          } else {
-            expect(["AddReaction", "RemoveReaction"]).toContain(operation);
-            expect(variables).toEqual({ subjectId: "I_42", content: "THUMBS_UP" });
-            writes.push(operation);
-            response = {
-              data: {
-                [operation === "AddReaction" ? "addReaction" : "removeReaction"]: {
-                  reaction: { content: "THUMBS_UP" },
                 },
               },
             };
@@ -388,8 +372,6 @@ describe("GitHubIssueTracker", () => {
       yield* api.setState({ ...target, state: "Open" });
       yield* api.setState({ ...target, state: "Duplicate" });
       yield* api.setState({ ...target, state: "Open" });
-      yield* api.setReaction({ ...target, content: "thumbs-up", reacted: true });
-      yield* api.setReaction({ ...target, content: "thumbs-up", reacted: false });
 
       const pullRequest = { ...target, key: "50" };
       expect(
@@ -404,16 +386,6 @@ describe("GitHubIssueTracker", () => {
       expect(
         yield* api.comment({ ...pullRequest, body: "Do not comment" }).pipe(Effect.result),
       ).toMatchObject({ _tag: "Failure", failure: { operation: "comment", reason: "not-found" } });
-      expect(
-        yield* Effect.flip(
-          api.setReaction({
-            ...target,
-            subjectId: "IC_other",
-            content: "thumbs-up",
-            reacted: true,
-          }),
-        ),
-      ).toMatchObject({ operation: "setReaction", reason: "failed" });
 
       expect(writes).toEqual([
         [
@@ -449,8 +421,6 @@ describe("GitHubIssueTracker", () => {
           { state: "closed", state_reason: "duplicate" },
         ],
         ["PATCH", "https://api.github.com/repos/acme/web/issues/42", { state: "open" }],
-        "AddReaction",
-        "RemoveReaction",
       ]);
     }),
   );
@@ -705,126 +675,6 @@ describe("GitHubIssueTracker", () => {
         .pipe(Effect.exit);
       expect(seen[0]).toMatchObject({
         q: 'is:issue repo:acme/web is:open label:"needs \\"repro\\"" assignee:"theo" sort:created-desc',
-      });
-    }),
-  );
-
-  it.effect("offers YAML issue forms when blank issues are disabled", () =>
-    Effect.gen(function* () {
-      const form = {
-        __typename: "Blob",
-        isTruncated: false,
-        text: `name: Bug report
-description: Report broken behavior.
-title: "[Bug]: "
-labels: [bug, needs-triage]
-assignees: "octocat, theo"
-body:
-  - type: markdown
-    attributes:
-      value: Search existing issues first.
-  - type: checkboxes
-    attributes:
-      label: Before submitting
-      options:
-        - label: I searched existing issues.
-          required: true
-  - type: dropdown
-    attributes:
-      label: Area
-      description: Which part is affected?
-      options: [Web, Server]
-      default: 1
-    validations:
-      required: true
-  - type: textarea
-    attributes:
-      label: Steps to reproduce
-      placeholder: Start the app.
-  - type: input
-    attributes:
-      label: Version
-      value: main
-  - type: upload
-    attributes:
-      label: Supporting files
-      description: Redact secrets before uploading.
-`,
-      };
-      const config = {
-        __typename: "Blob",
-        isTruncated: false,
-        text: '"blank_issues_enabled": false # use a template',
-      };
-      const repository = {
-        issueTemplates: [],
-        templateDirectory: {
-          __typename: "Tree",
-          entries: [
-            { name: "config.yml", object: config },
-            { name: "bug_report.yml", object: form },
-            {
-              name: "empty_name.yml",
-              object: { ...form, text: 'name: ""\ndescription: Empty name\nbody: []' },
-            },
-            {
-              name: "blank_name.yml",
-              object: { ...form, text: 'name: "   "\ndescription: Blank name\nbody: []' },
-            },
-            {
-              name: "invalid.yml",
-              object: { ...form, text: "name: Missing required metadata\nbody: []" },
-            },
-          ],
-        },
-      };
-      const api = yield* tracker(() => {}, repository);
-      const input = { cwd: "/w", host: "github.com", scope: "acme/web" };
-      const result = yield* api.listTemplates!(input);
-      expect(encodeTemplateList(result)).toEqual(result);
-      expect(result.blankIssuesEnabled).toBe(false);
-      expect(result.templates).toHaveLength(1);
-      expect(result.templates[0]).toMatchObject({
-        key: "bug_report.yml",
-        name: "Bug report",
-        about: "Report broken behavior.",
-        title: "[Bug]: ",
-        labels: ["bug", "needs-triage"],
-        assignees: ["octocat", "theo"],
-      });
-      expect(result.templates[0]?.body).toBe(`Search existing issues first.
-
-### Before submitting
-
-- [ ] I searched existing issues. (required)
-
-### Area
-
-Which part is affected?
-
-Required.
-
-Choose one:
-
-- Web
-- Server (default)
-
-### Steps to reproduce
-
-Example:
-> Start the app.
-
-### Version
-
-main
-
-### Supporting files
-
-Redact secrets before uploading.`);
-      config.isTruncated = true;
-      expect(yield* Effect.flip(api.listTemplates!(input))).toMatchObject({
-        reason: "failed",
-        detail: "GitHub returned incomplete issue template contents.",
       });
     }),
   );

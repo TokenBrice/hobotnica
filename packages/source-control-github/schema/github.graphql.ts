@@ -77,16 +77,6 @@ export const DiffSide = Schema.Literals(["LEFT", "RIGHT"])
 export type DiffSide = typeof DiffSide.Type
 
 /**
- * The possible viewed states of a file .
- *
- * - `DISMISSED`: The file has new changes since last viewed.
- * - `UNVIEWED`: The file has not been marked as viewed.
- * - `VIEWED`: The file has been marked as viewed.
- */
-export const FileViewedState = Schema.Literals(["DISMISSED", "UNVIEWED", "VIEWED"])
-export type FileViewedState = typeof FileViewedState.Type
-
-/**
  * The possible states of an issue.
  *
  * - `CLOSED`: An issue that has been closed
@@ -320,8 +310,6 @@ export declare namespace Typename {
   export type Assignee = "Bot" | "Mannequin" | "Organization" | "User"
   /** Every possible `__typename` of interface `GitObject`. */
   export type GitObject = "Blob" | "Commit" | "Tag" | "Tree"
-  /** Every possible `__typename` of union `IssueOrPullRequest`. */
-  export type IssueOrPullRequest = "Issue" | "PullRequest"
   /** Every possible `__typename` of union `IssueTimelineItems`. */
   export type IssueTimelineItems =
     | "AddedToProjectEvent" | "AddedToProjectV2Event" | "AssignedEvent" | "BlockedByAddedEvent"

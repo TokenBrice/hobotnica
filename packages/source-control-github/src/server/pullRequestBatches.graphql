@@ -64,15 +64,6 @@ query PullRequestSummary(
   }
 }
 
-query PullRequestStats($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      additions
-      deletions
-    }
-  }
-}
-
 query PullRequestStackMembership($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {

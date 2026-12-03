@@ -12,7 +12,7 @@ import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
-import { PullRequestBatchesGraphQLGroup } from "./pullRequestBatches.graphql.ts";
+import { PullRequestReadsGraphQLGroup } from "./pullRequestReads.graphql.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 
 const appSignedOut = Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
@@ -75,11 +75,11 @@ const json = (body: unknown, init?: ResponseInit) =>
 const readStats = (host: string, number = 7) =>
   Effect.gen(function* () {
     const client = yield* GraphQLClient.make(
-      PullRequestBatchesGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth),
+      PullRequestReadsGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth),
     ).pipe(Effect.provide(GitHubGraphQlClient.layer));
     return yield* GraphQLResolver.request(
       { owner: "acme", name: "web", number },
-      GraphQLResolver.aliased(client.PullRequestStats, {
+      GraphQLResolver.aliased(client.PullRequestNodeId, {
         batchKey: GitHubGraphQlClient.batchKey,
       }),
     ).pipe(
@@ -90,7 +90,7 @@ const readStats = (host: string, number = 7) =>
     );
   });
 
-const stats = { additions: 3, deletions: 1 };
+const stats = { id: "PR_7" };
 
 describe("GitHubGraphQlAuth", () => {
   it.effect("asks again with the user's own credential when the app token gets NOT_FOUND", () => {
@@ -121,9 +121,9 @@ describe("GitHubGraphQlAuth", () => {
       );
       return Effect.gen(function* () {
         const client = yield* GraphQLClient.make(
-          PullRequestBatchesGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth),
+          PullRequestReadsGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth),
         ).pipe(Effect.provide(GitHubGraphQlClient.layer));
-        const resolver = GraphQLResolver.aliased(client.PullRequestStats, {
+        const resolver = GraphQLResolver.aliased(client.PullRequestNodeId, {
           batchKey: GitHubGraphQlClient.batchKey,
         });
         const lookup = (host: string) =>
@@ -276,10 +276,10 @@ describe("GitHubGraphQlAuth", () => {
 const callStats = (target: Partial<GitHubGraphQlClient.GitHubGraphQlTarget["Service"]> = {}) =>
   Effect.gen(function* () {
     const client = yield* GraphQLClient.make(
-      PullRequestBatchesGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth),
+      PullRequestReadsGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth),
     ).pipe(Effect.provide(GitHubGraphQlClient.layer));
     return yield* client
-      .PullRequestStats({ owner: "acme", name: "web", number: 7 })
+      .PullRequestNodeId({ owner: "acme", name: "web", number: 7 })
       .pipe(GitHubGraphQlClient.call({ host: "github.com", operation: "stats", ...target }));
   });
 

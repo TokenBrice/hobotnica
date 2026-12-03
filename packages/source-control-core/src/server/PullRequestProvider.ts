@@ -6,8 +6,6 @@ import type {
   PullRequestAction,
   PullRequestStackHead,
   PullRequestActor,
-  PullRequestReferenceCandidate,
-  PullRequestReferenceSigil,
   PullRequestBaseComparison,
   PullRequestCapabilities,
   PullRequestChecksState,
@@ -15,7 +13,6 @@ import type {
   PullRequestCheckAnnotation,
   PullRequestChecks,
   PullRequestComment,
-  PullRequestFileViewed,
   PullRequestCommit,
   PullRequestInvolvement,
   PullRequestLabel,
@@ -27,7 +24,6 @@ import type {
   PullRequestMergeability,
   PullRequestOmittedFileStat,
   PullRequestReaction,
-  PullRequestReactionContent,
   PullRequestReviewCommentDraft,
   PullRequestReviewDecision,
   PullRequestOverviewThread,
@@ -36,9 +32,7 @@ import type {
   PullRequestReviewVerdict,
   PullRequestReviewerCandidateList,
   PullRequestReviewerKind,
-  PullRequestLabelCandidateList,
   PullRequestState,
-  PullRequestPreview,
   PullRequestUpdateMethod,
   PullRequestViewerPermissions,
   PullRequestVisibility,
@@ -258,13 +252,6 @@ export function tailLogLines(
     : { log, truncated: all.length > lines };
 }
 
-export interface ProviderChangeRequestStat {
-  readonly repository: string;
-  readonly number: number;
-  readonly additions: number;
-  readonly deletions: number;
-}
-
 export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly maintainerCanModify?: boolean;
   readonly headSha?: string | null;
@@ -308,48 +295,6 @@ export interface ProviderDiffSlice {
   readonly nextCursor: string | null;
   readonly omittedFileStats?: ReadonlyArray<PullRequestOmittedFileStat>;
   readonly withheldFilesReadable?: boolean;
-}
-
-export interface ProviderDiffFileContents {
-  readonly oldContents: string;
-  readonly newContents: string;
-}
-
-export interface ProviderDiffFilePaths {
-  readonly files: ReadonlyArray<{ readonly oldPath: string; readonly newPath: string }>;
-  readonly nextCursor: string | null;
-}
-
-export interface ProviderFilesViewed {
-  readonly files: ReadonlyArray<PullRequestFileViewed>;
-  /** More files exist; missing entries are unknown, not "unviewed". */
-  readonly truncated: boolean;
-}
-
-export interface ProviderFileStats {
-  readonly files: ReadonlyArray<{
-    readonly path: string;
-    readonly additions: number;
-    readonly deletions: number;
-  }>;
-  /** The host has more files than were read. */
-  readonly truncated: boolean;
-}
-
-/**
- * Opaque strings, compared only against one another, where the empty string is the answer for a
- * file the change request deletes rather than a gap. A path is absent only where the read could
- * not say, so a provider converts its host's own absences on the way here.
- */
-export interface ProviderFileRevisions {
-  readonly revisions: ReadonlyMap<string, string>;
-  /** All revisions were read and can be reused for other paths. */
-  readonly complete?: boolean;
-}
-
-export interface ProviderFilterOptionPage<A> {
-  readonly items: ReadonlyArray<A>;
-  readonly truncated: boolean;
 }
 
 export interface ProviderRepositoryRef {
@@ -434,15 +379,6 @@ export interface PullRequestProviderApi {
     readonly filters?: PullRequestListFilters | undefined;
   }) => Effect.Effect<ProviderBatchedChangeRequestPage, PullRequestProviderError>;
 
-  readonly listChangeRequestStats?: (input: {
-    readonly cwd: string;
-    readonly host: string;
-    readonly changeRequests: ReadonlyArray<{
-      readonly repository: string;
-      readonly number: number;
-    }>;
-  }) => Effect.Effect<ReadonlyArray<ProviderChangeRequestStat>, PullRequestProviderError>;
-
   readonly getChangeRequestChecks?: (
     input: ProviderRepositoryRef & { readonly number: number },
   ) => Effect.Effect<Omit<PullRequestChecks, "observedAt">, PullRequestProviderError>;
@@ -460,13 +396,6 @@ export interface PullRequestProviderApi {
     readonly repository: string;
     readonly number?: number;
   }) => Effect.Effect<void>;
-
-  readonly getChangeRequestPreview?: (
-    input: ProviderRepositoryRef & { readonly number: number },
-  ) => Effect.Effect<
-    Omit<PullRequestPreview, "projectId" | "repository">,
-    PullRequestProviderError
-  >;
 
   readonly getChangeRequestSummary?: (
     input: ProviderRepositoryRef & { readonly number: number },
@@ -519,53 +448,6 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<ProviderDiffSlice, PullRequestProviderError>;
 
-  /** Exact changed path pairs, including renames, without fetching patch contents. */
-  readonly getDiffFilePaths?: (
-    input: ProviderRepositoryRef & {
-      readonly number: number;
-      readonly cursor?: string | undefined;
-      readonly commit?: string | undefined;
-    },
-  ) => Effect.Effect<ProviderDiffFilePaths, PullRequestProviderError>;
-
-  readonly getDiffFileContents?: (
-    input: ProviderRepositoryRef & {
-      readonly number: number;
-      readonly commit?: string | undefined;
-      readonly changeType: "change" | "rename-pure" | "rename-changed" | "new" | "deleted";
-      readonly oldPath: string;
-      readonly newPath: string;
-    },
-  ) => Effect.Effect<ProviderDiffFileContents, PullRequestProviderError>;
-
-  readonly getFilesViewed?: (
-    input: ProviderRepositoryRef & { readonly number: number },
-  ) => Effect.Effect<ProviderFilesViewed, PullRequestProviderError>;
-
-  /** Line counts for every changed file. Optional: a host without one shows no breakdown. */
-  readonly getFileStats?: (
-    input: ProviderRepositoryRef & { readonly number: number },
-  ) => Effect.Effect<ProviderFileStats, PullRequestProviderError>;
-
-  /**
-   * A host with no bulk form is still owed one round trip for the batch rather than one per
-   * file, since the point of gathering presses is that the host is asked once.
-   */
-  readonly setFilesViewed?: (
-    input: ProviderRepositoryRef & {
-      readonly number: number;
-      readonly files: ReadonlyArray<{ readonly path: string; readonly viewed: boolean }>;
-    },
-  ) => Effect.Effect<void, PullRequestProviderError>;
-
-  /** Required for `environment` viewed marks to invalidate them after changes. */
-  readonly getFileRevisions?: (
-    input: ProviderRepositoryRef & {
-      readonly number: number;
-      readonly paths: ReadonlyArray<string>;
-    },
-  ) => Effect.Effect<ProviderFileRevisions, PullRequestProviderError>;
-
   /** Returns the change request as the host's reply left it, or void when the reply lacks it. */
   readonly runAction: (
     input: ProviderRepositoryRef & {
@@ -610,15 +492,6 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & { readonly number: number; readonly body: string },
   ) => Effect.Effect<void, PullRequestProviderError>;
 
-  readonly updateComment?: (
-    input: ProviderRepositoryRef & {
-      readonly number: number;
-      readonly commentId: string;
-      readonly kind: "issue-comment" | "review-comment";
-      readonly body: string;
-    },
-  ) => Effect.Effect<void, PullRequestProviderError>;
-
   readonly submitReview: (
     input: ProviderRepositoryRef & {
       readonly number: number;
@@ -650,40 +523,6 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
 
-  readonly listLabelCandidates?: (
-    input: ProviderRepositoryRef & { readonly number: number },
-  ) => Effect.Effect<PullRequestLabelCandidateList, PullRequestProviderError>;
-
-  /**
-   * The labels a repository offers, for narrowing a listing by. `query` narrows by name as far as
-   * the host can; the caller still matches the answer against it.
-   */
-  readonly listRepositoryLabels?: (
-    input: ProviderRepositoryRef & { readonly query?: string | undefined },
-  ) => Effect.Effect<ProviderFilterOptionPage<PullRequestLabel>, PullRequestProviderError>;
-
-  /**
-   * People who could have opened a change request in the repository, for narrowing a listing by
-   * author. A host that can only search its whole user base answers from that.
-   */
-  readonly searchRepositoryAuthors?: (
-    input: ProviderRepositoryRef & { readonly query?: string | undefined },
-  ) => Effect.Effect<ProviderFilterOptionPage<PullRequestActor>, PullRequestProviderError>;
-
-  /**
-   * Issues and change requests a composer can reference, recently updated first. A numeric
-   * `query` also finds that number exactly; other text matches titles as far as the host can.
-   */
-  readonly searchRepositoryReferences?: (
-    input: ProviderRepositoryRef & {
-      readonly query?: string | undefined;
-      readonly sigil?: PullRequestReferenceSigil | undefined;
-    },
-  ) => Effect.Effect<
-    ProviderFilterOptionPage<PullRequestReferenceCandidate>,
-    PullRequestProviderError
-  >;
-
   readonly setLabels?: (
     input: ProviderRepositoryRef & {
       readonly number: number;
@@ -697,16 +536,6 @@ export interface PullRequestProviderApi {
       readonly number: number;
       readonly threadId: string;
       readonly body: string;
-    },
-  ) => Effect.Effect<void, PullRequestProviderError>;
-
-  /** `subjectId` is the conversation's remark ID; absent targets the change request description. */
-  readonly setReaction: (
-    input: ProviderRepositoryRef & {
-      readonly number: number;
-      readonly subjectId?: string | undefined;
-      readonly content: PullRequestReactionContent;
-      readonly reacted: boolean;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
 

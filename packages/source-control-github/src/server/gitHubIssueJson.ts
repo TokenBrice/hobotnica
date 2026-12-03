@@ -8,7 +8,6 @@ import type {
   IssueLabel,
   IssueLinkedPullRequest,
   IssueState,
-  IssueTemplate,
   IssueViewerPermissions,
   PullRequestState,
 } from "@hobotnica/contracts";
@@ -369,47 +368,6 @@ export function toIssueComments({ viewer, repository }: Issues.IssueComments.Res
     comments: toComments(comments, viewer.login),
     nextCursor: previousCursorOf(comments?.pageInfo),
   };
-}
-
-export function toIssueCandidates(
-  repository: NonNullable<Issues.IssueCandidates.Result["repository"]>,
-) {
-  const { labels, assignableUsers } = repository;
-  return {
-    labels: (labels?.nodes ?? []).flatMap((label) =>
-      label === null
-        ? []
-        : [
-            {
-              name: label.name,
-              color: label.color,
-              description: label.description,
-            },
-          ],
-    ),
-    assignees: toActors(assignableUsers.nodes).map((actor) => ({ ...actor, id: actor.login })),
-    truncated:
-      labels?.pageInfo.hasNextPage === true || assignableUsers.pageInfo.hasNextPage === true,
-  };
-}
-
-export function toIssueTemplates(
-  repository: NonNullable<Issues.IssueTemplates.Result["repository"]>,
-): ReadonlyArray<IssueTemplate> {
-  return (repository.issueTemplates ?? []).flatMap((template) => {
-    if (template === null || template.filename.trim() === "") return [];
-    return [
-      {
-        key: template.filename,
-        name: template.name,
-        about: template.about ?? "",
-        title: template.title ?? "",
-        body: template.body ?? "",
-        labels: (template.labels?.nodes ?? []).flatMap((node) => node?.name ?? []),
-        assignees: (template.assignees.nodes ?? []).flatMap((node) => node?.login ?? []),
-      },
-    ];
-  });
 }
 
 const decodeCreatedIssue = decodeJsonResult(

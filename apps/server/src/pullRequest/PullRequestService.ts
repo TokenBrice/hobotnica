@@ -1,5 +1,4 @@
 import { isSshRemoteUrl } from "@hobotnica/shared/sourceControl";
-import { parseDiffFilePaths } from "@hobotnica/source-control-core/server/diffFileRevisions";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -25,13 +24,8 @@ import {
   type PullRequestActionInput,
   type PullRequestActivity,
   type PullRequestCommentInput,
-  type PullRequestCommentUpdateInput,
   type PullRequestDetail,
-  type PullRequestPreview,
   type PullRequestChecks,
-  type PullRequestDiffFileContentsInput,
-  type PullRequestDiffFileContentsResult,
-  type PullRequestDiffStat,
   type PullRequestDiffInput,
   type PullRequestDiffResult,
   type PullRequestInvalidateInput,
@@ -41,15 +35,7 @@ import {
   type PullRequestListInput,
   type PullRequestListProjectError,
   type PullRequestListResult,
-  type PullRequestListStatsInput,
-  type PullRequestFilterOptions,
-  type PullRequestFilterOptionsInput,
-  type PullRequestActor,
-  type PullRequestReferenceCandidate,
-  type PullRequestLabel,
-  type PullRequestListStatsResult,
   type PullRequestProviderSummary,
-  type PullRequestReactionInput,
   type PullRequestRef,
   type PullRequestRoutingResult,
   type PullRequestRoutingIdentityInput,
@@ -58,7 +44,6 @@ import {
   type PullRequestReviewerCandidateList,
   type PullRequestReviewerCandidatesInput,
   type PullRequestReviewerRequestInput,
-  type PullRequestLabelCandidateList,
   type PullRequestLabelChangeInput,
   type PullRequestState,
   type PullRequestSubmitReviewInput,
@@ -87,8 +72,6 @@ import {
   type ProviderChangeRequestDetail,
   type ProviderCheckLog,
   type ProviderCheckRerun,
-  type ProviderDiffFilePaths,
-  type ProviderFilterOptionPage,
   type ProviderListCursor,
   type ProviderChangeRequestSummary,
   type ProviderChangeRequestWatchFingerprint,
@@ -130,14 +113,12 @@ const CHECKS_CACHE_TTL = Duration.seconds(15);
 const REPORTED_STATE_DEDUPE_MS = 5 * 60 * 1_000;
 const DIFF_CACHE_TTL = Duration.seconds(60);
 const COMMIT_DIFF_CACHE_TTL = Duration.minutes(10);
-const LIST_STATS_CACHE_TTL = Duration.seconds(60);
 const DIFF_STALE_WINDOW = Duration.minutes(10);
 const DIFF_SWEEP_INTERVAL = Duration.minutes(1);
 const VIEWER_CACHE_TTL = Duration.minutes(10);
 const STALE_DETAIL_WINDOW = Duration.minutes(10);
 const isPullRequestProviderError = Schema.is(PullRequestProviderError);
 const LIST_CACHE_CAPACITY = 64;
-const LIST_STATS_CACHE_CAPACITY = 32;
 const DETAIL_CACHE_CAPACITY = 128;
 const DIFF_CACHE_CAPACITY = 128;
 // Each holder stays within this UTF-16 patch budget as well as its entry-count bound.
@@ -174,12 +155,6 @@ export class PullRequestService extends Context.Service<
     readonly list: (
       input: PullRequestListInput,
     ) => Effect.Effect<PullRequestListResult, PullRequestError>;
-    readonly listStats: (
-      input: PullRequestListStatsInput,
-    ) => Effect.Effect<PullRequestListStatsResult, PullRequestError>;
-    readonly filterOptions: (
-      input: PullRequestFilterOptionsInput,
-    ) => Effect.Effect<PullRequestFilterOptions, PullRequestError>;
     readonly routing: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestRoutingResult, PullRequestError>;
@@ -237,9 +212,6 @@ export class PullRequestService extends Context.Service<
       input: PullRequestRef,
       options?: { readonly bypassCache?: boolean },
     ) => Effect.Effect<PullRequestDetail, PullRequestError>;
-    readonly preview: (
-      input: PullRequestRef,
-    ) => Effect.Effect<PullRequestPreview, PullRequestError>;
     readonly checks: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestChecks | null, PullRequestError>;
@@ -263,9 +235,6 @@ export class PullRequestService extends Context.Service<
     readonly diff: (
       input: PullRequestDiffInput,
     ) => Effect.Effect<PullRequestDiffResult, PullRequestError>;
-    readonly diffFileContents: (
-      input: PullRequestDiffFileContentsInput,
-    ) => Effect.Effect<PullRequestDiffFileContentsResult, PullRequestError>;
     readonly runAction: (
       input: PullRequestActionInput,
     ) => Effect.Effect<PullRequestSummary | undefined, PullRequestError>;
@@ -284,9 +253,6 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, PullRequestError>;
     readonly update: (input: PullRequestUpdateInput) => Effect.Effect<void, PullRequestError>;
     readonly comment: (input: PullRequestCommentInput) => Effect.Effect<void, PullRequestError>;
-    readonly updateComment: (
-      input: PullRequestCommentUpdateInput,
-    ) => Effect.Effect<void, PullRequestError>;
     readonly submitReview: (
       input: PullRequestSubmitReviewInput,
     ) => Effect.Effect<void, PullRequestError>;
@@ -296,18 +262,12 @@ export class PullRequestService extends Context.Service<
     readonly setThreadResolution: (
       input: PullRequestThreadResolutionInput,
     ) => Effect.Effect<void, PullRequestError>;
-    readonly setReaction: (
-      input: PullRequestReactionInput,
-    ) => Effect.Effect<void, PullRequestError>;
     readonly reviewerCandidates: (
       input: PullRequestReviewerCandidatesInput,
     ) => Effect.Effect<PullRequestReviewerCandidateList, PullRequestError>;
     readonly requestReviewers: (
       input: PullRequestReviewerRequestInput,
     ) => Effect.Effect<void, PullRequestError>;
-    readonly labelCandidates: (
-      input: PullRequestRef,
-    ) => Effect.Effect<PullRequestLabelCandidateList, PullRequestError>;
     readonly setLabels: (
       input: PullRequestLabelChangeInput,
     ) => Effect.Effect<void, PullRequestError>;
@@ -574,18 +534,10 @@ function withRateLimitBackoff(
       : {
           listChangeRequestsAcross: wrap("listChangeRequestsAcross", api.listChangeRequestsAcross),
         }),
-    ...(api.listChangeRequestStats === undefined
-      ? {}
-      : {
-          listChangeRequestStats: wrap("listChangeRequestStats", api.listChangeRequestStats),
-        }),
     getChangeRequest: wrap("getChangeRequest", api.getChangeRequest),
     ...(api.forgetChangeRequestReads === undefined
       ? {}
       : { forgetChangeRequestReads: api.forgetChangeRequestReads }),
-    ...(api.getChangeRequestPreview === undefined
-      ? {}
-      : { getChangeRequestPreview: wrap("getChangeRequestPreview", api.getChangeRequestPreview) }),
     ...(api.getChangeRequestChecks === undefined
       ? {}
       : { getChangeRequestChecks: wrap("getChangeRequestChecks", api.getChangeRequestChecks) }),
@@ -617,24 +569,6 @@ function withRateLimitBackoff(
         }),
     getViewerPermissions: interactive("getViewerPermissions", api.getViewerPermissions),
     getDiff: wrap("getDiff", api.getDiff),
-    ...(api.getDiffFilePaths === undefined
-      ? {}
-      : { getDiffFilePaths: wrap("getDiffFilePaths", api.getDiffFilePaths) }),
-    ...(api.getDiffFileContents === undefined
-      ? {}
-      : { getDiffFileContents: wrap("getDiffFileContents", api.getDiffFileContents) }),
-    ...(api.getFilesViewed === undefined
-      ? {}
-      : { getFilesViewed: wrap("getFilesViewed", api.getFilesViewed) }),
-    ...(api.getFileStats === undefined
-      ? {}
-      : { getFileStats: wrap("getFileStats", api.getFileStats) }),
-    ...(api.setFilesViewed === undefined
-      ? {}
-      : { setFilesViewed: interactive("setFilesViewed", api.setFilesViewed) }),
-    ...(api.getFileRevisions === undefined
-      ? {}
-      : { getFileRevisions: wrap("getFileRevisions", api.getFileRevisions) }),
     runAction: interactive("runAction", api.runAction),
     ...(api.getCheckLogs === undefined
       ? {}
@@ -648,92 +582,16 @@ function withRateLimitBackoff(
           updateChangeRequest: interactive("updateChangeRequest", api.updateChangeRequest),
         }),
     comment: interactive("comment", api.comment),
-    ...(api.updateComment === undefined
-      ? {}
-      : { updateComment: interactive("updateComment", api.updateComment) }),
     submitReview: interactive("submitReview", api.submitReview),
     listReviewerCandidates: interactive("listReviewerCandidates", api.listReviewerCandidates),
     setReviewerRequest: interactive("setReviewerRequest", api.setReviewerRequest),
-    ...(api.listLabelCandidates === undefined
-      ? {}
-      : { listLabelCandidates: interactive("listLabelCandidates", api.listLabelCandidates) }),
     ...(api.setLabels === undefined ? {} : { setLabels: interactive("setLabels", api.setLabels) }),
-    ...(api.listRepositoryLabels === undefined
-      ? {}
-      : { listRepositoryLabels: interactive("listRepositoryLabels", api.listRepositoryLabels) }),
-    ...(api.searchRepositoryAuthors === undefined
-      ? {}
-      : {
-          searchRepositoryAuthors: interactive(
-            "searchRepositoryAuthors",
-            api.searchRepositoryAuthors,
-          ),
-        }),
-    ...(api.searchRepositoryReferences === undefined
-      ? {}
-      : {
-          searchRepositoryReferences: interactive(
-            "searchRepositoryReferences",
-            api.searchRepositoryReferences,
-          ),
-        }),
     replyToThread: interactive("replyToThread", api.replyToThread),
-    setReaction: interactive("setReaction", api.setReaction),
     setThreadResolution: interactive("setThreadResolution", api.setThreadResolution),
   };
   // Optional provider methods must be forwarded too; returning the interface alone permits omissions.
   return wrapped satisfies PullRequestProviderApi &
     Record<Exclude<keyof PullRequestProviderApi, keyof typeof wrapped>, never>;
-}
-
-const FILTER_OPTIONS_LIMIT = 100;
-
-/**
- * Exact matches first, then names that begin with the query, then the rest, so a short query
- * still puts the obvious answer at the top of a long list.
- */
-function rankFilterOptions<A>(
-  pages: ReadonlyArray<ProviderFilterOptionPage<A>>,
-  input: {
-    readonly query: string | undefined;
-    readonly keyOf: (item: A) => string;
-    readonly textsOf: (item: A) => ReadonlyArray<string | null>;
-    /** Ties keep the hosts' order instead of sorting by key. */
-    readonly hostOrder?: boolean;
-  },
-): { readonly items: ReadonlyArray<A>; readonly truncated: boolean } {
-  const query = input.query?.trim().toLowerCase() ?? "";
-  const unique = new Map<string, A>();
-  for (const page of pages) {
-    for (const item of page.items) {
-      const key = input.keyOf(item).toLowerCase();
-      if (!unique.has(key)) unique.set(key, item);
-    }
-  }
-  const rank = (item: A) => {
-    const texts = input.textsOf(item).flatMap((text) => (text ? [text.toLowerCase()] : []));
-    if (query.length === 0) return 0;
-    if (texts.includes(query)) return 0;
-    if (texts.some((text) => text.startsWith(query))) return 1;
-    if (texts.some((text) => text.includes(query))) return 2;
-    return null;
-  };
-  const ranked = [...unique.values()]
-    .flatMap((item) => {
-      const score = rank(item);
-      return score === null ? [] : [{ item, score, key: input.keyOf(item) }];
-    })
-    .toSorted(
-      (left, right) =>
-        left.score - right.score ||
-        (input.hostOrder === true
-          ? 0
-          : left.key.localeCompare(right.key, undefined, { sensitivity: "base" })),
-    );
-  return {
-    items: ranked.slice(0, FILTER_OPTIONS_LIMIT).map(({ item }) => item),
-    truncated: ranked.length > FILTER_OPTIONS_LIMIT || pages.some((page) => page.truncated),
-  };
 }
 
 const remoteHostKey = (recognized: SourceControlProviderInfo, remoteUrl: string) =>
@@ -1396,7 +1254,6 @@ export const make = Effect.gen(function* () {
     "PullRequestService.listUncached",
   )(function* (input) {
     const involvement = input.involvement ?? "all";
-    const epochAtStart = epochCounter;
     const continuation = yield* decodeCursors(input.cursors);
     const {
       supported: projects,
@@ -1709,18 +1566,6 @@ export const make = Effect.gen(function* () {
     const entries = batches
       .flatMap((batch) => batch.entries)
       .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-    // Hover cards on listed rows read from here. A pinned account or a mid-read refresh is another
-    // scope; half the cache stays free for previews read directly.
-    if ((yield* routingCredential) === null && epochCounter === epochAtStart) {
-      const seeds = entries
-        .slice(0, DETAIL_CACHE_CAPACITY / 2)
-        .map((entry) => [refCacheKey(entry), previewFields(entry)] as const)
-        .toReversed();
-      for (const [key, value] of seeds) {
-        if (!(yield* Cache.has(previewCache, key))) yield* Cache.set(previewCache, key, value);
-      }
-    }
-
     return {
       viewers: viewers as PullRequestListResult["viewers"],
       providers,
@@ -2018,38 +1863,6 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const previewFields = (value: PullRequestPreview): PullRequestPreview => ({
-    projectId: value.projectId,
-    repository: value.repository,
-    number: value.number,
-    title: value.title,
-    url: value.url,
-    author: value.author,
-    state: value.state,
-    isDraft: value.isDraft,
-    createdAt: value.createdAt,
-  });
-  const previewUncached: PullRequestService["Service"]["preview"] = (input) =>
-    requireProject(input).pipe(
-      Effect.flatMap((project) =>
-        (project.api.getChangeRequestPreview ?? project.api.getChangeRequest)({
-          cwd: project.project.workspaceRoot,
-          repository: project.repository,
-          host: project.host,
-          number: input.number,
-        }).pipe(
-          Effect.mapError(toPullRequestError("preview")),
-          Effect.map((value) =>
-            previewFields({
-              ...value,
-              projectId: project.project.id,
-              repository: project.repository,
-            }),
-          ),
-        ),
-      ),
-    );
-
   const activityUncached: PullRequestService["Service"]["activity"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap((project) =>
@@ -2137,30 +1950,6 @@ export const make = Effect.gen(function* () {
                 }),
               ),
       ),
-    );
-
-  const readDiffFileContents: PullRequestService["Service"]["diffFileContents"] = (input) =>
-    requireProject(input).pipe(
-      Effect.flatMap((project) => {
-        const read = project.api.getDiffFileContents;
-        return project.api.capabilities.diff && read
-          ? read({
-              cwd: project.project.workspaceRoot,
-              repository: project.repository,
-              host: project.host,
-              number: input.number,
-              ...(input.commit === undefined ? {} : { commit: input.commit }),
-              changeType: input.changeType,
-              oldPath: input.oldPath,
-              newPath: input.newPath,
-            }).pipe(Effect.mapError(toPullRequestError("diffFileContents")))
-          : Effect.fail(
-              new PullRequestOperationError({
-                operation: "diffFileContents",
-                detail: "This host cannot expand unchanged pull request lines.",
-              }),
-            );
-      }),
     );
 
   const context = yield* Effect.context<never>();
@@ -2476,38 +2265,6 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const updateComment: PullRequestService["Service"]["updateComment"] = (input) =>
-    (input.body.trim().length === 0
-      ? Effect.fail(
-          new PullRequestOperationError({
-            operation: "updateComment",
-            detail: "A comment cannot be empty.",
-          }),
-        )
-      : requireProject(input)
-    ).pipe(
-      Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
-        const rewrite = project.api.updateComment;
-        if (project.api.capabilities.edit?.comment !== true || rewrite === undefined) {
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "updateComment",
-              detail: "This host cannot rewrite a comment.",
-            }),
-          );
-        }
-        return rewrite({
-          cwd: project.project.workspaceRoot,
-          repository: project.repository,
-          host: project.host,
-          number: input.number,
-          commentId: input.commentId,
-          kind: input.kind,
-          body: input.body,
-        }).pipe(Effect.mapError(toPullRequestError("updateComment")));
-      }),
-    );
-
   const submitReview: PullRequestService["Service"]["submitReview"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
@@ -2644,32 +2401,6 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  // Hosts permit reactions from any reader; reading the PR already checks access.
-  const setReaction: PullRequestService["Service"]["setReaction"] = (input) =>
-    requireProject(input).pipe(
-      Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
-        if (project.api.capabilities.reactions !== true) {
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "setReaction",
-              detail: "This host has no reactions.",
-            }),
-          );
-        }
-        return project.api
-          .setReaction({
-            cwd: project.project.workspaceRoot,
-            repository: project.repository,
-            host: project.host,
-            number: input.number,
-            ...(input.subjectId === undefined ? {} : { subjectId: input.subjectId }),
-            content: input.content,
-            reacted: input.reacted,
-          })
-          .pipe(Effect.mapError(toPullRequestError("setReaction")));
-      }),
-    );
-
   const reviewerCandidates: PullRequestService["Service"]["reviewerCandidates"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap(
@@ -2743,105 +2474,6 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const filterOptions: PullRequestService["Service"]["filterOptions"] = Effect.fn(
-    "PullRequestService.filterOptions",
-  )(function* (input) {
-    const { supported } = yield* listWorkspaceProjects(input);
-    // Worktrees of one checkout are separate projects over the same repository.
-    const repositories = [
-      ...new Map(supported.map((project) => [project.cursorKey, project])).values(),
-    ];
-    const refOf = (project: SupportedProject) => ({
-      cwd: project.project.workspaceRoot,
-      repository: project.repository,
-      host: project.host,
-      query: input.query,
-    });
-    // One repository the host cannot read leaves the others' options standing, as a listing does.
-    const gather = <A>(
-      read: (
-        project: SupportedProject,
-      ) => Effect.Effect<ProviderFilterOptionPage<A>, PullRequestProviderError> | undefined,
-    ) =>
-      Effect.forEach(
-        repositories,
-        (project): Effect.Effect<ReadonlyArray<ProviderFilterOptionPage<A>>> => {
-          const page = read(project);
-          return page === undefined
-            ? Effect.succeed([])
-            : page.pipe(
-                Effect.map((answered) => [answered]),
-                Effect.orElseSucceed(() => []),
-              );
-        },
-        { concurrency: REPOSITORY_CONCURRENCY },
-      ).pipe(Effect.map((pages) => pages.flat()));
-    if (input.kind === "labels") {
-      const pages = yield* gather<PullRequestLabel>((project) =>
-        project.api.listRepositoryLabels?.(refOf(project)),
-      );
-      const { items, truncated } = rankFilterOptions(pages, {
-        query: input.query,
-        keyOf: (label) => label.name,
-        textsOf: (label) => [label.name],
-      });
-      return { labels: items, authors: [], references: [], truncated };
-    }
-    if (input.kind === "references") {
-      const pages = yield* gather<PullRequestReferenceCandidate>((project) =>
-        project.api.searchRepositoryReferences?.({ ...refOf(project), sigil: input.sigil }),
-      );
-      const { items, truncated } = rankFilterOptions(pages, {
-        query: input.query,
-        keyOf: (candidate) => candidate.reference,
-        textsOf: (candidate) => [String(candidate.number), candidate.title],
-        hostOrder: true,
-      });
-      return { labels: [], authors: [], references: items, truncated };
-    }
-    const pages = yield* gather<PullRequestActor>((project) =>
-      project.api.searchRepositoryAuthors?.(refOf(project)),
-    );
-    const { items, truncated } = rankFilterOptions(pages, {
-      query: input.query,
-      keyOf: (author) => author.login,
-      textsOf: (author) => [author.login, author.name],
-    });
-    return { labels: [], authors: items, references: [], truncated };
-  });
-
-  const labelCandidates: PullRequestService["Service"]["labelCandidates"] = (input) =>
-    requireProject(input).pipe(
-      Effect.flatMap((project): Effect.Effect<PullRequestLabelCandidateList, PullRequestError> => {
-        const list = project.api.listLabelCandidates;
-        if (project.api.capabilities.labels !== true || list === undefined) {
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "labelCandidates",
-              detail: "This host cannot change the labels on a change request.",
-            }),
-          );
-        }
-        return viewerPermissionsOf(project, input, "labelCandidates").pipe(
-          Effect.flatMap((viewer): Effect.Effect<PullRequestLabelCandidateList, PullRequestError> =>
-            viewer.labels === false
-              ? Effect.fail(
-                  new PullRequestOperationError({
-                    operation: "labelCandidates",
-                    detail: LABEL_CHANGE_REFUSAL,
-                  }),
-                )
-              : list({
-                  cwd: project.project.workspaceRoot,
-                  repository: project.repository,
-                  host: project.host,
-                  number: input.number,
-                }).pipe(Effect.mapError(toPullRequestError("labelCandidates"))),
-          ),
-        );
-      }),
-    );
-
   const setLabels: PullRequestService["Service"]["setLabels"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
@@ -2875,83 +2507,6 @@ export const make = Effect.gen(function* () {
         );
       }),
     );
-
-  /**
-   * The line counts for rows already on the page, which the listing left out because on GitHub
-   * they cost more than everything else on the row put together.
-   */
-  const listStatsUncached: PullRequestService["Service"]["listStats"] = Effect.fn(
-    "PullRequestService.listStatsUncached",
-  )(function* (input) {
-    if (input.refs.length === 0) return { stats: [] };
-    const { supported } = yield* listWorkspaceProjects({});
-    const byProject = new Map(supported.map((project) => [project.project.id, project]));
-    const wanted = new Map<
-      string,
-      { readonly project: SupportedProject; readonly number: number }
-    >();
-    for (const ref of input.refs) {
-      const project = byProject.get(ref.projectId);
-      if (
-        project === undefined ||
-        project.api.listChangeRequestStats === undefined ||
-        project.repository.toLowerCase() !== ref.repository.trim().toLowerCase()
-      ) {
-        continue;
-      }
-      wanted.set(`${project.project.id} ${ref.number}`, { project, number: ref.number });
-    }
-    const byHost = new Map<string, Array<{ project: SupportedProject; number: number }>>();
-    for (const entry of wanted.values()) {
-      const held = byHost.get(entry.project.host);
-      if (held === undefined) byHost.set(entry.project.host, [entry]);
-      else held.push(entry);
-    }
-    const stats = yield* Effect.forEach(
-      [...byHost.values()],
-      (entries) => {
-        const first = entries[0]!;
-        const readStats = first.project.api.listChangeRequestStats;
-        if (readStats === undefined) return Effect.succeed<ReadonlyArray<PullRequestDiffStat>>([]);
-        const projectsByRepository = new Map(
-          entries.map((entry) => [
-            `${entry.project.repository.toLowerCase()} ${entry.number}`,
-            entry.project,
-          ]),
-        );
-        return readStats({
-          cwd: first.project.project.workspaceRoot,
-          host: first.project.host,
-          changeRequests: entries.map((entry) => ({
-            repository: entry.project.repository,
-            number: entry.number,
-          })),
-        }).pipe(
-          Effect.map((read) =>
-            read.flatMap((stat): ReadonlyArray<PullRequestDiffStat> => {
-              const project = projectsByRepository.get(
-                `${stat.repository.toLowerCase()} ${stat.number}`,
-              );
-              return project === undefined
-                ? []
-                : [
-                    {
-                      projectId: project.project.id,
-                      repository: project.repository,
-                      number: stat.number,
-                      additions: stat.additions,
-                      deletions: stat.deletions,
-                    },
-                  ];
-            }),
-          ),
-          Effect.orElseSucceed((): ReadonlyArray<PullRequestDiffStat> => []),
-        );
-      },
-      { concurrency: REPOSITORY_CONCURRENCY },
-    );
-    return { stats: stats.flat() };
-  });
 
   const revalidate = <A, E>(read: Effect.Effect<A, E>) =>
     Effect.context<never>().pipe(
@@ -3099,19 +2654,6 @@ export const make = Effect.gen(function* () {
       repository,
       number,
     } as PullRequestRef;
-  };
-  const statsCacheKey = (key: string) => JSON.stringify([listingsEpoch, key]);
-  const recentStats = new Map<
-    string,
-    { readonly at: number; readonly value: PullRequestDiffStat }
-  >();
-  const recordStats = (key: string, value: PullRequestDiffStat, at: number) => {
-    recentStats.delete(key);
-    recentStats.set(key, { at, value });
-    if (recentStats.size > REF_EPOCH_CAPACITY) {
-      const oldest = recentStats.keys().next().value;
-      if (oldest !== undefined) recentStats.delete(oldest);
-    }
   };
   const bumpEpoch = (epochs: Map<string, number>, ref: PullRequestRef) => {
     const scope = refScope(ref);
@@ -3365,15 +2907,12 @@ export const make = Effect.gen(function* () {
 
   const detailCache = yield* Cache.makeWith(
     (key: string) => {
-      const statsKey = statsCacheKey(key);
       return detailUncached(refOfCacheKey(key)).pipe(
         Effect.tap(
-          Effect.fn("PullRequestService.recordDetailStats")(function* (value: PullRequestDetail) {
-            // GitHub and Azure detail include the same checks; the checks TTL counts from their observation.
-            // Azure detail answers a failed policy read with no checks, which must not be cached.
+          Effect.fn("PullRequestService.recordDetailChecks")(function* (value: PullRequestDetail) {
+            // GitHub detail includes the same checks; the checks TTL counts from their observation.
             if (
-              (value.provider === "github" ||
-                (value.provider === "azure-devops" && value.checks.length > 0)) &&
+              value.provider === "github" &&
               value.observedAt !== undefined &&
               !(yield* Cache.has(checksCache, key))
             ) {
@@ -3386,17 +2925,6 @@ export const make = Effect.gen(function* () {
                   : { workflowApprovalsRequired: value.workflowApprovalsRequired }),
               });
             }
-            recordStats(
-              statsKey,
-              {
-                projectId: value.projectId,
-                repository: value.repository,
-                number: value.number,
-                additions: value.additions,
-                deletions: value.deletions,
-              },
-              yield* Clock.currentTimeMillis,
-            );
           }),
         ),
       );
@@ -3539,27 +3067,6 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const previewCache = yield* Cache.makeWith(
-    (key: string) => {
-      return previewUncached(refOfCacheKey(key));
-    },
-    {
-      capacity: DETAIL_CACHE_CAPACITY,
-      timeToLive: (exit) =>
-        Exit.isSuccess(exit) ? detailTimeToLive(exit.value.state) : Duration.zero,
-    },
-  );
-  const preview: PullRequestService["Service"]["preview"] = (input) => {
-    const key = refCacheKey(input);
-    return Cache.getSuccess(detailCache, key).pipe(
-      Effect.flatMap(
-        Option.match({
-          onNone: () => Cache.get(previewCache, key),
-          onSome: (detail) => Effect.succeed(previewFields(detail)),
-        }),
-      ),
-    );
-  };
   const activity: PullRequestService["Service"]["activity"] = (input) => {
     const key = refCacheKey(input);
     return Cache.get(activityCache, key);
@@ -3579,17 +3086,7 @@ export const make = Effect.gen(function* () {
         ...(path === null ? {} : { path }),
         ...(cursor === null ? {} : { cursor }),
         ...(commit === null ? {} : { commit }),
-      } as PullRequestDiffInput).pipe(
-        observeRead,
-        Effect.tap(({ value, observedAt }) => {
-          // Keep the loader's epoch and read time if a refresh occurs during the provider read.
-          // One withheld file is not the page's file list.
-          if (path === null) {
-            diffFiles.record(JSON.stringify([reference, cursor, commit]), value, observedAt);
-          }
-          return Effect.void;
-        }),
-      );
+      } as PullRequestDiffInput).pipe(observeRead);
     },
     {
       capacity: DIFF_CACHE_CAPACITY,
@@ -3685,67 +3182,6 @@ export const make = Effect.gen(function* () {
         return staleDiff.serve(key, read.pipe(Effect.map((read) => read.value)));
       }),
     );
-
-  const listStatsCache = yield* Cache.makeWith(
-    (key: string) => {
-      const [, refs] = JSON.parse(key) as [number, ReadonlyArray<[string, string, number, number]>];
-      return listStatsUncached({
-        refs: refs.map(([projectId, repository, number]) => ({ projectId, repository, number })),
-      } as unknown as PullRequestListStatsInput).pipe(
-        Effect.flatMap((result) =>
-          Clock.currentTimeMillis.pipe(Effect.map((at) => ({ result, at }))),
-        ),
-      );
-    },
-    {
-      capacity: LIST_STATS_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? LIST_STATS_CACHE_TTL : Duration.zero),
-    },
-  );
-  const statsBatchKey = (refs: Iterable<PullRequestRef>) =>
-    JSON.stringify([
-      listingsEpoch,
-      [...refs]
-        .map((ref) => [ref.projectId, ref.repository, ref.number, refEpoch(ref)] as const)
-        .toSorted((left, right) =>
-          `${left[0]} ${left[1]} ${left[2]}`.localeCompare(`${right[0]} ${right[1]} ${right[2]}`),
-        ),
-    ]);
-  const listStats: PullRequestService["Service"]["listStats"] = Effect.fn(
-    "PullRequestService.listStats",
-  )(function* (input: PullRequestListStatsInput) {
-    if (input.refs.length === 0) return { stats: [] };
-    const now = yield* Clock.currentTimeMillis;
-    const held: PullRequestDiffStat[] = [];
-    const missing = new Map<string, PullRequestRef>();
-    for (const ref of input.refs) {
-      const key = statsCacheKey(refCacheKey(ref));
-      const cached = recentStats.get(key);
-      if (cached !== undefined && now - cached.at < Duration.toMillis(LIST_STATS_CACHE_TTL)) {
-        held.push(cached.value);
-      } else {
-        missing.set(key, ref);
-      }
-    }
-    if (missing.size === 0) return { stats: held };
-    const key = statsBatchKey(missing.values());
-    const { result, at } = yield* Cache.get(listStatsCache, key).pipe(
-      Effect.catchCauseIf(
-        (cause) => Cause.hasInterruptsOnly(cause),
-        (_cause) => Cache.get(listStatsCache, key),
-      ),
-    );
-    for (const [key, ref] of missing) {
-      const stat = result.stats.find(
-        (stat) =>
-          stat.projectId === ref.projectId &&
-          stat.repository.toLowerCase() === ref.repository.toLowerCase() &&
-          stat.number === ref.number,
-      );
-      if (stat !== undefined) recordStats(key, stat, at);
-    }
-    return { stats: [...held, ...result.stats] };
-  });
 
   const forgetProviderReads = (scope?: { readonly repository: string; readonly number?: number }) =>
     Effect.forEach(
@@ -4026,125 +3462,12 @@ export const make = Effect.gen(function* () {
         );
       });
 
-  // Cache small filename lists even when patches exceed limits, avoiding diff refetches on file expansion.
-  const diffFiles = (() => {
-    const held = new Map<
-      string,
-      {
-        readonly at: number;
-        readonly files: ReadonlySet<string>;
-        readonly nextCursor: string | null;
-      }
-    >();
-    const ttlMs = Duration.toMillis(DIFF_CACHE_TTL);
-    const fileKey = (oldPath: string, newPath: string) => JSON.stringify([oldPath, newPath]);
-    const sliceKey = (input: PullRequestDiffInput) =>
-      JSON.stringify([refCacheKey(input), input.cursor ?? null, input.commit ?? null]);
-    const recordPaths = (key: string, slice: ProviderDiffFilePaths, at: number) => {
-      const entry = {
-        at,
-        files: new Set(slice.files.map((file) => fileKey(file.oldPath, file.newPath))),
-        nextCursor: slice.nextCursor,
-      };
-      held.delete(key);
-      if (held.size >= DIFF_CACHE_CAPACITY) {
-        const oldest = held.keys().next().value;
-        if (oldest !== undefined) held.delete(oldest);
-      }
-      held.set(key, entry);
-      return entry;
-    };
-    const record = (key: string, slice: PullRequestDiffResult, at: number) =>
-      recordPaths(
-        key,
-        {
-          files: parseDiffFilePaths(slice.patch).map((file) => ({
-            oldPath: file.oldPath ?? file.newPath ?? "",
-            newPath: file.newPath ?? file.oldPath ?? "",
-          })),
-          nextCursor: slice.nextCursor,
-        },
-        at,
-      );
-    const read = Effect.fn("PullRequestService.read")(function* (input: PullRequestDiffInput) {
-      const key = sliceKey(input);
-      const now = yield* Clock.currentTimeMillis;
-      const cached = held.get(key);
-      if (cached !== undefined && now - cached.at <= ttlMs) return cached;
-      const project = yield* requireProject(input);
-      if (project.api.capabilities.diff && project.api.getDiffFilePaths) {
-        const slice = yield* project.api
-          .getDiffFilePaths({
-            cwd: project.project.workspaceRoot,
-            repository: project.repository,
-            host: project.host,
-            number: input.number,
-            ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-            ...(input.commit === undefined ? {} : { commit: input.commit }),
-          })
-          .pipe(Effect.mapError(toPullRequestError("diffFileContents")));
-        return recordPaths(key, slice, now);
-      }
-      const { value, observedAt } = yield* readDiff(input).read;
-      return record(key, value, observedAt);
-    });
-    return { read: credentialCached(read), record, fileKey };
-  })();
-  const changesFile = (input: PullRequestDiffFileContentsInput) => {
-    const wanted = diffFiles.fileKey(input.oldPath, input.newPath);
-    const walk = (cursor: string | undefined): Effect.Effect<boolean, PullRequestError> =>
-      diffFiles
-        .read({
-          ...input,
-          ...(cursor === undefined ? {} : { cursor }),
-          ...(input.commit === undefined ? {} : { commit: input.commit }),
-        })
-        .pipe(
-          Effect.flatMap((slice) =>
-            slice.files.has(wanted)
-              ? Effect.succeed(true)
-              : slice.nextCursor === null
-                ? Effect.succeed(false)
-                : walk(slice.nextCursor),
-          ),
-        );
-    return walk(undefined);
-  };
-  // PR read access does not grant arbitrary repository reads with the project credential; restrict to changed files.
-  const listedActivity = credentialCached(activity);
-  const diffFileContents: PullRequestService["Service"]["diffFileContents"] = (input) =>
-    withListedCommit("diffFileContents", input, listedActivity).pipe(
-      Effect.flatMap((input) =>
-        changesFile(input).pipe(
-          Effect.flatMap((changed) =>
-            changed
-              ? readDiffFileContents(input)
-              : Effect.fail(
-                  new PullRequestOperationError({
-                    operation: "diffFileContents",
-                    detail: "This file is not part of the change request.",
-                    reason: "not-found",
-                  }),
-                ),
-          ),
-        ),
-      ),
-    );
-
   return PullRequestService.of({
     withSharedProjectReads,
     routing,
     routingIdentity,
     withRoutingCredential,
     list,
-    filterOptions,
-    // The local operation owns the span; this wrapper only canonicalizes refs.
-    listStats: Effect.fnUntraced(function* (input) {
-      const refs = yield* Effect.forEach(input.refs, (ref) =>
-        canonicalRef(ref).pipe(Effect.option),
-      );
-      return yield* listStats({ ...input, refs: refs.flatMap(Option.toArray) });
-    }),
     summary: credentialCached(summary),
     batchesReads,
     stack: credentialCached(stack),
@@ -4172,23 +3495,18 @@ export const make = Effect.gen(function* () {
     changes,
     servesProject,
     addressedProject,
-    preview: credentialCached(preview),
     threadComments,
     diff: credentialCached(diff),
-    diffFileContents,
     runAction: runActionAndInvalidate,
     checkLogs,
     rerunChecks,
     update: invalidatedByMutation(update),
     comment: invalidatedByMutation(comment),
-    updateComment: invalidatedByMutation(updateComment),
     submitReview: invalidatedByMutation(submitReview),
     replyToThread: invalidatedByMutation(replyToThread),
     setThreadResolution: invalidatedByMutation(setThreadResolution),
-    setReaction: invalidatedByMutation(setReaction),
     reviewerCandidates,
     requestReviewers: invalidatedByMutation(requestReviewers),
-    labelCandidates,
     setLabels: invalidatedByMutation(setLabels),
     invalidate,
   });

@@ -6,7 +6,6 @@ import * as Schema from "effect/Schema";
 import type * as Effect from "effect/Effect";
 import type {
   IssueState,
-  IssueCandidates,
   IssueCapabilities,
   IssueComment,
   IssueCommentsPage,
@@ -17,16 +16,11 @@ import type {
   IssueLinkedPullRequest,
   IssueListState,
   IssueReaction,
-  IssueReactionContent,
   IssueSummary,
-  IssueTemplateList,
   IssueTrackerKind,
-  IssueTrackerScope,
   IssueViewerPermissions,
-  StandaloneIssueTrackerDescriptor,
 } from "@hobotnica/contracts";
 import { IssueTrackerKind as IssueTrackerKindSchema } from "@hobotnica/contracts";
-import type { IssueLink } from "../shared/definition.ts";
 
 /**
  * The one failure shape every tracker reports, so the service can decide what a failure means
@@ -180,55 +174,4 @@ export interface IssueTrackerApi {
   readonly setState?: (
     input: IssueTarget & { readonly state: string },
   ) => Effect.Effect<void, IssueTrackerError>;
-
-  /**
-   * Adds a reaction or takes it back. `subjectId` is a comment id as the detail carried it;
-   * absent means the issue itself. Only called when `capabilities.reactions` is true.
-   */
-  readonly setReaction?: (
-    input: IssueTarget & {
-      readonly subjectId?: string | undefined;
-      readonly content: IssueReactionContent;
-      readonly reacted: boolean;
-    },
-  ) => Effect.Effect<void, IssueTrackerError>;
-
-  /** Only called when `capabilities.templates` is true. */
-  readonly listTemplates?: (
-    input: IssueScopeTarget,
-  ) => Effect.Effect<IssueTemplateList, IssueTrackerError>;
-
-  /** Only called when `capabilities.labels` or `capabilities.assignees` is true. */
-  readonly listCandidates?: (
-    input: IssueScopeTarget,
-  ) => Effect.Effect<IssueCandidates, IssueTrackerError>;
-}
-
-/**
- * A tracker reached with its own credential rather than a checkout's: Linear, Jira. The server
- * stores one credential per kind and offers the connect flow from `standalone`; a project reads
- * the tracker by binding one of the scopes `probeCredential` lists. The `cwd` on every target is
- * then only the project's root, which such a tracker ignores.
- */
-export interface StandaloneIssueTrackerApi extends IssueTrackerApi {
-  readonly standalone: StandaloneIssueTrackerDescriptor;
-  /** Retains the workspace identity so canonical URLs can disambiguate repeated scope keys. */
-  readonly parseIssueUrl: (url: URL) => (IssueLink & { readonly workspace: string }) | null;
-  /**
-   * Who a credential signs in as and which scopes it reaches, asked of the tracker itself. Run on
-   * a credential before it is stored, and on the stored one to report connection status.
-   */
-  readonly probeCredential: (token: string) => Effect.Effect<
-    {
-      readonly account: string;
-      /** What the tracker's issue URLs name the credential's workspace by, where they name one. */
-      readonly workspace?: string | undefined;
-      readonly scopes: ReadonlyArray<IssueTrackerScope>;
-    },
-    IssueTrackerError
-  >;
-}
-
-export function isStandaloneIssueTracker(api: IssueTrackerApi): api is StandaloneIssueTrackerApi {
-  return "standalone" in api;
 }

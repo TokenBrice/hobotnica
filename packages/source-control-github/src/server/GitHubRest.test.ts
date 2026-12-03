@@ -34,7 +34,7 @@ import * as TestSourceControlHost from "@hobotnica/source-control-testing/TestSo
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubHttpClient from "./GitHubHttpClient.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
-import { PullRequestBatchesGraphQLGroup } from "./pullRequestBatches.graphql.ts";
+import { PullRequestReadsGraphQLGroup } from "./pullRequestReads.graphql.ts";
 import { driver } from "./driver.ts";
 
 const appSignedOut = Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
@@ -223,7 +223,7 @@ describe("GitHubRest", () => {
           response.end();
           return;
         }
-        response.statusCode = request.url === "/user/starred/acme/web" ? 204 : 200;
+        response.statusCode = 200;
         response.setHeader("content-type", "application/json");
         response.end(
           JSON.stringify(
@@ -251,7 +251,7 @@ describe("GitHubRest", () => {
                   },
                 }
               : request.url?.endsWith("graphql")
-                ? { data: { repository: { pullRequest: { additions: 3, deletions: 1 } } } }
+                ? { data: { repository: { pullRequest: { id: "PR_7" } } } }
                 : { login: "proxy-user" },
           ),
         );
@@ -308,7 +308,7 @@ describe("GitHubRest", () => {
       yield* Effect.gen(function* () {
         const rest = yield* GitHubRest.GitHubRest;
         const client = yield* GraphQLClient.make(
-          PullRequestBatchesGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth),
+          PullRequestReadsGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth),
         ).pipe(Effect.provide(GitHubGraphQlClient.layer));
         for (const [host, apiHost, root] of [
           ["github.com", "api.github.com", ""],
@@ -321,9 +321,9 @@ describe("GitHubRest", () => {
           });
           expect(JSON.parse(answer.body)).toEqual({ login: "proxy-user" });
           const stats = yield* client
-            .PullRequestStats({ owner: "acme", name: "web", number: 7 })
+            .PullRequestNodeId({ owner: "acme", name: "web", number: 7 })
             .pipe(GitHubGraphQlClient.call({ host, operation: "stats" }));
-          expect(stats).toEqual({ repository: { pullRequest: { additions: 3, deletions: 1 } } });
+          expect(stats).toEqual({ repository: { pullRequest: { id: "PR_7" } } });
           const [restRequest, graphqlRequest] = requests.slice(-2);
           expect(restRequest).toMatchObject({ method: "GET", path: `${root}/user?per_page=1` });
           expect(graphqlRequest).toMatchObject({
@@ -408,8 +408,6 @@ describe("GitHubRest", () => {
         });
         expect(reference.number).toBe(7);
         expect(requests.at(-1)?.body).toContain("query PullRequestByNumber");
-        expect(yield* instance.isRepositoryStarred!("github.com", "acme/web")).toBe(true);
-        expect(requests.at(-1)?.path).toBe("/user/starred/acme/web");
         yield* Effect.promise(() => NodeFSP.unlink(socketPath));
         const error = yield* Effect.flip(
           rest.rest({ host: "github.com", operation: "user", path: "user" }),

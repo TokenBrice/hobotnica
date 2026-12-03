@@ -9,7 +9,6 @@ import {
   VcsRef,
 } from "./git.ts";
 import { WorktreeMcpHandoffInput } from "./worktreeMcp.ts";
-import { PullRequestDiffFileContentsInput } from "./pullRequest.ts";
 import { ReviewDiffFileContentsInput } from "./review.ts";
 
 const encodeVcsRef = Schema.encodeUnknownSync(VcsRef);
@@ -25,12 +24,6 @@ const decodeRunStackedActionInput = Schema.decodeUnknownSync(GitRunStackedAction
 const encodeRunStackedActionInput = Schema.encodeUnknownSync(GitRunStackedActionInput);
 const decodeReviewDiffFileContentsInput = Schema.decodeUnknownSync(ReviewDiffFileContentsInput);
 const encodeReviewDiffFileContentsInput = Schema.encodeUnknownSync(ReviewDiffFileContentsInput);
-const decodePullRequestDiffFileContentsInput = Schema.decodeUnknownSync(
-  PullRequestDiffFileContentsInput,
-);
-const encodePullRequestDiffFileContentsInput = Schema.encodeUnknownSync(
-  PullRequestDiffFileContentsInput,
-);
 
 describe("GitCommandError", () => {
   it("decodes an unknown failure reason as absent", () => {
@@ -92,19 +85,6 @@ describe("Git file paths", () => {
         changeType: "rename-changed",
         baseRef: "HEAD",
         headRef: null,
-        oldPath: " leading.txt",
-        newPath: "trailing.txt ",
-      },
-    },
-    {
-      operation: "pull request diff expansion",
-      decode: decodePullRequestDiffFileContentsInput,
-      encode: encodePullRequestDiffFileContentsInput,
-      input: {
-        projectId: "project-1",
-        repository: "owner/repo",
-        number: 1,
-        changeType: "rename-changed",
         oldPath: " leading.txt",
         newPath: "trailing.txt ",
       },

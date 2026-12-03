@@ -6,17 +6,13 @@ import {
   buildReviewSubmission,
   buildReviewerRequest,
   pullRequestLookup,
-  referenceSearchQuery,
-  toRepositoryReferences,
   toPullRequestWatchFingerprint,
   decodePullRequestFilesJson,
   decodePullRequestStacksJson,
   LenientPullRequestList,
   reviewThreadConversation,
-  toLabelCandidates,
   toPullRequestActivityPage,
   toPullRequestCore,
-  toPullRequestFilesViewedPage,
   toPullRequestRows,
   toReviewerCandidates,
   toReviewThreadCommentsPage,
@@ -26,10 +22,8 @@ import {
 } from "./gitHubPullRequestJson.ts";
 import { PullRequestWatchFingerprint } from "./pullRequestBatches.graphql.ts";
 import {
-  LabelCandidates,
   PullRequestActivity,
   PullRequestCore,
-  PullRequestFilesViewed,
   ReviewerCandidates,
   ViewerPermissions,
 } from "./pullRequestReads.graphql.ts";
@@ -210,12 +204,7 @@ const decodeReviewThreadsJson = (raw: string) =>
 const decodeReviewThreadCommentsJson = (raw: string) =>
   through(ReviewThreadComments.result, toReviewThreadCommentsPage)(withReviewDefaults(raw));
 const decodeViewerPermissionsJson = through(ViewerPermissions.result, toViewerPermissions);
-const decodeLabelCandidatesJson = through(LabelCandidates.result, toLabelCandidates);
 const decodeReviewerCandidatesJson = through(ReviewerCandidates.result, toReviewerCandidates);
-const decodePullRequestFilesViewedJson = through(
-  PullRequestFilesViewed.result,
-  toPullRequestFilesViewedPage,
-);
 
 function listJson(entries: ReadonlyArray<Record<string, unknown>>): string {
   return JSON.stringify({
@@ -1319,40 +1308,6 @@ describe("viewer permission decoding", () => {
   });
 });
 
-describe("label candidate decoding", () => {
-  const labelsJson = (input: {
-    readonly defined: ReadonlyArray<Record<string, unknown>>;
-    readonly applied?: ReadonlyArray<string>;
-    readonly hasNextPage?: boolean;
-  }) =>
-    JSON.stringify({
-      data: {
-        repository: {
-          labels: {
-            pageInfo: { hasNextPage: input.hasNextPage ?? false },
-            nodes: input.defined,
-          },
-          pullRequest: { labels: { nodes: (input.applied ?? []).map((name) => ({ name })) } },
-        },
-      },
-    });
-
-  it("keeps a worn label the repository no longer defines, so it can be taken off", () => {
-    const list = expectSuccess(
-      decodeLabelCandidatesJson(
-        labelsJson({
-          defined: [{ name: "bug", color: "d73a4a", description: null }],
-          applied: ["legacy"],
-        }),
-      ),
-    );
-    expect(list.candidates.map((label) => [label.name, label.isApplied])).toEqual([
-      ["legacy", true],
-      ["bug", false],
-    ]);
-  });
-});
-
 describe("review thread decoding", () => {
   const threadsJson = (
     nodes: ReadonlyArray<Record<string, unknown>>,
@@ -1826,31 +1781,6 @@ describe("decodePullRequestFilesJson", () => {
   });
 });
 
-describe("decodePullRequestFilesViewedJson", () => {
-  const page = (
-    nodes: ReadonlyArray<unknown>,
-    pageInfo: { hasNextPage: boolean; endCursor: string | null },
-  ) =>
-    JSON.stringify({
-      data: { repository: { pullRequest: { files: { pageInfo, nodes } } } },
-    });
-
-  it("treats a state it has never heard of as unread rather than failing the page", () => {
-    const decoded = decodePullRequestFilesViewedJson(
-      page([{ path: "src/a.ts", viewerViewedState: "SOMETHING_NEW" }], {
-        hasNextPage: false,
-        endCursor: null,
-      }),
-    );
-    expect(Result.isSuccess(decoded)).toBe(true);
-    if (!Result.isSuccess(decoded)) return;
-    expect(decoded.success).toEqual({
-      files: [{ path: "src/a.ts", state: "unviewed" }],
-      nextCursor: null,
-    });
-  });
-});
-
 describe("host-native stack decoding", () => {
   function stack(overrides: Record<string, unknown> = {}) {
     return {
@@ -1899,40 +1829,6 @@ describe("host-native stack decoding", () => {
 const decodeWatchedResult = Schema.decodeUnknownSync(PullRequestWatchFingerprint.result);
 const decodeWatched = (pullRequest: object) =>
   decodeWatchedResult({ repository: { pullRequest } }).repository!.pullRequest!;
-
-describe("repository references", () => {
-  it.each([
-    [undefined, "repo:o/r sort:updated-desc"],
-    ["12", "repo:o/r sort:updated-desc"],
-    ['say "hi"', 'repo:o/r in:title "say \\"hi\\"" sort:updated-desc'],
-  ])("searches %j as %j", (query, q) => {
-    expect(referenceSearchQuery("o/r", query)).toBe(q);
-  });
-
-  it("puts the exact number first and maps issue and pull request states", () => {
-    const result = toRepositoryReferences({
-      search: {
-        pageInfo: { hasNextPage: true },
-        nodes: [
-          { __typename: "PullRequest", number: 3, title: "Merged", pullRequestState: "MERGED" },
-          { __typename: "Issue", number: 2, title: "Closed", issueState: "CLOSED" },
-          null,
-        ],
-      },
-      repository: {
-        issueOrPullRequest: { __typename: "Issue", number: 1, title: "Exact", issueState: "OPEN" },
-      },
-    });
-    expect(result).toEqual({
-      items: [
-        { reference: "#1", kind: "issue", number: 1, title: "Exact", state: "open" },
-        { reference: "#3", kind: "change-request", number: 3, title: "Merged", state: "merged" },
-        { reference: "#2", kind: "issue", number: 2, title: "Closed", state: "closed" },
-      ],
-      truncated: true,
-    });
-  });
-});
 
 describe("pull request lookups", () => {
   it("refuses what GitHub cannot name, so one bad row cannot fail a whole batch", () => {

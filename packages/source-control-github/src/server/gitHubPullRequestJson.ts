@@ -7,14 +7,11 @@ import { GraphQL } from "effect/graphql";
 import type {
   PullRequestStackMembership,
   PullRequestActor,
-  PullRequestReferenceCandidate,
-  PullRequestPreview,
   PullRequestCheck,
   PullRequestCheckStatus,
   PullRequestChecksState,
   PullRequestComment,
   PullRequestCommit,
-  PullRequestFileViewedState,
   PullRequestLabel,
   PullRequestMergeCapabilities,
   PullRequestMergeMethod,
@@ -31,8 +28,6 @@ import type {
   PullRequestReviewerCandidate,
   PullRequestReviewerCandidateList,
   PullRequestReviewerKind,
-  PullRequestLabelCandidate,
-  PullRequestLabelCandidateList,
   PullRequestState,
   PullRequestThreadComment,
 } from "@hobotnica/contracts";
@@ -44,7 +39,6 @@ import {
 } from "@hobotnica/source-control-core/server/pullRequestChecks";
 import type { ProviderChangeRequestSummary } from "@hobotnica/source-control-core/server/PullRequestProvider";
 
-import type * as GitHubSchema from "../../schema/github.graphql.ts";
 import type {
   PullRequestSummaryRepositoryPullRequestPullRequest as SummarizedPullRequest,
   PullRequestWatchFingerprintRepositoryPullRequestPullRequest as WatchedPullRequest,
@@ -58,20 +52,12 @@ import {
 import type { PullRequestActionSummary } from "./pullRequestMutations.graphql.ts";
 import type {
   CheckContext,
-  LabelCandidates,
   PullRequestActivity,
   PullRequestCommitStats,
   PullRequestCheckContexts,
   PullRequestCore,
-  PullRequestFilesViewed,
-  PullRequestFileStats,
   PullRequestHeads,
-  PullRequestPreview as PullRequestPreviewQuery,
   PullRequestSubject,
-  RepositoryAuthors,
-  RepositoryLabels,
-  RepositoryReferences,
-  ReferenceCandidate,
   ReviewerCandidates,
   ViewerPermissions,
 } from "./pullRequestReads.graphql.ts";
@@ -181,25 +167,6 @@ const REACTION_CONTENT_BY_GITHUB: Readonly<Record<string, PullRequestReactionCon
   EYES: "eyes",
 };
 
-const GITHUB_REACTION_BY_CONTENT: Readonly<
-  Record<PullRequestReactionContent, GitHubSchema.ReactionContent>
-> = {
-  "thumbs-up": "THUMBS_UP",
-  "thumbs-down": "THUMBS_DOWN",
-  laugh: "LAUGH",
-  hooray: "HOORAY",
-  confused: "CONFUSED",
-  heart: "HEART",
-  rocket: "ROCKET",
-  eyes: "EYES",
-};
-
-export function gitHubReactionContent(
-  content: PullRequestReactionContent,
-): GitHubSchema.ReactionContent {
-  return GITHUB_REACTION_BY_CONTENT[content];
-}
-
 /** Keep the viewer in counts, not actors, to avoid duplicating 'You'. */
 export function toReactions(
   groups: ReadonlyArray<ReactionGroup> | null | undefined,
@@ -244,18 +211,6 @@ const RawPullRequestFileSchema = Schema.Struct({
   additions: Schema.optional(Schema.NullOr(Schema.Int)),
   deletions: Schema.optional(Schema.NullOr(Schema.Int)),
 });
-
-export function toPullRequestPreview(
-  result: PullRequestPreviewQuery.Result,
-): Omit<PullRequestPreview, "projectId" | "repository"> | null {
-  const pullRequest = result.repository?.pullRequest;
-  if (pullRequest == null) return null;
-  return {
-    ...pullRequest,
-    author: toActor(pullRequest.author),
-    state: toState(pullRequest),
-  };
-}
 
 /** Search rejects first > 100 with EXCESSIVE_PAGINATION. */
 export const PULL_REQUEST_SEARCH_MAX_ROWS = 100;
@@ -1685,122 +1640,9 @@ export function buildReviewerRequest(
   };
 }
 
-/** Keep applied labels removable even when absent from the repository page. */
-export function toLabelCandidates(
-  result: LabelCandidates.Result,
-): PullRequestLabelCandidateList | null {
-  const repository = result.repository;
-  if (repository == null) return null;
-  const applied = new Set(
-    nodesOf(repository.pullRequest?.labels).flatMap((label) => trimmed(label.name) ?? []),
-  );
-  const candidates = new Map<string, PullRequestLabelCandidate>();
-  for (const node of nodesOf(repository.labels)) {
-    const name = trimmed(node.name);
-    if (name === null) continue;
-    candidates.set(name, {
-      name,
-      color: trimmed(node.color),
-      description: trimmed(node.description),
-      isApplied: applied.has(name),
-    });
-  }
-  const missing = [...applied].filter((name) => !candidates.has(name));
-  return {
-    candidates: [
-      ...missing.map((name) => ({ name, color: null, description: null, isApplied: true })),
-      ...candidates.values(),
-    ],
-    truncated: repository.labels?.pageInfo.hasNextPage === true,
-  };
-}
-
-export function toRepositoryLabels(
-  result: RepositoryLabels.Result,
-): { readonly items: ReadonlyArray<PullRequestLabel>; readonly truncated: boolean } | null {
-  const repository = result.repository;
-  if (repository == null) return null;
-  return {
-    items: nodesOf(repository.labels).flatMap((node) => {
-      const name = trimmed(node.name);
-      return name === null ? [] : [{ name, color: trimmed(node.color) }];
-    }),
-    truncated: repository.labels?.pageInfo.hasNextPage === true,
-  };
-}
-
-export function toRepositoryAuthors(
-  result: RepositoryAuthors.Result,
-): { readonly items: ReadonlyArray<PullRequestActor>; readonly truncated: boolean } | null {
-  const repository = result.repository;
-  if (repository == null) return null;
-  return {
-    items: nodesOf(repository.mentionableUsers).flatMap((node) => {
-      const login = trimmed(node.login);
-      return login === null
-        ? []
-        : [{ login, name: trimmed(node.name), avatarUrl: trimmed(node.avatarUrl) }];
-    }),
-    truncated: repository.mentionableUsers.pageInfo.hasNextPage,
-  };
-}
-
-/** The `search` string for {@link toRepositoryReferences}; a numeric query searches recent items. */
-export function referenceSearchQuery(repository: string, query: string | undefined): string {
-  const text = query?.trim() ?? "";
-  const titled = text.length === 0 || /^\d+$/.test(text) ? [] : [`in:title ${searchPhrase(text)}`];
-  return [`repo:${repository}`, ...titled, "sort:updated-desc"].join(" ");
-}
-
 /** Quote user text so GitHub cannot interpret it as qualifiers that widen the listing. */
 export function searchPhrase(query: string): string {
   return `"${query.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-}
-
-type ReferenceNode =
-  | ReferenceCandidate
-  | NonNullable<NonNullable<RepositoryReferences.Result["search"]["nodes"]>[number]>;
-
-function toReferenceCandidate(node: ReferenceNode): PullRequestReferenceCandidate | null {
-  if (node.__typename === "Issue") {
-    return {
-      reference: `#${node.number}`,
-      kind: "issue",
-      number: node.number,
-      title: node.title,
-      state: node.issueState === "OPEN" ? "open" : "closed",
-    };
-  }
-  if (node.__typename === "PullRequest") {
-    return {
-      reference: `#${node.number}`,
-      kind: "change-request",
-      number: node.number,
-      title: node.title,
-      state:
-        node.pullRequestState === "OPEN"
-          ? "open"
-          : node.pullRequestState === "MERGED"
-            ? "merged"
-            : "closed",
-    };
-  }
-  return null;
-}
-
-export function toRepositoryReferences(result: RepositoryReferences.Result): {
-  readonly items: ReadonlyArray<PullRequestReferenceCandidate>;
-  readonly truncated: boolean;
-} {
-  const exact = result.repository?.issueOrPullRequest;
-  const nodes = [...(exact == null ? [] : [exact]), ...nodesOf(result.search)];
-  return {
-    items: nodes.flatMap((node) => {
-      const candidate = toReferenceCandidate(node);
-      return candidate === null ? [] : [candidate];
-    }),
-    truncated: result.search.pageInfo.hasNextPage,
-  };
 }
 
 export function buildLabelRequest(labels: ReadonlyArray<string>): {
@@ -1908,62 +1750,6 @@ function toFilesPatch(entries: ReadonlyArray<unknown>): GitHubPullRequestFilesPa
     truncated,
     rawCount: entries.length,
     omittedFileStats,
-  };
-}
-
-export interface GitHubPullRequestFilesViewedPage {
-  readonly files: ReadonlyArray<{
-    readonly path: string;
-    readonly state: PullRequestFileViewedState;
-  }>;
-  readonly nextCursor: string | null;
-}
-
-function toFileViewedState(raw: string): PullRequestFileViewedState {
-  switch (raw.trim().toUpperCase()) {
-    case "VIEWED":
-      return "viewed";
-    case "DISMISSED":
-      return "dismissed";
-    default:
-      return "unviewed";
-  }
-}
-
-export function toPullRequestFilesViewedPage(
-  result: PullRequestFilesViewed.Result,
-): GitHubPullRequestFilesViewedPage {
-  const files = result.repository?.pullRequest?.files;
-  return {
-    files: nodesOf(files).flatMap((node) =>
-      node.path.length === 0
-        ? []
-        : [{ path: node.path, state: toFileViewedState(node.viewerViewedState) }],
-    ),
-    nextCursor: nextCursorOf(files?.pageInfo),
-  };
-}
-
-export interface GitHubPullRequestFileStat {
-  readonly path: string;
-  readonly additions: number;
-  readonly deletions: number;
-}
-
-export interface GitHubPullRequestFileStatsPage {
-  readonly files: ReadonlyArray<GitHubPullRequestFileStat>;
-  readonly nextCursor: string | null;
-}
-
-export function toPullRequestFileStatsPage(
-  result: PullRequestFileStats.Result,
-): GitHubPullRequestFileStatsPage {
-  const files = result.repository?.pullRequest?.files;
-  return {
-    files: nodesOf(files).flatMap(({ path, additions, deletions }) =>
-      path.length === 0 ? [] : [{ path, additions, deletions }],
-    ),
-    nextCursor: nextCursorOf(files?.pageInfo),
   };
 }
 
