@@ -236,10 +236,6 @@ function jsonText(value: unknown): string {
   }
 }
 
-function withoutWebhookSigningSecret(toolInput: unknown): unknown {
-  return toolInput;
-}
-
 function turnItemText(item: OrchestrationV2TurnItem): string | null {
   switch (item.type) {
     case "notification":
@@ -305,7 +301,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
     case "dynamic_tool":
       return jsonText({
         toolName: item.toolName,
-        input: withoutWebhookSigningSecret(item.input),
+        input: item.input,
         output: item.output,
       });
   }

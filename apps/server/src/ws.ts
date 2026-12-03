@@ -1430,7 +1430,6 @@ export const layerWsRpc = (
                 }
               : {}),
             otlpLogsEnabled: config.otlpLogsUrl !== undefined,
-            relayTracingAllowed: false,
           },
           settings,
           ...Option.match(scratchWorkspaceRoot, {

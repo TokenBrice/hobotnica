@@ -6,8 +6,6 @@ import {
   ProviderInstanceId,
   ProviderDriverKind,
   CommandId,
-  EnvironmentId,
-  type ServerLifecycleStreamEvent,
 } from "@hobotnica/contracts";
 import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -30,7 +28,6 @@ import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
-import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -57,7 +54,10 @@ it.effect.each([
     const instanceId = ProviderInstanceId.make(
       scenario === "disabled-default" ? "custom" : "codex",
     );
-    const events: ServerLifecycleStreamEvent[] = [];
+    let bootstrapAttempted = false;
+    let launchAttempted = false;
+    const activating = yield* Deferred.make<void>();
+    const activate = yield* Deferred.make<void>();
     const recovery = {
       terminalizedRuns: 0,
       stoppedSessions: 0,
@@ -110,14 +110,7 @@ it.effect.each([
       }),
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
       Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
-      Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
-        publish: (event) =>
-          Effect.sync(() => {
-            const published = { ...event, sequence: events.length + 1 };
-            events.push(published);
-            return published;
-          }),
-      }),
+      ServerLifecycleEvents.layer,
       Layer.mock(ServerSettings.ServerSettingsService)({
         start: Effect.void,
         getSettings: Effect.succeed({
@@ -133,19 +126,12 @@ it.effect.each([
           },
         }),
       }),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({
-        getDescriptor: Effect.succeed({
-          environmentId: EnvironmentId.make("bootstrap-environment"),
-          label: "Test environment",
-          platform: { os: "linux", arch: "x64" },
-          serverVersion: "0.0.0-test",
-          capabilities: {},
-        }),
-      }),
       Layer.mock(ProjectStore.ProjectStoreV2)({}),
       Layer.mock(ProjectService.ProjectService)({
-        bootstrap: () =>
-          scenario === "project-failure"
+        bootstrap: (input) => {
+          bootstrapAttempted = true;
+          assert.equal(input.workspaceRoot, "/bootstrap-project");
+          return scenario === "project-failure"
             ? Effect.die("project bootstrap failed")
             : scenario === "project-refused"
               ? Effect.fail(
@@ -168,13 +154,16 @@ it.effect.each([
                         ? { instanceId, model: "custom-model" }
                         : null,
                   },
-                }),
+                });
+        },
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
         listActiveShellIndex: () => Effect.succeed([]),
       }),
       Layer.mock(ThreadLaunch.ThreadLaunchService)({
         launch: (input) => {
+          launchAttempted = true;
+          assert.equal(input.projectId, projectId);
           assert.equal(input.modelSelection.instanceId, instanceId);
           return scenario === "launch-failure"
             ? Effect.fail(
@@ -204,45 +193,35 @@ it.effect.each([
     );
     yield* Effect.gen(function* () {
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      const lifecycle = yield* ServerLifecycleEvents.ServerLifecycleEvents;
+      const ready = yield* lifecycle.awaitReady.pipe(Effect.forkScoped({ startImmediately: true }));
       yield* startup.markHttpListening;
-      const ready = yield* Effect.exit(startup.awaitCommandReady);
-      assert.equal(Exit.isSuccess(ready), scenario !== "project-failure");
-      const welcome = events.find((event) => event.type === "welcome");
       if (scenario === "project-failure") {
-        assert.isUndefined(welcome);
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(startup.awaitCommandReady)));
       } else {
-        assert.isDefined(welcome);
-        if (welcome?.type === "welcome") {
-          assert.equal(
-            welcome.payload.bootstrapProjectId,
-            scenario === "project-refused" ? undefined : projectId,
-          );
-          assert.isUndefined(welcome.payload.bootstrapThreadId);
-        }
+        yield* Deferred.await(activating);
+      }
+      assert.isTrue(bootstrapAttempted);
+      assert.equal(
+        launchAttempted,
+        scenario !== "project-failure" && scenario !== "project-refused",
+      );
+      assert.isUndefined(ready.pollUnsafe());
+      if (scenario !== "project-failure") {
+        yield* Deferred.succeed(activate, undefined);
+        yield* startup.awaitCommandReady;
+        yield* Fiber.join(ready);
       }
     }).pipe(
-      Effect.provide(ServerRuntimeStartup.layerWithOptions().pipe(Layer.provide(dependencies))),
+      Effect.provide(
+        ServerRuntimeStartup.layerWithOptions({
+          activate: Deferred.succeed(activating, undefined).pipe(
+            Effect.andThen(Deferred.await(activate)),
+          ),
+        }).pipe(Layer.provideMerge(dependencies)),
+      ),
       Effect.provideService(ServerActivation, Effect.never),
     );
-  }),
-);
-
-it.effect("interrupts the effect worker when awareness relay startup fails", () =>
-  Effect.gen(function* () {
-    const workerInterrupted = yield* Ref.make(false);
-    const workerFiberRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
-
-    const exit = yield* ServerRuntimeStartup.startEffectWorkerWithRelay({
-      runWorker: Effect.never.pipe(Effect.ensuring(Ref.set(workerInterrupted, true))),
-      startRelay: Effect.yieldNow.pipe(
-        Effect.andThen(Effect.die("awareness relay startup failed")),
-      ),
-      workerFiberRef,
-    }).pipe(Effect.exit);
-
-    assert.isTrue(Exit.isFailure(exit));
-    assert.isTrue(yield* Ref.get(workerInterrupted));
-    assert.isNull(yield* Ref.get(workerFiberRef));
   }),
 );
 
@@ -410,21 +389,10 @@ const headlessDependencies = (input: {
       }),
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
       Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
-      Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
-        publish: (event) => Effect.succeed({ ...event, sequence: 1 }),
-      }),
+      ServerLifecycleEvents.layer,
       Layer.mock(ServerSettings.ServerSettingsService)({
         start: Effect.void,
         getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-      }),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({
-        getDescriptor: Effect.succeed({
-          environmentId: EnvironmentId.make("headless-environment"),
-          label: "Test environment",
-          platform: { os: "linux", arch: "x64" },
-          serverVersion: "0.0.0-test",
-          capabilities: {},
-        }),
       }),
       Layer.mock(ProjectStore.ProjectStoreV2)({
         listShells: () => Effect.succeed([]),

@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId } from "@hobotnica/contracts";
+import { DEFAULT_SERVER_SETTINGS, ProjectId } from "@hobotnica/contracts";
 import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
 import * as OtelEnvironment from "./lib/otelEnvironment.ts";
 import * as Deferred from "effect/Deferred";
@@ -12,7 +12,6 @@ import * as NetAddress from "effect/net/NetAddress";
 
 import * as LocalAuth from "./security/LocalAuth.ts";
 import * as ServerConfig from "./config.ts";
-import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -102,21 +101,10 @@ it.effect("parks automatic pull until activation without delaying command readin
       }),
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
       Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
-      Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
-        publish: (event) => Effect.succeed({ ...event, sequence: 1 }),
-      }),
+      ServerLifecycleEvents.layer,
       Layer.mock(ServerSettings.ServerSettingsService)({
         start: Effect.void,
         getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true }),
-      }),
-      Layer.mock(ServerEnvironment.ServerEnvironment)({
-        getDescriptor: Effect.succeed({
-          environmentId: EnvironmentId.make("auto-pull-environment"),
-          label: "Test environment",
-          platform: { os: "darwin", arch: "arm64" },
-          serverVersion: "0.0.0-test",
-          capabilities: {},
-        }),
       }),
       Layer.mock(ProjectStore.ProjectStoreV2)({
         listShells: () => Effect.succeed(snapshot.projects),

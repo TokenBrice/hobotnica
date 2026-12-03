@@ -32,7 +32,6 @@ declaration:
 | `actsAsCaller`, `reportsAsCaller` | Changes to the calling thread itself.                                    |
 | `writes`, `writesWithCapability`  | Changes owned by no thread, optionally gated by a handler capability.    |
 | `writesThreads`, `startsThreads`  | Changes to or creation of other threads within the caller's modes.       |
-| `writesOwnerWork`                 | Work run for the environment owner, such as workflow runs.               |
 | `writesEnvironment`               | Changes to the checkout or environment (worktrees, gates, repositories). |
 | `either`                          | One tool with two rules per call.                                        |
 

@@ -1748,7 +1748,6 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
     "validates Hyprland window classes strictly and dispatches Lua (>=0.57) or legacy (<0.57) hyprctl focus behind linux + HOBOTNICA_HYPRLAND_FOCUS=1",
     () =>
       Effect.gen(function* () {
-        assert.equal(HyprlandFocus.DEFAULT_HYPRLAND_WINDOW_CLASS, "hobotnica-desktop");
         assert.deepStrictEqual(HyprlandFocus.DEFAULT_HYPRLAND_WINDOW_CLASSES, [
           "hobotnica-desktop",
           "chrome-127.0.0.1__-Hobotnica",

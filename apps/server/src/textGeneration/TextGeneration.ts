@@ -22,17 +22,6 @@ import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 import * as TextGenerators from "./TextGenerators.ts";
 import * as TextGenerationOperations from "@hobotnica/provider-core/server/textGenerationOperations";
 
-export type {
-  BranchNameGenerationInput,
-  BranchNameGenerationResult,
-  CommitMessageGenerationInput,
-  CommitMessageGenerationResult,
-  PrContentGenerationInput,
-  PrContentGenerationResult,
-  ThreadTitleGenerationInput,
-  ThreadTitleGenerationResult,
-} from "@hobotnica/provider-core/server/textGeneration";
-
 export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
   "hobotnica/textGeneration/TextGeneration",
 ) {}

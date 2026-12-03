@@ -1164,12 +1164,6 @@ describe("layerCockpitFocusRoute Hyprland focus guard", () => {
 
         // Invalid window class fails validation before any hyprctl execFile call.
         expect(HyprlandFocus.validateHyprlandWindowClass("bad class;rm")).toBeNull();
-        expect(
-          HyprlandFocus.resolveHyprlandFocusWindowClass({
-            platform: "linux",
-            env: {},
-          }),
-        ).toBeNull();
 
         const noWindowResponse = yield* Effect.promise(() =>
           handler(

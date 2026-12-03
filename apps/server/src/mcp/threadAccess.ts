@@ -212,13 +212,6 @@ export const assertFullAccess = (context: Caller, message: string) =>
     ? Effect.void
     : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
 
-/** For work whose definition picks its own modes: the caller must hold full access. */
-export const assertBroadestAccess = (context: Caller, what: string) =>
-  assertFullAccess(
-    context,
-    `Only a caller with full-access/default access can ${what}, because that work picks its own modes. This caller is limited to ${context.limits.runtimeMode}/${context.limits.interactionMode}.`,
-  );
-
 export const resolveProjectId = (context: Caller, projectId: ProjectId | undefined) =>
   projectId !== undefined
     ? Effect.succeed(projectId)

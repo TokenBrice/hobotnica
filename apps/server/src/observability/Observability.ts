@@ -16,7 +16,6 @@ import * as UrlParams from "effect/http/UrlParams";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerLogger from "../serverLogger.ts";
-import * as BrowserTraceCollector from "./BrowserTraceCollector.ts";
 import * as HeapAttribution from "./HeapAttribution.ts";
 import * as OtlpExportFailures from "./OtlpExportFailures.ts";
 
@@ -93,10 +92,7 @@ export const layer = Layer.unwrap(
         const heapAttribution = yield* HeapAttribution.make(tracer);
         yield* heapAttribution.run;
 
-        return Layer.mergeAll(
-          Layer.succeed(Tracer.Tracer, heapAttribution.tracer),
-          BrowserTraceCollector.layer(sink),
-        );
+        return Layer.succeed(Tracer.Tracer, heapAttribution.tracer);
       }),
     ).pipe(Layer.provide(OtlpExporter.layerFlusher), Layer.provideMerge(layerSerialization));
 

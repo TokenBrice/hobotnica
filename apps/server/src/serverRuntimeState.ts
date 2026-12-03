@@ -10,8 +10,7 @@ import { formatHostForUrl, isWildcardHost } from "@hobotnica/shared/hostClassifi
 import packageJson from "../package.json" with { type: "json" };
 import type * as ServerConfig from "./config.ts";
 
-import { isProcessAlive, legacyOwnerIsLive, readProcessStartedAt } from "./legacyServerOwner.ts";
-import * as ProcessRunner from "./processRunner.ts";
+import { isProcessAlive, readProcessStartedAt } from "./legacyServerOwner.ts";
 import { isServerOwnershipHeld } from "./serverOwnershipLock.ts";
 
 export const PersistedServerRuntimeState = Schema.Struct({
@@ -188,11 +187,10 @@ export const readLiveServerRuntimeState = Effect.fn(
   if (Option.isNone(record)) return record;
   const state = record.value;
   const live =
-    state.ownerId === undefined
-      ? yield* legacyOwnerIsLive(state).pipe(Effect.provide(ProcessRunner.layer))
-      : isProcessAlive(state.pid) &&
-        isServerOwnershipHeld(path) &&
-        (state.processStartedAt === undefined ||
-          (yield* readProcessStartedAt(state.pid)) === state.processStartedAt);
+    state.ownerId !== undefined &&
+    isProcessAlive(state.pid) &&
+    isServerOwnershipHeld(path) &&
+    (state.processStartedAt === undefined ||
+      (yield* readProcessStartedAt(state.pid)) === state.processStartedAt);
   return live ? record : Option.none<PersistedServerRuntimeState>();
 });

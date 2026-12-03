@@ -5272,7 +5272,6 @@ export interface WireServerObservability {
   readonly otlpLogsSource?: "bootstrap" | "environment" | "settings";
   readonly otlpLogsVariable?: string;
   readonly otlpLogsEnabled: boolean;
-  readonly relayTracingAllowed?: boolean;
 }
 
 export interface WireServerEventLoopStall {

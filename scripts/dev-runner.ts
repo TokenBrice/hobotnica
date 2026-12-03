@@ -312,18 +312,12 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   delete output.T3CODE_NO_BROWSER;
   delete output.T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD;
   delete output.T3CODE_LOG_WS_EVENTS;
-  delete output.T3CODE_TELEMETRY_ENABLED;
   delete output.T3CODE_SINGLE_ORIGIN_DEV;
   delete output.T3CODE_DESKTOP_WS_URL;
 
   // Managed service shells leak launcher variables that make dev servers fail version checks.
   delete output.T3_SERVICE_LAUNCHER_CONTEXT;
   delete output.T3_BOOT_SERVICE_UNIT;
-
-  // Each worktree has its own state, so a dev server would count as a new
-  // install of the developer's real accounts. Set it explicitly to opt in.
-  output.HOBOTNICA_TELEMETRY_ENABLED =
-    baseEnv.HOBOTNICA_TELEMETRY_ENABLED ?? baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
 
   output.HOBOTNICA_PORT = String(serverPort);
   // An inherited HOST can pin Vite's HMR socket.

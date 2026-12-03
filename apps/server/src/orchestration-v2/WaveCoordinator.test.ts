@@ -55,6 +55,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import { callToolResultBytes } from "../mcp/orchestrator/resultFormat.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../mcp/ThreadMetadataMcpService.ts";
 import * as OrchestratorHandlers from "../mcp/toolkits/orchestrator/handlers.ts";
@@ -297,7 +298,7 @@ const pageWave = Effect.fn("WaveTest.pageWave")(function* (
       ...(cursor === undefined ? {} : { cursor }),
     });
     if (!("members" in page)) throw new Error("Expected a wave page");
-    assert.isAtMost(OrchestratorMcpService.callToolResultBytes(page), 30_000);
+    assert.isAtMost(callToolResultBytes(page), 30_000);
     assert.isAtLeast(page.members.length, 1);
     members.push(...page.members);
     cursor = page.nextCursor ?? undefined;
@@ -3953,7 +3954,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             });
             assert.isTrue("members" in page);
             if (!("members" in page)) throw new Error("Expected a wave page");
-            assert.isAtMost(OrchestratorMcpService.callToolResultBytes(page), 30_000);
+            assert.isAtMost(callToolResultBytes(page), 30_000);
             assert.isAtLeast(page.members.length, 1);
             assert.isAtMost(page.members.length, 8);
             // A page reads its own members and, at most, the member that starts the next page.
@@ -4280,10 +4281,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         ({ task_id }) => task_id!,
       );
       const handle = { taskId, status: "completed", summaryTruncated: true };
-      assert.isAbove(
-        OrchestratorMcpService.callToolResultBytes({ waveId, members: [{ task: handle }] }),
-        30_000,
-      );
+      assert.isAbove(callToolResultBytes({ waveId, members: [{ task: handle }] }), 30_000);
       const members = yield* pageWave(mcp, mcpScope(parent.threadId), waveId);
       assert.deepEqual(
         members.map(({ seatIndex, status, task }) => [seatIndex, status, task]),

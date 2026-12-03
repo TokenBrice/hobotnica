@@ -52,8 +52,6 @@ import { makeTaskStatus } from "./orchestrator/taskStatus.ts";
 import { makeDelegation } from "./orchestrator/delegation.ts";
 import { makeThreads } from "./orchestrator/threads.ts";
 
-export { callToolResultBytes } from "./orchestrator/resultFormat.ts";
-
 export interface OrchestratorMcpServiceShape {
   readonly capabilities: (
     scope: McpInvocationScope,

@@ -10,7 +10,6 @@ import * as Option from "effect/Option";
 
 import * as ServerConfig from "../config.ts";
 
-export const DEFAULT_HYPRLAND_WINDOW_CLASS = "hobotnica-desktop";
 export const DEFAULT_HYPRLAND_WINDOW_CLASSES: ReadonlyArray<string> = [
   "hobotnica-desktop",
   "chrome-127.0.0.1__-Hobotnica",
@@ -71,14 +70,6 @@ function resolveHyprlandWindowClasses(env: NodeJS.ProcessEnv) {
     return validated === null ? null : { classes: [validated], usesDefaultClasses: false };
   }
   return { classes: DEFAULT_HYPRLAND_WINDOW_CLASSES, usesDefaultClasses: true };
-}
-
-export function resolveHyprlandFocusWindowClass(input: {
-  readonly platform: NodeJS.Platform;
-  readonly env: NodeJS.ProcessEnv;
-}): string | null {
-  if (input.platform !== "linux" || input.env.HOBOTNICA_HYPRLAND_FOCUS?.trim() !== "1") return null;
-  return resolveHyprlandWindowClasses(input.env)?.classes[0] ?? null;
 }
 
 function isAtLeastLuaVersion(majorText: string, minorText: string): boolean {

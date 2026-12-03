@@ -9,14 +9,12 @@ import {
   type Project,
   ProjectId,
   ProviderInstanceId,
-  ThreadId,
 } from "@hobotnica/contracts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -44,7 +42,6 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { forkParked, forkParkedFiber } from "./serverActivation.ts";
-import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
 import { headlessServeOutput, resolveLocalOrigin } from "./startupAccess.ts";
 
@@ -144,11 +141,6 @@ const getAutoBootstrapThreadModelSelection = (): ModelSelection => ({
   model: DEFAULT_MODEL,
 });
 
-interface AutoBootstrapWelcomeTargets {
-  readonly bootstrapProjectId?: ProjectId;
-  readonly bootstrapThreadId?: ThreadId;
-}
-
 export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   projects: ReadonlyArray<Pick<Project, "id" | "workspaceRoot" | "autoPull">>,
   settings = DEFAULT_SERVER_SETTINGS,
@@ -212,18 +204,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   );
 });
 
-const resolveWelcomeBase = Effect.gen(function* () {
-  const serverConfig = yield* ServerConfig.ServerConfig;
-  const segments = serverConfig.cwd.split(/[/\\]/).filter(Boolean);
-  const projectName = segments[segments.length - 1] ?? "project";
-
-  return {
-    cwd: serverConfig.cwd,
-    projectName,
-  } as const;
-});
-
-const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
+const bootstrapProjectFromCwd = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const randomUUID = random.uuidV4();
   const serverConfig = yield* ServerConfig.ServerConfig;
@@ -232,77 +213,61 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
   const threadLaunch = yield* ThreadLaunch.ThreadLaunchService;
   const path = yield* Path.Path;
 
-  let bootstrapProjectId: ProjectId | undefined;
-  let bootstrapThreadId: ThreadId | undefined;
-
-  if (serverConfig.autoBootstrapProjectFromCwd) {
-    const threadModelSelection = getAutoBootstrapThreadModelSelection();
-    const bootstrapped = yield* projects
-      .bootstrap({
-        commandId: CommandId.make(yield* randomUUID),
-        projectId: ProjectId.make(yield* randomUUID),
-        title: path.basename(serverConfig.cwd) || "project",
-        workspaceRoot: serverConfig.cwd,
-      })
-      .pipe(
-        // A folder the project rules refuse must not stop the server from starting there.
-        Effect.catchTags({
-          ProjectInvalidError: (error) =>
-            Effect.logWarning("Skipped bootstrap project", { detail: error.detail }).pipe(
-              Effect.as(undefined),
-            ),
-        }),
-      );
-    if (bootstrapped === undefined) return {} satisfies AutoBootstrapWelcomeTargets;
-    const { project } = bootstrapped;
-    const existingThread = (yield* threads.listActiveShellIndex()).find(
-      (thread) => thread.projectId === project.id && isListedThreadLineage(thread.lineage),
+  const threadModelSelection = getAutoBootstrapThreadModelSelection();
+  const bootstrapped = yield* projects
+    .bootstrap({
+      commandId: CommandId.make(yield* randomUUID),
+      projectId: ProjectId.make(yield* randomUUID),
+      title: path.basename(serverConfig.cwd) || "project",
+      workspaceRoot: serverConfig.cwd,
+    })
+    .pipe(
+      // A folder the project rules refuse must not stop the server from starting there.
+      Effect.catchTags({
+        ProjectInvalidError: (error) =>
+          Effect.logWarning("Skipped bootstrap project", { detail: error.detail }).pipe(
+            Effect.as(undefined),
+          ),
+      }),
     );
-    if (existingThread === undefined) {
-      const serverSettings = yield* ServerSettings.ServerSettingsService;
-      const settings = yield* serverSettings.getSettings;
-      const launched = yield* threadLaunch
-        .launch({
-          commandId: CommandId.make(yield* randomUUID),
-          projectId: project.id,
-          title: "New thread",
-          modelSelection:
-            resolveProjectSettings(settings, project.id, project).settings.defaultModelSelection ??
-            threadModelSelection,
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          runtimeMode: resolveProjectSettings(settings, project.id, project).settings
-            .defaultRuntimeMode,
-          workspaceStrategy: { type: "root" },
-          createdBy: "system",
-          creationSource: "server",
-        })
-        .pipe(
-          // The bootstrap thread is optional; its launch must not prevent opening the app.
-          Effect.catchTags({
-            ThreadManagementProviderInstanceDisabledError: (error) =>
-              Effect.logInfo("Skipped bootstrap thread because its provider instance is disabled", {
-                projectId: project.id,
-                instanceId: error.instanceId,
-              }).pipe(Effect.as(undefined)),
-            ThreadLaunchError: (error) =>
-              Effect.logWarning("Failed to launch bootstrap thread", {
-                projectId: project.id,
-                operation: error.operation,
-              }).pipe(Effect.as(undefined)),
-          }),
-        );
-      bootstrapProjectId = project.id;
-      bootstrapThreadId = launched?.threadId;
-    } else {
-      bootstrapProjectId = project.id;
-      bootstrapThreadId = existingThread.id;
-    }
-  }
-
-  return {
-    ...(bootstrapProjectId ? { bootstrapProjectId } : {}),
-    ...(bootstrapThreadId ? { bootstrapThreadId } : {}),
-  } satisfies AutoBootstrapWelcomeTargets;
+  if (bootstrapped === undefined) return;
+  const { project } = bootstrapped;
+  const existingThread = (yield* threads.listActiveShellIndex()).find(
+    (thread) => thread.projectId === project.id && isListedThreadLineage(thread.lineage),
+  );
+  if (existingThread !== undefined) return;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const settings = yield* serverSettings.getSettings;
+  yield* threadLaunch
+    .launch({
+      commandId: CommandId.make(yield* randomUUID),
+      projectId: project.id,
+      title: "New thread",
+      modelSelection:
+        resolveProjectSettings(settings, project.id, project).settings.defaultModelSelection ??
+        threadModelSelection,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      runtimeMode: resolveProjectSettings(settings, project.id, project).settings
+        .defaultRuntimeMode,
+      workspaceStrategy: { type: "root" },
+      createdBy: "system",
+      creationSource: "server",
+    })
+    .pipe(
+      // The bootstrap thread is optional; its launch must not prevent opening the app.
+      Effect.catchTags({
+        ThreadManagementProviderInstanceDisabledError: (error) =>
+          Effect.logInfo("Skipped bootstrap thread because its provider instance is disabled", {
+            projectId: project.id,
+            instanceId: error.instanceId,
+          }).pipe(Effect.asVoid),
+        ThreadLaunchError: (error) =>
+          Effect.logWarning("Failed to launch bootstrap thread", {
+            projectId: project.id,
+            operation: error.operation,
+          }).pipe(Effect.asVoid),
+      }),
+    );
 });
 
 const resolveStartupBrowserTarget = Effect.gen(function* () {
@@ -353,57 +318,6 @@ interface StartupOptions {
   readonly abort?: (error: ServerRuntimeStartupError) => Effect.Effect<void>;
 }
 
-export const startEffectWorkerWithRelay = Effect.fn(
-  "ServerRuntimeStartup.startEffectWorkerWithRelay",
-)(function* <WorkerContext, RelayContext>(input: {
-  readonly runWorker: Effect.Effect<void, never, WorkerContext>;
-  readonly startRelay: Effect.Effect<void, never, RelayContext>;
-  readonly workerFiberRef: Ref.Ref<Fiber.Fiber<void, never> | null>;
-}) {
-  const workerFiber = yield* forkParkedFiber(input.runWorker);
-  yield* Ref.set(input.workerFiberRef, workerFiber);
-  yield* input.startRelay.pipe(
-    Effect.onExit((exit) => {
-      if (Exit.isSuccess(exit)) {
-        return Effect.void;
-      }
-      return Ref.getAndSet(input.workerFiberRef, null).pipe(
-        Effect.flatMap((ownedWorkerFiber) =>
-          ownedWorkerFiber === null
-            ? Effect.void
-            : Fiber.interrupt(ownedWorkerFiber).pipe(Effect.asVoid),
-        ),
-      );
-    }),
-  );
-});
-
-const runOrderedV2StartupPhases = Effect.fn("serverRuntimeStartup.runOrderedV2StartupPhases")(
-  function* <
-    Recovery,
-    Bootstrap,
-    RecoveryError,
-    DelegationError,
-    WorkerError,
-    BootstrapError,
-    RecoveryContext,
-    DelegationContext,
-    WorkerContext,
-    BootstrapContext,
-  >(input: {
-    readonly recover: Effect.Effect<Recovery, RecoveryError, RecoveryContext>;
-    readonly recoverDelegatedTasks: Effect.Effect<void, DelegationError, DelegationContext>;
-    readonly startEffectWorker: Effect.Effect<void, WorkerError, WorkerContext>;
-    readonly autoBootstrap: Effect.Effect<Bootstrap, BootstrapError, BootstrapContext>;
-  }) {
-    const recovery = yield* input.recover;
-    yield* input.recoverDelegatedTasks;
-    yield* input.startEffectWorker;
-    const bootstrap = yield* input.autoBootstrap;
-    return { recovery, bootstrap } as const;
-  },
-);
-
 const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
@@ -411,8 +325,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-  const random = yield* SecureRandom.SecureRandom;
 
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
@@ -464,32 +376,23 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ),
     );
 
-    const welcomeBase = yield* resolveWelcomeBase;
-    const environment = yield* serverEnvironment.getDescriptor;
-    const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
-      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
-      recoverDelegatedTasks: runStartupPhase(
-        "orchestration-v2.delegated-tasks.recover",
-        orchestrator.recoverDelegatedTasks.pipe(Effect.andThen(orchestrator.startTaskTimeouts)),
+    const recovery = yield* runStartupPhase(
+      "orchestration-v2.recovery",
+      providerRuntimeRecovery.recover,
+    );
+    yield* runStartupPhase(
+      "orchestration-v2.delegated-tasks.recover",
+      orchestrator.recoverDelegatedTasks.pipe(Effect.andThen(orchestrator.startTaskTimeouts)),
+    );
+    yield* runStartupPhase(
+      "orchestration-v2.effect-worker.start",
+      forkParkedFiber(EffectWorker.runDaemon).pipe(
+        Effect.flatMap((fiber) => Ref.set(effectWorkerFiber, fiber)),
       ),
-      startEffectWorker: runStartupPhase(
-        "orchestration-v2.effect-worker.start",
-        startEffectWorkerWithRelay({
-          runWorker: EffectWorker.runDaemon,
-          startRelay: Effect.void,
-          workerFiberRef: effectWorkerFiber,
-        }),
-      ),
-      autoBootstrap: (serverConfig.autoBootstrapProjectFromCwd
-        ? runStartupPhase(
-            "welcome.autobootstrap",
-            resolveAutoBootstrapWelcomeTargets.pipe(
-              Effect.provideService(SecureRandom.SecureRandom, random),
-            ),
-          )
-        : Effect.succeed({})
-      ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
-    });
+    );
+    if (serverConfig.autoBootstrapProjectFromCwd) {
+      yield* runStartupPhase("project.autobootstrap", bootstrapProjectFromCwd);
+    }
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
@@ -543,41 +446,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* runStartupPhase("http.wait", Deferred.await(httpListening));
     yield* runStartupPhase("auxiliary-roots.parked", options?.awaitAuxiliaryParked ?? Effect.void);
 
-    yield* Effect.logDebug("startup phase: publishing welcome event", {
-      environmentId: environment.environmentId,
-      cwd: welcomeBase.cwd,
-      projectName: welcomeBase.projectName,
-      bootstrapProjectId: bootstrapTargets.bootstrapProjectId,
-      bootstrapThreadId: bootstrapTargets.bootstrapThreadId,
-    });
-    yield* runStartupPhase(
-      "welcome.publish",
-      lifecycleEvents.publish({
-        version: 1,
-        type: "welcome",
-        payload: {
-          environment,
-          ...welcomeBase,
-          ...bootstrapTargets,
-        },
-      }),
-    );
-
     yield* options?.activate ?? Effect.void;
     yield* Effect.logDebug("Accepting commands");
     yield* commandGate.signalCommandReady;
-    yield* Effect.logDebug("startup phase: publishing ready event");
-    yield* runStartupPhase(
-      "ready.publish",
-      lifecycleEvents.publish({
-        version: 1,
-        type: "ready",
-        payload: {
-          at: DateTime.formatIso(yield* DateTime.now),
-          environment,
-        },
-      }),
-    );
+    yield* lifecycleEvents.markReady;
     yield* Effect.logDebug("startup phase: complete");
     yield* flushCompileCache;
   }).pipe(

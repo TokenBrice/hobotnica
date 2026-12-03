@@ -14,7 +14,6 @@ import {
   type ThreadId,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
-import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { formatThreadLink, hostedThreadLink } from "@hobotnica/shared/threadLinks";
@@ -46,8 +45,6 @@ export interface McpClientCaller {
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
-  /** When a peer link's session ends unless it is used again. */
-  readonly linkExpiresAt?: DateTime.Utc | undefined;
   /** Narrower modes the client asked for on behalf of the agent it calls for. */
   readonly narrowedTo?: ClientModes | undefined;
   /** A linked environment's thread this request is made for. */
@@ -107,9 +104,6 @@ export interface McpInvocationScope {
   readonly toolExposure?: { readonly activated: Set<string>; revoked: boolean };
   readonly deferredTools?: true;
   readonly stageToolActivation?: (names: ReadonlyArray<string>) => void;
-  /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
-  /** True while Labs → Workflows is on here; `/mcp` reads it per request. Unset is off. */
-  readonly workflows?: boolean;
   /**
    * The origin this `/mcp` request reached, e.g. a remote reverse-proxy tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.

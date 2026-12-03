@@ -95,5 +95,3 @@ export type OrchestrationEventStoreError = PersistenceSqlError | PersistenceDeco
 export type OrchestrationCommandReceiptRepositoryError =
   | PersistenceSqlError
   | PersistenceDecodeError;
-
-export type ProjectionRepositoryError = PersistenceSqlError | PersistenceDecodeError;

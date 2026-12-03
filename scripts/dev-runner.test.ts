@@ -75,38 +75,6 @@ const devServerInput = {
 
 it.layer(NodeServices.layer)("dev-runner", (it) => {
   describe("createDevRunnerEnv", () => {
-    it.effect("turns product analytics off unless the developer opts in", () =>
-      Effect.gen(function* () {
-        const input = {
-          mode: "dev",
-          serverOffset: 0,
-          webOffset: 0,
-          t3Home: undefined,
-          browser: undefined,
-          autoBootstrapProjectFromCwd: undefined,
-          logWebSocketEvents: undefined,
-          host: undefined,
-          port: undefined,
-          devUrl: undefined,
-        } as const;
-        const byDefault = yield* createDevRunnerEnv({ ...input, baseEnv: {} });
-        const optedIn = yield* createDevRunnerEnv({
-          ...input,
-          baseEnv: { HOBOTNICA_TELEMETRY_ENABLED: "true" },
-        });
-        const legacyOptedIn = yield* createDevRunnerEnv({
-          ...input,
-          baseEnv: { T3CODE_TELEMETRY_ENABLED: "true" },
-        });
-
-        assert.equal(byDefault.HOBOTNICA_TELEMETRY_ENABLED, "false");
-        assert.equal(byDefault.T3CODE_TELEMETRY_ENABLED, undefined);
-        assert.equal(optedIn.HOBOTNICA_TELEMETRY_ENABLED, "true");
-        assert.equal(legacyOptedIn.HOBOTNICA_TELEMETRY_ENABLED, "true");
-        assert.equal(legacyOptedIn.T3CODE_TELEMETRY_ENABLED, undefined);
-      }),
-    );
-
     it.effect("emits HOBOTNICA_* runtime toggles and strips legacy T3CODE_* equivalents", () =>
       Effect.gen(function* () {
         const env = yield* createDevRunnerEnv({
