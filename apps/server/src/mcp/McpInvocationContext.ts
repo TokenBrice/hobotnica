@@ -1,6 +1,5 @@
 import type * as McpSchema from "effect/ai/McpSchema";
 import {
-  type AgentFeedbackMode,
   type AuthMcpClientAccess,
   type EnvironmentId,
   McpCapabilityUnavailableError,
@@ -109,7 +108,6 @@ export interface McpInvocationScope {
   readonly deferredTools?: true;
   readonly stageToolActivation?: (names: ReadonlyArray<string>) => void;
   /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
-  readonly agentFeedback?: AgentFeedbackMode;
   /** True while Labs → Workflows is on here; `/mcp` reads it per request. Unset is off. */
   readonly workflows?: boolean;
   /**

@@ -6176,8 +6176,7 @@
             "fileAttachments": {
               "maxUploadBytes": 26214400
             },
-            "localServerStop": true,
-            "agentFeedback": false
+            "localServerStop": true
           }
         },
         "auth": {
@@ -6348,9 +6347,6 @@
           "worktreesDirectory": "",
           "previousWorktreesDirectories": [],
           "responseStreamingMode": "paragraph",
-          "agentFeedback": {
-            "mode": "off"
-          },
           "enableProviderUpdateChecks": true,
           "continueThreadsAfterServerUpdate": true,
           "keepAwakeWhileAgentsWork": true,
@@ -6414,9 +6410,7 @@
             "otlpLogsUrl": ""
           },
           "sourceControlHosts": {},
-          "textGenerators": {},
-          "usagePriceOverrides": {},
-          "usageModelAliases": {}
+          "textGenerators": {}
         },
         "serverTime": "2026-06-20T12:00:00.000Z"
       }
@@ -6506,9 +6500,6 @@
           "worktreesDirectory": "",
           "previousWorktreesDirectories": [],
           "responseStreamingMode": "paragraph",
-          "agentFeedback": {
-            "mode": "off"
-          },
           "enableProviderUpdateChecks": true,
           "continueThreadsAfterServerUpdate": true,
           "keepAwakeWhileAgentsWork": true,
@@ -6573,9 +6564,7 @@
             "otlpLogsUrl": ""
           },
           "sourceControlHosts": {},
-          "textGenerators": {},
-          "usagePriceOverrides": {},
-          "usageModelAliases": {}
+          "textGenerators": {}
         }
       }
     }

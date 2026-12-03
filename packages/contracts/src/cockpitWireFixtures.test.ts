@@ -2609,7 +2609,6 @@ function buildCockpitWireGoldenFixtures() {
       capabilities: {
         fileAttachments: { maxUploadBytes: 26_214_400 },
         localServerStop: true,
-        agentFeedback: false,
       },
     },
     auth: {

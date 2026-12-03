@@ -22,7 +22,7 @@ Use `<id>` for the driver kind (for example `grok`).
 ## Contracts and server
 
 - [ ] Opt-in drivers join `DEFAULT_DISABLED_PROVIDER_DRIVERS` in [settings.ts](../../../packages/contracts/src/settings.ts), with a case in [settings.test.ts](../../../packages/contracts/src/settings.test.ts).
-- [ ] Add the default model and display name (`DEFAULT_MODEL_BY_PROVIDER`, `PROVIDER_DISPLAY_NAMES`) in [model.ts](../../../packages/contracts/src/model.ts). Add the kind to `UsageProviderKind` in [usage.ts](../../../packages/contracts/src/usage.ts) only if the driver reports usage.
+- [ ] Add the default model and display name (`DEFAULT_MODEL_BY_PROVIDER`, `PROVIDER_DISPLAY_NAMES`) in [model.ts](../../../packages/contracts/src/model.ts).
 - [ ] Register the provider client's secret fields in [settingsSecrets.ts](../../../apps/server/src/settingsSecrets.ts).
 - [ ] Add the driver and its env type to `BUILT_IN_DRIVERS` in [builtInDrivers.ts](../../../apps/server/src/provider/builtInDrivers.ts).
 - [ ] Add the kind to `BUILT_IN_DRIVER_ORDER` in [providerStatusCache.ts](../../../apps/server/src/provider/providerStatusCache.ts).

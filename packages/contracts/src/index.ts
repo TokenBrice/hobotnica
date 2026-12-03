@@ -46,7 +46,6 @@ export * from "./assets.ts";
 export * from "./browserProfile.ts";
 export * from "./preview.ts";
 export * from "./previewAutomation.ts";
-export * from "./usage.ts";
 export * from "./worktreeMcp.ts";
 export * from "./rpc.ts";
 export * from "./worktreeSetup.ts";

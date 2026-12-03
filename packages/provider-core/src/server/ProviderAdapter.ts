@@ -1,6 +1,5 @@
 import type { OrchestrationV2HistoricalMessage } from "@hobotnica/contracts";
 import {
-  type AgentFeedbackMode,
   ChatAttachment,
   MessageId,
   ModelSelection,
@@ -576,7 +575,6 @@ export interface ProviderAdapterV2EnsureThreadInput {
 
 export interface ProviderAdapterV2TurnInput {
   readonly maintenanceExpiresAt?: string;
-  readonly agentFeedback?: AgentFeedbackMode;
   readonly appThread: OrchestrationV2AppThread;
   readonly threadId: ThreadId;
   readonly runId: RunId;

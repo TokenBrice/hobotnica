@@ -1,13 +1,4 @@
-import type { AgentFeedbackMode } from "@hobotnica/contracts";
-
 import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
-
-/** Agent feedback reporting is removed in Hobotnica; all modes emit no instruction text. */
-export const AGENT_FEEDBACK_INSTRUCTIONS = {
-  off: "",
-  "on-request": "",
-  auto: "",
-} satisfies Record<AgentFeedbackMode, string>;
 
 const PULL_REQUEST_LINKING =
   "Link each PR you create, take over, or push to with link_pull_request (url or urls, every stack layer) as your next call. Report linking failures. Skip PRs only read, reviewed, or named as background. pull_request_create links automatically. Use the pull_request_* tools and ci_logs/ci_rerun when listed.";
@@ -27,7 +18,6 @@ const PULL_REQUEST_LINKING_INSTRUCTIONS = pullRequestInstructions(false);
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
-  readonly agentFeedback?: AgentFeedbackMode;
   readonly model?: string | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
@@ -48,8 +38,6 @@ export function buildRuntimeInstructions(runtime: {
   const modelInfo = model && model !== "auto" && model !== "default" ? `, as ${modelLabel}` : "";
   const effortInfo = effort ? ` with ${effort} reasoning effort` : "";
   const runtimeInfo = `<runtime_info>In case you're asked: you are running in Хоботница (Hobotnica) through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it from Hobotnica.</runtime_info>`;
-  const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
-  const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
   const linked =
@@ -60,7 +48,7 @@ export function buildRuntimeInstructions(runtime: {
     runtime.pullRequestLinking === false
       ? ""
       : "\n\nIf listed, call link_issue for issues you take on or file. Skip issues you only read.";
-  return [linked + feedback + issues, ...(workspace === "" ? [] : [workspace])].join("\n\n");
+  return [linked + issues, ...(workspace === "" ? [] : [workspace])].join("\n\n");
 }
 
 function toSingleLine(value: string): string {

@@ -172,7 +172,6 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext, supportsImagePromp
         : { previousState: previousInstructionState }),
     });
     const baseRuntimeInfoInput = {
-      agentFeedback: instructionState.hasHobotnicaMcp ? (turnInput.agentFeedback ?? "off") : "off",
       harness: flavor.runtimeHarness ?? driver,
       model: turnInput.modelSelection.model,
       pullRequestLinking: mcpSession !== undefined,

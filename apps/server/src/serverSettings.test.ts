@@ -419,22 +419,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect.each([true, "invalid"])(
-    "ignores the retired promptSuggestionsEnabled setting with value %s",
-    (promptSuggestionsEnabled) =>
-      Effect.gen(function* () {
-        const config = yield* ServerConfig.ServerConfig;
-        const fs = yield* FileSystem.FileSystem;
-        const service = yield* ServerSettingsModule.ServerSettingsService;
-        yield* fs.writeFileString(
-          config.settingsPath,
-          JSON.stringify({ promptSuggestionsEnabled, responseStreamingMode: "turn" }),
-        );
+  it.effect.each([
+    {
+      promptSuggestionsEnabled: true,
+      agentFeedback: { mode: "auto" },
+      usagePriceOverrides: {
+        "example-model": { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 8 },
+      },
+      usageModelAliases: { "example-preview": "example-model" },
+    },
+    {
+      promptSuggestionsEnabled: "invalid",
+      agentFeedback: { mode: "invalid" },
+      usagePriceOverrides: { "example-model": { inputCostPerMillionTokens: -1 } },
+      usageModelAliases: { "example-preview": 123 },
+    },
+  ])("ignores retired settings when loading %j", (retiredSettings) =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({ ...retiredSettings, responseStreamingMode: "turn" }),
+      );
 
-        const settings = yield* service.getSettings;
-        assert.equal(settings.responseStreamingMode, "turn");
-        assert.notProperty(settings, "promptSuggestionsEnabled");
-      }).pipe(Effect.provide(layerServerSettings())),
+      const settings = yield* service.getSettings;
+      assert.equal(settings.responseStreamingMode, "turn");
+      for (const key of Object.keys(retiredSettings)) assert.notProperty(settings, key);
+    }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("loads a legacy settings file holding secret providers and removed settings", () =>
@@ -760,42 +773,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
         const firstChange = yield* changes.pipe(Stream.runHead, Effect.timeout("1 second"));
         assert.equal(Option.getOrUndefined(firstChange)?.addProjectBaseDirectory, "~/next");
-      }),
-    ).pipe(Effect.provide(layerServerSettings())),
-  );
-
-  it.effect("preserves saved usage settings during cleanup edits and removes custom prices", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const serverConfig = yield* ServerConfig.ServerConfig;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
-        const prices = {
-          inputCostPerMillionTokens: 2,
-          outputCostPerMillionTokens: 8,
-          cacheReadCostPerMillionTokens: 0,
-        };
-        const readPersisted = fileSystem
-          .readFileString(serverConfig.settingsPath)
-          .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettings))));
-
-        yield* serverSettings.updateSettings({ usagePriceOverrides: { "example-model": prices } });
-        const usageModelAliases = { "example-preview": "example-model" };
-        yield* serverSettings.updateSettings({
-          usageModelAliases,
-        });
-        yield* serverSettings.updateSettings({
-          storageCleanup: { worktreeSettledAfterDays: 0, worktreeKeepWhen: "any-local-files" },
-        });
-        const persisted = yield* readPersisted;
-        assert.deepStrictEqual(persisted.usagePriceOverrides, { "example-model": prices });
-        assert.deepStrictEqual(persisted.usageModelAliases, usageModelAliases);
-        assert.equal(persisted.storageCleanup.worktreeSettledAfterDays, 0);
-        assert.equal(persisted.storageCleanup.worktreeKeepWhen, "any-local-files");
-
-        yield* serverSettings.updateSettings({ usagePriceOverrides: { "example-model": null } });
-        const restored = yield* readPersisted;
-        assert.deepStrictEqual(restored.usagePriceOverrides, {});
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );
@@ -1151,12 +1128,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const serverConfig = yield* ServerConfig.ServerConfig;
       const fileSystem = yield* FileSystem.FileSystem;
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
-      const raw = '{"agentFeedback":{"mode":"auto"},"providers":1}';
+      const raw = '{"providers":1}';
       yield* fileSystem.writeFileString(serverConfig.settingsPath, raw);
 
       const settings = yield* serverSettings.getSettings;
 
-      assert.equal(settings.agentFeedback.mode, "off");
       assert.isFalse(settings.continueThreadsAfterServerUpdate);
       assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), raw);
     }).pipe(Effect.provide(layerServerSettings())),

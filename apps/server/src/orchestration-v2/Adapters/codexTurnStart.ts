@@ -1,5 +1,5 @@
 import { codexDefaultReasoningEffortOverride } from "../../provider/CodexProvider.ts";
-import { type AgentFeedbackMode, ThreadId } from "@hobotnica/contracts";
+import { ThreadId } from "@hobotnica/contracts";
 import { getModelSelectionStringOptionValue } from "@hobotnica/shared/model";
 import { MCP_DIRECT_SERVER_ID, MCP_SERVER_ID, THREAD_ID_ENV } from "@hobotnica/shared/mcpIdentity";
 import type { ModelSelection, RuntimeMode } from "@hobotnica/contracts";
@@ -87,7 +87,6 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly modelSelection: ModelSelection;
     readonly hasHobotnicaMcp?: boolean;
-    readonly agentFeedback?: AgentFeedbackMode;
     readonly browserToolsAvailable?: boolean;
     readonly forge?: boolean | undefined;
     readonly subagent?: boolean;
@@ -148,7 +147,6 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             {
               model: input.modelSelection.model,
               reasoningEffort: effort ?? undefined,
-              agentFeedback: input.agentFeedback ?? "off",
               forge: input.forge,
               subagent: input.subagent,
             },

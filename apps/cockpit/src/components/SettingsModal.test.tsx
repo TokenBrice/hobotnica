@@ -74,7 +74,6 @@ function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSe
     worktreesDirectory: "/home/dev/.hobotnica/worktrees",
     previousWorktreesDirectories: [],
     responseStreamingMode: "turn",
-    agentFeedback: { mode: "off" },
     enableProviderUpdateChecks: true,
     continueThreadsAfterServerUpdate: true,
     keepAwakeWhileAgentsWork: false,
@@ -137,8 +136,6 @@ function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSe
     },
     sourceControlHosts: {},
     textGenerators: {},
-    usagePriceOverrides: {},
-    usageModelAliases: {},
     ...overrides,
   };
 }

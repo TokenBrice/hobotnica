@@ -219,10 +219,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
 });
 
 describe("ClaudeAdapterV2 Hobotnica tool instructions", () => {
-  const options = (input: {
-    readonly mcp: boolean;
-    readonly agentFeedback?: "off" | "on-request" | "auto";
-  }) =>
+  const options = (input: { readonly mcp: boolean }) =>
     makeClaudeQueryOptions({
       modelSelection: {
         instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -234,20 +231,19 @@ describe("ClaudeAdapterV2 Hobotnica tool instructions", () => {
       ...(input.mcp
         ? { mcpServers: { hobotnica: { type: "http" as const, url: "http://127.0.0.1/mcp" } } }
         : {}),
-      agentFeedback: input.agentFeedback ?? "off",
       environment: {},
     });
   const append = (input: Parameters<typeof options>[0]) =>
     (options(input).systemPrompt as { readonly append?: string }).append ?? "";
 
   it("attaches Hobotnica orchestration instructions only when MCP is enabled and never emits removed tool copy", () => {
-    const withMcp = append({ mcp: true, agentFeedback: "auto" });
+    const withMcp = append({ mcp: true });
     assert.include(withMcp, "Use `delegate_task`");
     assert.include(withMcp, "hobotnica_background_wait");
     assert.notInclude(withMcp, "t3_feedback");
     assert.notInclude(withMcp, "device_open");
 
-    const withoutMcp = append({ mcp: false, agentFeedback: "auto" });
+    const withoutMcp = append({ mcp: false });
     assert.notInclude(withoutMcp, "Use `delegate_task`");
     assert.notInclude(withoutMcp, "t3_feedback");
   });

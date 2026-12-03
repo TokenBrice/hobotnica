@@ -103,13 +103,6 @@ export const layerWithOptions = (
       const pullRequests = yield* Effect.serviceOption(PullRequestService);
       const agentScope = yield* AgentScope;
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
-      // Read per turn, so the feedback instruction follows the setting without a restart.
-      const agentFeedbackMode = Option.isNone(serverSettings)
-        ? Effect.succeed("off" as const)
-        : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => settings.agentFeedback.mode),
-            Effect.orElseSucceed(() => "off" as const),
-          );
       const layerScope = yield* Effect.scope;
       const shutdownSignal = { received: false };
       const onShutdownSignal = () => {
@@ -167,7 +160,6 @@ export const layerWithOptions = (
         subscribers,
         records,
         lifetime,
-        agentFeedbackMode,
       });
       const { startEventPump } = makeSessionEventPump({
         commandOutput,

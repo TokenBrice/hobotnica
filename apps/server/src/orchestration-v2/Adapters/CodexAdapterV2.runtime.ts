@@ -63,7 +63,6 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
       runtimePolicy: turnInput.runtimePolicy,
       modelSelection: turnInput.modelSelection,
       hasHobotnicaMcp: mcpSession !== undefined,
-      agentFeedback: turnInput.agentFeedback ?? "off",
       browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
       forge: mcpSession?.forge,
       subagent: isDelegatedAppThread(turnInput.appThread),

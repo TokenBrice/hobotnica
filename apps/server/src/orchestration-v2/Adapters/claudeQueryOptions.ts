@@ -6,7 +6,7 @@ import {
   type Settings as ClaudeSdkSettings,
 } from "@anthropic-ai/claude-agent-sdk";
 import { parseCliArgs } from "@hobotnica/shared/cliArgs";
-import { type AgentFeedbackMode, ClaudeSettings, type ModelSelection } from "@hobotnica/contracts";
+import { ClaudeSettings, type ModelSelection } from "@hobotnica/contracts";
 import {
   claudeLaunchArgDirectories,
   claudeLaunchArgParseOptions,
@@ -85,7 +85,6 @@ export function makeClaudeQueryOptions(input: {
   readonly browserToolsAvailable?: boolean;
   readonly forge?: boolean;
   readonly subagent?: boolean;
-  readonly agentFeedback?: AgentFeedbackMode;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -188,7 +187,6 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
-  const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // Hobotnica names threads; a supplied title skips Claude's redundant naming request.
@@ -243,7 +241,6 @@ export function makeClaudeQueryOptions(input: {
       append: [
         buildRuntimeInstructions({
           harness: "Claude Code",
-          agentFeedback,
           forge: input.forge,
           subagent: input.subagent,
           pullRequestLinking: input.mcpServers !== undefined,

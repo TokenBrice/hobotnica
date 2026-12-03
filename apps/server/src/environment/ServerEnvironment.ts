@@ -210,7 +210,6 @@ export const make = Effect.gen(function* () {
       cloudVoiceTranscription: false,
       ...(serverInstallation === null ? {} : { serverInstallation }),
       mcpHostedApproval: false,
-      agentFeedback: false,
       agentActivityPublishing: false,
     },
   };

@@ -40,7 +40,6 @@ export const makeSessionRuntime = ({
   subscribers,
   records,
   lifetime,
-  agentFeedbackMode,
 }: {
   readonly sessions: Ref.Ref<Map<string, LiveSessionEntry>>;
   readonly threadAttachment: KeyedLock.KeyedLock<string>;
@@ -56,11 +55,6 @@ export const makeSessionRuntime = ({
   readonly lifetime: Pick<
     ReturnType<typeof makeSessionLifetime>,
     "touchActivity" | "markBusy" | "markIdle" | "holdThreadLoaded"
-  >;
-  readonly agentFeedbackMode: Effect.Effect<
-    NonNullable<
-      Parameters<ProviderAdapter.ProviderAdapterV2SessionRuntime["startTurn"]>[0]["agentFeedback"]
-    >
   >;
 }) => {
   const {
@@ -467,10 +461,7 @@ export const makeSessionRuntime = ({
         ),
       startTurn: (input) =>
         busyTurn(input, () =>
-          agentFeedbackMode.pipe(
-            Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
-            turnMetrics("send", input.modelSelection.model),
-          ),
+          runtime.startTurn(input).pipe(turnMetrics("send", input.modelSelection.model)),
         ),
       ...(runtime.resumeTurn === undefined
         ? {}

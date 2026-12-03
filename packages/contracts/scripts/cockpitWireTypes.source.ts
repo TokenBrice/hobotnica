@@ -338,7 +338,6 @@ import type {
   TeamRoster,
   TeamRosterSeat,
   TextGeneratorConfig,
-  UsageModelPriceOverride,
   WorktreeCleanup,
   WorktreeCleanupRules,
   WorktreeKeepWhen,
@@ -386,7 +385,6 @@ import type {
   ThreadTitleRegeneration,
   ThreadTitleRegenerationStatus,
 } from "../src/threadTitle.ts";
-import type { UsageModelFilter } from "../src/usage.ts";
 import type {
   WorktreeSetupCancelInput,
   WorktreeSetupCancelResult,
@@ -1248,8 +1246,6 @@ export type WireBackgroundActivitySettings = NonNullable<
 export type WireProjectSettingsOverrides = JsonEmitted<typeof ProjectSettingsOverrides> & {
   readonly [key: string]: unknown;
 };
-export type WireUsageModelPriceOverride = JsonEmitted<typeof UsageModelPriceOverride>;
-export type WireUsageModelFilter = JsonEmitted<typeof UsageModelFilter>;
 export type WireTextGeneratorConfig = JsonEmitted<typeof TextGeneratorConfig>;
 export type WireTeamRosterSeat = JsonEmitted<typeof TeamRosterSeat>;
 export type WireTeamRoster = JsonEmitted<typeof TeamRoster>;

@@ -5222,7 +5222,6 @@ export type WireServerInstallation =
     };
 
 export interface WireExecutionEnvironmentCapabilities {
-  readonly agentFeedback?: boolean;
   readonly fileAttachments?: {
     readonly maxUploadBytes: number;
   };
@@ -5456,24 +5455,6 @@ export interface WireProjectSettingsOverrides {
   readonly [key: string]: unknown;
 }
 
-export interface WireUsageModelPriceOverride {
-  readonly inputCostPerMillionTokens: number;
-  readonly outputCostPerMillionTokens: number;
-  readonly cacheReadCostPerMillionTokens?: number;
-  readonly cacheWriteCostPerMillionTokens?: number;
-}
-
-export interface WireUsageModelFilter {
-  readonly include?: ReadonlyArray<{
-    readonly model: string;
-    readonly provider?: string;
-  }>;
-  readonly exclude?: ReadonlyArray<{
-    readonly model: string;
-    readonly provider?: string;
-  }>;
-}
-
 export interface WireTextGeneratorConfig {
   readonly kind: "anthropic" | "openaiCompatible";
   readonly baseUrl: string;
@@ -5545,9 +5526,6 @@ export interface WireServerSettings {
   readonly storageCleanup: WireStorageCleanupSettings;
   readonly worktreesDirectory: string;
   readonly responseStreamingMode: "paragraph" | "turn";
-  readonly agentFeedback: {
-    readonly mode: "auto" | "off" | "on-request";
-  };
   readonly enableProviderUpdateChecks: boolean;
   readonly continueThreadsAfterServerUpdate: boolean;
   readonly keepAwakeWhileAgentsWork: boolean;
@@ -5608,12 +5586,6 @@ export interface WireServerSettings {
   };
   readonly textGenerators: {
     readonly [key: string]: WireTextGeneratorConfig;
-  };
-  readonly usagePriceOverrides: {
-    readonly [key: string]: WireUsageModelPriceOverride;
-  };
-  readonly usageModelAliases: {
-    readonly [key: string]: string;
   };
   readonly previousWorktreesDirectories: ReadonlyArray<string>;
   readonly projectSettingsFolded: boolean;
@@ -5711,9 +5683,6 @@ export interface WireClientServerSettingsPatch {
   };
   readonly worktreesDirectory?: string;
   readonly responseStreamingMode?: "paragraph" | "turn";
-  readonly agentFeedback?: {
-    readonly mode: "auto" | "off" | "on-request";
-  };
   readonly enableProviderUpdateChecks?: boolean;
   readonly continueThreadsAfterServerUpdate?: boolean;
   readonly keepAwakeWhileAgentsWork?: boolean;
@@ -5827,12 +5796,6 @@ export interface WireClientServerSettingsPatch {
   };
   readonly textGenerators?: {
     readonly [key: string]: WireTextGeneratorConfig | null;
-  };
-  readonly usagePriceOverrides?: {
-    readonly [key: string]: WireUsageModelPriceOverride | null;
-  };
-  readonly usageModelAliases?: {
-    readonly [key: string]: string | null;
   };
 }
 

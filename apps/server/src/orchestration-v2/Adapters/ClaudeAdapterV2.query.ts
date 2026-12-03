@@ -399,7 +399,6 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     const shouldResume =
       resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
     const queryOptions = makeClaudeQueryOptions({
-      agentFeedback: turnInput.agentFeedback ?? "off",
       browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
       ...(mcpSession?.forge === undefined ? {} : { forge: mcpSession.forge }),
       subagent: isDelegatedAppThread(turnInput.appThread),

@@ -1,4 +1,3 @@
-import type { AgentFeedbackMode } from "@hobotnica/contracts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 
@@ -26,7 +25,6 @@ const toolInstructions = (availability: boolean | HobotnicaToolAvailability): st
 };
 
 export interface CodexRuntimeInfo {
-  readonly agentFeedback?: AgentFeedbackMode;
   readonly forge?: boolean | undefined;
   readonly subagent?: boolean | undefined;
   readonly model: string;
