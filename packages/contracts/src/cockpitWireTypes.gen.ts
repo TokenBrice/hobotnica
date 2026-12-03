@@ -13,15 +13,6 @@ export type WireJsonValue =
     }
   | null;
 
-export type WireJsonObject = {
-  readonly [key: string]: WireJsonValue;
-};
-
-export type WireIsoDateTime = string;
-
-/** Interned string/number ID table emitted when `acceptCompactIds` / `compactIds=1` is enabled. */
-export type WireRecordIdTable = ReadonlyArray<number | string>;
-
 export type WireProviderOptionSelectionValue = boolean | string;
 
 export interface WireProviderOptionSelection {
@@ -75,14 +66,6 @@ export type WireProviderOptionDescriptor =
 export interface WireModelCapabilities {
   readonly optionDescriptors?: ReadonlyArray<WireProviderOptionDescriptor>;
 }
-
-export type WireCustomModelSetting =
-  | string
-  | {
-      readonly slug: string;
-      readonly name?: string;
-      readonly capabilities?: WireModelCapabilities;
-    };
 
 export type WireRuntimeMode = "approval-required" | "auto" | "auto-accept-edits" | "full-access";
 
@@ -604,8 +587,6 @@ export interface WireThreadPullRequestKey {
   readonly number: number;
 }
 
-export type WirePullRequestWatchUntil = "checks" | "merged";
-
 export interface WireThreadPullRequestWatch {
   readonly headSha: string | null;
   readonly startedAt: string;
@@ -643,13 +624,6 @@ export interface WireThreadPullRequestLink {
 }
 
 export type WireThreadIssueLinkSource = "agent" | "manual";
-
-export interface WireThreadIssueKey {
-  readonly tracker: string;
-  readonly host: string;
-  readonly scope: string;
-  readonly key: string;
-}
 
 export interface WireThreadIssueLink {
   readonly projectId: string;
@@ -913,8 +887,6 @@ export interface WireSourceControlRepositoryLookupInput {
   readonly cwd?: string;
 }
 
-export type WireSourceControlLookupRepositoryInput = WireSourceControlRepositoryLookupInput;
-
 export type WireSourceControlLookupRepositoryResult = WireSourceControlRepositoryInfo;
 
 export type WireProjectCloneStage =
@@ -970,17 +942,9 @@ export interface WireProjectCloneActionResult {
   readonly applied: boolean;
 }
 
-export type WireProjectCloneCancelInput = WireProjectEnsureScratchResult;
-
-export type WireProjectCloneCancelResult = WireProjectCloneActionResult;
-
 export interface WireProviderSetupInput {
   readonly instanceId: string;
 }
-
-export type WireProviderAuthLogoutInput = WireProviderSetupInput;
-
-export type WireProviderAuthSubscribeInput = WireProviderSetupInput;
 
 export type WireProviderAuthMethodType = "agent" | "credentials" | "terminal";
 
@@ -998,32 +962,6 @@ export interface WireProviderAuthCredentialField {
   readonly label: string;
   readonly secret: boolean;
 }
-
-export type WireProviderAuthInteraction =
-  | {
-      readonly type: "browser";
-      readonly id: string;
-      readonly url: string;
-      readonly requiresConsent: boolean;
-      readonly acceptsCallback?: boolean;
-    }
-  | {
-      readonly type: "credentials";
-      readonly id: string;
-      readonly fields: ReadonlyArray<WireProviderAuthCredentialField>;
-    }
-  | {
-      readonly type: "deviceCode";
-      readonly id: string;
-      readonly url: string;
-      readonly userCode: string;
-    }
-  | {
-      readonly type: "terminal";
-      readonly id: string;
-      readonly output: string;
-      readonly outputOffset?: number;
-    };
 
 export interface WireProviderAuthTerminalSize {
   readonly cols: number;
@@ -1225,8 +1163,6 @@ export interface WireOrchestrationV2DelegatedFrom {
   readonly threadId: string;
   readonly title: string;
 }
-
-export type WireOrchestrationV2LinkedSender = WireOrchestrationV2DelegatedFrom;
 
 export interface WireOrchestrationV2WorkflowOrigin {
   readonly environmentId: string;
@@ -2523,28 +2459,6 @@ export interface WireOrchestrationV2ContextSourcePoint {
   readonly providerTurnRef?: WireOrchestrationV2ProviderRef;
 }
 
-export type WireOrchestrationV2ContextTransferResolution =
-  | {
-      readonly strategy: "checkpoint_context";
-      readonly contextHandoffId: string;
-    }
-  | {
-      readonly strategy: "delta_context";
-      readonly contextHandoffId: string;
-    }
-  | {
-      readonly strategy: "fork_delta_context";
-      readonly contextHandoffId: string;
-    }
-  | {
-      readonly strategy: "native_fork";
-      readonly providerThreadRef: WireOrchestrationV2ProviderRef;
-    }
-  | {
-      readonly strategy: "portable_context";
-      readonly contextHandoffId: string;
-    };
-
 export interface WireOrchestrationV2ContextTransfer {
   readonly type: WireOrchestrationV2ContextTransferType;
   readonly id: string;
@@ -2643,29 +2557,6 @@ export interface WireToolActivitySource {
   readonly name: string;
   readonly key: string;
   readonly icon?: WireToolActivityIcon;
-}
-
-/** Fields every turn item carries. */
-export interface WireOrchestrationV2TurnItemBase {
-  readonly id: string;
-  readonly runId: string | null;
-  readonly status: WireOrchestrationV2TurnItemStatus;
-  readonly startedAt: string | null;
-  readonly updatedAt: string;
-  readonly threadId: string;
-  readonly title: string | null;
-  readonly nodeId: string | null;
-  readonly providerTurnId: string | null;
-  readonly providerThreadId: string | null;
-  readonly completedAt: string | null;
-  readonly ordinal: number;
-  readonly deferredWork?: WireOrchestrationV2TurnItemDeferredWork;
-  readonly toolNonExecutionKind?: string;
-  readonly toolSurface?: WireToolActivitySurface;
-  readonly toolIcon?: WireToolActivityIcon;
-  readonly toolSource?: WireToolActivitySource;
-  readonly nativeItemRef: WireOrchestrationV2ProviderRef | null;
-  readonly parentItemId: string | null;
 }
 
 export interface WireOrchestrationV2UserInputQuestionOption {
@@ -3594,14 +3485,6 @@ export interface WireOrchestrationV2ThreadProjection {
   };
 }
 
-export interface WireOrchestrationV2ThreadDetailSnapshot {
-  readonly snapshotSequence: number;
-  readonly projection: WireOrchestrationV2ThreadProjection;
-  readonly historyCursor?: string | null;
-  readonly hasMoreHistory?: boolean;
-  readonly latestLocalTurnOrdinal?: number | null;
-}
-
 export interface WireOrchestrationV2ThreadBoundedSnapshot {
   readonly snapshotSequence: number;
   readonly projection: WireOrchestrationV2ThreadProjection;
@@ -3610,34 +3493,6 @@ export interface WireOrchestrationV2ThreadBoundedSnapshot {
   readonly latestLocalTurnOrdinal: number | null;
   readonly turnItemsOmitLocalVisible?: true;
   readonly idTable?: true;
-}
-
-/**
- * Raw wire shape of a bounded snapshot when `acceptCompactIds` is enabled (`ids` table present
- * and record `id`/`*Id`/`*Ids` fields hold numeric indices until expanded).
- */
-export interface WireOrchestrationV2CompactedThreadBoundedSnapshot {
-  readonly snapshotSequence: number;
-  readonly historyCursor: string | null;
-  readonly hasMoreHistory: boolean;
-  readonly latestLocalTurnOrdinal: number | null;
-  readonly turnItemsOmitLocalVisible?: true;
-  readonly projection: {
-    readonly [key: string]: unknown;
-  };
-  readonly ids: ReadonlyArray<number | string>;
-}
-
-/** Fields every domain event carries. */
-export interface WireOrchestrationV2DomainEventBase {
-  readonly id: string;
-  readonly providerInstanceId?: string;
-  readonly runId?: string;
-  readonly driver?: string;
-  readonly threadId: string;
-  readonly nodeId?: string;
-  readonly rawEventId?: string;
-  readonly occurredAt: string;
 }
 
 export type WireOrchestrationV2ThreadStateEventType =
@@ -5303,13 +5158,6 @@ export interface WireEnvironmentTheme {
   readonly css?: string;
 }
 
-export type WireSettingsSecretValue =
-  | string
-  | {
-      readonly provider: string;
-      readonly reference: string;
-    };
-
 export interface WireProviderInstanceEnvironmentVariable {
   readonly name: string;
   readonly valueRedacted?: boolean;
@@ -5368,16 +5216,6 @@ export interface WireWorktreeCleanupRules {
   readonly worktreeKeepWhen: WireWorktreeKeepWhen;
   readonly worktreeSettledAfterDays: number | null;
 }
-
-export type WireWorktreeCleanup =
-  | {
-      readonly mode: "custom";
-      readonly rules: WireWorktreeCleanupRules;
-    }
-  | {
-      readonly mode: "off";
-    }
-  | null;
 
 export interface WireStorageCleanupSettings {
   readonly worktreeKeepWhen: WireWorktreeKeepWhen;
@@ -5954,12 +5792,6 @@ export interface WireAssetCreateMarkdownMediaUrlsInput {
   readonly paths: ReadonlyArray<string>;
 }
 
-export type WireAssetCreateMarkdownMediaUrlsResult = ReadonlyArray<{
-  readonly path: string;
-  readonly relativeUrl: string;
-  readonly expiresAt: number;
-}>;
-
 export type WireAssetResource =
   | {
       readonly _tag: "attachment";
@@ -6128,8 +5960,6 @@ export interface WireWorktreeSetupSubscribeInput {
   readonly threadId: string;
 }
 
-export type WireWorktreeSetupCancelInput = WireWorktreeSetupSubscribeInput;
-
 export interface WireWorktreeSetupCancelResult {
   readonly cancelled: boolean;
 }
@@ -6161,8 +5991,6 @@ export interface WireOrchestrationV2ForceStopThreadResult {
   readonly outcome: "killed" | "released" | "releasing" | "shared";
   readonly sharedWithThreadIds: ReadonlyArray<string>;
 }
-
-export type WireOrchestrationV2GetNativeChildWorkInput = WireWorktreeSetupSubscribeInput;
 
 export interface WireOrchestrationV2NativeChildStep {
   readonly index: number;
@@ -6559,21 +6387,14 @@ export interface WireEnvironmentOrchestrationShellQuery {
   readonly resumeFrom?: string;
 }
 
-export interface WireEnvironmentOrchestrationThreadBoundedQuery {
-  readonly deferWork?: string;
-  readonly compactTurnItems?: string;
-  readonly dedupeBodies?: string;
-  readonly compactIds?: string;
-}
-
 export type WireOrchestrationHistoryView = "activity" | "conversation" | "work";
 
 export interface WireEnvironmentOrchestrationThreadHistoryQuery {
   readonly cursor: string;
-  readonly deferWork?: string;
-  readonly compactIds?: string;
   readonly throughEntryId?: string;
   readonly view?: WireOrchestrationHistoryView;
+  readonly deferWork?: string;
+  readonly compactIds?: string;
 }
 
 export type WireEnvironmentRequestInvalidReason =
@@ -6629,8 +6450,6 @@ export type WireEnvironmentHttpError =
       readonly traceId: string;
       readonly requiredScope: string;
     };
-
-export interface WireEmptyObject {}
 
 /** All mounted unary WS RPC endpoints. */
 export interface WireWsUnaryRpcMap {

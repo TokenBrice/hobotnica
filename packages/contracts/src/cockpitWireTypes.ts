@@ -112,9 +112,3 @@ export type RpcServerFrame<TValue = unknown, TError = unknown> =
 export type RpcWireServerMessage<TValue = unknown, TError = unknown> =
   | RpcServerFrame<TValue, TError>
   | ReadonlyArray<RpcServerFrame<TValue, TError>>;
-
-export interface WireRpcTaggedError {
-  readonly _tag: string;
-  readonly message?: string;
-  readonly [key: string]: unknown;
-}

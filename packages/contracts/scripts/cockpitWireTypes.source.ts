@@ -11,7 +11,6 @@ import type * as Schema from "effect/Schema";
 import type { AcpRegistryUrlAuthAction } from "../src/acpRegistry.ts";
 import type {
   AssetCreateMarkdownMediaUrlsInput,
-  AssetCreateMarkdownMediaUrlsResult,
   AssetCreateUrlInput,
   AssetCreateUrlResult,
   AssetImageDimensions,
@@ -30,7 +29,6 @@ import type {
   LocalAuthSessionState,
   ServerAuthDescriptor,
 } from "../src/auth.ts";
-import type { IsoDateTime } from "../src/baseSchemas.ts";
 import type {
   ChatAttachment,
   ChatFileAttachment,
@@ -75,7 +73,6 @@ import type {
   EnvironmentAuthInvalidReason,
   EnvironmentHttpCommonError,
   EnvironmentOrchestrationShellSnapshotQuery,
-  EnvironmentOrchestrationThreadBoundedSnapshotQuery,
   EnvironmentInternalErrorReason,
   EnvironmentOrchestrationThreadHistoryQuery,
   EnvironmentRequestInvalidReason,
@@ -87,10 +84,9 @@ import type {
   FilesystemBrowseResult,
 } from "../src/filesystem.ts";
 import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "../src/git.ts";
-import type { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "../src/issue.ts";
+import type { ThreadIssueLink, ThreadIssueLinkSource } from "../src/issue.ts";
 import type {
   BooleanProviderOptionDescriptor,
-  CustomModelSetting,
   ModelCapabilities,
   ProviderOptionChoice,
   ProviderOptionDescriptor,
@@ -113,7 +109,6 @@ import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2ContextSourcePoint,
   OrchestrationV2ContextTransfer,
-  OrchestrationV2ContextTransferResolution,
   OrchestrationV2ContextTransferType,
   OrchestrationV2ConversationMessage,
   OrchestrationV2CreationSource,
@@ -129,7 +124,6 @@ import type {
   OrchestrationV2FileSearchResult,
   OrchestrationV2ForceStopThreadInput,
   OrchestrationV2ForceStopThreadResult,
-  OrchestrationV2GetNativeChildWorkInput,
   OrchestrationV2GetNativeChildWorkResult,
   OrchestrationV2GetOlderSettledThreadsInput,
   OrchestrationV2GetTurnItemInput,
@@ -140,7 +134,6 @@ import type {
   OrchestrationV2LimitRecoveryUpdate,
   OrchestrationV2LinkOrigin,
   OrchestrationV2LinkRequestStatus,
-  OrchestrationV2LinkedSender,
   OrchestrationV2ModelSwitch,
   OrchestrationV2NativeChildStep,
   OrchestrationV2NativeChildWork,
@@ -193,7 +186,6 @@ import type {
   OrchestrationV2SubscribeShellInput,
   OrchestrationV2SubscribeThreadInput,
   OrchestrationV2ThreadBoundedSnapshot,
-  OrchestrationV2ThreadDetailSnapshot,
   OrchestrationV2ThreadForkSourcePoint,
   OrchestrationV2ThreadHistoryOrigin,
   OrchestrationV2ThreadHistoryPage,
@@ -338,11 +330,9 @@ import type {
   TeamRoster,
   TeamRosterSeat,
   TextGeneratorConfig,
-  WorktreeCleanup,
   WorktreeCleanupRules,
   WorktreeKeepWhen,
 } from "../src/settings.ts";
-import type { SettingsSecretValue } from "../src/settingsSecretValue.ts";
 import type {
   SourceControlCloneProtocol,
   SourceControlRepositoryInfo,
@@ -369,7 +359,6 @@ import type {
   SubagentWorkingSetOp,
 } from "../src/subagentTelemetry.ts";
 import type {
-  PullRequestWatchUntil,
   ThreadLinkedPullRequest,
   ThreadPullRequestKey,
   ThreadPullRequestLink,
@@ -386,7 +375,6 @@ import type {
   ThreadTitleRegenerationStatus,
 } from "../src/threadTitle.ts";
 import type {
-  WorktreeSetupCancelInput,
   WorktreeSetupCancelResult,
   WorktreeSetupPhase,
   WorktreeSetupSnapshot,
@@ -651,11 +639,9 @@ type ProviderInstanceEnvironmentElement = ElementOf<
 >;
 
 export type WireJsonValue = Schema.Json;
-export type WireJsonObject = Schema.JsonObject;
 
-export type WireIsoDateTime = JsonEmitted<typeof IsoDateTime>;
 /** Interned string/number ID table emitted when `acceptCompactIds` / `compactIds=1` is enabled. */
-export type WireRecordIdTable = ReadonlyArray<string | number>;
+type WireRecordIdTable = ReadonlyArray<string | number>;
 export type WireProviderOptionSelectionValue = JsonEmitted<typeof ProviderOptionSelectionValue>;
 export type WireProviderOptionSelection = JsonEmitted<typeof ProviderOptionSelection>;
 export type WireModelSelection = JsonEmitted<typeof ModelSelection>;
@@ -667,7 +653,6 @@ export type WireBooleanProviderOptionDescriptor = JsonEmitted<
 >;
 export type WireProviderOptionDescriptor = JsonEmitted<typeof ProviderOptionDescriptor>;
 export type WireModelCapabilities = JsonEmitted<typeof ModelCapabilities>;
-export type WireCustomModelSetting = JsonEmitted<typeof CustomModelSetting>;
 export type WireRuntimeMode = JsonEmitted<typeof RuntimeMode>;
 export type WireProviderInteractionMode = JsonEmitted<typeof ProviderInteractionMode>;
 export type WireProviderRequestKind = JsonEmitted<typeof ProviderRequestKind>;
@@ -722,11 +707,9 @@ export type WireThreadPullRequestSnapshot = JsonEmitted<typeof ThreadPullRequest
 export type WireThreadPullRequestStackLayer = JsonEmitted<typeof ThreadPullRequestStackLayer>;
 export type WireThreadPullRequestStack = JsonEmitted<typeof ThreadPullRequestStack>;
 export type WireThreadPullRequestKey = JsonEmitted<typeof ThreadPullRequestKey>;
-export type WirePullRequestWatchUntil = JsonEmitted<typeof PullRequestWatchUntil>;
 export type WireThreadPullRequestWatch = JsonEmitted<typeof ThreadPullRequestWatch>;
 export type WireThreadPullRequestLink = JsonEmitted<typeof ThreadPullRequestLink>;
 export type WireThreadIssueLinkSource = JsonEmitted<typeof ThreadIssueLinkSource>;
-export type WireThreadIssueKey = JsonEmitted<typeof ThreadIssueKey>;
 export type WireThreadIssueLink = JsonEmitted<typeof ThreadIssueLink>;
 export type WireThreadEnvMode = JsonEmitted<typeof ThreadEnvMode>;
 export type WireWorktreeSubmodules = JsonEmitted<typeof WorktreeSubmodules>;
@@ -748,7 +731,6 @@ export type WireSourceControlRepositoryInfo = JsonEmitted<typeof SourceControlRe
 export type WireSourceControlRepositoryLookupInput = JsonEncoded<
   typeof SourceControlRepositoryLookupInput
 >;
-export type WireSourceControlLookupRepositoryInput = WireSourceControlRepositoryLookupInput;
 export type WireSourceControlLookupRepositoryResult = WireSourceControlRepositoryInfo;
 export type WireProjectCloneStage = JsonEmitted<typeof ProjectCloneStage>;
 export type WireProjectClonePhase = JsonEmitted<typeof ProjectClonePhase>;
@@ -759,17 +741,13 @@ export type WireProjectCloneStartInput = JsonEncoded<typeof ProjectCloneStartInp
 export type WireProjectCloneStartResult = JsonEmitted<typeof ProjectCloneStartResult>;
 export type WireProjectCloneActionInput = JsonEncoded<typeof ProjectCloneActionInput>;
 export type WireProjectCloneActionResult = JsonEmitted<typeof ProjectCloneActionResult>;
-export type WireProjectCloneCancelInput = WireProjectCloneActionInput;
-export type WireProjectCloneCancelResult = WireProjectCloneActionResult;
 export type WireProviderSetupInput = JsonEncoded<typeof ProviderSetupInput>;
-export type WireProviderAuthLogoutInput = WireProviderSetupInput;
-export type WireProviderAuthSubscribeInput = WireProviderSetupInput;
 export type WireProviderAuthMethodType = WireProviderAuthMethod["type"];
 export type WireProviderAuthMethod = JsonEmitted<typeof ProviderAuthMethod>;
 export type WireProviderAuthCredentialField = ElementOf<
   FieldOf<WireProviderAuthInteraction, "fields">
 >;
-export type WireProviderAuthInteraction = JsonEmitted<typeof ProviderAuthInteraction>;
+type WireProviderAuthInteraction = JsonEmitted<typeof ProviderAuthInteraction>;
 export type WireProviderAuthTerminalSize = FieldOf<WireProviderAuthResponse, "size">;
 export type WireProviderAuthResponse = JsonEmitted<typeof ProviderAuthResponse>;
 export type WireProviderAuthCallbackMode = NonNullable<WireProviderAuthStartInput["callbackMode"]>;
@@ -796,7 +774,6 @@ export type WireOrchestrationV2ThreadHistoryOrigin = JsonEmitted<
 export type WireAuthMcpClientAccess = JsonEmitted<typeof AuthMcpClientAccess>;
 export type WireOrchestrationV2LinkOrigin = JsonEmitted<typeof OrchestrationV2LinkOrigin>;
 export type WireOrchestrationV2DelegatedFrom = JsonEmitted<typeof OrchestrationV2DelegatedFrom>;
-export type WireOrchestrationV2LinkedSender = JsonEmitted<typeof OrchestrationV2LinkedSender>;
 export type WireOrchestrationV2WorkflowOrigin = JsonEmitted<typeof OrchestrationV2WorkflowOrigin>;
 export type WireOrchestrationV2NativeRefStrength = JsonEmitted<
   typeof OrchestrationV2NativeRefStrength
@@ -955,9 +932,6 @@ export type WireOrchestrationV2ContextTransferType = JsonEmitted<
 export type WireOrchestrationV2ContextSourcePoint = JsonEmitted<
   typeof OrchestrationV2ContextSourcePoint
 >;
-export type WireOrchestrationV2ContextTransferResolution = JsonEmitted<
-  typeof OrchestrationV2ContextTransferResolution
->;
 export type WireOrchestrationV2ContextTransfer = JsonEmitted<typeof OrchestrationV2ContextTransfer>;
 export type WireOrchestrationV2TurnItemStatus = JsonEmitted<typeof OrchestrationV2TurnItemStatus>;
 export type WireOrchestrationV2TurnItemDeferredWork = NonNullable<
@@ -968,7 +942,7 @@ export type WireToolActivityNativeAppReference = JsonEmitted<typeof ToolActivity
 export type WireToolActivityIcon = JsonEmitted<typeof ToolActivityIcon>;
 export type WireToolActivitySource = JsonEmitted<typeof ToolActivitySource>;
 /** Fields every turn item carries. */
-export type WireOrchestrationV2TurnItemBase = Omit<
+type WireOrchestrationV2TurnItemBase = Omit<
   Pick<TurnItemOf<"reasoning">, keyof WireOrchestrationV2TurnItem>,
   "type"
 >;
@@ -1038,22 +1012,8 @@ export type WireRunLedgerRollup = JsonEmitted<typeof RunLedgerRollup>;
 export type WireOrchestrationV2ThreadProjection = JsonEmitted<
   typeof OrchestrationV2ThreadProjection
 >;
-export type WireOrchestrationV2ThreadDetailSnapshot = JsonEmitted<
-  typeof OrchestrationV2ThreadDetailSnapshot
->;
 export type WireOrchestrationV2ThreadBoundedSnapshot = JsonEmitted<
   typeof OrchestrationV2ThreadBoundedSnapshot
->;
-/**
- * Raw wire shape of a bounded snapshot when `acceptCompactIds` is enabled (`ids` table present
- * and record `id`/`*Id`/`*Ids` fields hold numeric indices until expanded).
- */
-export type WireOrchestrationV2CompactedThreadBoundedSnapshot =
-  Compacted<WireOrchestrationV2ThreadBoundedSnapshot>;
-/** Fields every domain event carries. */
-export type WireOrchestrationV2DomainEventBase = Omit<
-  WireOrchestrationV2DomainEvent,
-  "type" | "payload"
 >;
 export type WireOrchestrationV2ThreadStateEventType = WithType<
   WireOrchestrationV2DomainEvent,
@@ -1222,7 +1182,6 @@ export type WireServerAuthDescriptor = JsonEmitted<typeof ServerAuthDescriptor>;
 export type WireServerObservability = JsonEmitted<typeof ServerObservability>;
 export type WireServerEventLoopStall = JsonEmitted<typeof ServerEventLoopStall>;
 export type WireEnvironmentTheme = JsonEmitted<typeof EnvironmentTheme>;
-export type WireSettingsSecretValue = JsonEmitted<typeof SettingsSecretValue>;
 export type WireProviderInstanceEnvironmentVariable = PartialKeys<
   ProviderInstanceEnvironmentElement,
   "value" | "sensitive"
@@ -1233,7 +1192,6 @@ export type WireModelFavorite = JsonEmitted<typeof ModelFavorite>;
 export type WireProviderModelPreferences = JsonEmitted<typeof ProviderModelPreferences>;
 export type WireWorktreeKeepWhen = JsonEmitted<typeof WorktreeKeepWhen>;
 export type WireWorktreeCleanupRules = JsonEmitted<typeof WorktreeCleanupRules>;
-export type WireWorktreeCleanup = JsonEmitted<typeof WorktreeCleanup>;
 export type WireStorageCleanupSettings = JsonEmitted<typeof StorageCleanupSettings>;
 export type WireSourceControlWritingStyleSettings = JsonEmitted<
   typeof SourceControlWritingStyleSettings
@@ -1287,9 +1245,6 @@ export type WireNativeAppIconReference = JsonEmitted<typeof NativeAppIconReferen
 export type WireAssetCreateMarkdownMediaUrlsInput = JsonEncoded<
   typeof AssetCreateMarkdownMediaUrlsInput
 >;
-export type WireAssetCreateMarkdownMediaUrlsResult = JsonEmitted<
-  typeof AssetCreateMarkdownMediaUrlsResult
->;
 export type WireAssetResource = JsonEmitted<typeof AssetResource>;
 export type WireAssetCreateUrlInput = JsonEncoded<typeof AssetCreateUrlInput>;
 export type WireAssetImageDimensions = JsonEmitted<typeof AssetImageDimensions>;
@@ -1316,7 +1271,6 @@ export type WireWorktreeSetupSnapshot = JsonEmitted<typeof WorktreeSetupSnapshot
 export type WireWorktreeSetupEvent =
   EncodedWsRpcMap["orchestration.subscribeWorktreeSetup"]["response"];
 export type WireWorktreeSetupSubscribeInput = JsonEncoded<typeof WorktreeSetupSubscribeInput>;
-export type WireWorktreeSetupCancelInput = JsonEncoded<typeof WorktreeSetupCancelInput>;
 export type WireWorktreeSetupCancelResult = JsonEmitted<typeof WorktreeSetupCancelResult>;
 export type WireOrchestrationV2OlderSettledCursor = JsonEmitted<
   typeof OrchestrationV2OlderSettledCursor
@@ -1332,9 +1286,6 @@ export type WireOrchestrationV2ForceStopThreadInput = JsonEncoded<
 >;
 export type WireOrchestrationV2ForceStopThreadResult = JsonEmitted<
   typeof OrchestrationV2ForceStopThreadResult
->;
-export type WireOrchestrationV2GetNativeChildWorkInput = JsonEncoded<
-  typeof OrchestrationV2GetNativeChildWorkInput
 >;
 export type WireOrchestrationV2NativeChildStep = JsonEmitted<typeof OrchestrationV2NativeChildStep>;
 export type WireOrchestrationV2NativeChildWork = JsonEmitted<typeof OrchestrationV2NativeChildWork>;
@@ -1413,9 +1364,6 @@ export type WireLocalAuthDeleteSessionResult = JsonEmitted<typeof LocalAuthDelet
 export type WireEnvironmentOrchestrationShellQuery = JsonEncoded<
   typeof EnvironmentOrchestrationShellSnapshotQuery
 >;
-export type WireEnvironmentOrchestrationThreadBoundedQuery = JsonEncoded<
-  typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery
->;
 export type WireOrchestrationHistoryView = NonNullable<
   WireEnvironmentOrchestrationThreadHistoryQuery["view"]
 >;
@@ -1433,7 +1381,6 @@ export type WireEnvironmentHttpError = WithField<
   "requiredScope",
   string
 >;
-export type WireEmptyObject = {};
 /** All mounted unary WS RPC endpoints. */
 export type WireWsUnaryRpcMap = {
   readonly [
