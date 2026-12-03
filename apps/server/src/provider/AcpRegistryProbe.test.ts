@@ -366,22 +366,9 @@ describe("ACP Registry probe", () => {
         const directory = yield* fs.makeTempDirectoryScoped({ prefix: "acp-probe-delete-" });
         const requestLogPath = NodePath.join(directory, "requests.ndjson");
         const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
-          search: () => Effect.die("unused search"),
-          prepare: () => Effect.die("unused prepare"),
-          refreshIndex: () => Effect.succeed(false),
-          invalidateIndex: () => Effect.void,
           inspect: () => Effect.die("unused inspect"),
-          uninstallManagedBinary: () => Effect.die("unused uninstall"),
           resolve: () =>
             Effect.succeed({
-              agent: {
-                id: "mock-agent",
-                name: "Mock Agent",
-                version: "1.0.0",
-                description: "ACP probe cleanup test agent",
-                distribution: { npx: { package: "mock-agent@1.0.0" } },
-              },
-              distribution: "npx" as const,
               spawn: {
                 command: "node",
                 args: [mockAgentPath],
@@ -429,12 +416,7 @@ describe("ACP Registry probe", () => {
         const requestLogPath = NodePath.join(directory, "requests.ndjson");
         let failResolution = false;
         const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
-          search: () => Effect.die("unused search"),
-          prepare: () => Effect.die("unused prepare"),
-          refreshIndex: () => Effect.succeed(false),
-          invalidateIndex: () => Effect.void,
           inspect: () => Effect.die("unused inspect"),
-          uninstallManagedBinary: () => Effect.die("unused uninstall"),
           resolve: () =>
             failResolution
               ? Effect.fail(
@@ -444,7 +426,6 @@ describe("ACP Registry probe", () => {
                   }),
                 )
               : Effect.succeed({
-                  distribution: "local" as const,
                   spawn: {
                     command: "node",
                     args: [mockAgentPath],

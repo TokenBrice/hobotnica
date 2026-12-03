@@ -9,7 +9,7 @@ import {
   recordClaudeAgentSdkReplayTranscript,
   CLAUDE_AGENT_SDK_REPLAY_PROTOCOL,
 } from "../src/orchestration-v2/Adapters/ClaudeAdapterV2.testkit.ts";
-import { claudeRuntimeQueryPolicyForRuntimePolicy } from "../src/orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { claudeRuntimeQueryPolicyForRuntimePolicy } from "../src/orchestration-v2/Adapters/claudeRuntimePolicy.ts";
 import type { RuntimeMode } from "@hobotnica/contracts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import type { RuntimePolicyV2Override } from "../src/orchestration-v2/RuntimePolicy.ts";

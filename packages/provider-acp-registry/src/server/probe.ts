@@ -329,7 +329,6 @@ export function normalizeAcpRegistryCommands(
 export function acpRegistryProbeResult(
   instanceId: ProviderInstanceId,
   started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
-  icon: string | null = null,
   spawn?: AcpRegistryAuthSpawnContext,
   liveConfiguration?: AcpRegistryLiveConfiguration,
 ): AcpRegistryProbeResult {
@@ -343,7 +342,7 @@ export function acpRegistryProbeResult(
   return AcpRegistryProbeResult.make({
     instanceId,
     ready: true,
-    icon,
+    icon: null,
     ...(started.initializeResult.agentInfo?.version?.trim()
       ? { agentVersion: boundedText(started.initializeResult.agentInfo.version, MAX_ID_LENGTH) }
       : {}),
@@ -654,7 +653,6 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
         probe: acpRegistryProbeResult(
           input.instanceId,
           session.started,
-          session.resolved.agent?.icon ?? null,
           {
             command: session.resolved.spawn.command,
             args: session.resolved.spawn.args,

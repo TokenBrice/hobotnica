@@ -45,10 +45,8 @@ import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
-import {
-  CLAUDE_PROVIDER,
-  makeClaudeQueryOptions,
-} from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/claudeQueryOptions.ts";
+import { CLAUDE_PROVIDER } from "../orchestration-v2/Adapters/claudeIdentity.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ProviderAdapterRegistryV2 } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { ThreadIssueService } from "../orchestration-v2/ThreadIssueService.ts";

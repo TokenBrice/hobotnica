@@ -9,11 +9,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProviderInstanceId,
-  type ChatGptTransferredProfile,
-} from "@hobotnica/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -287,40 +283,8 @@ const makeHarnessFor = Effect.fnUntraced(function* (
     secrets,
     environmentId,
     bytes,
-    transferredProfile: Effect.gen(function* () {
-      const credentials = Option.getOrThrow(yield* auth.read);
-      const registration = yield* auth.controller.reconnectProfile!("chatgpt");
-      return {
-        registration: registration!,
-        credentials: { ...credentials, idToken: credentials.idToken!, issuer: credentials.issuer! },
-      } satisfies ChatGptTransferredProfile;
-    }),
     finishCallback: (state: { authorizationUrl: string | null }) =>
       Effect.promise(() => fetch(prepareCallback(state))),
-    destination: Effect.gen(function* () {
-      const destinationBytes = new Map<string, Uint8Array>();
-      const destinationStore = ServerSecretStore.ServerSecretStore.of({
-        ...secrets,
-        get: (name) => Effect.sync(() => Option.fromUndefinedOr(destinationBytes.get(name))),
-        set: (name, value) =>
-          Effect.sync(() => {
-            destinationBytes.set(name, value);
-          }),
-        remove: (name) =>
-          Effect.sync(() => {
-            destinationBytes.delete(name);
-          }),
-      });
-      const destination = yield* makeCodexChatGptAuth({
-        instanceId,
-        discoveryUrl: `${origin}/discovery`,
-        resource: `${origin}/v1`,
-      }).pipe(
-        Effect.provideService(ServerSecretStore.ServerSecretStore, destinationStore),
-        Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
-      );
-      return { auth: destination, bytes: destinationBytes };
-    }),
     bindProfile: (expectedProfileKey: string) =>
       makeCodexChatGptAuth({
         instanceId,
@@ -1524,86 +1488,6 @@ it.effect(
         assert.isTrue(h.authorizationRequests[2]!.searchParams.has("id_token_hint"));
       }),
     ),
-);
-
-it.effect("destination imports a signed-in profile and owns the refresh session", () =>
-  provision(
-    Effect.gen(function* () {
-      const h = yield* makeHarness;
-      yield* h.signIn;
-      yield* h.phase("succeeded");
-      const profile = yield* h.transferredProfile;
-      const destination = yield* h.destination;
-      let stopped = false;
-      const imported = yield* destination.auth.controller.importProfile!(
-        profile,
-        Effect.sync(() => {
-          stopped = true;
-        }),
-      );
-      assert.isTrue(stopped);
-      assert.strictEqual(imported.phase, "succeeded");
-      const saved = Option.getOrThrow(yield* destination.auth.read);
-      assert.strictEqual(saved.clientId, profile.registration.clientId);
-      assert.strictEqual(saved.refreshToken, "initial-refresh");
-      const reconnect = yield* destination.auth.controller.reconnectProfile!("chatgpt");
-      assert.strictEqual(reconnect?.idTokenHint, profile.credentials.idToken);
-      assert.isFalse("refreshToken" in reconnect!);
-      const store = yield* ProviderCredentialStore.make("codex-chatgpt", instanceId).pipe(
-        Effect.provideService(
-          ServerSecretStore.ServerSecretStore,
-          ServerSecretStore.ServerSecretStore.of({
-            get: (name) => Effect.sync(() => Option.fromUndefinedOr(destination.bytes.get(name))),
-            set: (name, value) =>
-              Effect.sync(() => {
-                destination.bytes.set(name, value);
-              }),
-            remove: () => Effect.void,
-            create: () => Effect.die("unused"),
-            getOrCreateRandom: () => Effect.die("unused"),
-          }),
-        ),
-      );
-      yield* store.set(new TextEncoder().encode(JSON.stringify({ ...saved, expiresAt: 0 })));
-      yield* destination.auth.access;
-      assert.strictEqual(
-        h.exchanges.filter((entry) => entry.get("grant_type") === "authorization_code").length,
-        1,
-      );
-      assert.strictEqual(
-        h.exchanges.filter((entry) => entry.get("grant_type") === "refresh_token").length,
-        1,
-      );
-    }),
-  ),
-);
-
-it.effect("transferred profiles reject mismatched identities without overwriting credentials", () =>
-  provision(
-    Effect.gen(function* () {
-      const h = yield* makeHarness;
-      yield* h.signIn;
-      yield* h.phase("succeeded");
-      const profile = yield* h.transferredProfile;
-      const destination = yield* h.destination;
-      yield* destination.auth.controller.importProfile!(profile, Effect.void);
-      const original = Option.getOrThrow(yield* destination.auth.read);
-      for (const credentials of [
-        { ...profile.credentials, subject: "wrong-user" },
-        { ...profile.credentials, clientId: "oaiapp_wrong" },
-        { ...profile.credentials, idToken: "not-a-jwt" },
-        { ...profile.credentials, scopes: ["openid"] },
-        { ...profile.credentials, expiresAt: 0 },
-      ]) {
-        const result = yield* destination.auth.controller.importProfile!(
-          { ...profile, credentials },
-          Effect.void,
-        ).pipe(Effect.result);
-        assert.strictEqual(result._tag, "Failure");
-        assert.deepEqual(Option.getOrThrow(yield* destination.auth.read), original);
-      }
-    }),
-  ),
 );
 
 it.effect("a running session renews its bound profile but refuses a replacement sign-in", () =>

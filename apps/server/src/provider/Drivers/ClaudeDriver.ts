@@ -22,9 +22,9 @@ import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import {
   createClaudeAdapterV2,
-  resolveClaudeModeAvailability,
   type ClaudeAdapterV2DriverEnv,
 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { resolveClaudeModeAvailability } from "../../orchestration-v2/Adapters/claudeRuntimePolicy.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { makeClaudeScopedLimitNames } from "../claudeUsageLimits.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";

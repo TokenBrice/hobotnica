@@ -29,14 +29,6 @@ const terminalMethod = {
   env: { LOGIN: "yes", OVERRIDE: "method" },
 };
 const resolved: AcpRegistrySupport.ResolvedAcpRegistryAgent = {
-  agent: {
-    id: "test-agent",
-    name: "Test",
-    version: "1.0.0",
-    description: "Test",
-    distribution: {},
-  },
-  distribution: "binary",
   spawn: {
     command: "/managed/agent",
     args: ["--acp"],
@@ -49,14 +41,8 @@ const catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"] = {
       status: "ready",
       agentId: "test-agent",
       version: "1.0.0",
-      distribution: "binary",
     }),
   resolve: () => Effect.succeed(resolved),
-  search: () => Effect.die("unused"),
-  prepare: () => Effect.die("unused"),
-  refreshIndex: () => Effect.succeed(false),
-  invalidateIndex: () => Effect.void,
-  uninstallManagedBinary: () => Effect.die("unused"),
 };
 
 const makeHarness = (
@@ -158,7 +144,6 @@ const makeHarness = (
             status: "ready" as const,
             agentId: "test-agent",
             version,
-            distribution: "binary" as const,
           })),
       }),
       Effect.provideService(PtyAdapter.PtyAdapter, {

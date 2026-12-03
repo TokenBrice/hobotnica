@@ -6,7 +6,7 @@ import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import {
   makeProviderTextDeltaCoalescer,
   type ProviderTextDeltaUpdate,
-} from "./ProviderTextDeltaCoalescer.ts";
+} from "@hobotnica/provider-core/server/textDeltaCoalescer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -82,6 +82,18 @@ import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../../provider/CodexDeveloperInstructions.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
+import { codexDynamicToolOutput } from "./codexItemProjection.ts";
+import { codexProviderTurnTokenUsage } from "./codexTurnOutcome.ts";
+import { resolveCodexForkBoundary, resolveCodexRollbackTurnCount } from "./codexRollback.ts";
+import {
+  CodexAppServerClientFactory,
+  type CodexAppServerClientFactoryShape,
+  layerAppServerClientFactoryWithSpawn,
+  makeCodexAppServerProtocolLogger,
+  makeCodexAppServerSpawnCommand,
+} from "./codexAppServer.ts";
+import { CODEX_THREAD_CONFIG, buildCodexTurnStartParams } from "./codexTurnStart.ts";
+import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./codexIdentity.ts";
 import { withCodexReplayChildMetadata } from "./CodexAdapterV2.testkit.ts";
 import * as CodexAdapterV2Testkit from "./CodexAdapterV2.testkit.ts";
 
@@ -96,7 +108,7 @@ const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.
 
 describe("CodexAdapterV2 context usage", () => {
   it("uses the current context rather than cumulative processed tokens", () => {
-    const usage = CodexAdapterV2.codexProviderTurnTokenUsage(
+    const usage = codexProviderTurnTokenUsage(
       {
         total: {
           totalTokens: 180_000,
@@ -166,7 +178,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       Effect.gen(function* () {
         for (const interactionMode of ["plan", "default"] as const) {
           for (const reasoningEffort of [undefined, "high"] as const) {
-            const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+            const params = yield* buildCodexTurnStartParams({
               nativeThreadId: "native-mode-switch",
               codexInput: [{ type: "text", text: "test" }],
               runtimePolicy: { runtimeMode: "full-access", interactionMode, cwd: null },
@@ -201,7 +213,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       const build = (
         runtimeMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access",
       ) =>
-        CodexAdapterV2.buildCodexTurnStartParams({
+        buildCodexTurnStartParams({
           nativeThreadId: `native-${runtimeMode}`,
           codexInput: [{ type: "text", text: "test" }],
           runtimePolicy: {
@@ -250,7 +262,7 @@ describe("CodexAdapterV2 runtime policy", () => {
         extraRoots: ["/work/api"],
       };
       const build = (runtimeMode: "approval-required" | "auto-accept-edits" | "full-access") =>
-        CodexAdapterV2.buildCodexTurnStartParams({
+        buildCodexTurnStartParams({
           nativeThreadId: `native-workspace-${runtimeMode}`,
           codexInput: [{ type: "text", text: "test" }],
           runtimePolicy: { runtimeMode, interactionMode: "default", cwd: "/work/app", workspace },
@@ -307,8 +319,8 @@ describe("CodexAdapterV2 runtime policy", () => {
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
         hasHobotnicaMcp: true,
         browserToolsAvailable: true,
-      } satisfies Parameters<typeof CodexAdapterV2.buildCodexTurnStartParams>[0];
-      const turn = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      } satisfies Parameters<typeof buildCodexTurnStartParams>[0];
+      const turn = yield* buildCodexTurnStartParams({
         ...input,
         providerTurnOrdinal: 1,
       });
@@ -317,7 +329,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.include(workspace, `<workspace_context>projectId="p" threadId="${threadId}"`);
       assert.include(workspace, " omitted=branch (read them with hobotnica_worktree_status)");
       assert.include(workspace, "- Your working directory: /x/");
-      const second = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const second = yield* buildCodexTurnStartParams({
         ...input,
         providerTurnOrdinal: 2,
       });
@@ -340,7 +352,7 @@ describe("CodexAdapterV2 runtime policy", () => {
   it.effect("sends the chosen cyber access program, else the model's default", () =>
     Effect.gen(function* () {
       const build = (value?: string, cyberAccess?: { defaultProgram: string | undefined }) =>
-        CodexAdapterV2.buildCodexTurnStartParams({
+        buildCodexTurnStartParams({
           nativeThreadId: "native-cyber",
           codexInput: [{ type: "text", text: "test" }],
           runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
@@ -370,7 +382,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       const policy = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;
       const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
       const appContext = [{ key: "mcp_app_todos_list_todos_item-1", text: "Filtered to overdue" }];
-      const alone = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const alone = yield* buildCodexTurnStartParams({
         nativeThreadId: "native-app-context",
         codexInput: [{ type: "text", text: "what's on my list?" }],
         runtimePolicy: policy,
@@ -380,7 +392,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.deepEqual(alone.additionalContext, {
         "mcp_app_todos_list_todos_item-1": { kind: "untrusted", value: "Filtered to overdue" },
       });
-      const withHobotnica = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const withHobotnica = yield* buildCodexTurnStartParams({
         nativeThreadId: "native-app-context",
         codexInput: [{ type: "text", text: "what's on my list?" }],
         runtimePolicy: policy,
@@ -414,7 +426,7 @@ describe("CodexAdapterV2 native protocol logging", () => {
       };
       const threadId = ThreadId.make("thread-1");
       const providerSessionId = ProviderSessionId.make("provider-session-1");
-      const protocolLogger = CodexAdapterV2.makeCodexAppServerProtocolLogger({
+      const protocolLogger = makeCodexAppServerProtocolLogger({
         nativeEventLogger: logger,
         providerSessionId,
       });
@@ -517,13 +529,13 @@ describe("CodexAdapterV2 rollback mapping", () => {
       const providerThreadId = ProviderThreadId.make("provider-thread-codex-rollback");
       const providerThread: OrchestrationV2ProviderThread = {
         id: providerThreadId,
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        driver: CODEX_DRIVER_KIND,
         providerInstanceId: ProviderInstanceId.make("codex"),
         providerSessionId: ProviderSessionId.make("provider-session-codex-rollback"),
         appThreadId: ThreadId.make("thread-codex-rollback"),
         ownerNodeId: null,
         nativeThreadRef: {
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CODEX_DRIVER_KIND,
           nativeId: "native-thread-codex-rollback",
           strength: "strong",
         },
@@ -546,7 +558,7 @@ describe("CodexAdapterV2 rollback mapping", () => {
         nodeId: NodeId.make(`node-${id}`),
         runAttemptId: RunAttemptId.make(`run-attempt-${id}`),
         nativeTurnRef: {
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CODEX_DRIVER_KIND,
           nativeId: `native-${id}`,
           strength: "strong",
         },
@@ -564,7 +576,7 @@ describe("CodexAdapterV2 rollback mapping", () => {
         nativeTurnRef: null,
       };
 
-      const numTurns = yield* CodexAdapterV2.resolveCodexRollbackTurnCount({
+      const numTurns = yield* resolveCodexRollbackTurnCount({
         providerThread,
         target: {
           type: "provider_turn",
@@ -584,13 +596,13 @@ describe("CodexAdapterV2 fork boundary", () => {
   const providerThreadId = ProviderThreadId.make("provider-thread-codex-fork-boundary");
   const makeProviderThread = (now: DateTime.Utc): OrchestrationV2ProviderThread => ({
     id: providerThreadId,
-    driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+    driver: CODEX_DRIVER_KIND,
     providerInstanceId: ProviderInstanceId.make("codex"),
     providerSessionId: ProviderSessionId.make("provider-session-codex-fork-boundary"),
     appThreadId: ThreadId.make("thread-codex-fork-boundary"),
     ownerNodeId: null,
     nativeThreadRef: {
-      driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+      driver: CODEX_DRIVER_KIND,
       nativeId: "native-thread-codex-fork-boundary",
       strength: "strong",
     },
@@ -615,8 +627,8 @@ describe("CodexAdapterV2 fork boundary", () => {
     runAttemptId: RunAttemptId.make(`run-attempt-${id}`),
     nativeTurnRef:
       nativeId === null
-        ? { driver: CodexAdapterV2.CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
-        : { driver: CodexAdapterV2.CODEX_DRIVER_KIND, nativeId, strength: "strong" },
+        ? { driver: CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
+        : { driver: CODEX_DRIVER_KIND, nativeId, strength: "strong" },
     ordinal,
     status: "completed",
     startedAt: now,
@@ -629,7 +641,7 @@ describe("CodexAdapterV2 fork boundary", () => {
       const firstTurn = makeProviderTurn("provider-turn-first", 1, "native-turn-first", now);
       const secondTurn = makeProviderTurn("provider-turn-second", 2, "native-turn-second", now);
 
-      const boundary = yield* CodexAdapterV2.resolveCodexForkBoundary({
+      const boundary = yield* resolveCodexForkBoundary({
         sourceProviderThread: makeProviderThread(now),
         sourceProviderTurns: [firstTurn, secondTurn],
         providerTurnId: firstTurn.id,
@@ -649,7 +661,7 @@ describe("CodexAdapterV2 fork boundary", () => {
       const firstTurn = makeProviderTurn("provider-turn-first", 1, null, now);
       const secondTurn = makeProviderTurn("provider-turn-second", 2, "native-turn-second", now);
 
-      const boundary = yield* CodexAdapterV2.resolveCodexForkBoundary({
+      const boundary = yield* resolveCodexForkBoundary({
         sourceProviderThread: makeProviderThread(now),
         sourceProviderTurns: [firstTurn, secondTurn],
         providerTurnId: firstTurn.id,
@@ -665,7 +677,7 @@ const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const CHATGPT_SHARING_LIMIT_MESSAGE =
   "stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.";
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 } satisfies ModelSelection;
 const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
@@ -692,7 +704,7 @@ function makeCodexTestAppThread(input: {
     id: input.threadId,
     projectId: ProjectId.make(`project-${input.threadId}`),
     title: CODEX_TEST_THREAD_TITLE,
-    providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+    providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
     modelSelection: CODEX_TEST_MODEL_SELECTION,
     runtimeMode: "full-access",
     interactionMode: "default",
@@ -812,7 +824,7 @@ function codexReplayPreamble(input: {
       frame: {
         id: 2,
         method: "thread/start",
-        params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+        params: { config: CODEX_THREAD_CONFIG },
       },
     },
     {
@@ -1111,7 +1123,7 @@ describe("CodexAdapterV2 process exit", () => {
         Effect.succeed(terminationError),
       );
       const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        instanceId: CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         clientFactory: { open: () => Effect.succeed(client) },
@@ -1250,11 +1262,9 @@ describe("CodexAdapterV2 process exit", () => {
             complete();
           },
         });
-        const clientFactory = yield* CodexAdapterV2.CodexAppServerClientFactory.pipe(
+        const clientFactory = yield* CodexAppServerClientFactory.pipe(
           Effect.provide(
-            CodexAdapterV2.layerAppServerClientFactoryWithSpawn(() =>
-              spawnCodexTestChild(stdin, stdout),
-            ).pipe(
+            layerAppServerClientFactoryWithSpawn(() => spawnCodexTestChild(stdin, stdout)).pipe(
               Layer.provide(
                 Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
                   native: undefined,
@@ -1265,7 +1275,7 @@ describe("CodexAdapterV2 process exit", () => {
           ),
         );
         const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          instanceId: CODEX_DEFAULT_INSTANCE_ID,
           settings: DEFAULT_CODEX_SETTINGS,
           environment: {},
           clientFactory,
@@ -1411,7 +1421,7 @@ describe("CodexAdapterV2 session initialize", () => {
       );
       let initializeRequests = 0;
       const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        instanceId: CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         ...(compatibility === undefined ? {} : { compatibility }),
@@ -1434,7 +1444,7 @@ describe("CodexAdapterV2 session initialize", () => {
               Effect.mapError(
                 (cause) =>
                   new ProviderAdapter.ProviderAdapterOpenSessionError({
-                    driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                    driver: CODEX_DRIVER_KIND,
                     providerSessionId: openInput.providerSessionId,
                     cause,
                   }),
@@ -1601,7 +1611,7 @@ describe("CodexAdapterV2 session initialize", () => {
           Effect.succeed(
             resolveProviderCompatibility(
               ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
-              CodexAdapterV2.CODEX_DRIVER_KIND,
+              CODEX_DRIVER_KIND,
               version,
             ),
           ),
@@ -2025,13 +2035,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         withConfigReads(transcript),
         beforeEmitInbound === undefined ? {} : { beforeEmitInbound },
       );
-      const clientFactory: CodexAdapterV2.CodexAppServerClientFactoryShape = {
+      const clientFactory: CodexAppServerClientFactoryShape = {
         open: (openInput) =>
           Layer.build(CodexReplay.layerReplayWithDriver(driver)).pipe(
             Effect.mapError(
               (cause) =>
                 new ProviderAdapter.ProviderAdapterOpenSessionError({
-                  driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                  driver: CODEX_DRIVER_KIND,
                   providerSessionId: openInput.providerSessionId,
                   cause,
                 }),
@@ -2068,7 +2078,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
       };
       const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        instanceId: CODEX_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         clientFactory,
@@ -3564,7 +3574,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           if (admission === "notification") yield* Fiber.interrupt(start);
         }
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CODEX_DRIVER_KIND,
           nativeTurnId,
         });
         const interrupt = yield* harness.runtime
@@ -3730,7 +3740,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         if (upgrade) {
           yield* Fiber.interrupt(nextStart);
           const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CODEX_DRIVER_KIND,
             nativeTurnId: nextTurnId,
           });
           const forceStop = yield* stop(providerTurnId).pipe(
@@ -4068,7 +4078,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         [
           {
             type: "prompt_suggestion.updated",
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CODEX_DRIVER_KIND,
             threadId: harness.threadId,
             runId: turnInput.runId,
             text: "add tests for subtract",
@@ -5136,7 +5146,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ...CODEX_TEST_MODEL_SELECTION,
         options: [{ id: "cyberAccessProgram", value: "standard" }],
       };
-      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+      const params = yield* buildCodexTurnStartParams({
         nativeThreadId,
         codexInput: [{ type: "text", text: "work" }],
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -5742,7 +5752,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: CODEX_THREAD_CONFIG,
               },
             },
           },
@@ -5760,7 +5770,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: CODEX_THREAD_CONFIG,
               },
             },
           },
@@ -5778,7 +5788,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: CODEX_THREAD_CONFIG,
               },
             },
           },
@@ -5876,7 +5886,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         excludeTurns: true,
         cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
         model: CODEX_TEST_MODEL_SELECTION.model,
-        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+        config: CODEX_THREAD_CONFIG,
       };
       const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
         ...codexReplayPreamble({
@@ -5992,7 +6002,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         excludeTurns: true,
         cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
         model: CODEX_TEST_MODEL_SELECTION.model,
-        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+        config: CODEX_THREAD_CONFIG,
       };
       const closed: CodexReplay.CodexAppServerReplayEntry = {
         type: "emit_inbound",
@@ -6663,7 +6673,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           .map((entry, index) =>
             index === 3
               ? request("delegated thread start", 2, "thread/start", {
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CODEX_THREAD_CONFIG,
                   threadSource: "subagent",
                 })
               : entry,
@@ -6700,7 +6710,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         if (retry) {
           entries.push(
             request("replacement thread start", 5, "thread/start", {
-              config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+              config: CODEX_THREAD_CONFIG,
               threadSource: "subagent",
             }),
             withReplayRequestId(after[4]!, 5),
@@ -7010,7 +7020,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   excludeTurns: true,
                   cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
                   model: CODEX_TEST_MODEL_SELECTION.model,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -10979,7 +10989,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 params: {
                   threadId: nativeThreadId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -12533,9 +12543,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     runAttemptId: RunAttemptId.make(`run-attempt-${input.id}`),
     nativeTurnRef:
       input.nativeId === null
-        ? { driver: CodexAdapterV2.CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
+        ? { driver: CODEX_DRIVER_KIND, nativeId: null, strength: "none" }
         : {
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CODEX_DRIVER_KIND,
             nativeId: input.nativeId,
             strength: "strong",
           },
@@ -12646,7 +12656,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         excludeTurns: true,
         cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
         model: CODEX_TEST_MODEL_SELECTION.model,
-        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+        config: CODEX_THREAD_CONFIG,
       };
       const thread = codexReplayThreadResult({ nativeThreadId, forkedFromId: null });
       const exchange = (
@@ -12777,7 +12787,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 params: {
                   threadId: nativeThreadId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CODEX_THREAD_CONFIG,
                 },
               },
             },
@@ -12917,7 +12927,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         threadId: nativeThreadId,
         lastTurnId: "native-turn-first",
         excludeTurns: true,
-        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+        config: CODEX_THREAD_CONFIG,
       };
       const exchange = (
         id: number,
@@ -13103,7 +13113,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         .interruptTurn({
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CODEX_DRIVER_KIND,
             nativeTurnId,
           }),
         })
@@ -13138,7 +13148,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           .interruptTurn({
             providerThread: harness.providerThread,
             providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CODEX_DRIVER_KIND,
               nativeTurnId,
             }),
           })
@@ -13292,7 +13302,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
         const providerTurnId = (nativeTurnId: string) =>
           idAllocator.derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CODEX_DRIVER_KIND,
             nativeTurnId,
           });
         assert.deepEqual(
@@ -13486,7 +13496,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
         );
         const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          driver: CODEX_DRIVER_KIND,
           nativeTurnId: "goal-turn",
         });
         const turnStatuses = () =>
@@ -13593,7 +13603,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.runtime.interruptTurn({
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CODEX_DRIVER_KIND,
             nativeTurnId: "goal-turn-a",
           }),
           requestRuntimeRestart: true,
@@ -13690,7 +13700,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const lookupAnswered = yield* Deferred.make<void>();
         const turnStart = (id: number, text: string) =>
           Effect.map(
-            CodexAdapterV2.buildCodexTurnStartParams({
+            buildCodexTurnStartParams({
               nativeThreadId,
               codexInput: [{ type: "text", text }],
               runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
@@ -13907,7 +13917,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           [
             [
               (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CODEX_DRIVER_KIND,
                 nativeTurnId: "goal-turn",
               }),
               "completed",
@@ -14066,7 +14076,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           .interruptTurn({
             providerThread: harness.providerThread,
             providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              driver: CODEX_DRIVER_KIND,
               nativeTurnId,
             }),
           })
@@ -14140,7 +14150,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.runtime.interruptTurn({
           providerThread: harness.providerThread,
           providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CODEX_DRIVER_KIND,
             nativeTurnId: "goal-turn",
           }),
         });
@@ -14179,7 +14189,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 {
                   threadId: nativeThreadId,
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: CODEX_THREAD_CONFIG,
                 },
                 resumeResponse === "decoded"
                   ? { thread: { id: nativeThreadId, updatedAt: 1782622450 } }
@@ -14722,7 +14732,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
 describe("codexDynamicToolOutput", () => {
   it("translates inputImage data URLs into image blocks the work log can serve", () => {
-    const output = CodexAdapterV2.codexDynamicToolOutput({
+    const output = codexDynamicToolOutput({
       type: "dynamicToolCall",
       id: "exec-image",
       tool: "exec",
@@ -14752,7 +14762,7 @@ describe("CodexAdapterV2 app-server process", () => {
     "stops an app-server that ignores SIGTERM within its kill deadline",
     () =>
       Effect.gen(function* () {
-        const command = yield* CodexAdapterV2.makeCodexAppServerSpawnCommand({
+        const command = yield* makeCodexAppServerSpawnCommand({
           command: "/bin/sh",
           args: ["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"],
         });

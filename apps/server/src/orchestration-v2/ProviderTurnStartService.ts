@@ -37,10 +37,8 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
-import {
-  CLAUDE_PROVIDER,
-  CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
-} from "./Adapters/ClaudeAdapterV2.ts";
+import { CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL } from "./Adapters/ClaudeAdapterV2.ts";
+import { CLAUDE_PROVIDER } from "./Adapters/claudeIdentity.ts";
 import { TaskFolderStore } from "../workspace/TaskFolderStore.ts";
 import {
   canonicalWorkspacePath,

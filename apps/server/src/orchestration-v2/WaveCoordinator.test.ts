@@ -72,7 +72,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS } from "./DelegatedAdmission.ts";

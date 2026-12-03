@@ -897,7 +897,6 @@ describe("AcpRegistryAdapterV2", () => {
             Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
               resolve: () =>
                 Effect.succeed({
-                  distribution: "local" as const,
                   spawn: {
                     command: process.execPath,
                     args: [mockAgentPath],

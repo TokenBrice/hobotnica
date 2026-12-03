@@ -1,0 +1,291 @@
+import {
+  type CanUseTool,
+  type HookCallback,
+  type Options as ClaudeQueryOptions,
+  type PermissionMode,
+  type Settings as ClaudeSdkSettings,
+} from "@anthropic-ai/claude-agent-sdk";
+import { parseCliArgs } from "@hobotnica/shared/cliArgs";
+import { type AgentFeedbackMode, ClaudeSettings, type ModelSelection } from "@hobotnica/contracts";
+import {
+  claudeLaunchArgDirectories,
+  claudeLaunchArgParseOptions,
+  claudeLaunchArgPluginDirectories,
+} from "../../provider/Drivers/ClaudeSkills.ts";
+import { compileClaudeModelSelection } from "../../claudeModelOptions.ts";
+import { type ClaudeModelCatalog } from "../../provider/ClaudeModelCatalog.ts";
+import {
+  HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
+  HOBOTNICA_ORCHESTRATION_INSTRUCTIONS,
+} from "@hobotnica/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  type ClaudeAgentSdkThreadIdentity,
+  type ClaudeAgentSdkQueryOptions,
+} from "./claudeQueryRunner.ts";
+import {
+  type ClaudeAgentSdkQueryToolList,
+  type ClaudeAgentSdkQueryTools,
+} from "./claudeRuntimePolicy.ts";
+
+export const CLAUDE_CODE_PRESET_TOOLS = {
+  type: "preset",
+  preset: "claude_code",
+} satisfies NonNullable<ClaudeQueryOptions["tools"]>;
+
+function claudeAgentSdkQueryToolsForSdk(
+  tools: ClaudeAgentSdkQueryTools,
+): NonNullable<ClaudeQueryOptions["tools"]> {
+  if (isClaudeAgentSdkQueryToolList(tools)) {
+    return [...tools];
+  }
+  return { type: tools.type, preset: tools.preset };
+}
+
+function isClaudeAgentSdkQueryToolList(
+  tools: ClaudeAgentSdkQueryTools,
+): tools is ClaudeAgentSdkQueryToolList {
+  return Array.isArray(tools);
+}
+
+// Claude Code defers MCP tools behind ToolSearch, so the agent only finds
+// hobotnica_background_wait when the system prompt says when to reach for it.
+const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
+
+### Background work you wait on
+
+To wait for a background command or Monitor you started (tests, a build), call \`hobotnica_background_wait\` with its task ID before you end your turn. Do not mark work you leave running, or PRs. Hobotnica MCP tools are deferred: load one with ToolSearch before you call it.
+`;
+
+// Claude 5.1+ returns text written before a tool call as a progress update, which the API
+// returns only as a summary.
+const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
+### Text the user must read mid-turn
+
+Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with \`send_to_user\`. Put everything else in your final reply.
+`;
+
+export function makeClaudeQueryOptions(input: {
+  readonly modelSelection: ModelSelection;
+  readonly modelCatalog?: ClaudeModelCatalog;
+  readonly nativeThreadId: string;
+  readonly title?: string;
+  readonly resume: boolean;
+  readonly resumeSessionAt?: string;
+  readonly cwd: string | null;
+  /** The thread's other folders: listed in the system prompt and granted as directories. */
+  readonly workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"];
+  readonly workspaceContext?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspaceContext"];
+  readonly attachmentsDir?: string;
+  readonly settings?: ClaudeSettings;
+  readonly promptSuggestions?: boolean;
+  readonly sdkSettings?: string | ClaudeSdkSettings;
+  readonly environment?: NodeJS.ProcessEnv;
+  readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly browserToolsAvailable?: boolean;
+  readonly forge?: boolean;
+  readonly subagent?: boolean;
+  readonly agentFeedback?: AgentFeedbackMode;
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly allowedTools?: ReadonlyArray<string>;
+  readonly disallowedTools?: ReadonlyArray<string>;
+  readonly permissionMode?: PermissionMode;
+  readonly canUseTool?: CanUseTool;
+  readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
+  readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
+  readonly onStop?: HookCallback;
+  readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
+  readonly allowDangerouslySkipPermissions?: boolean;
+  readonly appendSystemPromptFileText?: string;
+  // Flag settings, because a user's settings.json env beats the process env in Claude Code.
+  readonly toolSearchOverride?: "true";
+}): ClaudeAgentSdkQueryOptions {
+  const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
+  const {
+    // claudeLaunchArgDirectories reads every --add-dir into additionalDirectories.
+    "add-dir": _launchArgAddDir,
+    // claudeLaunchArgPluginDirectories reads every --plugin-dir into plugins.
+    "plugin-dir": launchArgPluginDir,
+    "permission-mode": launchArgPermissionMode,
+    "dangerously-skip-permissions": launchArgSkipPermissions,
+    "append-system-prompt": launchArgAppendSystemPrompt,
+    "append-system-prompt-file": _launchArgAppendSystemPromptFile,
+    // The SDK replaces this flag with options.settings, so it arrives read as sdkSettings.
+    settings: _launchArgSettings,
+    ...extraArgs
+  } = input.settings === undefined
+    ? {}
+    : parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+  // Claude Code overwrites its CLI append text with the SDK's initialize
+  // appendSystemPrompt, so launch-argument text has to travel in that value.
+  // The CLI puts file text before inline text and trims one trailing newline.
+  const launchAppendSystemPrompt = [
+    input.appendSystemPromptFileText?.replace(/\r?\n$/, ""),
+    launchArgAppendSystemPrompt,
+  ].filter((text): text is string => typeof text === "string" && text.length > 0);
+  const requestThinkingSummaries =
+    compiledSelection.settings.alwaysThinkingEnabled !== false &&
+    extraArgs["thinking-display"] !== "omitted";
+  if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
+    extraArgs["thinking-display"] = "summarized";
+  }
+  const pluginDirectories =
+    input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
+  // A bare --plugin-dir still reaches Claude, which reports the missing path.
+  if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
+  const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
+    ? { resume: input.nativeThreadId }
+    : { sessionId: input.nativeThreadId };
+  const selectedTools = input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  const selectionSettings =
+    Object.keys(compiledSelection.settings).length === 0
+      ? undefined
+      : (compiledSelection.settings as ClaudeSdkSettings);
+  const querySettings =
+    selectionSettings === undefined
+      ? input.sdkSettings
+      : typeof input.sdkSettings === "object" && input.sdkSettings !== null
+        ? ({ ...input.sdkSettings, ...selectionSettings } as ClaudeSdkSettings)
+        : selectionSettings;
+  const autoCompactWindow =
+    input.settings?.autoCompactWindow === undefined || input.settings.autoCompactWindow.length === 0
+      ? undefined
+      : input.settings.autoCompactWindow;
+  const compactQuerySettings =
+    autoCompactWindow === undefined
+      ? querySettings
+      : ({
+          ...(typeof querySettings === "object" && querySettings !== null ? querySettings : {}),
+          autoCompactWindow: Number(autoCompactWindow),
+        } as ClaudeSdkSettings);
+  // Claude Code expands a bare alias to its own model, so a custom model with an alias's name
+  // pins the alias to itself.
+  const aliasOverrideEnv =
+    compiledSelection.pinnedAlias === undefined
+      ? undefined
+      : {
+          [`ANTHROPIC_DEFAULT_${compiledSelection.pinnedAlias.toUpperCase()}_MODEL`]:
+            compiledSelection.pinnedAlias,
+        };
+  // A settings file path cannot take extra keys, so it goes through unchanged.
+  const effectiveQuerySettings =
+    (input.toolSearchOverride === undefined &&
+      aliasOverrideEnv === undefined &&
+      autoCompactWindow === undefined) ||
+    typeof compactQuerySettings === "string"
+      ? compactQuerySettings
+      : ({
+          ...compactQuerySettings,
+          env: {
+            ...compactQuerySettings?.env,
+            ...aliasOverrideEnv,
+            // Claude Code ranks this env var above the autoCompactWindow setting.
+            ...(autoCompactWindow === undefined
+              ? {}
+              : { CLAUDE_CODE_AUTO_COMPACT_WINDOW: autoCompactWindow }),
+            ...(input.toolSearchOverride === undefined
+              ? {}
+              : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
+          },
+        } as ClaudeSdkSettings);
+  const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
+  const options: ClaudeAgentSdkQueryOptions = {
+    model: compiledSelection.apiModelId,
+    // Hobotnica names threads; a supplied title skips Claude's redundant naming request.
+    ...(input.title === undefined ? {} : { title: input.title }),
+    tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
+    permissionMode:
+      (launchArgPermissionMode as PermissionMode | null | undefined) ??
+      (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
+        ? "bypassPermissions"
+        : (input.permissionMode ?? "default")),
+    includePartialMessages: true,
+    promptSuggestions: input.promptSuggestions === true,
+    ...(compiledSelection.effort === undefined
+      ? {}
+      : {
+          effort: compiledSelection.effort as NonNullable<ClaudeQueryOptions["effort"]>,
+        }),
+    ...threadIdentity,
+    ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
+    ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
+    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
+    ...(input.allowDangerouslySkipPermissions === true
+      ? { allowDangerouslySkipPermissions: true }
+      : {}),
+    ...(requestThinkingSummaries
+      ? {
+          thinking: { type: "adaptive" as const, display: "summarized" as const },
+          settings:
+            typeof effectiveQuerySettings === "string"
+              ? effectiveQuerySettings
+              : {
+                  ...effectiveQuerySettings,
+                  showThinkingSummaries: true,
+                },
+        }
+      : effectiveQuerySettings === undefined
+        ? {}
+        : { settings: effectiveQuerySettings }),
+    ...(input.onUserDialog === undefined ? {} : { onUserDialog: input.onUserDialog }),
+    ...(input.onElicitation === undefined ? {} : { onElicitation: input.onElicitation }),
+    ...(input.supportedDialogKinds === undefined
+      ? {}
+      : { supportedDialogKinds: input.supportedDialogKinds }),
+    ...(input.settings?.binaryPath
+      ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
+      : {}),
+    ...(input.environment === undefined ? {} : { env: input.environment }),
+    ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    systemPrompt: {
+      type: "preset" as const,
+      preset: "claude_code" as const,
+      append: [
+        buildRuntimeInstructions({
+          harness: "Claude Code",
+          agentFeedback,
+          forge: input.forge,
+          subagent: input.subagent,
+          pullRequestLinking: input.mcpServers !== undefined,
+          runtimePolicy: {
+            cwd: input.cwd,
+            workspace: input.workspace,
+            ...(input.workspaceContext === undefined
+              ? {}
+              : { workspaceContext: input.workspaceContext }),
+          },
+        }) +
+          (input.mcpServers === undefined
+            ? ""
+            : HOBOTNICA_ORCHESTRATION_INSTRUCTIONS +
+              "\nNative Claude Agent children must use run_in_background:false. Use delegate_task for background work.\n" +
+              (input.browserToolsAvailable === true ? HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS : "") +
+              CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+              CLAUDE_SEND_TO_USER_INSTRUCTIONS),
+        ...launchAppendSystemPrompt,
+      ].join("\n\n"),
+    },
+    ...(input.onStop !== undefined
+      ? {
+          hooks: {
+            Stop: [{ hooks: [input.onStop] }],
+          },
+        }
+      : {}),
+    ...(pluginDirectories.length === 0
+      ? {}
+      : { plugins: pluginDirectories.map((path) => ({ type: "local" as const, path })) }),
+    ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
+  };
+  const additionalDirectories = [
+    ...(input.cwd === null ? [] : [input.cwd]),
+    ...(input.workspace?.extraRoots ?? []),
+    ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
+    ...claudeLaunchArgDirectories(input.settings?.launchArgs),
+  ];
+  const withDirectories =
+    additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
+  return input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
+}

@@ -2,14 +2,18 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import {
+  ClaudeAgentSdkQueryRunner,
+  layerQueryRunner,
+} from "../orchestration-v2/Adapters/claudeQueryRunner.ts";
 import * as CodexAdapterV2 from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexAppServerClientFactory } from "../orchestration-v2/Adapters/codexAppServer.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 
 export type ProviderOrchestrationAdapterInfrastructure =
-  | ClaudeAdapterV2.ClaudeAgentSdkQueryRunner
-  | CodexAdapterV2.CodexAppServerClientFactory
+  | ClaudeAgentSdkQueryRunner
+  | CodexAppServerClientFactory
   | IdAllocator.IdAllocatorV2;
 
 // Subagent threads created before short ids keep their stored id when an adapter resumes them.
@@ -32,7 +36,7 @@ export const layerIdAllocator = Layer.unwrap(
 
 /** Reuse the continuation worker's exact layer reference so memoization shares one queue. */
 export const layer = Layer.mergeAll(
-  ClaudeAdapterV2.layerQueryRunner,
+  layerQueryRunner,
   CodexAdapterV2.layerAppServerClientFactory,
   layerIdAllocator,
   ProviderContinuationRequests.layer,

@@ -33,9 +33,8 @@ import {
   ClaudeAgentSdkQueryRunner,
   type ClaudeAgentSdkQueryOpenInput,
   layerQueryRunner,
-  makeClaudeDescendantPoll,
-  spawnClaudeProcessGroup,
-} from "./ClaudeAdapterV2.ts";
+} from "./claudeQueryRunner.ts";
+import { makeClaudeDescendantPoll, spawnClaudeProcessGroup } from "./claudeProcessGroup.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 

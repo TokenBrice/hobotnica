@@ -44,7 +44,10 @@ import {
 } from "@hobotnica/provider-core/server/maintenanceResolver";
 import { codexAppServerArgs } from "../codexLaunchArgs.ts";
 import { CodexDriver } from "./CodexDriver.ts";
-import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import {
+  CodexAppServerClientFactory,
+  type CodexAppServerClientFactoryShape,
+} from "../../orchestration-v2/Adapters/codexAppServer.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderCredentialStore from "../ProviderCredentialStore.ts";
@@ -57,7 +60,7 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   Layer.provideMerge(IdAllocator.layer),
   Layer.provideMerge(McpProviderSessions.layer),
   Layer.provideMerge(
-    Layer.mock(CodexAdapterV2.CodexAppServerClientFactory)({
+    Layer.mock(CodexAppServerClientFactory)({
       open: () => Effect.die("Maintenance resolution must not open a Codex session"),
     }),
   ),
@@ -165,9 +168,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         const sharedHome = NodePath.join(serverConfig.stateDir, "shared-codex-home");
         const fs = yield* FileSystem.FileSystem;
         let materializations = 0;
-        const launches: Array<
-          Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
-        > = [];
+        const launches: Array<Parameters<CodexAppServerClientFactoryShape["open"]>[0]> = [];
 
         let interruptedChecks = 0;
         let failAcquire = false;
@@ -207,8 +208,8 @@ it.layer(layerTest)("CodexDriver", (it) => {
               ).pipe(Effect.andThen(fs.readDirectory(path, options))),
           }),
           Effect.provideService(
-            CodexAdapterV2.CodexAppServerClientFactory,
-            CodexAdapterV2.CodexAppServerClientFactory.of({
+            CodexAppServerClientFactory,
+            CodexAppServerClientFactory.of({
               open: (launch) =>
                 Effect.sync(() => launches.push(launch)).pipe(
                   Effect.andThen(Effect.die("The fixture stops after recording the launch")),
@@ -404,9 +405,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
       const shadowHome = mode === "overlay" ? NodePath.join(tempDir, "codex shadow") : "";
       const expectedHome = shadowHome || sharedHome;
       let materializations = 0;
-      const launches: Array<
-        Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0]
-      > = [];
+      const launches: Array<Parameters<CodexAppServerClientFactoryShape["open"]>[0]> = [];
       const instance = yield* CodexDriver.create({
         instanceId: ProviderInstanceId.make(`codex-${mode}`),
         displayName: "Codex test",
@@ -431,8 +430,8 @@ it.layer(layerTest)("CodexDriver", (it) => {
             ).pipe(Effect.andThen(fs.readDirectory(path, options))),
         }),
         Effect.provideService(
-          CodexAdapterV2.CodexAppServerClientFactory,
-          CodexAdapterV2.CodexAppServerClientFactory.of({
+          CodexAppServerClientFactory,
+          CodexAppServerClientFactory.of({
             open: (launch) =>
               Effect.sync(() => launches.push(launch)).pipe(
                 Effect.andThen(Effect.die("The fixture stops after recording the launch")),

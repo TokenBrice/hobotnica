@@ -40,6 +40,7 @@ import {
   forwardAntigravityCallback,
   validateAntigravityCallbackUrl,
 } from "./antigravityCallback.ts";
+import { providerAuthStateForViewer } from "@hobotnica/provider-core/server/providerAuthFlow";
 import type { ProviderAuthController } from "./ProviderAuthService.ts";
 
 const AUTH_TIMEOUT_MS = 300_000;
@@ -166,18 +167,12 @@ function methodsEqual(
 }
 
 function visibleSnapshot(snapshot: AuthSnapshot, ownerSessionId: string): ProviderAuthState {
-  if (snapshot.ownerSessionId === null || snapshot.ownerSessionId === ownerSessionId) {
-    return snapshot.state;
-  }
-  const busy = ["starting", "waiting", "verifying"].includes(snapshot.state.phase);
-  return {
-    ...snapshot.state,
-    flowId: null,
-    authorizationUrl: null,
-    interaction: null,
-    expiresAt: null,
-    ...(busy ? { message: "Sign-in is in progress in another client." } : {}),
-  };
+  return providerAuthStateForViewer(
+    snapshot.state,
+    snapshot.ownerSessionId,
+    ownerSessionId,
+    ["starting", "waiting", "verifying"].includes(snapshot.state.phase),
+  );
 }
 
 function safeAuthFailure(cause: Cause.Cause<unknown>, usesBrowser: boolean): string {

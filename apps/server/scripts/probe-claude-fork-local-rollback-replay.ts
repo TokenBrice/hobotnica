@@ -10,11 +10,9 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import {
-  makeClaudeQueryOptions,
-  makeClaudeUserMessage,
-  type ClaudeAgentSdkQueryOptions,
-} from "../src/orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { makeClaudeUserMessage } from "../src/orchestration-v2/Adapters/claudeUserMessage.ts";
+import { makeClaudeQueryOptions } from "../src/orchestration-v2/Adapters/claudeQueryOptions.ts";
+import { type ClaudeAgentSdkQueryOptions } from "../src/orchestration-v2/Adapters/claudeQueryRunner.ts";
 import { randomUuidV4 } from "@hobotnica/provider-core/server/randomUuid";
 import { makeCheckpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 

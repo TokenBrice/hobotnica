@@ -49,12 +49,10 @@ describe("AcpRegistrySupport (local offline)", () => {
         status: "ready",
         agentId: "glm-acp-agent",
         version: null,
-        distribution: "local",
       });
 
       const resolved = yield* catalog.resolve(localSettings, rootDirectory, instanceEnv);
       expect(resolved).toEqual({
-        distribution: "local",
         spawn: {
           command: executable,
           args: ["--stdio"],
@@ -89,7 +87,6 @@ describe("AcpRegistrySupport (local offline)", () => {
         status: "ready",
         agentId: executable,
         version: null,
-        distribution: "local",
       });
 
       const resolved = yield* catalog.resolve(localSettings, rootDirectory);
@@ -125,7 +122,6 @@ describe("AcpRegistrySupport (local offline)", () => {
       expect(yield* catalog.inspect(missingSettings, { PATH: rootDirectory })).toEqual({
         status: "missing_runner",
         version: null,
-        distribution: "local",
       });
       const missingResolveError = yield* Effect.flip(
         catalog.resolve(missingSettings, rootDirectory, { PATH: rootDirectory }),
@@ -139,7 +135,6 @@ describe("AcpRegistrySupport (local offline)", () => {
       expect(yield* catalog.inspect(nonExecSettings, { PATH: rootDirectory })).toEqual({
         status: "missing_runner",
         version: null,
-        distribution: "local",
       });
     }).pipe(Effect.provide(layerOffline("linux", { PATH: "" }))),
   );
@@ -170,28 +165,9 @@ describe("AcpRegistrySupport (local offline)", () => {
     ),
   );
 
-  it.effect("disables online registry operations cleanly offline", () =>
+  it.effect("refuses registry-only sources offline", () =>
     Effect.gen(function* () {
       const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog();
-      expect(yield* catalog.search({ query: "glm" })).toEqual({ agents: [] });
-      expect(yield* catalog.refreshIndex()).toBe(false);
-      yield* catalog.invalidateIndex();
-      expect(yield* catalog.uninstallManagedBinary({ agentId: "glm-acp-agent" })).toEqual({
-        agentId: "glm-acp-agent",
-        removed: false,
-      });
-      expect(
-        yield* AcpRegistrySupport.acpRegistryManagedBinaryDirectories({
-          cacheDir: "/tmp/cache",
-          toolsDir: "/tmp/tools",
-          platform: "linux",
-          architecture: "x64",
-        }),
-      ).toEqual([]);
-
-      const prepareError = yield* Effect.flip(catalog.prepare({ agentId: "glm-acp-agent" }));
-      expect(prepareError.reason).toBe("registry_unavailable");
-
       const unconfiguredRegistry = decodeAcpRegistrySettings({ source: "registry", agentId: "" });
       expect(yield* catalog.inspect(unconfiguredRegistry)).toEqual({ status: "unconfigured" });
 
@@ -234,12 +210,10 @@ describe("AcpRegistrySupport (local offline)", () => {
         status: "ready",
         agentId: "glm-acp-agent",
         version: null,
-        distribution: "local",
       });
 
       const resolved = yield* catalog.resolve(legacyGlmSettings, rootDirectory);
       expect(resolved).toEqual({
-        distribution: "local",
         spawn: {
           command: executable,
           args: ["--acp"],

@@ -47,7 +47,7 @@ import { projectThreadAwarenessV2 } from "@hobotnica/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@hobotnica/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import * as EventStore from "./EventStore.ts";

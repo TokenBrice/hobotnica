@@ -192,6 +192,22 @@
     "./server/usageLimits": {
       "types": "./src/server/usageLimits.ts",
       "import": "./src/server/usageLimits.ts"
+    },
+    "./server/itemEnvelope": {
+      "types": "./src/server/itemEnvelope.ts",
+      "import": "./src/server/itemEnvelope.ts"
+    },
+    "./server/PendingRuntimeRequests": {
+      "types": "./src/server/PendingRuntimeRequests.ts",
+      "import": "./src/server/PendingRuntimeRequests.ts"
+    },
+    "./server/adapterSession": {
+      "types": "./src/server/adapterSession.ts",
+      "import": "./src/server/adapterSession.ts"
+    },
+    "./server/textDeltaCoalescer": {
+      "types": "./src/server/textDeltaCoalescer.ts",
+      "import": "./src/server/textDeltaCoalescer.ts"
     }
   },
   "scripts": {

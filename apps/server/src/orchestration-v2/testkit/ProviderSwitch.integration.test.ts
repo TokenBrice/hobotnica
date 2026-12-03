@@ -42,12 +42,10 @@ import {
   ClaudeAgentSdkQueryRunnerError,
   ClaudeAppendSystemPromptFileError,
   ClaudeBackgroundWorkBlocksQueryReplacementError,
-  ClaudeProviderCapabilitiesV2,
-} from "../Adapters/ClaudeAdapterV2.ts";
-import {
-  CodexProviderCapabilitiesV2,
-  canReuseCodexContextUsage,
-} from "../Adapters/CodexAdapterV2.ts";
+} from "../Adapters/claudeQueryErrors.ts";
+import { ClaudeProviderCapabilitiesV2 } from "../Adapters/claudeIdentity.ts";
+import { canReuseCodexContextUsage } from "../Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilitiesV2 } from "../Adapters/codexIdentity.ts";
 import { AcpProviderCapabilitiesV2 } from "@hobotnica/provider-acp/server/adapter";
 import * as EventSink from "../EventSink.ts";
 import * as Orchestrator from "../Orchestrator.ts";

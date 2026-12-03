@@ -10,10 +10,8 @@ import { SERVER_MCP_TOOLKITS } from "../mcp/McpHttpServer.ts";
 import { taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
-import {
-  CLAUDE_PROVIDER,
-  makeClaudeQueryOptions,
-} from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/claudeQueryOptions.ts";
+import { CLAUDE_PROVIDER } from "../orchestration-v2/Adapters/claudeIdentity.ts";
 import { ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS } from "./acp/AntigravityAcpSupport.ts";
 import {
   buildCodexAdditionalContext,
