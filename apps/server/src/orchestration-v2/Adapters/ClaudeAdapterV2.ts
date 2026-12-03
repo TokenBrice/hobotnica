@@ -708,7 +708,7 @@ const readClaudeAppendSystemPromptFile = Effect.fnUntraced(function* (input: {
 
 export const CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD = MCP_CLAUDE_TOOL_WILDCARD;
 
-// Keep in sync with OrchestratorToolkit Tool.Readonly annotations; ClaudeAdapterV2.test.ts checks this.
+// ClaudeAdapterV2.permissions-mcp.test.ts checks this against OrchestratorToolkit Tool.Readonly annotations.
 export const CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   claudeHobotnicaMcpTool("orchestrator_capabilities"),
   claudeHobotnicaMcpTool("hobotnica_background_wait"),
