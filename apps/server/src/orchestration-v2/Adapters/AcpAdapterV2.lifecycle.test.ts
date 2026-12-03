@@ -93,6 +93,212 @@ it.effect("detaches owned ACP processes on POSIX hosts but not on Windows", () =
 describe("AcpAdapterV2", () => {
   useBundledAcpAgents();
 
+  it.live("projects scripted session updates inside the openSession startup drain", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-startup-drain");
+      const threadId = ThreadId.make("thread-acp-startup-drain");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            wrapRuntime: (runtime) => {
+              let sessionId: string | undefined;
+              let update: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
+              return {
+                ...runtime,
+                start: () =>
+                  runtime.start().pipe(
+                    Effect.tap((started) =>
+                      Effect.sync(() => {
+                        sessionId = started.sessionId;
+                      }),
+                    ),
+                  ),
+                handleSessionUpdate: (handler) =>
+                  Effect.sync(() => {
+                    update = handler;
+                  }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+                drainEvents: Effect.gen(function* () {
+                  if (sessionId === undefined || update === undefined) {
+                    return yield* Effect.die(
+                      "Startup drain ran before installing the ACP subscriber",
+                    );
+                  }
+                  yield* update({
+                    sessionId,
+                    update: { sessionUpdate: "usage_update", used: 123, size: 456 },
+                  });
+                  yield* update({
+                    sessionId,
+                    update: {
+                      sessionUpdate: "agent_message_chunk",
+                      content: { type: "text", text: "Delivered during startup" },
+                    },
+                  });
+                  yield* runtime.drainEvents;
+                }).pipe(Effect.orDie),
+              };
+            },
+          }),
+        },
+      });
+      const modelSelection = { instanceId, model: "default" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-startup-drain"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      assert.equal(providerThread.contextUsage?.usedTokens, 123);
+      const snapshot = yield* runtime.readThreadSnapshot({ providerThread });
+      assert.deepEqual(
+        snapshot.messages.map((message) => message.text),
+        ["Delivered during startup"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live("runs ACP flavor hooks at startup, prompt, shutdown, and open failure", () =>
+    Effect.gen(function* () {
+      const calls: Array<string> = [];
+      const mark = (call: string) =>
+        Effect.sync(() => {
+          calls.push(call);
+        });
+      const startupError = EffectAcpErrors.AcpRequestError.internalError("Sign-in required");
+      const instanceId = ProviderInstanceId.make("acp-test-flavor-hooks");
+      const threadId = ThreadId.make("thread-acp-flavor-hooks");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          withRuntimeStartup: (startup) =>
+            mark("startup entered").pipe(
+              Effect.andThen(startup),
+              Effect.tap(() => mark("startup returned")),
+            ),
+          registerExtensions: () => mark("extensions registered"),
+          steersWithPrompt: () => {
+            calls.push("steering negotiated");
+            return true;
+          },
+          applyModelSelection: () => mark("model applied").pipe(Effect.as(undefined)),
+          buildAttachmentPrompt: ({ text }) => mark(`attachments for ${text}`).pipe(Effect.as([])),
+          watchPromptOutcome: () =>
+            mark("watch installed").pipe(
+              Effect.as((result) =>
+                mark(`checked ${result.stopReason}`).pipe(Effect.as(undefined)),
+              ),
+            ),
+          assertComplete: mark("session closed"),
+          requiresSignIn: (cause) => {
+            calls.push("sign-in checked");
+            return cause === startupError;
+          },
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            wrapRuntime: (runtime, ordinal) => ({
+              ...runtime,
+              start: () =>
+                mark("native startup").pipe(
+                  Effect.andThen(
+                    ordinal === 1 ? Effect.suspend(runtime.start) : Effect.fail(startupError),
+                  ),
+                ),
+              drainEvents: mark("startup drain").pipe(Effect.andThen(runtime.drainEvents)),
+              prompt: () => mark("prompt sent").pipe(Effect.as({ stopReason: "end_turn" })),
+            }),
+          }),
+        },
+      });
+      const modelSelection = { instanceId, model: "default" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const openInput = {
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-flavor-hooks"),
+        modelSelection,
+        runtimePolicy,
+      };
+      yield* Effect.gen(function* () {
+        const runtime = yield* adapter.openSession(openInput);
+        assert.isTrue(runtime.providerSession.capabilities.turns.supportsActiveSteering);
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        for (const ordinal of [1, 2]) {
+          yield* runtime.startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              runtimePolicy,
+              now: yield* DateTime.now,
+              ordinal,
+              messageText: `turn ${ordinal}`,
+            }),
+          );
+          yield* runtime.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runDrain,
+          );
+        }
+      }).pipe(Effect.scoped);
+      const failure = yield* adapter.openSession(openInput).pipe(Effect.flip, Effect.scoped);
+      if (failure._tag !== "ProviderAdapterOpenSessionError") {
+        return assert.fail(
+          "expected the ACP startup error to be wrapped as an open-session failure",
+        );
+      }
+      assert.isTrue(failure.requiresSignIn);
+      assert.deepEqual(calls, [
+        "startup entered",
+        "extensions registered",
+        "native startup",
+        "startup returned",
+        "startup drain",
+        "steering negotiated",
+        "model applied",
+        "attachments for turn 1",
+        "watch installed",
+        "prompt sent",
+        "checked end_turn",
+        "attachments for turn 2",
+        "watch installed",
+        "prompt sent",
+        "checked end_turn",
+        "session closed",
+        "startup entered",
+        "extensions registered",
+        "native startup",
+        "sign-in checked",
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("fails an end_turn the outcome check rejects and restarts before the next turn", () =>
     Effect.gen(function* () {
       const checking = yield* Deferred.make<void>();
