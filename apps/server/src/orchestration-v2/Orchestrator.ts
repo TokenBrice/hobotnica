@@ -45,7 +45,6 @@ import * as KeyedLock from "../lib/KeyedLock.ts";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { backgroundWorkHoldsCompletion } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -136,6 +135,9 @@ import { makeRunControl } from "./orchestrator/runControl.ts";
 import { makeMessageDispatch } from "./orchestrator/messageDispatch.ts";
 import { makeThreadCommands } from "./orchestrator/threadCommands.ts";
 import { makeDelegatedTasks } from "./orchestrator/delegatedTasks.ts";
+import { OrchestratorV2 } from "./orchestrator/service.ts";
+
+export { OrchestratorV2 } from "./orchestrator/service.ts";
 
 export {
   OrchestratorCommandIdConflictError,
@@ -361,9 +363,6 @@ export interface OrchestratorV2Shape {
   readonly streamDomainEvents: Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
 }
 
-export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
-  "hobotnica/orchestration-v2/Orchestrator/OrchestratorV2",
-) {}
 /** How long automatic settlement waits for a queued turn to start. */
 export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
 
