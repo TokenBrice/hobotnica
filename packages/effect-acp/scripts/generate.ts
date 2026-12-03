@@ -16,6 +16,141 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 const V2_SCHEMA_RELEASE = "schema-v2.0.0-alpha.3";
 const V1_SCHEMA_RELEASE = "schema-v1.21.0";
 
+// Upstream definitions referenced by Hobotnica, directly or through `effect-acp/schema` and
+// `effect-acp/schema-v1`. Only their transitive closure is emitted; unreachable upstream
+// definitions are dropped. Add a name here before referencing a new generated schema.
+const V2_SCHEMA_ROOTS = [
+  "AbsolutePath",
+  "AuthMethod",
+  "AvailableCommand",
+  "AvailableCommandInput",
+  "CancelSessionNotification",
+  "CloseSessionRequest",
+  "CloseSessionResponse",
+  "CompleteElicitationNotification",
+  "ConnectMcpRequest",
+  "ConnectMcpResponse",
+  "ContentBlock",
+  "CreateElicitationRequest",
+  "CreateElicitationResponse",
+  "DeleteSessionRequest",
+  "DeleteSessionResponse",
+  "DiffChange",
+  "DiffPatch",
+  "DisableProviderRequest",
+  "DisableProviderResponse",
+  "DisconnectMcpRequest",
+  "DisconnectMcpResponse",
+  "ElicitationCapabilities",
+  "ElicitationContentValue",
+  "ElicitationSchema",
+  "EnvVariable",
+  "Error",
+  "ErrorCode",
+  "ForkSessionRequest",
+  "ForkSessionResponse",
+  "HttpHeader",
+  "Implementation",
+  "InitializeRequest",
+  "InitializeResponse",
+  "ListProvidersRequest",
+  "ListProvidersResponse",
+  "ListSessionsRequest",
+  "ListSessionsResponse",
+  "LoginAuthRequest",
+  "LoginAuthResponse",
+  "LogoutAuthRequest",
+  "LogoutAuthResponse",
+  "McpServer",
+  "McpServerStdio",
+  "MessageMcpNotification",
+  "MessageMcpRequest",
+  "MessageMcpResponse",
+  "NewSessionRequest",
+  "NewSessionResponse",
+  "PermissionOption",
+  "PlanEntry",
+  "PromptRequest",
+  "PromptResponse",
+  "ProviderCurrentConfig",
+  "ReplayFrom",
+  "RequestPermissionRequest",
+  "RequestPermissionResponse",
+  "RequestPermissionSubject",
+  "ResumeSessionRequest",
+  "ResumeSessionResponse",
+  "SessionConfigOption",
+  "SessionConfigSelectOption",
+  "SessionUpdate",
+  "SetProviderRequest",
+  "SetProviderResponse",
+  "SetSessionConfigOptionRequest",
+  "SetSessionConfigOptionResponse",
+  "StopReason",
+  "TerminalExitStatus",
+  "ToolCallContent",
+  "ToolCallLocation",
+  "ToolCallStatus",
+  "ToolCallUpdate",
+  "ToolKind",
+  "UpdateSessionNotification",
+  "Usage",
+];
+
+const V1_SCHEMA_ROOTS = [
+  "AuthenticateRequest",
+  "AuthenticateResponse",
+  "AvailableCommand",
+  "CloseSessionRequest",
+  "CloseSessionResponse",
+  "CreateElicitationRequest",
+  "CreateElicitationResponse",
+  "CreateTerminalRequest",
+  "CreateTerminalResponse",
+  "DeleteSessionRequest",
+  "Error",
+  "ForkSessionRequest",
+  "ForkSessionResponse",
+  "InitializeRequest",
+  "InitializeResponse",
+  "KillTerminalRequest",
+  "KillTerminalResponse",
+  "ListSessionsRequest",
+  "ListSessionsResponse",
+  "LoadSessionRequest",
+  "LoadSessionResponse",
+  "LogoutRequest",
+  "LogoutResponse",
+  "McpServerHttp",
+  "NewSessionRequest",
+  "NewSessionResponse",
+  "PromptRequest",
+  "PromptResponse",
+  "ReadTextFileRequest",
+  "ReadTextFileResponse",
+  "ReleaseTerminalRequest",
+  "ReleaseTerminalResponse",
+  "RequestPermissionRequest",
+  "RequestPermissionResponse",
+  "ResumeSessionRequest",
+  "ResumeSessionResponse",
+  "SessionModeState",
+  "SessionNotification",
+  "SetSessionConfigOptionRequest",
+  "SetSessionConfigOptionResponse",
+  "SetSessionModeRequest",
+  "SetSessionModeResponse",
+  "StopReason",
+  "TerminalOutputRequest",
+  "TerminalOutputResponse",
+  "ToolCallContent",
+  "ToolCallUpdate",
+  "WaitForTerminalExitRequest",
+  "WaitForTerminalExitResponse",
+  "WriteTextFileRequest",
+  "WriteTextFileResponse",
+];
+
 interface GenerateCommandError {
   readonly _tag: "GenerateCommandError";
   readonly message: string;
@@ -412,24 +547,29 @@ function flattenCompositions(
 function generateSchemaOutput(
   upstreamSchema: { readonly $defs: Readonly<Record<string, Schema.Json>> },
   release: string,
+  roots: ReadonlyArray<string>,
 ): { readonly output: string; readonly count: number } {
+  const missingRoots = roots.filter((name) => !Object.hasOwn(upstreamSchema.$defs, name));
+  if (missingRoots.length > 0) {
+    throw new Error(`ACP ${release} has no definitions for: ${missingRoots.join(", ")}`);
+  }
   const normalizedDefinitions = Object.fromEntries(
     Object.entries(upstreamSchema.$defs).map(([name, schema]) => [
       name,
       flattenCompositions(normalizeSchemaKeywords(schema), upstreamSchema.$defs),
     ]),
   );
-  const sortedEntries = Object.entries(normalizedDefinitions).toSorted(([left], [right]) =>
-    left.localeCompare(right),
-  );
   const generatedEntries = new Map<string, string>();
   const generator = makeJsonSchemaGenerator();
 
-  for (const [name, schema] of sortedEntries) {
-    generator.addSchema(name, schema as never);
-  }
-
-  const generated = generator.generate("openapi-3.1", normalizedDefinitions as never, false).trim();
+  // `includeSchemas` emits each root and the components it references, and nothing else.
+  // `closeObjects` keeps declared-property objects as plain structs, as ACP intends.
+  const generated = generator
+    .generate("openapi-3.1", normalizedDefinitions as never, false, {
+      includeSchemas: roots.toSorted((left, right) => left.localeCompare(right)),
+      closeObjects: true,
+    })
+    .trim();
   if (generated.length > 0) {
     for (const entry of collectSchemaEntries(generated)) {
       if (!generatedEntries.has(entry.name)) {
@@ -484,8 +624,8 @@ const generateSchemas = Effect.fn("generateSchemas")(function* (skipDownload: bo
     Effect.flatMap(decodeUpstreamSchema),
   );
   const upstreamMeta = yield* readFileString(upstreamMetaPath).pipe(Effect.flatMap(decodeMetaJson));
-  const v2Schema = generateSchemaOutput(upstreamSchema, V2_SCHEMA_RELEASE);
-  const v1Schema = generateSchemaOutput(upstreamV1Schema, V1_SCHEMA_RELEASE);
+  const v2Schema = generateSchemaOutput(upstreamSchema, V2_SCHEMA_RELEASE, V2_SCHEMA_ROOTS);
+  const v1Schema = generateSchemaOutput(upstreamV1Schema, V1_SCHEMA_RELEASE, V1_SCHEMA_ROOTS);
 
   const prelude = [
     `// This file is generated by the effect-acp package. Do not edit manually.`,
@@ -505,7 +645,7 @@ const generateSchemas = Effect.fn("generateSchemas")(function* (skipDownload: bo
 
   yield* writeGeneratedFiles(v2Schema.output, v1Schema.output, metaOutput);
   yield* Effect.log(
-    `Generated ${v2Schema.count} ACP v2 schemas and ${v1Schema.count} ACP v1 compatibility schemas`,
+    `Generated ${v2Schema.count} ACP v2 schemas and ${v1Schema.count} ACP v1 compatibility schemas reachable from Hobotnica`,
   );
 
   const { generatedDir } = yield* getGeneratedPaths();
