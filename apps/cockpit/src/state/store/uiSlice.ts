@@ -17,11 +17,9 @@ import type { CockpitStoreState } from "./types.ts";
 
 type UiActionKeys =
   | "markChunkReloadRequired"
-  | "toggleFleetRail"
   | "setFleetRailOpen"
   | "highlightWave"
   | "togglePinForCompare"
-  | "setPinnedCompareKeys"
   | "setCompareOpen"
   | "openCompareWithKeys"
   | "setBoardSelection"
@@ -32,7 +30,6 @@ type UiActionKeys =
   | "dismissCompletedPlan"
   | "setWaveExpandedOverride"
   | "setHalfTileMode"
-  | "toggleHalfTileMode"
   | "setNavOverlayOpen"
   | "setCommandPaletteOpen"
   | "setSelectedProjectFilterId"
@@ -128,9 +125,6 @@ export function createUiSlice(ctx: StoreContext) {
   const actions: Pick<CockpitStoreState, UiActionKeys> = {
     markChunkReloadRequired: (chunkReloadRequired) => set({ chunkReloadRequired }),
 
-    toggleFleetRail: (threadId) =>
-      setEntry("fleetOpenByThreadId", threadId, !(get().fleetOpenByThreadId[threadId] ?? false)),
-
     setFleetRailOpen: (threadId, open) => setEntry("fleetOpenByThreadId", threadId, open),
 
     highlightWave: (waveId) => {
@@ -151,9 +145,6 @@ export function createUiSlice(ctx: StoreContext) {
         current.includes(key) ? current.filter((existing) => existing !== key) : [...current, key],
       );
     },
-
-    setPinnedCompareKeys: (threadId, keys) =>
-      setEntry("pinnedCompareKeysByThreadId", threadId, Array.from(new Set(keys))),
 
     setCompareOpen: (open) => set({ compareOpen: open, compareSeatKeysByThreadId: {} }),
 
@@ -215,11 +206,6 @@ export function createUiSlice(ctx: StoreContext) {
       setEntry("waveExpandedOverrideByKey", key, expanded),
 
     setHalfTileMode: (halfTileMode) => set({ halfTileMode }),
-
-    toggleHalfTileMode: () =>
-      set((state) => ({
-        halfTileMode: state.halfTileMode === "inspect" ? "orchestrate" : "inspect",
-      })),
 
     setNavOverlayOpen: (navOverlayOpen) => set({ navOverlayOpen }),
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),

@@ -538,7 +538,7 @@ describe("cockpitStore", () => {
     await deleteOwner;
     expect(store.getState().freshContextByThreadId.get("owner")).toBeUndefined();
     expect(store.getState().freshContextByThreadId.get("other")).toBe(otherFreshContext);
-    store.getState().setThreadDraft("other", { text: "draft", attachments: [] });
+    store.getState().updateThreadDraft("other", () => ({ text: "draft", attachments: [] }));
     store.getState().flushUnsavedWork();
     expect(readPersistedDrafts(storage).other).toMatchObject({ text: "draft" });
     expect(readPersistedDrafts(storage).other).not.toHaveProperty("freshContext");
@@ -1490,7 +1490,7 @@ describe("cockpitStore", () => {
       const ws = await initialize(store);
       syncLaunchShell(ws);
       store.getState().setNewThreadDraftProjectId(launchInput.projectId);
-      store.getState().setThreadDraft("__draft__", launchInput.initialMessage);
+      store.getState().updateThreadDraft("__draft__", () => launchInput.initialMessage);
       const attempt = store.getState().launchThread(launchInput);
       const timedOut = expect(attempt).rejects.toMatchObject({ kind: "timeout" });
       const prior = store.getState().pendingLaunch!;
@@ -1505,7 +1505,7 @@ describe("cockpitStore", () => {
         ...launchInput,
         initialMessage: { ...launchInput.initialMessage, text: "Edited task" },
       };
-      store.getState().setThreadDraft("__draft__", editedInput.initialMessage);
+      store.getState().updateThreadDraft("__draft__", () => editedInput.initialMessage);
       const next = store.getState().launchThread(editedInput);
       const notice = "An earlier launch of this draft already started.";
       if (original === "visible") {
@@ -1562,7 +1562,7 @@ describe("cockpitStore", () => {
       } as const;
       const initialMessage = { text: "hello", attachments: [attachment] };
       store.getState().setNewThreadDraftProjectId(launchInput.projectId);
-      store.getState().setThreadDraft("__draft__", initialMessage);
+      store.getState().updateThreadDraft("__draft__", () => initialMessage);
       const attempt = store.getState().launchThread({ ...launchInput, initialMessage });
       failLaunch(ws, { operation: "dispatch-message" });
       await expect(attempt).rejects.toMatchObject({ kind: "fail" });
@@ -1572,7 +1572,7 @@ describe("cockpitStore", () => {
         attachments: [{ ...attachment, id: sameAttachment ? "att-1" : "att-2" }],
       };
       store.getState().setNewThreadDraftProjectId(sameProject ? launchInput.projectId : "proj-2");
-      store.getState().setThreadDraft("__draft__", currentDraft);
+      store.getState().updateThreadDraft("__draft__", () => currentDraft);
       syncLaunchShell(ws);
       expect(ws.findRequests("orchestration.launchThread")).toHaveLength(2);
       finishLaunch(ws, true);
@@ -1619,8 +1619,8 @@ describe("cockpitStore", () => {
       const storage = makeMemoryStorage();
       const tabA = createCockpitStore({ storage }).getState();
       const tabB = createCockpitStore({ storage }).getState();
-      tabA.setThreadDraft("x", { text: "first", attachments: [] });
-      tabB.setThreadDraft("y", { text: "second", attachments: [] });
+      tabA.updateThreadDraft("x", () => ({ text: "first", attachments: [] }));
+      tabB.updateThreadDraft("y", () => ({ text: "second", attachments: [] }));
       const tabs = reverse ? [tabB, tabA] : [tabA, tabB];
       for (const tab of tabs) tab.flushUnsavedWork();
       expect(readPersistedDrafts(storage)).toMatchObject({
@@ -1630,7 +1630,7 @@ describe("cockpitStore", () => {
 
       const staleTab = createCockpitStore({ storage }).getState();
       tabA.clearThreadDraft("x");
-      staleTab.setThreadDraft("y", { text: "edited", attachments: [] });
+      staleTab.updateThreadDraft("y", () => ({ text: "edited", attachments: [] }));
       staleTab.flushUnsavedWork();
       expect(readPersistedDrafts(storage)).toMatchObject({ y: { text: "edited" } });
       expect(readPersistedDrafts(storage).x).toBeUndefined();
@@ -1644,9 +1644,9 @@ describe("cockpitStore", () => {
       storage,
     });
     const tab = store.getState();
-    tab.setThreadDraft("x", { text: "persisted", attachments: [] });
+    tab.updateThreadDraft("x", () => ({ text: "persisted", attachments: [] }));
     tab.flushUnsavedWork();
-    tab.setThreadDraft("x", { text: "unflushed", attachments: [] });
+    tab.updateThreadDraft("x", () => ({ text: "unflushed", attachments: [] }));
     tab.reset();
     expect(store.getState().draftsByThreadId).toEqual({});
     tab.clearSubmittedDraft("x", { text: "unflushed", attachmentIds: [] });
@@ -1660,11 +1660,11 @@ describe("cockpitStore", () => {
     const store = createCockpitStore({ storage });
     const tab = store.getState();
     const modelSelection = { instanceId: "codex", model: "gpt-6.1-sol" };
-    tab.setThreadDraft("unfinished", { text: "keep", attachments: [], updatedAtMs: 1 });
+    tab.updateThreadDraft("unfinished", () => ({ text: "keep", attachments: [] }));
     tab.flushUnsavedWork();
     for (let i = 0; i < 100; i += 1) {
       const threadId = `sent-${i}`;
-      tab.setThreadDraft(threadId, { text: "send", attachments: [], modelSelection });
+      tab.updateThreadDraft(threadId, () => ({ text: "send", attachments: [], modelSelection }));
       tab.clearSubmittedDraft(threadId, {
         text: "send",
         attachmentIds: [],
@@ -1684,8 +1684,8 @@ describe("cockpitStore", () => {
       setItem(key, value);
     });
     const tab = createCockpitStore({ storage }).getState();
-    tab.setThreadDraft("x", { text: "too large", attachments: [] });
-    tab.setThreadDraft("y", { text: "fits", attachments: [] });
+    tab.updateThreadDraft("x", () => ({ text: "too large", attachments: [] }));
+    tab.updateThreadDraft("y", () => ({ text: "fits", attachments: [] }));
     tab.flushUnsavedWork();
     expect(readPersistedDrafts(storage).x).toBeUndefined();
     expect(readPersistedDrafts(storage).y?.text).toBe("fits");
@@ -1723,7 +1723,7 @@ describe("cockpitStore", () => {
     sockets[0]!.open();
 
     // Seed draft with Claude ultrathink enabled and two attachments; typing is debounced.
-    store.getState().setThreadDraft("thread-1", {
+    store.getState().updateThreadDraft("thread-1", () => ({
       text: "Think deeply",
       attachments: [
         {
@@ -1740,7 +1740,7 @@ describe("cockpitStore", () => {
         model: "claude-opus-5-5",
         options: [{ id: "effort", value: "ultrathink" }],
       },
-    });
+    }));
     expect(setItemSpy).not.toHaveBeenCalled();
 
     const dispatchPromise = store.getState().dispatchCommand({
@@ -2203,7 +2203,7 @@ describe("cockpitStore", () => {
     expect(store.getState().fleetOpenByThreadId["thread-1"]).toBe(true);
 
     // Explicit user close (`false`) is sticky: subsequent telemetry upsert must NOT reopen Fleet!
-    store.getState().toggleFleetRail("thread-1");
+    store.getState().setFleetRailOpen("thread-1", false);
     expect(store.getState().fleetOpenByThreadId["thread-1"]).toBe(false);
     ws1.receiveJson({
       _tag: "Chunk",
@@ -2558,14 +2558,9 @@ describe("cockpitStore", () => {
     ]);
     store.getState().togglePinForCompare("thread-1", "child-a");
     expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual(["child-c"]);
-    store.getState().setPinnedCompareKeys("thread-1", ["child-a", "child-a", "child-c"]);
-    expect(store.getState().pinnedCompareKeysByThreadId["thread-1"]).toEqual([
-      "child-a",
-      "child-c",
-    ]);
     store.getState().requestFocusNeedsYou();
     expect(store.getState().focusNeedsYouNonce).toBe(1);
-    store.getState().toggleHalfTileMode();
+    store.getState().setHalfTileMode("inspect");
     expect(store.getState().halfTileMode).toBe("inspect");
     store.getState().setNavOverlayOpen(true);
     store.getState().setCommandPaletteOpen(true);
@@ -3066,7 +3061,6 @@ describe("cockpitStore", () => {
         { type: "focus", threadId: "prototype", issuedAtMs: 5 },
       ],
     });
-    expect(store.getState().lastUiCommand).toBeNull();
     expect(store.getState().activeThreadId).toBeNull();
 
     // 2. Early focus command with subagentId before metadata arrives opens tentative target and reconciles when telemetry lands.
@@ -4562,7 +4556,8 @@ describe("cockpitStore", () => {
     expect(store.getState().waveExpandedOverrideByKey["wave-1"]).toBe(false);
 
     // 3. P1-8: openCompareWithKeys writes ephemeral compareSeatKeysByThreadId without touching persistent pins.
-    store.getState().setPinnedCompareKeys("thread-1", ["pin-a", "pin-b"]);
+    store.getState().togglePinForCompare("thread-1", "pin-a");
+    store.getState().togglePinForCompare("thread-1", "pin-b");
     store.getState().openCompareWithKeys("thread-1", ["wave-x", "wave-y", "wave-x"]);
     expect(store.getState().compareOpen).toBe(true);
     expect(store.getState().compareSeatKeysByThreadId["thread-1"]).toEqual(["wave-x", "wave-y"]);
@@ -5528,7 +5523,9 @@ describe("cockpitStore drain, build and verification RPCs", () => {
       ],
     });
     for (const threadId of ["t-a", "t-a2", "t-b"]) {
-      store.getState().setThreadDraft(threadId, { text: `draft ${threadId}`, attachments: [] });
+      store
+        .getState()
+        .updateThreadDraft(threadId, () => ({ text: `draft ${threadId}`, attachments: [] }));
       void store.getState().loadThreadSubagents(threadId);
     }
     return { ...connected, shellReq };
@@ -5642,7 +5639,9 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     expect(store.getState().activeThreadId).toBe("thread-remote");
 
     // Incoming insertDraft stores handoff without switching threads or touching draftsByThreadId.
-    store.getState().setThreadDraft("thread-remote", { text: "keep me", attachments: [] });
+    store
+      .getState()
+      .updateThreadDraft("thread-remote", () => ({ text: "keep me", attachments: [] }));
     ws.receiveJson({
       _tag: "Chunk",
       requestId: uiCmdReq.id,

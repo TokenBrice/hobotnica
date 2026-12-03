@@ -1,10 +1,8 @@
 import type { WireProjectIcon, WireProjectIconColor } from "@hobotnica/contracts/cockpitWireTypes";
-import { useState } from "react";
 
 export interface ProjectMonogramProps {
   readonly title: string;
   readonly projectIcon?: WireProjectIcon | null | undefined;
-  readonly faviconUrl?: string | null | undefined;
   readonly size?: "sm" | "md" | undefined;
   readonly className?: string | undefined;
 }
@@ -95,27 +93,12 @@ export function deriveProjectHue(title: string): string {
   return PROJECT_MONOGRAM_PALETTE[hash % PROJECT_MONOGRAM_PALETTE.length] ?? "#94a3b8";
 }
 
-export function isSafeFaviconUrl(value: string | null | undefined): value is string {
-  if (!value) return false;
-  const trimmed = value.trim();
-  if (trimmed.length === 0) return false;
-  if (/^\/[^/\\]/u.test(trimmed)) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
 export function ProjectMonogram({
   title,
   projectIcon,
-  faviconUrl,
   size = "sm",
   className,
 }: ProjectMonogramProps) {
-  const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
   const sizeClass = size === "md" ? "h-5 w-5" : "h-4 w-4";
   const radiusClass = size === "md" ? "rounded-[5px]" : "rounded-[4px]";
   const wrapperClass = className
@@ -133,30 +116,6 @@ export function ProjectMonogram({
         }`}
       >
         {projectIcon.emoji.trim()}
-      </span>
-    );
-  }
-
-  const safeFaviconUrl = isSafeFaviconUrl(faviconUrl) ? faviconUrl.trim() : null;
-  if (
-    projectIcon?.kind !== "monogram" &&
-    projectIcon?.kind !== "lucide" &&
-    safeFaviconUrl !== null &&
-    failedFaviconUrl !== safeFaviconUrl
-  ) {
-    return (
-      <span
-        aria-hidden="true"
-        data-slot="project-monogram"
-        data-variant="favicon"
-        className={wrapperClass}
-      >
-        <img
-          src={safeFaviconUrl}
-          alt=""
-          className={`h-full w-full ${radiusClass} object-contain`}
-          onError={() => setFailedFaviconUrl(safeFaviconUrl)}
-        />
       </span>
     );
   }

@@ -1047,7 +1047,7 @@ describe("ModelPicker", () => {
     }
   });
 
-  it("does not hijack Pane 3 options on diagonal mouse hover across Pane 2 rows, keeps shortcut legend visible, honors compact trigger width, and keeps Favorite stars visible", async () => {
+  it("does not hijack Pane 3 options on diagonal mouse hover across Pane 2 rows, keeps shortcut legend visible, uses the compact trigger width, and keeps Favorite stars visible", async () => {
     const providers = [makeCodexProvider(), makeClaudeProvider()];
     const onChangeModelSelection = vi.fn();
     useCockpitStore.setState({
@@ -1063,7 +1063,6 @@ describe("ModelPicker", () => {
           providers={providers}
           modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
           interactionMode="default"
-          compact={true}
           onChangeModelSelection={onChangeModelSelection}
           onChangeInteractionMode={vi.fn()}
         />,

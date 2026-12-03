@@ -16,7 +16,6 @@ import { errorMessageOf } from "../valueHelpers.ts";
 import type { CockpitStoreState, PendingDraftUpload } from "./types.ts";
 
 type DraftActionKeys =
-  | "setThreadDraft"
   | "updateThreadDraft"
   | "setFreshContext"
   | "clearSubmittedDraft"
@@ -27,7 +26,6 @@ type DraftActionKeys =
   | "startDraftImageUploads"
   | "retryDraftImageUpload"
   | "removeDraftImageUpload"
-  | "clearDraftUploads"
   | "setThreadScrollPosition";
 
 type PendingUploads = CockpitStoreState["pendingUploadsByDraftKey"];
@@ -156,10 +154,6 @@ export function createDraftsSlice(ctx: StoreContext) {
   };
 
   const actions: Pick<CockpitStoreState, DraftActionKeys> = {
-    setThreadDraft: (threadId, draft) => {
-      writeDraft(threadId, { ...draft, updatedAtMs: draft.updatedAtMs ?? Date.now() });
-    },
-
     updateThreadDraft: (threadId, updater) => {
       const current = get().draftsByThreadId[threadId] ?? EMPTY_COMPOSER_DRAFT;
       writeDraft(threadId, { ...updater(current), updatedAtMs: Date.now() });
@@ -303,17 +297,6 @@ export function createDraftsSlice(ctx: StoreContext) {
         const next = removePendingUploadEntry(state.pendingUploadsByDraftKey, draftKey, uploadId);
         return next === state.pendingUploadsByDraftKey ? state : { pendingUploadsByDraftKey: next };
       });
-    },
-
-    clearDraftUploads: (draftKey) => {
-      for (const entry of get().pendingUploadsByDraftKey[draftKey] ?? []) {
-        uploadRunToken.delete(entry.id);
-      }
-      set((state) =>
-        draftKey in state.pendingUploadsByDraftKey
-          ? { pendingUploadsByDraftKey: omitKey(state.pendingUploadsByDraftKey, draftKey) }
-          : state,
-      );
     },
 
     setThreadScrollPosition: (threadId, position) => {

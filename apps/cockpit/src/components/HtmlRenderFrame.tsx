@@ -238,24 +238,19 @@ function buildSafeHtmlFileName(title: string): string {
 export interface HtmlRenderFrameProps {
   readonly meta: HtmlRenderMetadata;
   readonly producingThreadId?: string | null | undefined;
-  readonly pinnedToThreadId?: string | undefined;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
   readonly onInspectToolCall?: (() => void) | undefined;
   readonly inspectToolCallOpen?: boolean | undefined;
-  /** Reports whether this frame currently shows its live board selection to the operator. */
-  readonly onBoardLiveChange?: ((live: boolean) => void) | undefined;
 }
 
 export function HtmlRenderFrame({
   meta,
   producingThreadId,
-  pinnedToThreadId,
   onOpenImage,
   onForwardedShortcut,
   onInspectToolCall,
   inspectToolCallOpen,
-  onBoardLiveChange,
 }: HtmlRenderFrameProps) {
   const mintAssetUrl = useCockpitStore((state) => state.mintAssetUrl);
   const openExternal = useCockpitStore((state) => state.openExternal);
@@ -276,7 +271,7 @@ export function HtmlRenderFrame({
   const operatorNote = useCockpitStore((state) =>
     boardKey === null ? "" : (state.boardOperatorNotesByKey[boardKey]?.note ?? ""),
   );
-  const routing = useBoardFeedbackRouting(producingThreadId, pinnedToThreadId);
+  const routing = useBoardFeedbackRouting(producingThreadId);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const mintTokenRef = useRef(0);
@@ -405,11 +400,6 @@ export function HtmlRenderFrame({
       "*",
     );
   }, [effectiveThemeVariables]);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tells a parent compare studio which frames show live selections so it formats only displayed snapshots
-  useEffect(() => {
-    onBoardLiveChange?.(boardLive);
-  }, [boardLive, onBoardLiveChange]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- bridges postMessage events scoped strictly to this opaque-origin iframe
   useEffect(() => {

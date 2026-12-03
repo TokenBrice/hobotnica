@@ -6,7 +6,7 @@ import {
   refreshProjectFavicon,
   useProjectFaviconState,
 } from "../state/projectFaviconCache.ts";
-import { ProjectMonogram, isSafeFaviconUrl } from "./ProjectMonogram.tsx";
+import { ProjectMonogram } from "./ProjectMonogram.tsx";
 
 export type ProjectFaviconProject = Pick<
   WireOrchestrationProjectShell,
@@ -79,9 +79,8 @@ export function ProjectFavicon({ project, title, size = "sm", className }: Proje
     project != null ? getProjectFaviconKey(project.workspaceRoot, project.faviconPath) : "";
   const errorCount = errorState.key === projectKey ? errorState.count : 0;
   const failedRevision = errorState.key === projectKey ? errorState.failedRevision : 0;
-  const safeUrl = isSafeFaviconUrl(faviconState.url) ? faviconState.url.trim() : null;
   const candidateUrl =
-    safeUrl !== null && errorCount < 2 && faviconState.revision !== failedRevision ? safeUrl : null;
+    errorCount < 2 && faviconState.revision !== failedRevision ? faviconState.url : null;
   const displayedForProject =
     !faviconState.missing && displayed !== null && displayed.key === projectKey ? displayed : null;
   const isReady = displayedForProject !== null;

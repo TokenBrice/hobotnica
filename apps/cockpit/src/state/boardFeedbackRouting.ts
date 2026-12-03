@@ -61,15 +61,11 @@ const UNROUTED_BOARD: BoardFeedbackRouting = {
 /** Resolves feedback routing strictly for the thread that produced the board. */
 export function useBoardFeedbackRouting(
   producingThreadId: string | null | undefined,
-  pinnedToThreadId?: string,
 ): BoardFeedbackRouting | null {
   const routing = useContext(BoardFeedbackRoutingContext);
   const parentThreadId = routing?.threadId ?? null;
   const mismatched =
-    routing !== null &&
-    !!producingThreadId &&
-    parentThreadId !== producingThreadId &&
-    parentThreadId !== pinnedToThreadId;
+    routing !== null && !!producingThreadId && parentThreadId !== producingThreadId;
   const childSignature = useCockpitStore((state) => {
     if (!mismatched || parentThreadId === null) return null;
     const entry = findFleetTask(selectThreadFleet(state, parentThreadId), null, producingThreadId);

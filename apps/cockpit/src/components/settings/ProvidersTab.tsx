@@ -179,13 +179,11 @@ function deepseekInstanceConflictDriver(
 }
 
 export interface ProvidersTabProps {
-  readonly open: boolean;
-  readonly active: boolean;
   readonly refreshingAll: boolean;
   readonly onActionError: (message: string | null) => void;
 }
 
-export function ProvidersTab({ open, active, refreshingAll, onActionError }: ProvidersTabProps) {
+export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps) {
   const providers = useCockpitStore((state) => state.providers);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const settings = useCockpitStore((state) => state.settings);
@@ -237,7 +235,6 @@ export function ProvidersTab({ open, active, refreshingAll, onActionError }: Pro
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribes to Antigravity auth state stream only while the Providers tab is visible
   useEffect(() => {
-    if (!open || !active) return;
     const ids =
       antigravityInstanceIdsKey.length > 0 ? antigravityInstanceIdsKey.split("\u0000") : [];
     for (const id of ids) {
@@ -248,7 +245,7 @@ export function ProvidersTab({ open, active, refreshingAll, onActionError }: Pro
         unsubscribeProviderAuth(id);
       }
     };
-  }, [active, antigravityInstanceIdsKey, open, subscribeProviderAuth, unsubscribeProviderAuth]);
+  }, [antigravityInstanceIdsKey, subscribeProviderAuth, unsubscribeProviderAuth]);
 
   const handleCopyLogin = (key: string, command: string) => {
     if (!command) return;
@@ -664,7 +661,7 @@ export function ProvidersTab({ open, active, refreshingAll, onActionError }: Pro
 
   return (
     <div className="space-y-5 text-xs">
-      {open && active && settings ? (
+      {settings ? (
         <QuotasAndFailover
           settings={settings}
           providers={providers}

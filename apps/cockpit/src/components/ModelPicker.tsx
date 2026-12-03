@@ -35,9 +35,7 @@ export interface ModelPickerProps {
   readonly modelSelection: WireModelSelection | null;
   readonly interactionMode?: WireProviderInteractionMode | undefined;
   readonly cwd?: string | null | undefined;
-  readonly disabled?: boolean | undefined;
   readonly align?: "left" | "right" | undefined;
-  readonly compact?: boolean | undefined;
   readonly placement?: "top" | "bottom" | undefined;
   readonly openTriggerNonce?: number | undefined;
   readonly ultrathinkEnabled?: boolean | undefined;
@@ -52,9 +50,7 @@ export function ModelPicker({
   modelSelection,
   interactionMode = DEFAULT_INTERACTION_MODE,
   cwd,
-  disabled = false,
   align = "left",
-  compact = false,
   placement = "bottom",
   openTriggerNonce,
   ultrathinkEnabled,
@@ -72,7 +68,6 @@ export function ModelPicker({
   const consumeModelPickerOpenNonce = useCockpitStore((state) => state.consumeModelPickerOpenNonce);
   const [open, setOpen] = useState(false);
   const [prevTriggerNonce, setPrevTriggerNonce] = useState(0);
-  const [prevDisabled, setPrevDisabled] = useState(disabled);
   const [prevOverlayOpen, setPrevOverlayOpen] = useState(hasOverlayOpen);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -81,17 +76,10 @@ export function ModelPicker({
   const hasPendingOpenTrigger =
     normalizedTriggerNonce > 0 &&
     normalizedTriggerNonce > consumedModelPickerOpenNonce &&
-    !disabled &&
     !hasOverlayOpen;
   if (hasPendingOpenTrigger && normalizedTriggerNonce !== prevTriggerNonce) {
     setPrevTriggerNonce(normalizedTriggerNonce);
     setOpen(true);
-  }
-  if (disabled !== prevDisabled) {
-    setPrevDisabled(disabled);
-    if (disabled && open) {
-      setOpen(false);
-    }
   }
   if (hasOverlayOpen !== prevOverlayOpen) {
     setPrevOverlayOpen(hasOverlayOpen);
@@ -108,7 +96,7 @@ export function ModelPicker({
     }
   }, [consumeModelPickerOpenNonce, hasPendingOpenTrigger, normalizedTriggerNonce]);
 
-  const isOpen = open && !disabled && !hasOverlayOpen;
+  const isOpen = open && !hasOverlayOpen;
 
   const handleClose = useCallback((options?: { readonly restoreFocus?: boolean }) => {
     setOpen(false);
@@ -175,27 +163,21 @@ export function ModelPicker({
   const triggerLabel =
     activeModelObj?.shortName || activeModelObj?.name || modelSelection?.model || "Select model";
 
-  const prefetchPopover = () => {
-    if (!disabled) prefetchModelPickerPopover();
-  };
-
   return (
     <div ref={containerRef} className="relative inline-flex min-w-0 items-center">
       <button
         ref={triggerRef}
         type="button"
-        disabled={disabled}
-        onMouseEnter={prefetchPopover}
-        onFocus={prefetchPopover}
+        onMouseEnter={prefetchModelPickerPopover}
+        onFocus={prefetchModelPickerPopover}
         onClick={() => {
-          if (disabled) return;
           prefetchModelPickerPopover();
           setOpen((prev) => !prev);
         }}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         aria-label="Select provider and model"
-        className={`inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-ui font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+        className={`inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-ui font-medium transition-colors ${
           isOpen
             ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
             : "text-[var(--ink-primary)]/90 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -207,9 +189,7 @@ export function ModelPicker({
           size={15}
           colored
         />
-        <span className={`${compact ? "max-w-[128px]" : "max-w-[160px]"} truncate`}>
-          {triggerLabel}
-        </span>
+        <span className="max-w-[128px] truncate">{triggerLabel}</span>
         {effortLabel ? (
           <span className="shrink-0 font-normal text-[var(--ink-muted)]">{effortLabel}</span>
         ) : null}

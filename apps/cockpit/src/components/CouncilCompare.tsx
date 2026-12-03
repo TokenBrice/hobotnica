@@ -104,8 +104,6 @@ interface SyncSectionPill {
   readonly matchCount: number;
 }
 
-export { resolveCompareCandidateKeys } from "../state/fleetReducer.ts";
-
 function resolveMaxColumnsForWidth(widthPx: number): 1 | 2 | 3 {
   if (widthPx < SINGLE_COLUMN_MAX_WIDTH_PX) return 1;
   if (widthPx < TWO_COLUMN_MAX_WIDTH_PX) return 2;

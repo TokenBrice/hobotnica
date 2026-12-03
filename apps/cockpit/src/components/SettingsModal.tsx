@@ -19,7 +19,6 @@ import { ProvidersTab } from "./settings/ProvidersTab.tsx";
 import { CANONICAL_SETTINGS_PROVIDERS } from "./settings/shared.tsx";
 import { TeamsSettingsTab } from "./TeamsSettingsTab.tsx";
 
-export { KEYBINDING_REFERENCE_ROWS, NAV_TABS } from "./settings/KeybindingsTab.tsx";
 export interface SettingsModalProps {
   readonly open: boolean;
   readonly tab: SettingsModalTab;
@@ -298,12 +297,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
           className="scrollbar-gutter-both min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4"
         >
           {activeTab === "providers" ? (
-            <ProvidersTab
-              open={open}
-              active
-              refreshingAll={refreshingAll}
-              onActionError={setActionError}
-            />
+            <ProvidersTab refreshingAll={refreshingAll} onActionError={setActionError} />
           ) : null}
           {activeTab === "general" ? (
             <GeneralTab onActionError={setActionError} focusIntegrations={tab === "bridge"} />

@@ -73,13 +73,10 @@ export interface CommandRowProps {
   readonly sourceThreadId?: string | null | undefined;
   readonly item: WireOrchestrationV2TurnItem;
   readonly projectRoot?: string | null | undefined;
-  readonly labelOverride?: string | undefined;
   readonly subtle?: boolean | undefined;
   readonly showRawToolName?: boolean | undefined;
-  readonly deltaSummary?: string | undefined;
   readonly planDeltaLabel?: string | undefined;
   readonly onJumpToPlan?: (() => void) | undefined;
-  readonly onInspectPlan?: (() => void) | undefined;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
 }
@@ -620,13 +617,11 @@ function resolveHobotnicaMcpToolLabel(
 export function resolveDynamicToolDisplayLabel(
   item: WireOrchestrationV2DynamicToolTurnItem,
   options?: {
-    readonly labelOverride?: string | undefined;
     readonly showRawToolName?: boolean | undefined;
     readonly includeInputDetail?: boolean | undefined;
     readonly projectRoot?: string | null | undefined;
   },
 ): string {
-  if (options?.labelOverride) return options.labelOverride;
   if (options?.showRawToolName) return item.title || item.toolName || "Tool";
 
   const trimmedTitle = item.title?.trim() ?? "";
@@ -925,13 +920,10 @@ export const CommandRow = memo(function CommandRow({
   sourceThreadId,
   item,
   projectRoot,
-  labelOverride,
   subtle = false,
   showRawToolName = false,
-  deltaSummary,
   planDeltaLabel,
   onJumpToPlan,
-  onInspectPlan,
   onOpenImage,
   onForwardedShortcut,
 }: CommandRowProps) {
@@ -1021,7 +1013,6 @@ export const CommandRow = memo(function CommandRow({
     const htmlMeta = extractHtmlRenderMeta(item.output);
     const sentMessage = extractSentMessage(item.output);
     const summaryLabel = resolveDynamicToolDisplayLabel(item, {
-      labelOverride,
       showRawToolName,
       projectRoot,
     });
@@ -1421,9 +1412,7 @@ export const CommandRow = memo(function CommandRow({
     const hasRunning = item.steps.some((step) => step.status === "running");
     const allDone =
       item.steps.length > 0 && doneCount + skippedCount === item.steps.length && !hasFailed;
-    const displayLabel =
-      planDeltaLabel || deltaSummary || item.explanation || item.title || "Checklist update";
-    const jumpHandler = onJumpToPlan ?? onInspectPlan;
+    const displayLabel = planDeltaLabel || item.explanation || item.title || "Checklist update";
 
     return (
       <div>
@@ -1457,7 +1446,7 @@ export const CommandRow = memo(function CommandRow({
           <TrailingChevron expanded={expanded} />
         </button>
         {expanded ? (
-          <CommandRowExpanded kind="todo_list" item={item} onJumpToPlan={jumpHandler} />
+          <CommandRowExpanded kind="todo_list" item={item} onJumpToPlan={onJumpToPlan} />
         ) : null}
       </div>
     );

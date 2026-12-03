@@ -24,10 +24,8 @@ import {
   groupFleetAgentsByWave,
   hasPausedDelegatedTask,
   isCapabilitiesLookupToolItem,
-  isDelegationFollowupToolItem,
   isDelegationLaunchToolItem,
   matchDelegationToolToWave,
-  selectActiveChildProviderColors,
   selectFleetAgentsForThread,
   selectPausedTaskParentThreadIds,
   resolveCompareCandidateKeys,
@@ -641,61 +639,6 @@ describe("fleetReducer", () => {
     ).toBe("Updated review");
   });
 
-  it("selects up to 8 active child provider color vars ordered by startedAtMs", () => {
-    const entries: Record<string, WireSubagentTelemetryEntry> = {};
-    const providers = [
-      "codex",
-      "claudeAgent",
-      "antigravity",
-      "glm",
-      "codex",
-      "claudeAgent",
-      "antigravity",
-      "glm",
-      "codex",
-    ];
-    for (let i = 0; i < providers.length; i += 1) {
-      entries[`child-${i}`] = makeTelemetry({
-        key: `child-${i}`,
-        subagentId: `sub-${i}`,
-        owningThreadId: "root-1",
-        childThreadId: `child-${i}`,
-        providerDriver: providers[i]!,
-        providerInstanceId: providers[i]!,
-        phase: "tool_running",
-        startedAtMs: T0_MS + (providers.length - i) * 1_000,
-      });
-    }
-    // Completed child and root entry must be excluded.
-    entries["done"] = makeTelemetry({
-      key: "done",
-      subagentId: "done",
-      owningThreadId: "root-1",
-      childThreadId: "done",
-      phase: "completed",
-      startedAtMs: T0_MS,
-    });
-    entries["root-1"] = makeTelemetry({
-      key: "root-1",
-      subagentId: "root-1",
-      owningThreadId: "root-1",
-      parentThreadId: null,
-      origin: "root",
-      phase: "thinking",
-      startedAtMs: T0_MS - 1_000,
-    });
-
-    const colors = selectActiveChildProviderColors(entries, "root-1");
-    expect(colors).toHaveLength(8);
-    // Earliest startedAtMs is child-8 (codex), then child-7 (glm), child-6 (gemini), child-5 (claude)...
-    expect(colors.slice(0, 4)).toEqual([
-      "var(--provider-codex)",
-      "var(--provider-glm)",
-      "var(--provider-gemini)",
-      "var(--provider-claude)",
-    ]);
-  });
-
   it("parses council verdicts, extracts headings outside code fences, matches section keys, and builds digest", () => {
     const codexMd = [
       "**Verdict:** BLOCK",
@@ -1154,8 +1097,6 @@ describe("fleetReducer", () => {
       status: "completed",
       input: { threadId: "unrelated-thread" },
     });
-    expect(isDelegationFollowupToolItem(statusFollowup)).toBe(true);
-    expect(isDelegationFollowupToolItem(unrelatedTool)).toBe(false);
     expect(matchDelegationToolToWave(statusFollowup, lookups)?.waveId).toBe("run-10:wave-1");
     expect(matchDelegationToolToWave(cancelFollowup, lookups)?.waveId).toBe("run-10:wave-1");
     expect(matchDelegationToolToWave(waitFollowup, lookups)?.waveId).toBe("run-10:wave-1");

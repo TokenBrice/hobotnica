@@ -32,7 +32,6 @@ import {
   readCockpitUiPrefs,
   readPersistedUiPrefs,
   writeCockpitUiPrefs,
-  writePersistedUiPrefs,
   type StorageLike,
 } from "./localPersistence.ts";
 import { handleModalFocusTrap } from "./modalFocusTrap.ts";
@@ -653,7 +652,7 @@ describe("cockpitHelpers", () => {
     map.clear();
     expect(readPersistedUiPrefs(storage).showClaudeVillePortraits).toBe(true);
     expect(
-      writePersistedUiPrefs(
+      writeCockpitUiPrefs(
         { ...readPersistedUiPrefs(storage), showClaudeVillePortraits: false },
         storage,
       ),

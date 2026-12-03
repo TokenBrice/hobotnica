@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   buildClaudeVillePortraitUrl,
@@ -20,7 +20,6 @@ const HIGH_PRIORITY_STATUS_COLORS = new Set([
 
 export interface AgentPortraitProps {
   readonly provider: string | null | undefined;
-  readonly providerName?: string | null | undefined;
   readonly model?: string | null | undefined;
   readonly effort?: string | null | undefined;
   readonly threadId?: string | null | undefined;
@@ -35,12 +34,10 @@ export interface AgentPortraitProps {
   readonly statusActive?: boolean | undefined;
   readonly statusRingClass?: string | undefined;
   readonly className?: string | undefined;
-  readonly onPortraitReadyChange?: ((ready: boolean) => void) | undefined;
 }
 
 export function AgentPortrait({
   provider,
-  providerName,
   model,
   effort,
   threadId,
@@ -55,7 +52,6 @@ export function AgentPortrait({
   statusActive,
   statusRingClass,
   className,
-  onPortraitReadyChange,
 }: AgentPortraitProps) {
   const showClaudeVillePortraits = useCockpitStore(
     (state) => state.uiPrefs.showClaudeVillePortraits !== false,
@@ -132,15 +128,6 @@ export function AgentPortrait({
   const isReady = visibleUrl !== null;
   const needsPreload = candidateUrl !== null && candidateUrl !== visibleUrl && !isCandidateFailed;
 
-  const lastReportedReadyRef = useRef<boolean | null>(null);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- notifies parent callback when portrait readiness transitions between fallback and loaded image
-  useEffect(() => {
-    if (lastReportedReadyRef.current === isReady) return;
-    lastReportedReadyRef.current = isReady;
-    onPortraitReadyChange?.(isReady);
-  }, [isReady, onPortraitReadyChange]);
-
   const resolvedFallbackIconSize = fallbackIconSize ?? Math.max(10, Math.round(size * 0.6));
   const resolvedStatusColor = statusDotColorVar
     ? statusDotColorVar.startsWith("--")
@@ -181,12 +168,7 @@ export function AgentPortrait({
           }}
         />
       ) : (
-        <ProviderIcon
-          provider={provider}
-          providerName={providerName}
-          size={resolvedFallbackIconSize}
-          colored
-        />
+        <ProviderIcon provider={provider} size={resolvedFallbackIconSize} colored />
       )}
       {needsPreload && candidateUrl !== null ? (
         <img

@@ -3,12 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { GitHubLogoIcon, GitLogoIcon } from "./GitIcons.tsx";
-import {
-  ProjectMonogram,
-  deriveProjectHue,
-  deriveProjectInitials,
-  isSafeFaviconUrl,
-} from "./ProjectMonogram.tsx";
+import { ProjectMonogram, deriveProjectHue, deriveProjectInitials } from "./ProjectMonogram.tsx";
 import {
   AntigravityIcon,
   ClaudeIcon,
@@ -227,43 +222,5 @@ describe("ProjectMonogram", () => {
     expect(monogramTile?.className).toContain("h-5 w-5");
     expect(monogramTile?.querySelector("text")?.textContent).toBe("T3");
     expect(monogramTile?.style.color).toBe("rgb(52, 211, 153)");
-  });
-
-  it("falls back to deterministic monogram if faviconUrl fails to load", () => {
-    act(() => {
-      root.render(<ProjectMonogram title="acme-api" faviconUrl="/api/projects/p1/favicon" />);
-    });
-    const img = container.querySelector("img");
-    expect(img).not.toBeNull();
-
-    act(() => {
-      img!.dispatchEvent(new Event("error"));
-    });
-    expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector("text")?.textContent).toBe("AA");
-  });
-
-  it("rejects protocol-relative //, backslash /\\, bare /, and non-http favicon URLs", () => {
-    expect(isSafeFaviconUrl("/api/projects/p1/favicon")).toBe(true);
-    expect(isSafeFaviconUrl("https://example.com/favicon.ico")).toBe(true);
-    expect(isSafeFaviconUrl("http://localhost:3000/favicon.ico")).toBe(true);
-
-    const unsafeUrls = [
-      "//evil.com/favicon.ico",
-      "/\\evil.com/favicon.ico",
-      "/",
-      "javascript:alert(1)",
-      "data:image/svg+xml,<svg/>",
-      "file:///etc/passwd",
-      "   ",
-    ];
-    for (const unsafeUrl of unsafeUrls) {
-      expect(isSafeFaviconUrl(unsafeUrl)).toBe(false);
-      act(() => {
-        root.render(<ProjectMonogram title="acme-api" faviconUrl={unsafeUrl} />);
-      });
-      expect(container.querySelector("img")).toBeNull();
-      expect(container.querySelector("text")?.textContent).toBe("AA");
-    }
   });
 });

@@ -91,7 +91,6 @@ const FALLBACK_PROVIDER_META: ProviderVisualMeta = {
   driverAliases: [],
 };
 
-export const DEFAULT_RUNTIME_MODE: WireRuntimeMode = "auto";
 export const DEFAULT_INTERACTION_MODE: WireProviderInteractionMode = "default";
 
 export function resolveEffectiveDefaultRuntimeMode(input: {

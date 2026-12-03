@@ -1493,7 +1493,6 @@ export const Composer = memo(function Composer({
                 interactionMode={interactionMode}
                 cwd={cwd}
                 align="right"
-                compact
                 placement="top"
                 openTriggerNonce={modelPickerOpenNonce}
                 ultrathinkEnabled={ultrathinkEnabled}

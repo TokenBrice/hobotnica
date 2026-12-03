@@ -4,7 +4,8 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, lazy, Suspense } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { App, PanelErrorBoundary } from "./App.tsx";
+import { App } from "./App.tsx";
+import { PanelErrorBoundary } from "./components/PanelErrorBoundary.tsx";
 import { useCockpitStore } from "./state/cockpitStore.ts";
 import { createInitialShellState } from "./state/shellReducer.ts";
 import { createInitialActiveThreadState } from "./state/threadSync.ts";

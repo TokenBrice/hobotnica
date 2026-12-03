@@ -490,12 +490,6 @@ export function useProjectFaviconState(
   return state;
 }
 
-export function useProjectFaviconUrl(
-  project: ProjectFaviconTarget | null | undefined,
-): string | null {
-  return useProjectFaviconState(project).url;
-}
-
 export function resetProjectFaviconCache(): void {
   cacheEpoch += 1;
   for (const timer of renewalTimersByKey.values()) {

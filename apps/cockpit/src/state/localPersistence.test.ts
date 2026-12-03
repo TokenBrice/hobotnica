@@ -17,7 +17,6 @@ import {
   writePersistedDraft,
   writePersistedNavigation,
   writePersistedScrollPositions,
-  writePersistedUiPrefs,
   type StorageLike,
 } from "./localPersistence.ts";
 
@@ -270,7 +269,7 @@ describe("localPersistence", () => {
     });
 
     expect(
-      writePersistedUiPrefs(
+      writeCockpitUiPrefs(
         {
           showRawDelegationTools: true,
           streamWidth: "wide",
@@ -307,7 +306,7 @@ describe("localPersistence", () => {
     });
 
     expect(
-      writePersistedUiPrefs(
+      writeCockpitUiPrefs(
         {
           showRawDelegationTools: false,
           streamWidth: "comfortable",

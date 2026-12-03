@@ -143,7 +143,6 @@ function createSessionResetState() {
     consumedModelPickerOpenNonce: 0,
     inspectorSteerDraftsByChildKey: {},
     prRefreshGeneration: 0,
-    lastUiCommand: null,
     pendingGitHobotnicaDrafts: [],
     freshContextByThreadId: new Map(),
     draftsByThreadId: {},
@@ -900,14 +899,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (command.type === "insertDraft") {
         const entry: PendingGitHobotnicaDraft = { ...command, id: newClientId("ghdraft") };
         set((state) => ({
-          lastUiCommand: command,
           pendingGitHobotnicaDrafts: [...state.pendingGitHobotnicaDrafts, entry].slice(
             -MAX_PENDING_GITHOBOTNICA_DRAFTS,
           ),
         }));
         return;
       }
-      set({ lastUiCommand: command });
       selectThreadInternal(command.threadId);
       if (
         command.childThreadId === null &&

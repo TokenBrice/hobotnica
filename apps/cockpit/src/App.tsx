@@ -24,7 +24,6 @@ import {
   PanelErrorBoundary,
   PanelErrorReloadContext,
   retryableLazy,
-  type PanelErrorBoundaryProps,
 } from "./components/PanelErrorBoundary.tsx";
 import {
   isEditableElement,
@@ -36,7 +35,6 @@ import {
   type LightboxImage,
 } from "./state/cockpitHelpers.ts";
 
-export { PanelErrorBoundary, type PanelErrorBoundaryProps };
 import {
   resolveCompareCandidateKeys,
   hasPausedDelegatedTask,

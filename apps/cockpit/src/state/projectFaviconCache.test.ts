@@ -13,7 +13,7 @@ import {
   getProjectFaviconKey,
   refreshProjectFavicon,
   resetProjectFaviconCache,
-  useProjectFaviconUrl,
+  useProjectFaviconState,
 } from "./projectFaviconCache.ts";
 
 interface Deferred<T> {
@@ -52,7 +52,7 @@ function HookProbe({
   readonly project: ProjectFaviconProject | null;
   readonly onValue?: (url: string | null) => void;
 }) {
-  const url = useProjectFaviconUrl(project);
+  const url = useProjectFaviconState(project).url;
   onValue?.(url);
   return createElement("span", { "data-probe-url": url ?? "" });
 }

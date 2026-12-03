@@ -538,12 +538,6 @@ export function findChildAttentionOwner(
     : null;
 }
 
-export interface ChildPendingRuntimeRequest {
-  readonly threadId: string;
-  readonly title: string;
-  readonly request: WireOrchestrationV2PendingRuntimeRequestSummary;
-}
-
 export interface ChildPendingOperatorAction {
   readonly threadId: string;
   readonly title: string;
@@ -552,29 +546,6 @@ export interface ChildPendingOperatorAction {
   readonly summary: string;
   readonly createdAt: string;
   readonly request: WireOrchestrationV2PendingRuntimeRequestSummary | null;
-}
-
-export function selectChildPendingRuntimeRequestsForRoot(
-  state: ShellState,
-  rootThreadId: string,
-): ReadonlyArray<ChildPendingRuntimeRequest> {
-  const results: ChildPendingRuntimeRequest[] = [];
-  for (const thread of Object.values(state.threadsById)) {
-    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
-    if (thread.lineage.relationshipToParent !== "subagent") continue;
-    if (thread.lineage.rootThreadId !== rootThreadId) continue;
-    if (isRuntimeRequestExcludedByAudience(thread)) continue;
-    results.push({
-      threadId: thread.id,
-      title: thread.title,
-      request: thread.pendingRuntimeRequest!,
-    });
-  }
-  return results.toSorted((left, right) => {
-    const timeCmp = left.request.createdAt.localeCompare(right.request.createdAt);
-    if (timeCmp !== 0) return timeCmp;
-    return left.threadId.localeCompare(right.threadId);
-  });
 }
 
 const childNeedsYouCounts = new WeakMap<ShellState["threadsById"], ReadonlyMap<string, number>>();

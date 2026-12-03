@@ -1,6 +1,5 @@
 import type {
   WireChatAttachment,
-  WireCockpitUiCommandEvent,
   WireExecutionEnvironmentDescriptor,
   WireFilesystemBrowseResult,
   WireLocalAuthSessionState,
@@ -291,7 +290,6 @@ export interface CockpitStoreState {
   readonly consumedModelPickerOpenNonce: number;
   readonly inspectorSteerDraftsByChildKey: Readonly<Record<string, string>>;
   readonly prRefreshGeneration: number;
-  readonly lastUiCommand: WireCockpitUiCommandEvent | null;
   readonly pendingGitHobotnicaDrafts: ReadonlyArray<PendingGitHobotnicaDraft>;
   readonly freshContextByThreadId: ReadonlyMap<string, symbol>;
   readonly draftsByThreadId: Readonly<Record<string, ComposerDraft>>;
@@ -339,11 +337,9 @@ export interface CockpitStoreState {
     anchorCursor: string,
     anchorItemId?: string,
   ) => Promise<void>;
-  readonly toggleFleetRail: (threadId: string) => void;
   readonly setFleetRailOpen: (threadId: string, open: boolean) => void;
   readonly highlightWave: (waveId: string | null) => void;
   readonly togglePinForCompare: (threadId: string, key: string) => void;
-  readonly setPinnedCompareKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setCompareOpen: (open: boolean) => void;
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setBoardSelection: (key: string, items: ReadonlyArray<BoardSelectionItem>) => void;
@@ -355,7 +351,6 @@ export interface CockpitStoreState {
   readonly dismissCompletedPlan: (threadId: string, planId: string) => void;
   readonly setWaveExpandedOverride: (key: string, expanded: boolean) => void;
   readonly setHalfTileMode: (mode: HalfTileMode) => void;
-  readonly toggleHalfTileMode: () => void;
   readonly setNavOverlayOpen: (open: boolean) => void;
   readonly setCommandPaletteOpen: (open: boolean) => void;
   readonly setSelectedProjectFilterId: (projectId: string | null) => void;
@@ -481,7 +476,6 @@ export interface CockpitStoreState {
     threadId: string,
     runId?: string,
   ) => Promise<WireOrchestrationV2ForceStopThreadResult>;
-  readonly setThreadDraft: (threadId: string, draft: ComposerDraft) => void;
   readonly updateThreadDraft: (
     threadId: string,
     updater: (current: ComposerDraft) => ComposerDraft,
@@ -499,7 +493,6 @@ export interface CockpitStoreState {
   ) => void;
   readonly retryDraftImageUpload: (draftKey: string, threadId: string, uploadId: string) => void;
   readonly removeDraftImageUpload: (draftKey: string, uploadId: string) => void;
-  readonly clearDraftUploads: (draftKey: string) => void;
   readonly setThreadScrollPosition: (threadId: string, position: ThreadScrollPosition) => void;
   readonly setLastError: (error: string | null) => void;
   readonly reset: () => void;

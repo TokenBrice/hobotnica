@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
-import { KEYBINDING_REFERENCE_ROWS, NAV_TABS } from "./SettingsModal.tsx";
+import { KEYBINDING_REFERENCE_ROWS, NAV_TABS } from "./settings/KeybindingsTab.tsx";
 
 const USER_DOCS = NodePath.resolve(import.meta.dirname, "../../../../docs/user");
 

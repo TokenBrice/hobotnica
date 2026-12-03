@@ -8,7 +8,6 @@ import {
   BUILTIN_SLASH_COMMANDS,
   CANONICAL_PROVIDER_META,
   DEFAULT_INTERACTION_MODE,
-  DEFAULT_RUNTIME_MODE,
   INTERACTION_MODE_OPTIONS,
   RUNTIME_MODE_OPTIONS,
   applyUltrathinkOption,
@@ -70,7 +69,6 @@ describe("providerOptions", () => {
     expect(resolveProviderVisualMeta("claude-deepseek").key).toBe("claude");
     expect(resolveProviderVisualMeta("codex_deepseek").key).toBe("codex");
     expect(resolveProviderVisualMeta("glm-deepseek").key).toBe("glm");
-    expect(DEFAULT_RUNTIME_MODE).toBe("auto");
     expect(DEFAULT_INTERACTION_MODE).toBe("default");
     expect(resolveEffectiveDefaultRuntimeMode({})).toBe("auto");
     expect(

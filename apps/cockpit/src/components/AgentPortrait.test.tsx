@@ -134,7 +134,6 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
         headers: { "content-type": "application/json" },
       }),
     );
-    const onPortraitReadyChange = vi.fn();
 
     act(() => {
       root.render(
@@ -144,7 +143,6 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
           effort="max"
           threadId="thread-9"
           size={36}
-          onPortraitReadyChange={onPortraitReadyChange}
         />,
       );
     });
@@ -173,7 +171,6 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
     const visibleImg = container.querySelector<HTMLImageElement>("img");
     expect(visibleImg).not.toBeNull();
     expect(visibleImg?.style.imageRendering).toBe("auto");
-    expect(onPortraitReadyChange).toHaveBeenLastCalledWith(true);
 
     // Trigger visible img onError -> cleanly reverts to ProviderIcon fallback.
     act(() => {
@@ -182,7 +179,6 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
     expect(wrapper.getAttribute("data-agent-portrait")).toBe("fallback");
     expect(container.querySelector('svg[data-provider-icon="claude"]')).not.toBeNull();
     expect(container.querySelector("img")).toBeNull();
-    expect(onPortraitReadyChange).toHaveBeenLastCalledWith(false);
 
     // Forced status refresh hits ?force=1, increments statusEpoch, and automatically retries failed portrait.
     fetchSpy.mockResolvedValueOnce(

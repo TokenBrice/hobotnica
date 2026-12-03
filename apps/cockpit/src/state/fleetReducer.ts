@@ -28,7 +28,6 @@ import {
 import { extractHtmlRenderMeta, extractSentMessage } from "./cockpitHelpers.ts";
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import { getProjectionTurnItemTypeKey } from "./orchestrationV2Projection.ts";
-import { resolveProviderVisualMeta } from "./providerOptions.ts";
 import { nonEmptyString, parseIsoMs, truncatePreview } from "./valueHelpers.ts";
 
 export type FleetFilterMode = "active" | "all" | "failed" | "attention";
@@ -128,7 +127,6 @@ const TERMINAL_STATUSES = new Set<WireOrchestrationV2SubagentStatus>([
 ]);
 
 const PREVIEW_MAX_CHARS = 240;
-const MAX_ARM_SEGMENTS = 8;
 
 export function isShellRuntimeRequestOperatorTargeted(
   childShell: WireOrchestrationV2ThreadShell | null | undefined,
@@ -1145,35 +1143,6 @@ export function groupFleetAgentsByWave(
   return numberedWaves.toReversed();
 }
 
-export function selectActiveChildProviderColors(
-  telemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>,
-  rootThreadId: string,
-): ReadonlyArray<string> {
-  const deduped = new Map<string, WireSubagentTelemetryEntry>();
-
-  for (const entry of Object.values(telemetryByKey)) {
-    if (entry.origin === "root") continue;
-    if (entry.owningThreadId !== rootThreadId && entry.parentThreadId !== rootThreadId) continue;
-    if (!ACTIVE_PHASES.has(entry.phase)) continue;
-    const canonicalKey = entry.childThreadId ?? entry.subagentId;
-    const existing = deduped.get(canonicalKey);
-    if (existing === undefined || entry.updatedAtMs >= existing.updatedAtMs) {
-      deduped.set(canonicalKey, entry);
-    }
-  }
-
-  return [...deduped.values()]
-    .toSorted((left, right) => {
-      if (left.startedAtMs !== right.startedAtMs) return left.startedAtMs - right.startedAtMs;
-      return left.key.localeCompare(right.key);
-    })
-    .slice(0, MAX_ARM_SEGMENTS)
-    .map(
-      (entry) =>
-        resolveProviderVisualMeta(entry.providerDriver || entry.providerInstanceId).colorVar,
-    );
-}
-
 const DELEGATION_LAUNCH_TOOL_REGEX = /(?:^|[._:/-])delegate_task$/i;
 const DELEGATION_FOLLOWUP_TOOL_REGEX =
   /(?:^|[.:/-]|__|mcp_[a-z0-9-]+_)(?:task_status|task_cancel|hobotnica_thread_wait)$/i;
@@ -1306,16 +1275,6 @@ export function buildDelegationWaveLookups(
     waveByRunId,
     ambiguousRunIds,
   };
-}
-
-export function isDelegationFollowupToolItem(
-  item: WireOrchestrationV2TurnItem,
-): item is WireOrchestrationV2DynamicToolTurnItem {
-  return (
-    item.type === "dynamic_tool" &&
-    typeof item.toolName === "string" &&
-    DELEGATION_FOLLOWUP_TOOL_REGEX.test(item.toolName.trim())
-  );
 }
 
 function matchCandidateIdsToUniqueWave(

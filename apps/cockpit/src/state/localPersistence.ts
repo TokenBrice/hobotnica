@@ -536,10 +536,3 @@ export function writeCockpitUiPrefs(prefs: CockpitUiPrefs, storage?: StorageLike
 export function readPersistedUiPrefs(storage?: StorageLike | null): PersistedUiPrefs {
   return resolveCockpitUiPrefs(readCockpitUiPrefs(storage));
 }
-
-export function writePersistedUiPrefs(
-  prefs: CockpitUiPrefs,
-  storage?: StorageLike | null,
-): boolean {
-  return writeCockpitUiPrefs(resolveCockpitUiPrefs(prefs), storage);
-}
