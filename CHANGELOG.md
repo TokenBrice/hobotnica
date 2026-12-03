@@ -6,19 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-03
+
+> Upgrading from `v0.2.8`: SQLite migration `015_RetireTurnCheckpoints` settles any turn checkpoint capture or rewind left in progress (and resets a thread's provider session if a rewind was interrupted after changing provider state). Back up `userdata/statev2.sqlite*` before upgrading.
+
 ### Added
 
 - **Native `--needs-you` in the desktop shell:** `hobotnica-desktop --needs-you` opens the verified instance's oldest Needs You thread, also when forwarded to a running window. `hobotnica-open` passes `--needs-you`, `--thread` and `hobotnica://thread/...` links straight to the shell, which now exits with an error on a malformed thread ID or link, so the desktop path no longer needs Node.js. The Chromium fallback keeps its Node.js resolver.
+- **Generated zero-import Cockpit wire types:** Replaces hand-maintained Cockpit wire mirroring with TS Compiler API codegen (`vp run generate:cockpit-wire-types` and `vp run check:cockpit-wire-types`), emitting zero-import `packages/contracts/src/cockpitWireTypes.gen.ts` verified in `check:changed` and CI.
+- **Strict `knip:production` ratchet:** Adds `knip:check:production` to `check:changed` and CI with a ratchet baseline driven to zero unreachable production files, dependencies, and binaries.
 
 ### Changed
 
-- **Live child inspector tool rows:** The live child inspector now folds tool rows with the same rules as the thread timeline, so to-do lists and finished reasoning join tool groups and a group never spans two runs or source threads.
+- **Lean Markdown extractor (replaces `unified`/`remark`/`rehype`/`micromark`):** Replaces the legacy Markdown pipeline with a linear-time CommonMark extractor in `@hobotnica/shared/markdownText` backed by a 183-case golden corpus, preserving `<template>` inertness for inherited media authorization and dropping 15+ npm dependencies along with all five vendored Markdown pnpm patches.
+- **Cockpit store slicing, dedup, and bundle headroom:** Slices `cockpitStore`, extracts shared stream controllers, modal/form primitives and unified tool-row grouping (making the live child inspector fold tool rows with the same rules as the thread timeline), and lazy-loads `NavRail` and the new-thread draft banner, cutting Cockpit entry JS gzip by `26.4 KB` (`163.1 KB` to `136.7 KB`).
+- **`html_preview` Chromium plumbing unified on `playwright-core`:** Replaces raw CDP/pipe browser process plumbing with `playwright-core` while preserving `publicProxy` socket-level SSRF isolation, launch-time Linux process-group leader verification for descendant retirement, and bounded, interruptible Playwright setup; folds `previewControls` into `preview`.
+- **Codex worker pilot Step 1 retirement:** Disables Codex worker pilot launches and adoption even when `HOBOTNICA_CODEX_WORKER_EXECUTION` is set and rejects legacy worker credentials, while retaining startup `Fencing` through `v0.2.9` to cleanly retire any leftover pre-upgrade worker.
+- **Server, provider, VCS, and schema consolidation (`-154.8k` source LOC):** Splits `Orchestrator` and `ProjectionStore`, extracts shared provider adapter primitives into `@hobotnica/provider-core` and splits the god adapters, collapses single-driver VCS layering while preserving explicit unsupported-kind refusal in `.hobotnica/vcs.json`, hash-consed and allowlisted Codex generated schemas (`56.6k` to `6.6k` lines), tree-shook ACP v1/v2 generated schemas, removes 31 dead server files, and deduplicates orchestration, Cockpit, and provider test suites.
+
+### Fixed
+
+- **`#1234` GitHub issue key normalization:** Normalizes optional leading `#` at target resolution and in `GitHubIssueTracker` so `#1234`, `1234`, and full GitHub issue URLs match identically across `link_issue`, `unlink_issue`, and link deduplication.
+- **Staged release and installer SHA clarity:** `hobotnica update stage`, `activate`, and `install-user-service.sh` now surface both the selected commit and the built bundle SHA, print explicit `hobotnica update activate <sha>` guidance while a staged release is pending, and guard `build-info.json` against `~/.t3` symlinks.
+- **Scoped `BackgroundPolicy` demand:** Replaces the unwired `BackgroundPolicy` lease map and `HostPowerMonitor` with per-scope UI and subscription demand so an idle Cockpit never triggers unrequested Claude usage GETs or 1-minute PR discovery sweeps, while keeping startup backfill, post-turn refresh, headless `autoPull`, and `KeepAwake`.
+- **Queued `defer_start` option preservation:** Preserves `followsThreadSelection`, `workspacePreparation`, and `workspaceStrategy` when `dispatchMessage` takes the `defer_start` branch.
 
 ### Removed
 
+- **CLI `thread` and `project` commands, `preview_recording`, and `VisualRoundCompare`:** Removes the `hobotnica thread` and `hobotnica project` CLI subcommand trees (keeping `serve`, `open`, `focus`, `update`, `doctor`, `browser`, and `__claude-history`), the `preview_recording` MCP tool and video recording controls (keeping all 10 other `preview_*` tools), and the Cockpit `VisualRoundCompare` modal (keeping `HtmlRenderFrame` and `ImageLightbox`).
 - **Desktop shell remote and HTTPS modes:** `hobotnica-desktop` now opens only a loopback `http://` server. It refuses `https://` and non-loopback `HOBOTNICA_URL` or `HOBOTNICA_HOST` values, ignores `HOBOTNICA_ALLOW_NON_LOOPBACK` (the server still honors it) and `HOBOTNICA_NODE_BIN`, and no longer runs a Node.js readiness probe. The shell now builds for Linux only. Use the Chromium fallback (`HOBOTNICA_LAUNCHER=chrome`) or a browser to reach a server behind a TLS proxy.
 - **Installer GLM diagnostic:** `install-user-service.sh` no longer prints the newest local `glm-acp-agent` binary; the server still discovers it at runtime, and the installer still keeps its hash directories out of the unit `PATH`.
-
 - **Verify gates:** Removes `verifyGates` from `hobotnica.json`, the `hobotnica_verify_gate` and `hobotnica_verify_gate_list` MCP tools, the `threads.runVerifyGate`, `threads.verifyGateHistory`, `threads.verifyGateStatus` and `threads.verifyGateDiff` RPCs, and the Cockpit gate settings, pills and diff view. Pull request creation and merges no longer require gates. Older `hobotnica.json` files that still list `verifyGates` load with their scripts, stored approvals stay in `settings.json`, history still replays, and storage cleanup removes leftover `refs/hobotnica/verify/*` pins after seven days.
 - **Multi-repo task folders and `worktreeLayout`:** New worktrees hold only the project's own repository. Removes the `worktreeLayout` commands from `hobotnica.json` and their approvals, the `hobotnica_worktree_add_repo` MCP tool, the `workspace.addTaskFolderRepository` RPC, and adding or removing tracked folders when creating or editing a project. Older `hobotnica.json` files that still set `worktreeLayout` load with their scripts, projects keep the tracked folders they already had, and task folders created with several repositories still clean up.
 - **Turn checkpoints and rewind:** Removes automatic turn checkpoint capture, the Cockpit turn diff view with **Rewind to here** and **Fork thread at checkpoint**, the `threads.turnDiff` and `threads.applyCheckpoint` RPCs, and the `hobotnica_checkpoint_diff` MCP tool. `/fork` from the latest stable run is unchanged. SQLite migration `015` settles any capture or rewind still in progress so queued and new turns start, and older history still replays. A rewind interrupted after it changed the provider's conversation resets that thread's provider session, so its next turn starts fresh with the thread transcript instead of resuming the shortened conversation. Existing `refs/hobotnica/checkpoints/*` refs in your repositories are left in place; delete them with `git update-ref -d` if you no longer need them. Back up `userdata/statev2.sqlite*` before upgrading.
@@ -326,7 +343,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.8...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.9...HEAD
+[0.2.9]: https://github.com/TokenBrice/hobotnica/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/TokenBrice/hobotnica/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/TokenBrice/hobotnica/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/TokenBrice/hobotnica/compare/v0.2.5...v0.2.6
