@@ -1,9 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Git fixtures and platform path checks use Node APIs directly.
-import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { afterAll } from "vite-plus/test";
+import { beforeAll } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -174,13 +172,6 @@ export const initRepoWithCommit = (
     const empty =
       !(yield* fileSystem.exists(cwd)) || (yield* fileSystem.readDirectory(cwd)).length === 0;
     if (empty) {
-      if (!repoTemplate) {
-        const template = yield* fileSystem.makeTempDirectory({
-          prefix: "git-vcs-driver-template-",
-        });
-        yield* commitInitialRepo(template);
-        repoTemplate = template;
-      }
       yield* fileSystem.copy(repoTemplate, cwd);
     } else {
       yield* commitInitialRepo(cwd);
@@ -212,8 +203,17 @@ export const commitInitialRepo = (cwd: string, initArgs: ReadonlyArray<string> =
     yield* git(cwd, ["commit", "-m", "initial commit"]);
   });
 
-// Most tests start from the same one-commit repository; they copy it instead of spawning git.
-let repoTemplate: string | undefined;
-afterAll(() => {
-  if (repoTemplate) NodeFS.rmSync(repoTemplate, { recursive: true, force: true });
-});
+// Each test owns a full copy, including the refs and object database.
+let repoTemplate: string;
+beforeAll(() =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const template = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "git-vcs-driver-template-",
+    });
+    yield* commitInitialRepo(template, ["--template="]);
+    yield* fileSystem.makeDirectory(path.join(template, ".git", "hooks"));
+    repoTemplate = template;
+  }).pipe(Effect.provide(makeLayerTest())),
+);

@@ -1,13 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off -- locates the mock agent script and reads its temp log files
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
-import * as NodeURL from "node:url";
 import * as NodeFS from "node:fs";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
-import { assert, it } from "@effect/vitest";
+import { assert, beforeAll, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -27,10 +26,16 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type * as EffectAcpProtocol from "effect-acp/protocol";
 
-const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
-const mockAgentPath = NodePath.join(__dirname, "../../../scripts/acp-mock-agent.ts");
+import { bundledMockAgentPath, useBundledAcpAgents } from "../../testUtils/bundledAcpAgents.ts";
+
 const mockAgentCommand = process.execPath;
-const mockAgentArgs = [mockAgentPath];
+const mockAgentArgs: string[] = [];
+useBundledAcpAgents();
+beforeAll(() =>
+  Effect.map(bundledMockAgentPath, (path) => {
+    mockAgentArgs[0] = path;
+  }),
+);
 const mockRuntimeOptions = {
   spawn: { command: mockAgentCommand, args: mockAgentArgs },
   cwd: process.cwd(),
