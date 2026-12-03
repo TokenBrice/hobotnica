@@ -1,3 +1,4 @@
+import { makeAcpSnapshotOracle } from "../testkit/acpSnapshotOracle.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderInstanceId, ProviderSessionId, ThreadId } from "@hobotnica/contracts";
 import { resolveSelfInvocation } from "@hobotnica/shared/nodeRuntime";
@@ -512,7 +513,9 @@ describe("AcpAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("acp-test");
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+      const oracle = makeAcpSnapshotOracle();
       const adapter = yield* makeAcpAdapterV2({
+        testHooks: { onSnapshotState: oracle.onSnapshotState },
         instanceId,
         selfInvocation,
         flavor: {
@@ -549,7 +552,7 @@ describe("AcpAdapterV2", () => {
       if (runtime.hasPendingBackgroundWork === undefined) {
         return yield* Effect.die("ACP runtime must expose hasPendingBackgroundWork.");
       }
-      const providerThread = yield* runtime.ensureThread({
+      yield* runtime.ensureThread({
         threadId,
         modelSelection,
         runtimePolicy,
@@ -584,7 +587,7 @@ describe("AcpAdapterV2", () => {
         yield* runtime.hasPendingBackgroundWork,
         "replayed history must not pin background work",
       );
-      const snapshot = yield* runtime.readThreadSnapshot({ providerThread });
+      const snapshot = yield* oracle.read;
       assert.deepEqual(
         snapshot.messages.map((message) => message.text),
         ["old reply from history"],

@@ -1,4 +1,3 @@
-import { ProviderMcpSignInError } from "@hobotnica/contracts";
 import type { OrchestrationV2ProviderThread } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -23,18 +22,6 @@ export const decodeCodexBackgroundTerminalTerminateResponse = Schema.decodeUnkno
 export const decodeCodexBackgroundTerminalsListResponse = Schema.decodeUnknownEffect(
   CodexBackgroundTerminalsListResponse,
 );
-export const isProviderMcpSignInError = Schema.is(ProviderMcpSignInError);
-
-/** Codex names an expired sign-in, but a missing one only in text that says to run `codex mcp login`. */
-export const codexMcpStartupNeedsSignIn = (payload: {
-  readonly failureReason?: string | null;
-  readonly error?: string | null;
-}) =>
-  payload.failureReason === "reauthenticationRequired" ||
-  (payload.error ?? "").includes("mcp login");
-
-export const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
-
 export const getNativeThreadId = Effect.fn("CodexAdapterV2.getNativeThreadId")(function* (
   providerThread: OrchestrationV2ProviderThread,
 ) {

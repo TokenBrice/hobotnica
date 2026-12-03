@@ -130,8 +130,6 @@ it.effect.each([
               steerTurn: () => Effect.die("unused"),
               interruptTurn: () => Effect.suspend(() => limitInFlight),
               respondToRuntimeRequest: () => Effect.die("unused"),
-              readThreadSnapshot: () => Effect.die("unused"),
-              rollbackThread: () => Effect.die("unused"),
               forkThread: () => Effect.die("unused"),
             };
           }),

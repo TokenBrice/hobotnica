@@ -174,8 +174,6 @@ it.effect.each(
               }),
             interruptTurn: () => Effect.void,
             respondToRuntimeRequest: () => Effect.void,
-            readThreadSnapshot: () => Effect.die("unused"),
-            rollbackThread: () => Effect.die("unused"),
             forkThread: () => Effect.die("unused"),
           };
         }),
@@ -637,8 +635,6 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
               ),
             ),
           respondToRuntimeRequest: () => Effect.void,
-          readThreadSnapshot: () => Effect.die("unused"),
-          rollbackThread: () => Effect.die("unused"),
           forkThread: () => Effect.die("unused"),
         };
       }),

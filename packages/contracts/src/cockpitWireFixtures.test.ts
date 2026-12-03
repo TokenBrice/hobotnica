@@ -1943,7 +1943,6 @@ function buildCockpitWireGoldenFixtures() {
     type: "system_notice",
     message: "Linear MCP server requires sign-in to refresh issue state.",
     level: "warning",
-    mcpSignIn: { server: "linear" },
   };
 
   const turnItemError: OrchestrationV2TurnItem = {

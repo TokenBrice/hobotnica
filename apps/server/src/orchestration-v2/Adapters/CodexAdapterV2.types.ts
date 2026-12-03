@@ -45,14 +45,6 @@ export type CodexTurnStartParams = typeof CodexClient.V2TurnStartParams.Type;
 
 export interface CodexMcpStartupFailure {
   readonly message: string;
-  readonly signIn: boolean;
-}
-
-/** A sign-in Codex started, waiting for its callback page on this machine to be opened. */
-export interface CodexMcpSignIn {
-  readonly redirectUri: string;
-  readonly state: string;
-  readonly succeeded: Deferred.Deferred<boolean>;
 }
 
 export interface ActiveCodexTurnContext {

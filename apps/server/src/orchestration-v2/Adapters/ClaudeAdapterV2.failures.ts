@@ -12,7 +12,6 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import type { ClaudeScopedLimitNames } from "../../provider/claudeUsageLimits.ts";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
-import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   ClaudeAgentSdkQueryRunnerError,
   isClaudeAgentSdkQueryRunnerError,
@@ -30,10 +29,6 @@ export const isClaudeConversationNotFound = (
     Predicate.isTagged(error.cause, "ClaudeConversationNotFoundError")
   );
 };
-export const isProviderAdapterRollbackThreadError = Schema.is(
-  ProviderAdapter.ProviderAdapterRollbackThreadError,
-);
-
 export function claudeProcessExitFailure(
   cause: Cause.Cause<ClaudeAgentSdkQueryRunnerError>,
 ): { readonly message: string; readonly code: string } | undefined {

@@ -164,8 +164,6 @@ const cancelBackgroundOnlyTask = (
                   interrupted.push(providerThread.pendingBackgroundTasks?.map((t) => t.taskId));
                 }),
               respondToRuntimeRequest: () => Effect.die("unused"),
-              readThreadSnapshot: () => Effect.die("unused"),
-              rollbackThread: () => Effect.die("unused"),
               forkThread: () => Effect.die("unused"),
             };
           }),

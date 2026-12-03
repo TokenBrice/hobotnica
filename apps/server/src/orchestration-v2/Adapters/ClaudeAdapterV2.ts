@@ -49,12 +49,7 @@ import {
   makeClaudeSettledSubagentRoute,
   makeClaudeSubagentBackgrounding,
 } from "./ClaudeAdapterV2.subagents.ts";
-import {
-  makeClaudeMcpSession,
-  claudeMcpToolForApps,
-  claudeRulesMayCoverMcpTools,
-  claudeMcpCallToolResult,
-} from "./ClaudeAdapterV2.mcp.ts";
+import { makeClaudeMcpSession } from "./ClaudeAdapterV2.mcp.ts";
 import { makeClaudeFrames } from "./ClaudeAdapterV2.frames.ts";
 import {
   makeClaudeQuery,
@@ -68,18 +63,11 @@ import * as Ref from "effect/Ref";
 import * as DateTime from "effect/DateTime";
 import { normalizeClaudeSessionTitle } from "./ClaudeAdapterV2.turn.ts";
 import type { OrchestrationV2ProviderThread } from "@hobotnica/contracts";
-import { claudeMcpToolName } from "@hobotnica/shared/mcpApp";
 import { compileClaudeModelSelection } from "../../claudeModelOptions.ts";
 import { canApplyClaudeSelectionLive } from "./ClaudeAdapterV2.launch.ts";
-import { ProviderMcpSignInError, ClaudeSettings } from "@hobotnica/contracts";
-import { pastedUrl } from "@hobotnica/shared/oauthCallback";
+import { ClaudeSettings } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
-import {
-  getNativeThreadId,
-  resolveClaudeRollbackResumeSessionAt,
-  resolveClaudeForkUpToMessageId,
-} from "./ClaudeAdapterV2.transcript.ts";
-import { isProviderAdapterRollbackThreadError } from "./ClaudeAdapterV2.failures.ts";
+import { getNativeThreadId, resolveClaudeForkUpToMessageId } from "./ClaudeAdapterV2.transcript.ts";
 import type { ForkSessionOptions } from "@anthropic-ai/claude-agent-sdk";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { ClaudeAgentSdkQueryRunner } from "./claudeQueryRunner.ts";
@@ -179,7 +167,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           sdkMessageLock,
           subagentStopOutcomes,
           pendingRuntimeRequests,
-          deliveredAppContext,
         } = ctx.state;
 
         registerOps(makeClaudeTaskOutput(ctx));
@@ -405,91 +392,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               message: { ...turnInput.message, text: "/compact" },
             }),
           steerTurn: ctx.ops.steerTurn,
-          mcpApps: {
-            listTools: Effect.fn("ClaudeAdapterV2.listMcpTools")(function* ({
-              providerThread,
-              server,
-            }) {
-              const { liveQuery, statuses } = yield* ctx.ops.mcpAppServerStatuses(
-                providerThread,
-                server,
-              );
-              const status = statuses.find((candidate) => candidate.name === server);
-              const rules = yield* liveQuery.query.listPermissionRules.pipe(
-                Effect.orElseSucceed(() => null),
-              );
-              return (status?.tools ?? []).map((tool) => claudeMcpToolForApps(tool, rules));
-            }),
-            callTool: Effect.fn("ClaudeAdapterV2.callMcpTool")(function* (call) {
-              const { liveQuery, statuses } = yield* ctx.ops.mcpAppServerStatuses(
-                call.providerThread,
-                call.server,
-              );
-              const tool = claudeMcpToolName(call.server, call.tool);
-              const sameName = (
-                statuses.find((status) => status.name === call.server)?.tools ?? []
-              ).filter((candidate) => claudeMcpToolName(call.server, candidate.name) === tool);
-              // `refresh.weather` and `refresh_weather` reach Claude as one name, so the checked tool may not be the one run.
-              if (sameName.length > 1) {
-                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: CLAUDE_PROVIDER,
-                  detail: "Another tool on this MCP server has the same Claude tool name.",
-                });
-              }
-              // mcp_call skips Claude's permission check, so its deny rules are applied here.
-              const rules = yield* liveQuery.query.listPermissionRules.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterProtocolError({
-                      driver: CLAUDE_PROVIDER,
-                      detail: `Claude's permission rules could not be read, so ${tool} was not called.`,
-                      cause,
-                    }),
-                ),
-              );
-              if (claudeRulesMayCoverMcpTools(rules, ["deny"])) {
-                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: CLAUDE_PROVIDER,
-                  detail: `A Claude deny rule may cover ${tool}, so it was not called.`,
-                });
-              }
-              return claudeMcpCallToolResult(
-                yield* liveQuery.query
-                  .callMcpTool({
-                    tool,
-                    arguments: call.arguments,
-                  })
-                  .pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new ProviderAdapter.ProviderAdapterProtocolError({
-                          driver: CLAUDE_PROVIDER,
-                          detail: "Claude MCP tool call failed.",
-                          cause,
-                        }),
-                    ),
-                  ),
-              );
-            }),
-            readResource: Effect.fn("ClaudeAdapterV2.readMcpResource")(function* (read) {
-              const { liveQuery } = yield* ctx.ops.mcpAppServerStatuses(
-                read.providerThread,
-                read.server,
-              );
-              return yield* liveQuery.query
-                .readMcpResource({ server: read.server, uri: read.uri })
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ProviderAdapter.ProviderAdapterProtocolError({
-                        driver: CLAUDE_PROVIDER,
-                        detail: "Claude MCP resource read failed.",
-                        cause,
-                      }),
-                  ),
-                );
-            }),
-          },
           applyModelSelection: Effect.fn("ClaudeAdapterV2.applyModelSelection")(function* ({
             providerThread,
             modelSelection,
@@ -537,61 +439,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             yield* ctx.ops.applySessionTitle(live.query, live.nativeThreadId, title);
           }),
-          mcpSignIn: {
-            start: Effect.fn("ClaudeAdapterV2.mcpSignIn.start")(function* ({
-              providerThread,
-              server,
-            }) {
-              const liveQuery = yield* ctx.ops.liveQueryForThread(providerThread);
-              const authorizationUrl = yield* liveQuery.query.mcpAuthenticate(server).pipe(
-                Effect.mapError(
-                  () =>
-                    new ProviderMcpSignInError({
-                      server,
-                      detail: `Claude couldn't start the sign-in to ${server}.`,
-                    }),
-                ),
-              );
-              return { authorizationUrl };
-            }),
-            complete: Effect.fn("ClaudeAdapterV2.mcpSignIn.complete")(function* ({
-              providerThread,
-              server,
-              callbackUrl,
-            }) {
-              const fail = (detail: string) => new ProviderMcpSignInError({ server, detail });
-              const liveQuery = yield* ctx.ops.liveQueryForThread(providerThread);
-              const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
-                Effect.mapError(() => fail(`Claude couldn't finish the sign-in to ${server}.`)),
-              );
-              // A browser on this machine may already have finished it on Claude's own page.
-              if (statuses.find((status) => status.name === server)?.status === "connected") return;
-              const pasted = yield* Effect.try({
-                try: () => pastedUrl(callbackUrl).toString(),
-                catch: () =>
-                  fail("That isn't an address. Paste the whole address from your browser."),
-              });
-              yield* liveQuery.query
-                .mcpSubmitOAuthCallbackUrl({ server, callbackUrl: pasted })
-                .pipe(
-                  Effect.mapError(() =>
-                    fail(
-                      "Claude didn't accept that address. Paste the address your browser went to after you approved, or start again.",
-                    ),
-                  ),
-                );
-              // The CLI reconnects after its own callback page, but not after a pasted address.
-              yield* liveQuery.query
-                .reconnectMcpServer(server)
-                .pipe(
-                  Effect.mapError(() =>
-                    fail(
-                      `Signed in, but ${server} didn't reconnect. Restart the agent session to use it.`,
-                    ),
-                  ),
-                );
-            }),
-          },
           stopTask: Effect.fn("ClaudeAdapterV2.stopTask")(function* ({ providerThread, taskId }) {
             const liveQuery = yield* Ref.get(queryContext);
             const task = (yield* Ref.get(sessionSubagentsByTaskId)).get(taskId);
@@ -763,148 +610,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
                         driver: CLAUDE_PROVIDER,
                         requestId: requestInput.requestId,
-                        cause,
-                      }),
-                ),
-              ),
-          ),
-          readThreadSnapshot: (snapshotInput) =>
-            Effect.fail(
-              new ProviderAdapter.ProviderAdapterReadThreadSnapshotError({
-                driver: CLAUDE_PROVIDER,
-                providerThreadId: snapshotInput.providerThread.id,
-                cause: "Claude V2 adapter does not implement snapshots.",
-              }),
-            ),
-          prepareRollback: Effect.fn("ClaudeAdapterV2.prepareRollback")(
-            function* (rollbackInput) {
-              const nativeThreadId = yield* getNativeThreadId(rollbackInput.providerThread);
-              const expectedRetainedHead =
-                yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
-              if (rollbackInput.target.type === "provider_turn" && expectedRetainedHead === null) {
-                return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                  driver: CLAUDE_PROVIDER,
-                  providerThreadId: rollbackInput.providerThread.id,
-                  cause: "The retained Claude turn has no saved resume marker.",
-                });
-              }
-              return {
-                checkpointId: rollbackInput.target.checkpointId,
-                nativeThreadId,
-                originalHead: rollbackInput.expectedOriginalHead,
-                firstRemovedTurn: rollbackInput.firstRemovedTurn,
-                expectedRetainedHead,
-                ...(rollbackInput.target.type === "thread_start" && expectedRetainedHead === null
-                  ? { replacementSessionId: yield* queryRunner.allocateSessionId }
-                  : {}),
-              };
-            },
-            (effect, rollbackInput) =>
-              effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                      driver: CLAUDE_PROVIDER,
-                      providerThreadId: rollbackInput.providerThread.id,
-                      cause,
-                    }),
-                ),
-              ),
-          ),
-          rollbackThread: Effect.fn("ClaudeAdapterV2.rollbackThread")(
-            function* (rollbackInput) {
-              const currentTurn = yield* Ref.get(activeTurn);
-              if (currentTurn !== null) {
-                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: CLAUDE_PROVIDER,
-                  detail: `Cannot roll back Claude provider thread ${rollbackInput.providerThread.id} while provider turn ${currentTurn.providerTurnId} is active.`,
-                });
-              }
-
-              const nativeThreadId = yield* getNativeThreadId(rollbackInput.providerThread);
-              yield* ctx.ops.closeLiveQueryForNativeThread(nativeThreadId);
-              // The rewound history may no longer hold the turns that carried app notes.
-              deliveredAppContext.set(nativeThreadId, new Map());
-              const now = yield* DateTime.now;
-              const boundary = rollbackInput.boundary;
-              if (
-                boundary !== undefined &&
-                (boundary.nativeThreadId !== nativeThreadId ||
-                  boundary.checkpointId !== rollbackInput.target.checkpointId)
-              ) {
-                return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                  driver: CLAUDE_PROVIDER,
-                  providerThreadId: rollbackInput.providerThread.id,
-                  cause: "The saved Claude rollback boundary is invalid.",
-                });
-              }
-              const resumeSessionAt =
-                boundary === undefined
-                  ? yield* resolveClaudeRollbackResumeSessionAt(rollbackInput)
-                  : boundary.expectedRetainedHead;
-
-              if (rollbackInput.target.type === "thread_start" && resumeSessionAt === null) {
-                const resetNativeThreadId =
-                  boundary?.replacementSessionId ?? (yield* queryRunner.allocateSessionId);
-                return {
-                  providerThread: {
-                    ...makeProviderThread({
-                      idAllocator,
-                      providerInstanceId: adapterOptions.instanceId,
-                      appThreadId: rollbackInput.providerThread.appThreadId,
-                      ...(rollbackInput.providerThread.ownerNodeId === null
-                        ? {}
-                        : { ownerNodeId: rollbackInput.providerThread.ownerNodeId }),
-                      providerSessionId: input.providerSessionId,
-                      nativeThreadId: resetNativeThreadId,
-                      ...(rollbackInput.providerThread.forkedFrom === null
-                        ? {}
-                        : { forkedFrom: rollbackInput.providerThread.forkedFrom }),
-                      now,
-                    }),
-                    handoffIds: rollbackInput.providerThread.handoffIds,
-                  },
-                  messages: [],
-                  runtimeRequests: [],
-                };
-              }
-
-              const { claudeDeliveredAppContext: _delivered, ...nativeMetadata } =
-                rollbackInput.providerThread.nativeMetadata ?? {};
-              return {
-                providerThread: {
-                  ...rollbackInput.providerThread,
-                  ...(rollbackInput.providerThread.nativeMetadata === null
-                    ? {}
-                    : { nativeMetadata }),
-                  providerSessionId: input.providerSessionId,
-                  nativeConversationHeadRef:
-                    resumeSessionAt === null
-                      ? null
-                      : {
-                          driver: CLAUDE_PROVIDER,
-                          nativeId: resumeSessionAt,
-                          strength: "weak" as const,
-                        },
-                  status: "idle" as const,
-                  lastRunOrdinal: rollbackInput.target.appRunOrdinal || null,
-                  ...(rollbackInput.target.type === "thread_start"
-                    ? { firstRunOrdinal: null }
-                    : {}),
-                  updatedAt: now,
-                },
-                messages: [],
-                runtimeRequests: [],
-              };
-            },
-            (effect, rollbackInput) =>
-              effect.pipe(
-                Effect.mapError((cause) =>
-                  isProviderAdapterRollbackThreadError(cause)
-                    ? cause
-                    : new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                        driver: CLAUDE_PROVIDER,
-                        providerThreadId: rollbackInput.providerThread.id,
                         cause,
                       }),
                 ),

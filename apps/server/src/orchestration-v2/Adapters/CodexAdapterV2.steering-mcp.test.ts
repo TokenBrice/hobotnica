@@ -6,12 +6,10 @@ import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexReplay from "effect-codex-app-server/replay";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Predicate from "effect/Predicate";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
-import { CODEX_THREAD_CONFIG } from "./codexTurnStart.ts";
 import {
   CODEX_TEST_MODEL_SELECTION,
   makeCodexTestTurnInput,
@@ -369,104 +367,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }),
   );
 
-  it.effect("signs a Codex MCP server in only while it isn't connected in the thread", () =>
-    Effect.gen(function* () {
-      const nativeThreadId = "mcp-sign-in-thread";
-      const status = (
-        id: number,
-        runtimeStatus: string,
-      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
-        {
-          type: "expect_outbound",
-          label: "mcpServerStatus/list",
-          frame: {
-            id,
-            method: "mcpServerStatus/list",
-            params: { serverName: "linear", threadId: nativeThreadId, detail: "toolsAndAuthOnly" },
-          },
-        },
-        {
-          type: "emit_inbound",
-          label: "mcpServerStatus/list",
-          frame: {
-            id,
-            result: {
-              data: [
-                {
-                  name: "linear",
-                  runtimeStatus,
-                  authStatus: "oAuth",
-                  tools: {},
-                  resources: [],
-                  resourceTemplates: [],
-                },
-              ],
-            },
-          },
-        },
-      ];
-      const authorizationUrl =
-        "https://linear.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A50123%2Fcallback%2Fabc&state=s1";
-      const harness = yield* makeCodexReplayHarness(
-        makeCodexReplayTranscript({
-          scenario: "codex-mcp-sign-in",
-          entries: [
-            ...codexReplayPreamble({
-              nativeThreadId,
-              nativeTurnId: "unused",
-              prompt: "work",
-            }).slice(0, 5),
-            ...status(3, "connected"),
-            ...status(4, "authenticationRequired"),
-            {
-              type: "expect_outbound",
-              label: "mcpServer/oauth/login",
-              frame: {
-                id: 5,
-                method: "mcpServer/oauth/login",
-                params: { name: "linear", threadId: nativeThreadId },
-              },
-            },
-            {
-              type: "emit_inbound",
-              label: "mcpServer/oauth/login",
-              frame: { id: 5, result: { authorizationUrl } },
-            },
-            // A browser on Codex's machine reached its callback page before anything was pasted.
-            {
-              type: "emit_inbound",
-              label: "mcpServer/oauthLogin/completed",
-              frame: {
-                method: "mcpServer/oauthLogin/completed",
-                params: { name: "linear", threadId: nativeThreadId, success: true },
-              },
-            },
-          ],
-        }),
-      );
-      const mcpSignIn = harness.runtime.mcpSignIn;
-      assert.isDefined(mcpSignIn);
-      const input = { providerThread: harness.providerThread, server: "linear" };
-      assert.deepEqual(yield* mcpSignIn.start(input), { authorizationUrl: null });
-      assert.deepEqual(yield* mcpSignIn.start(input), { authorizationUrl });
-      yield* mcpSignIn.complete({
-        ...input,
-        callbackUrl: "127.0.0.1:50123/callback/abc?code=c1&state=s1",
-      });
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
-  );
-
   it.effect.each(["before", "during"] as const)(
-    "surfaces a user MCP server that fails to start %s the turn, with a sign-in when it needs one",
+    "surfaces a user MCP server that fails to start %s the turn",
     (timing) =>
       Effect.gen(function* () {
         const nativeThreadId = "mcp-startup-failed-thread";
@@ -559,12 +461,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.firstTerminal;
         const notices = harness.events.flatMap((event) =>
           event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
-            ? [[event.turnItem.title, event.turnItem.mcpSignIn?.server ?? null]]
+            ? [[event.turnItem.title, event.turnItem.message]]
             : [],
         );
         assert.deepEqual(notices, [
-          ["MCP server example_mcp failed to start", null],
-          ["MCP server login_mcp failed to start", "login_mcp"],
+          ["MCP server example_mcp failed to start", startupError],
+          [
+            "MCP server login_mcp failed to start",
+            "The login_mcp MCP server is not logged in. Run `codex mcp login login_mcp`.",
+          ],
         ]);
       }).pipe(
         Effect.provide(
@@ -576,138 +481,5 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         ),
       ),
-  );
-
-  const MCP_APP_RESOURCE = "ui://weather/dashboard";
-
-  const MCP_APP_HTML = "<!doctype html><html><body><p>Weather</p><script>1</script></body></html>";
-
-  it.effect("resumes an unloaded native thread and retries an MCP resource read", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const scenario = "mcp-resource-thread-recovery";
-        const nativeThreadId = `native-${scenario}`;
-        const preamble = codexReplayPreamble({
-          nativeThreadId,
-          nativeTurnId: "unused-turn",
-          prompt: "unused-prompt",
-        }).slice(0, 5);
-
-        const resourceResult = {
-          contents: [
-            {
-              uri: MCP_APP_RESOURCE,
-              mimeType: "text/html;profile=mcp-app",
-              text: MCP_APP_HTML,
-              _meta: { ui: { csp: { connectDomains: ["https://api.weather.test"] } } },
-            },
-          ],
-        };
-
-        const transcript = makeCodexReplayTranscript({
-          scenario,
-          entries: [
-            ...preamble,
-            {
-              type: "expect_outbound",
-              label: "initial MCP resource read",
-              frame: {
-                id: 3,
-                method: "mcpServer/resource/read",
-                params: {
-                  threadId: nativeThreadId,
-                  server: "weather",
-                  uri: MCP_APP_RESOURCE,
-                },
-              },
-            },
-            {
-              type: "emit_inbound",
-              label: "native thread is unloaded",
-              frame: {
-                id: 3,
-                error: {
-                  code: -32600,
-                  message: `thread not found: ${nativeThreadId}`,
-                },
-              },
-            },
-            {
-              type: "expect_outbound",
-              label: "resume unloaded native thread",
-              frame: {
-                id: 4,
-                method: "thread/resume",
-                params: {
-                  threadId: nativeThreadId,
-                  excludeTurns: true,
-                  config: CODEX_THREAD_CONFIG,
-                },
-              },
-            },
-            {
-              type: "emit_inbound",
-              label: "native thread resumed",
-              frame: {
-                id: 4,
-                result: {
-                  thread: { id: nativeThreadId, updatedAt: 1782622450 },
-                },
-              },
-            },
-            {
-              type: "expect_outbound",
-              label: "retry MCP resource read",
-              frame: {
-                id: 5,
-                method: "mcpServer/resource/read",
-                params: {
-                  threadId: nativeThreadId,
-                  server: "weather",
-                  uri: MCP_APP_RESOURCE,
-                },
-              },
-            },
-            {
-              type: "emit_inbound",
-              label: "MCP resource read succeeds",
-              frame: { id: 5, result: resourceResult },
-            },
-          ],
-        });
-
-        const resumeParams: Array<unknown> = [];
-        const harness = yield* makeCodexReplayHarness(transcript, undefined, (method, params) =>
-          Effect.sync(() => {
-            if (method === "thread/resume") resumeParams.push(params);
-          }),
-        );
-        const mcpApps = harness.runtime.mcpApps;
-        assert.ok(mcpApps, "Codex runtime should expose MCP apps");
-
-        const result = yield* mcpApps.readResource({
-          providerThread: harness.providerThread,
-          server: "weather",
-          uri: MCP_APP_RESOURCE,
-        });
-
-        assert.deepEqual(result, resourceResult);
-        // The shared app-server session's cwd and model belong to whichever thread opened it.
-        // Codex must resume this thread with its own saved cwd, or it loads another
-        // project's MCP servers and drops this project's.
-        assert.equal(resumeParams.length, 1);
-        assert.ok(!Predicate.hasProperty(resumeParams[0], "cwd"), "resume must not send a cwd");
-        assert.ok(!Predicate.hasProperty(resumeParams[0], "model"), "resume must not send a model");
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
-    ),
   );
 });

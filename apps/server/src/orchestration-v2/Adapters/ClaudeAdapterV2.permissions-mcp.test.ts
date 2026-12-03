@@ -1497,45 +1497,21 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     return { harness, item: item!, mcpRequests };
   });
 
-  it.effect(
-    "leaves a plain MCP tool row when mcpApps capture is disabled while still listing and calling MCP tools",
-    () =>
-      Effect.gen(function* () {
-        const { harness, item, mcpRequests } = yield* runClaudeMcpAppToolTurn(MCP_APP_CAPABILITIES);
-        assert.isUndefined(mcpAppFromToolItem(item));
-
-        const mcpApps = harness.runtime.mcpApps;
-        if (mcpApps === undefined) throw new Error("Claude runtime must expose MCP Apps.");
-        const [tool, appOnlyTool] = yield* mcpApps.listTools({
-          providerThread: harness.providerThread,
-          server: "probe.server",
-        });
-        assert.deepInclude(tool, { name: "show_weather", inputSchema: { type: "object" } });
-        assert.deepInclude(appOnlyTool, {
-          annotations: { readOnlyHint: true, destructiveHint: false },
-        });
-        const result = yield* mcpApps.callTool({
-          providerThread: harness.providerThread,
-          server: "probe.server",
-          tool: "refresh_weather",
-          arguments: {},
-        });
-        assert.deepEqual(result, { content: [{ type: "text", text: "refreshed" }] });
-        assert.deepEqual(mcpRequests.at(-1), {
-          tool: "mcp__probe_server__refresh_weather",
-          arguments: {},
-        });
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
+  it.effect("leaves a plain MCP tool row when MCP app capture is disabled", () =>
+    Effect.gen(function* () {
+      const { item } = yield* runClaudeMcpAppToolTurn(MCP_APP_CAPABILITIES);
+      assert.isUndefined(mcpAppFromToolItem(item));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
         ),
       ),
+    ),
   );
 
   it.effect.each([
@@ -1598,299 +1574,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  it.effect.each([
-    { case: "no permission rules", rules: [], called: true, readOnly: true },
-    {
-      case: "an exact ask rule",
-      rules: [{ behavior: "ask", rule: "mcp__probe_server__refresh_weather" }],
-      called: true,
-      readOnly: false,
-    },
-    {
-      case: "a tool glob ask rule",
-      rules: [{ behavior: "ask", rule: "mcp__probe_server__refresh_*" }],
-      called: true,
-      readOnly: false,
-    },
-    {
-      case: "an all-servers ask rule",
-      rules: [{ behavior: "ask", rule: "mcp__*" }],
-      called: true,
-      readOnly: false,
-    },
-    {
-      case: "an exact deny rule",
-      rules: [{ behavior: "deny", rule: "mcp__probe_server__refresh_weather" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a server-wide deny rule",
-      rules: [{ behavior: "deny", rule: "mcp__probe_server" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a server wildcard deny rule",
-      rules: [{ behavior: "deny", rule: "mcp__probe_server__*" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a deny rule with a server-part wildcard",
-      rules: [{ behavior: "deny", rule: "mcp__*__refresh_weather" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a deny rule naming a prefix of the server's name",
-      rules: [{ behavior: "deny", rule: "mcp__probe" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a deny rule for this tool on a server alias T3 can't list",
-      rules: [{ behavior: "deny", rule: "mcp__probe_alias__refresh_weather" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a server-wide deny rule for a server whose name contains __",
-      rules: [{ behavior: "deny", rule: "mcp__finance__prod" }],
-      server: "finance__prod",
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a deny rule naming the first part of a tool name containing __",
-      rules: [{ behavior: "deny", rule: "mcp__gw_example_com__refresh" }],
-      tool: "refresh__weather",
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a deny rule whose server wildcard spans part of a tool name containing __",
-      rules: [{ behavior: "deny", rule: "mcp__gw*__weather" }],
-      tool: "refresh__weather",
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a deny rule with a parenthesized specifier",
-      rules: [{ behavior: "deny", rule: "mcp__probe_server__refresh_weather(city:Oslo)" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a deny rule a managed policy switched off",
-      rules: [
-        { behavior: "deny", rule: "mcp__probe_server__refresh_weather", notInEffect: true },
-        { behavior: "ask", rule: "mcp__probe_server", notInEffect: true },
-      ],
-      called: true,
-      readOnly: true,
-    },
-    {
-      case: "a server-wide deny rule for an alias containing __",
-      rules: [{ behavior: "deny", rule: "mcp__finance__prod" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "a deny rule for this tool on an alias containing __",
-      rules: [{ behavior: "deny", rule: "mcp__finance__prod__refresh_weather" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "an ask rule naming another tool, which may be a server-wide alias rule",
-      rules: [{ behavior: "ask", rule: "mcp__probe_server__refresh" }],
-      called: true,
-      readOnly: false,
-    },
-    {
-      case: "a deny wildcard that may match only a server alias",
-      rules: [{ behavior: "deny", rule: "*notion*" }],
-      called: false,
-      readOnly: false,
-    },
-    {
-      case: "an ask rule for every tool",
-      rules: [{ behavior: "ask", rule: "*" }],
-      called: true,
-      readOnly: false,
-    },
-    {
-      case: "rules that cannot cover an MCP tool",
-      rules: [
-        { behavior: "ask", rule: "Bash" },
-        { behavior: "deny", rule: "Read(./secrets/**)" },
-        { behavior: "allow", rule: "mcp__probe_server__refresh_weather" },
-      ],
-      called: true,
-      readOnly: true,
-    },
-    {
-      case: "permission rules that cannot be read",
-      rules: "unreadable",
-      called: false,
-      readOnly: false,
-    },
-  ] as const)("applies Claude's permission rules to MCP app calls with $case", (testCase) =>
-    Effect.gen(function* () {
-      const server = "server" in testCase ? testCase.server : PROBE_SERVER_STATUS.name;
-      const tool = "tool" in testCase ? testCase.tool : "refresh_weather";
-      const { harness, mcpRequests } = yield* runClaudeMcpAppToolTurn(MCP_APP_CAPABILITIES, {
-        mcpServerStatus: Effect.succeed([
-          {
-            ...PROBE_SERVER_STATUS,
-            name: server,
-            tools: [{ ...PROBE_SERVER_STATUS.tools[1], name: tool }],
-          },
-        ]),
-        listPermissionRules:
-          testCase.rules === "unreadable"
-            ? Effect.fail(
-                new ClaudeAgentSdkQueryRunnerError({
-                  method: "listPermissionRules",
-                  cause: new Error("Unsupported control request subtype"),
-                }),
-              )
-            : Effect.succeed(testCase.rules),
-      });
-      const mcpApps = harness.runtime.mcpApps!;
-      const target = { providerThread: harness.providerThread, server };
-      const [listed] = yield* mcpApps.listTools(target);
-      assert.deepEqual(
-        listed?.annotations,
-        testCase.readOnly
-          ? { readOnlyHint: true, destructiveHint: false }
-          : { destructiveHint: false },
-      );
-      const exit = yield* Effect.exit(mcpApps.callTool({ ...target, tool, arguments: {} }));
-      assert.equal(Exit.isSuccess(exit), testCase.called);
-      assert.equal(
-        mcpRequests.some(
-          (request) => typeof request === "object" && request !== null && "arguments" in request,
-        ),
-        testCase.called,
-      );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
-  );
-
-  it.effect("refuses app requests Claude Code could route to an overlapping server", () =>
-    Effect.gen(function* () {
-      // Claude Code 2.1.303 runs `mcp__probe__server__refresh_weather` on `probe`.
-      const { harness, item, mcpRequests } = yield* runClaudeMcpAppToolTurn(
-        MCP_APP_CAPABILITIES,
-        {
-          mcpServerStatus: Effect.succeed([
-            { ...PROBE_SERVER_STATUS, name: "probe__server" },
-            {
-              name: "probe",
-              status: "connected",
-              tools: [{ name: "refresh_weather", _meta: { ui: { visibility: ["app"] } } }],
-            },
-          ]),
-        },
-        "mcp__probe__server__show_weather",
-      );
-      assert.isUndefined(mcpAppFromToolItem(item));
-      const callExit = yield* Effect.exit(
-        harness.runtime.mcpApps!.callTool({
-          providerThread: harness.providerThread,
-          server: "probe__server",
-          tool: "refresh_weather",
-          arguments: {},
-        }),
-      );
-      // A forged app reference may name either overlapping server.
-      const readExit = yield* Effect.exit(
-        harness.runtime.mcpApps!.readResource({
-          providerThread: harness.providerThread,
-          server: "probe",
-          uri: "ui://probe/weather.html",
-        }),
-      );
-      assert.isTrue(Exit.isFailure(callExit));
-      assert.isTrue(Exit.isFailure(readExit));
-      assert.deepEqual(mcpRequests, []);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
-  );
-
-  it.effect("refuses an app call whose Claude tool name matches two tools on its server", () =>
-    Effect.gen(function* () {
-      const { harness, mcpRequests } = yield* runClaudeMcpAppToolTurn(MCP_APP_CAPABILITIES, {
-        mcpServerStatus: Effect.succeed([
-          {
-            ...PROBE_SERVER_STATUS,
-            tools: [
-              ...PROBE_SERVER_STATUS.tools,
-              { name: "refresh.weather", _meta: { ui: { visibility: ["app"] } } },
-            ],
-          },
-        ]),
-      });
-      const exit = yield* Effect.exit(
-        harness.runtime.mcpApps!.callTool({
-          providerThread: harness.providerThread,
-          server: "probe.server",
-          tool: "refresh_weather",
-          arguments: {},
-        }),
-      );
-      assert.isTrue(Exit.isFailure(exit));
-      assert.notDeepInclude(mcpRequests, {
-        tool: "mcp__probe_server__refresh_weather",
-        arguments: {},
-      });
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
-  );
-
   it.effect("keeps a plain MCP tool row when the Claude CLI lacks MCP Apps support", () =>
     Effect.gen(function* () {
-      const { harness, item, mcpRequests } = yield* runClaudeMcpAppToolTurn([]);
+      const { item, mcpRequests } = yield* runClaudeMcpAppToolTurn([]);
       assert.isUndefined(mcpAppFromToolItem(item));
-      assert.deepEqual(mcpRequests, []);
-      const exit = yield* Effect.exit(
-        harness.runtime.mcpApps!.callTool({
-          providerThread: harness.providerThread,
-          server: "probe.server",
-          tool: "refresh_weather",
-          arguments: {},
-        }),
-      );
-      assert.isTrue(Exit.isFailure(exit));
       assert.deepEqual(mcpRequests, []);
     }).pipe(
       Effect.scoped,
@@ -1950,11 +1637,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const signIns = harness.events.flatMap((event) =>
         event.type === "turn_item.updated" &&
         event.turnItem.type === "system_notice" &&
-        event.turnItem.mcpSignIn !== undefined
-          ? [event.turnItem.mcpSignIn.server]
+        event.turnItem.title?.endsWith(" needs a sign-in")
+          ? [event.turnItem.message]
           : [],
       );
-      assert.deepEqual(signIns, ["linear"]);
+      assert.deepEqual(signIns, [
+        "The linear MCP server needs a sign-in before Claude can use it.",
+      ]);
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -2017,7 +1706,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               (event) =>
                 event.type === "turn_item.updated" &&
                 event.turnItem.type === "system_notice" &&
-                event.turnItem.mcpSignIn !== undefined,
+                event.turnItem.title === "MCP server linear needs a sign-in",
             ).length,
           );
         });

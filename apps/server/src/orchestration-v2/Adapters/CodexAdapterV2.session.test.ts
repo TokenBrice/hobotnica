@@ -903,7 +903,6 @@ describe("CodexAdapterV2 session initialize", () => {
         ["notification", "thread/settings/updated"],
         ["notification", "model/rerouted"],
         ["notification", "mcpServer/startupStatus/updated"],
-        ["notification", "mcpServer/oauthLogin/completed"],
         ["notification", "hook/completed"],
         ["notification", "turn/started"],
         ["notification", "thread/goal/updated"],

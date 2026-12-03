@@ -278,8 +278,6 @@ function makeRestartAdapter(
               }
             }),
           respondToRuntimeRequest: () => Effect.void,
-          readThreadSnapshot: () => Effect.die("unused readThreadSnapshot"),
-          rollbackThread: () => Effect.die("unused rollbackThread"),
           forkThread: () => Effect.die("unused forkThread"),
         };
       }),

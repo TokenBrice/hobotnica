@@ -1,10 +1,6 @@
-import { field } from "../unknownField.ts";
 import type { SDKAssistantMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import {
-  isCompactionCommandMessage,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ProviderTurn,
-} from "@hobotnica/contracts";
+import { field } from "../unknownField.ts";
+import { type OrchestrationV2ProviderThread } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -81,22 +77,6 @@ export const getNativeThreadId = Effect.fnUntraced(function* (
 
 const isSyntheticClaudeTurnId = (nativeTurnId: string): boolean => nativeTurnId.startsWith("turn:");
 
-const claudeTurnCursor = (turn: OrchestrationV2ProviderTurn): string | null => {
-  const ref = turn.nativeTurnRef;
-  return ref !== null &&
-    ref.driver === CLAUDE_PROVIDER &&
-    ref.nativeId !== null &&
-    !isSyntheticClaudeTurnId(ref.nativeId)
-    ? ref.nativeId
-    : null;
-};
-
-const isTerminalProviderTurn = (turn: OrchestrationV2ProviderTurn): boolean =>
-  turn.status === "completed" ||
-  turn.status === "interrupted" ||
-  turn.status === "failed" ||
-  turn.status === "cancelled";
-
 export const getNativeConversationHeadId = Effect.fnUntraced(function* (
   providerThread: OrchestrationV2ProviderThread,
 ) {
@@ -159,55 +139,6 @@ export const resolveClaudeForkUpToMessageId = Effect.fn("ClaudeAdapterV2.resolve
     });
   },
 );
-
-export const resolveClaudeRollbackResumeSessionAt = Effect.fn(
-  "ClaudeAdapterV2.resolveRollbackResumeSessionAt",
-)(function* (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) {
-  switch (input.target.type) {
-    case "thread_start":
-      return input.providerThread.nativeMetadata?.forkHeadMessageId ?? null;
-    case "provider_turn": {
-      const target = input.target;
-      if (target.providerTurn.providerThreadId !== input.providerThread.id) {
-        return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-          driver: CLAUDE_PROVIDER,
-          providerThreadId: input.providerThread.id,
-          cause: `Cannot roll back Claude thread ${input.providerThread.id} to provider turn ${target.providerTurn.id}: target turn belongs to provider thread ${target.providerTurn.providerThreadId}.`,
-        });
-      }
-
-      const cursor = claudeTurnCursor(target.providerTurn);
-      if (cursor !== null) {
-        return cursor;
-      }
-
-      const providerTurnsAfterTarget = input.providerThreadTurns.filter(
-        (turn) => turn.ordinal > target.providerTurn.ordinal && isTerminalProviderTurn(turn),
-      );
-      if (providerTurnsAfterTarget.length === 0) {
-        return null;
-      }
-
-      // Only compaction can be omitted without dropping a retained user prompt.
-      if (target.message !== undefined && isCompactionCommandMessage(target.message)) {
-        const earlierTurn = input.providerThreadTurns
-          .filter((turn) => turn.ordinal < target.providerTurn.ordinal)
-          .toSorted((left, right) => left.ordinal - right.ordinal)
-          .at(-1);
-        const earlierCursor = earlierTurn === undefined ? null : claudeTurnCursor(earlierTurn);
-        if (earlierCursor != null) {
-          return earlierCursor;
-        }
-      }
-
-      return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-        driver: CLAUDE_PROVIDER,
-        providerThreadId: input.providerThread.id,
-        cause: `Cannot roll back Claude thread ${input.providerThread.id} to provider turn ${target.providerTurn.id}: no SDK assistant message cursor was recorded for that turn.`,
-      });
-    }
-  }
-});
 
 /** Claude writes blocks separately with stop_reason null until the last.
  * Missing stop_reason keeps the turn open; pre-tool text is not the reply. */

@@ -11803,8 +11803,6 @@ const quotaAdapters = [...testProviderInstances, shadowProviderInstance].map(
               steerTurn: () => Effect.void,
               interruptTurn: () => Effect.void,
               respondToRuntimeRequest: () => Effect.void,
-              readThreadSnapshot: () => Effect.die("unused"),
-              rollbackThread: () => Effect.die("unused"),
               forkThread: () => Effect.die("unused"),
             };
           }),

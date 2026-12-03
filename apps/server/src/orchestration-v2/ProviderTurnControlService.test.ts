@@ -289,8 +289,6 @@ it.effect.each(["terminal event", "timeout"] as const)(
         steerTurn: () => Effect.die("unused steerTurn"),
         interruptTurn: ({ providerThread: target }) => Ref.set(interruptedThread, target),
         respondToRuntimeRequest: () => Effect.die("unused respondToRuntimeRequest"),
-        readThreadSnapshot: () => Effect.die("unused readThreadSnapshot"),
-        rollbackThread: () => Effect.die("unused rollbackThread"),
         forkThread: () => Effect.die("unused forkThread"),
       };
       const layerProjection = layerProjectionStore((_threadId, target) =>

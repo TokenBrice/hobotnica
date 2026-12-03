@@ -270,8 +270,6 @@ function makeLifecycleAdapter(input: {
           steerTurn: () => Effect.void,
           interruptTurn: () => Effect.void,
           respondToRuntimeRequest: () => Effect.void,
-          readThreadSnapshot: () => Effect.die("readThreadSnapshot unused"),
-          rollbackThread: () => Effect.die("rollbackThread unused"),
           forkThread: () => Effect.die("forkThread unused"),
         };
         return runtime;

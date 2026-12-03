@@ -31,7 +31,6 @@ import {
   codexFailureItemKey,
   codexFailureItemId,
 } from "./CodexAdapterV2.failures.ts";
-import { codexMcpStartupNeedsSignIn } from "./CodexAdapterV2.protocol.ts";
 import { codexTimestamp } from "./CodexAdapterV2.threads.ts";
 import {
   nonEmptyText,
@@ -53,7 +52,6 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
     reroutedTurnModels,
     startingMcpServers,
     mcpStartupFailures,
-    mcpSignIns,
     pendingRootTurns,
     goalHolds,
     continuedRuns,
@@ -259,7 +257,6 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
       if (payload.status === "failed") {
         failures.set(payload.name, {
           message: payload.error?.trim() || `MCP server ${payload.name} failed to start.`,
-          signIn: codexMcpStartupNeedsSignIn(payload),
         });
         mcpStartupFailures.set(payload.threadId, failures);
       } else {
@@ -269,14 +266,6 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
       }
       const context = yield* ops.findActiveTurnByNativeThreadId(payload.threadId);
       if (context !== undefined) yield* ops.emitMcpStartupFailures(context);
-    });
-
-  const onMcpLoginCompleted: CodexOps["onMcpLoginCompleted"] = (payload) =>
-    Effect.suspend(() => {
-      const signIn = mcpSignIns.get(payload.name);
-      return signIn === undefined
-        ? Effect.void
-        : Deferred.succeed(signIn.succeeded, payload.success).pipe(Effect.asVoid);
     });
 
   const onHookCompleted: CodexOps["onHookCompleted"] = (payload) =>
@@ -1076,7 +1065,6 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
     onThreadSettingsUpdated,
     onModelRerouted,
     onMcpStartupStatusUpdated,
-    onMcpLoginCompleted,
     onHookCompleted,
     onTurnStarted,
     onGoalUpdated,
@@ -1099,7 +1087,6 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
     | "onThreadSettingsUpdated"
     | "onModelRerouted"
     | "onMcpStartupStatusUpdated"
-    | "onMcpLoginCompleted"
     | "onHookCompleted"
     | "onTurnStarted"
     | "onGoalUpdated"

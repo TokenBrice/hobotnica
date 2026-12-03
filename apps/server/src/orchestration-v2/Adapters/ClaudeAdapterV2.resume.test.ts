@@ -6,7 +6,6 @@ import { beforeEach, vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  CheckpointId,
   MessageId,
   NodeId,
   OrchestrationV2ProviderThread,
@@ -1422,119 +1421,42 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  const makeRollbackHarness = makeWakeHarnessWithOptions({
-    close: (sdkMessages) => Queue.shutdown(sdkMessages),
-  });
-
-  it.effect.each([
-    { kind: "fork with inherited head", fork: true, headMessageId: "remapped-inherited-head" },
-    { kind: "fork without recorded head", fork: true, headMessageId: undefined },
-    { kind: "ordinary thread", fork: false, headMessageId: undefined },
-  ])("rolls back the first run of a $kind", ({ fork, headMessageId }) =>
+  it.effect("records the main-thread assistant cursor when a subagent frame comes last", () =>
     Effect.gen(function* () {
-      let allocations = 0;
       const harness = yield* makeWakeHarnessWithOptions({
         close: (sdkMessages) => Queue.shutdown(sdkMessages),
-        freshQueueOnReopen: true,
-        allocateSessionId: Effect.sync(() =>
-          allocations++ === 0 ? WAKE_NATIVE_SESSION : "fresh-native-session",
-        ),
-        forkSession: () =>
-          Effect.succeed({
-            sessionId: WAKE_NATIVE_SESSION,
-            ...(headMessageId === undefined ? {} : { headMessageId }),
-          }),
       });
-      const providerThread = fork
-        ? yield* harness.runtime.forkThread({
-            sourceProviderThread: {
-              ...harness.providerThread,
-              nativeThreadRef: {
-                driver: CLAUDE_PROVIDER,
-                nativeId: "source-native-session",
-                strength: "strong",
-              },
-            },
-            targetThreadId: harness.threadId,
-          })
-        : harness.providerThread;
-      const turnInput = makeClaudeTestTurnInput({
-        threadId: harness.threadId,
-        providerThread,
-        now: yield* DateTime.now,
-        attemptId: RunAttemptId.make("first-run"),
-        text: "This run will be rolled back.",
-        attachments: [],
-        nativeThreadHasTurns: false,
-      });
-      yield* harness.runtime.startTurn(turnInput);
-      yield* harness.offerAndWait(
-        makeAssistantTextFrame({ uuid: "own-run-message", text: "Discard this answer." }),
+      const now = yield* DateTime.now;
+      const mainUuid = "00000000-0000-4000-8000-000000000641";
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-cursor-main"),
+          text: "Continue.",
+          attachments: [],
+        }),
       );
-      yield* harness.offerAndWait(
-        makeResultFrame({ uuid: "own-run-result", result: "Discard this answer." }),
-      );
-      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
-      const completed = harness.events.findLast(
-        (event) => event.type === "provider_thread.updated",
-      );
-      assert.equal(completed?.type, "provider_thread.updated");
-      if (completed?.type !== "provider_thread.updated") return;
-      assert.equal(completed.providerThread.firstRunOrdinal, 1);
+      yield* Queue.offerAll(harness.sdkMessages, [
+        // Claude reports the model it ran, which can differ from the one requested.
+        makeAssistantTextFrame({
+          uuid: mainUuid,
+          text: "Delegating.",
+          model: "claude-opus-4-5-20251101",
+        }),
+        makeAssistantErrorFrame({
+          uuid: "00000000-0000-4000-8000-000000000642",
+          error: undefined,
+          parentToolUseId: "toolu_subagent",
+        }),
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000643", result: "Done." }),
+      ]);
+      yield* Queue.take(harness.terminalReceipts);
 
-      const rollbackInput = {
-        providerThread: completed.providerThread,
-        target: {
-          type: "thread_start",
-          checkpointId: CheckpointId.make("checkpoint-before-first-run"),
-          appRunOrdinal: 0,
-        },
-        providerThreadTurns: [lastProviderTurn(harness.events)],
-      } as const;
-      const checkpoint = yield* harness.runtime.prepareRollback!({
-        ...rollbackInput,
-        firstRemovedTurn: "own-run-message",
-        expectedOriginalHead: "own-run-message",
-      });
-      const first = yield* harness.runtime.rollbackThread({
-        ...rollbackInput,
-        boundary: checkpoint,
-      });
-      const rolledBack = yield* harness.runtime.rollbackThread({
-        ...rollbackInput,
-        boundary: checkpoint,
-      });
-      assert.equal(
-        rolledBack.providerThread.nativeThreadRef?.nativeId,
-        first.providerThread.nativeThreadRef?.nativeId,
-      );
-      assert.equal(allocations, headMessageId === undefined ? 2 : 1);
-      assert.equal(
-        rolledBack.providerThread.forkedFrom?.providerThreadId,
-        providerThread.forkedFrom?.providerThreadId,
-      );
-      yield* harness.runtime.startTurn({
-        ...turnInput,
-        attemptId: RunAttemptId.make("after-rollback"),
-        providerThread: rolledBack.providerThread,
-        providerTurnOrdinal: 2,
-        nativeThreadHasTurns: false,
-      });
-      const options = harness.getOpenedOptions();
-      assert.equal(harness.processQueues.length, 2);
-      if (headMessageId !== undefined) {
-        assert.equal(rolledBack.providerThread.nativeThreadRef?.nativeId, WAKE_NATIVE_SESSION);
-        assert.equal(rolledBack.providerThread.nativeConversationHeadRef?.nativeId, headMessageId);
-        assert.equal(options?.resume, WAKE_NATIVE_SESSION);
-        assert.equal(options?.resumeSessionAt, headMessageId);
-        assert.isUndefined(options?.sessionId);
-      } else {
-        assert.equal(rolledBack.providerThread.nativeThreadRef?.nativeId, "fresh-native-session");
-        assert.isNull(rolledBack.providerThread.nativeConversationHeadRef);
-        assert.equal(options?.sessionId, "fresh-native-session");
-        assert.isUndefined(options?.resume);
-        assert.isUndefined(options?.resumeSessionAt);
-      }
+      const providerTurn = lastProviderTurn(harness.events);
+      assert.equal(providerTurn.nativeTurnRef?.nativeId, mainUuid);
+      assert.equal(providerTurn.model, "claude-opus-4-5");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -1545,72 +1467,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
     ),
-  );
-
-  it.effect(
-    "rolls back to the main-thread assistant message when a subagent frame comes last",
-    () =>
-      Effect.gen(function* () {
-        const harness = yield* makeRollbackHarness;
-        const now = yield* DateTime.now;
-        const mainUuid = "00000000-0000-4000-8000-000000000641";
-        yield* harness.runtime.startTurn(
-          makeClaudeTestTurnInput({
-            threadId: harness.threadId,
-            providerThread: harness.providerThread,
-            now,
-            attemptId: RunAttemptId.make("attempt-claude-cursor-main"),
-            text: "Continue.",
-            attachments: [],
-          }),
-        );
-        yield* Queue.offerAll(harness.sdkMessages, [
-          // Claude reports the model it ran, which can differ from the one requested.
-          makeAssistantTextFrame({
-            uuid: mainUuid,
-            text: "Delegating.",
-            model: "claude-opus-4-5-20251101",
-          }),
-          makeAssistantErrorFrame({
-            uuid: "00000000-0000-4000-8000-000000000642",
-            error: undefined,
-            parentToolUseId: "toolu_subagent",
-          }),
-          makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000643", result: "Done." }),
-        ]);
-        yield* Queue.take(harness.terminalReceipts);
-
-        const providerTurn = lastProviderTurn(harness.events);
-        assert.equal(providerTurn.nativeTurnRef?.nativeId, mainUuid);
-        assert.equal(providerTurn.model, "claude-opus-4-5");
-        const rolledBack = yield* harness.runtime.rollbackThread({
-          providerThread: harness.providerThread,
-          target: {
-            type: "provider_turn",
-            checkpointId: CheckpointId.make("checkpoint-claude-cursor-main"),
-            appRunOrdinal: 1,
-            providerTurn,
-          },
-          providerThreadTurns: [
-            providerTurn,
-            {
-              ...providerTurn,
-              id: ProviderTurnId.make("provider-turn-claude-cursor-next"),
-              ordinal: 2,
-            },
-          ],
-        });
-        assert.equal(rolledBack.providerThread.nativeConversationHeadRef?.nativeId, mainUuid);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
   );
 
   it.effect("an interrupted turn after a rollback stops resuming at the rolled-back head", () =>
@@ -1791,35 +1647,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
       const providerTurn = lastProviderTurn(harness.events);
       assert.notEqual(providerTurn.nativeTurnRef?.nativeId, subagentUuid);
-      const rollbackTo = (
-        providerThreadTurns: ReadonlyArray<typeof providerTurn>,
-        text = "Background task completed.",
-        targetTurn = providerTurn,
-      ) =>
-        harness.runtime.rollbackThread({
-          providerThread: harness.providerThread,
-          target: {
-            type: "provider_turn",
-            checkpointId: CheckpointId.make("checkpoint-claude-cursor-subagent-only"),
-            appRunOrdinal: 1,
-            providerTurn: targetTurn,
-            message: { role: "user", text, attachments: [] },
-          },
-          providerThreadTurns,
-        });
-
-      const latest = yield* rollbackTo([providerTurn]);
-      assert.isNull(latest.providerThread.nativeConversationHeadRef);
-      const error = yield* rollbackTo([
-        providerTurn,
-        {
-          ...providerTurn,
-          id: ProviderTurnId.make("provider-turn-claude-cursor-next"),
-          ordinal: 2,
-        },
-      ]).pipe(Effect.flip);
-      assert.instanceOf(error, ProviderAdapter.ProviderAdapterRollbackThreadError);
-      assert.include(String(error.cause), "no SDK assistant message cursor");
       const earlierCursor = "00000000-0000-4000-8000-000000000648";
       const turnsAcrossSilent = [
         {
@@ -1839,16 +1666,16 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ordinal: providerTurn.ordinal + 1,
         },
       ] satisfies ReadonlyArray<typeof providerTurn>;
-      const semanticError = yield* rollbackTo(turnsAcrossSilent).pipe(Effect.flip);
-      assert.instanceOf(semanticError, ProviderAdapter.ProviderAdapterRollbackThreadError);
-      const pastSilentTurn = yield* rollbackTo(turnsAcrossSilent, "/compact");
-      assert.equal(
-        pastSilentTurn.providerThread.nativeConversationHeadRef?.nativeId,
-        earlierCursor,
-      );
-      // Forks omit rolled-back turns, which Claude's transcript still holds past the pinned head.
+      const pinnedThread = {
+        ...harness.providerThread,
+        nativeConversationHeadRef: {
+          driver: CLAUDE_PROVIDER,
+          nativeId: earlierCursor,
+          strength: "weak" as const,
+        },
+      };
       yield* harness.runtime.forkThread({
-        sourceProviderThread: pastSilentTurn.providerThread,
+        sourceProviderThread: pinnedThread,
         sourceProviderTurns: turnsAcrossSilent.slice(0, 2),
         providerTurnId: providerTurn.id,
         targetThreadId: ThreadId.make("thread-claude-fork-after-compact-rollback"),
@@ -1857,7 +1684,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       // A running later turn writes past the head, so the head cannot bound a fork.
       const busyForkError = yield* harness.runtime
         .forkThread({
-          sourceProviderThread: pastSilentTurn.providerThread,
+          sourceProviderThread: pinnedThread,
           sourceProviderTurns: [
             ...turnsAcrossSilent.slice(0, 2),
             { ...turnsAcrossSilent[2]!, status: "running", completedAt: null },
@@ -1868,43 +1695,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         .pipe(Effect.flip);
       assert.instanceOf(busyForkError, ProviderAdapter.ProviderAdapterForkThreadError);
       assert.equal(forkCalls.length, 1);
-      const interruptedBeforeCompact = yield* rollbackTo(
-        [
-          {
-            ...providerTurn,
-            id: ProviderTurnId.make("provider-turn-claude-cursor-earlier"),
-            ordinal: 1,
-            nativeTurnRef: {
-              driver: CLAUDE_PROVIDER,
-              nativeId: earlierCursor,
-              strength: "weak",
-            },
-          },
-          {
-            ...providerTurn,
-            id: ProviderTurnId.make("provider-turn-claude-interrupted-before-compact"),
-            ordinal: 2,
-            status: "interrupted",
-          },
-          { ...providerTurn, ordinal: 3 },
-          {
-            ...providerTurn,
-            id: ProviderTurnId.make("provider-turn-claude-cursor-next"),
-            ordinal: 4,
-          },
-        ],
-        "/compact",
-        { ...providerTurn, ordinal: 3 },
-      ).pipe(Effect.flip);
-      assert.instanceOf(
-        interruptedBeforeCompact,
-        ProviderAdapter.ProviderAdapterRollbackThreadError,
-      );
-
       yield* harness.runtime.startTurn(
         makeClaudeTestTurnInput({
           threadId: harness.threadId,
-          providerThread: latest.providerThread,
+          providerThread: harness.providerThread,
           now,
           attemptId: RunAttemptId.make("attempt-claude-cursor-subagent-only-next"),
           text: "Continue.",

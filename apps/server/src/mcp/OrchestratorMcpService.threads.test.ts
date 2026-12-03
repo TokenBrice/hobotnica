@@ -709,8 +709,6 @@ describe("OrchestratorMcpService thread stop", () => {
           steerTurn: () => Effect.die("unused"),
           interruptTurn: () => Effect.void,
           respondToRuntimeRequest: () => Effect.die("unused"),
-          readThreadSnapshot: () => Effect.die("unused"),
-          rollbackThread: () => Effect.die("unused"),
           forkThread: () => Effect.die("unused"),
         };
       }),

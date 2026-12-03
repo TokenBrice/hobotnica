@@ -4806,10 +4806,7 @@
             "updatedAt": "2026-06-20T12:03:00.000Z",
             "type": "system_notice",
             "message": "Linear MCP server requires sign-in to refresh issue state.",
-            "level": "warning",
-            "mcpSignIn": {
-              "server": "linear"
-            }
+            "level": "warning"
           }
         }
       },

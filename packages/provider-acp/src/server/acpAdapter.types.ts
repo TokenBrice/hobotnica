@@ -1,3 +1,4 @@
+import type { emptySnapshotState } from "./acpSession.ts";
 import type {
   ChatAttachment,
   ModelSelection,
@@ -482,6 +483,7 @@ export interface AcpAdapterV2Options {
     ) => Effect.Effect<void>;
   };
   readonly testHooks?: {
+    readonly onSnapshotState?: (read: Effect.Effect<ReturnType<typeof emptySnapshotState>>) => void;
     readonly onDeferredFinalizeScheduled?: (debounce: Duration.Input) => Effect.Effect<void>;
     readonly afterPromptWireSettled?: () => Effect.Effect<void>;
     readonly afterPromptSettledWithBackgroundWork?: () => Effect.Effect<void>;

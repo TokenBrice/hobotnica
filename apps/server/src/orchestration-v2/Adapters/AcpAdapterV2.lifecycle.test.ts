@@ -1,9 +1,9 @@
+import { makeAcpSnapshotOracle } from "../testkit/acpSnapshotOracle.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- serves a local HTTP fixture and reads fixture files
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import {
-  CheckpointId,
   EnvironmentId,
   ProviderInstanceId,
   ProviderSessionId,
@@ -97,7 +97,9 @@ describe("AcpAdapterV2", () => {
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-startup-drain");
       const threadId = ThreadId.make("thread-acp-startup-drain");
+      const oracle = makeAcpSnapshotOracle();
       const adapter = yield* makeAcpAdapterV2({
+        testHooks: { onSnapshotState: oracle.onSnapshotState },
         instanceId,
         selfInvocation: yield* resolveSelfInvocation(),
         flavor: {
@@ -165,7 +167,7 @@ describe("AcpAdapterV2", () => {
         runtimePolicy,
       });
       assert.equal(providerThread.contextUsage?.usedTokens, 123);
-      const snapshot = yield* runtime.readThreadSnapshot({ providerThread });
+      const snapshot = yield* oracle.read;
       assert.deepEqual(
         snapshot.messages.map((message) => message.text),
         ["Delivered during startup"],
@@ -1097,7 +1099,9 @@ describe("AcpAdapterV2", () => {
         const mockAgentPath = yield* bundledMockAgentPath;
         const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
         const instanceId = ProviderInstanceId.make("acp-test-eager-resume");
+        const oracle = makeAcpSnapshotOracle();
         const adapter = yield* makeAcpAdapterV2({
+          testHooks: { onSnapshotState: oracle.onSnapshotState },
           instanceId,
           flavor: {
             driver: ACP_TEST_DRIVER,
@@ -1135,7 +1139,7 @@ describe("AcpAdapterV2", () => {
         const startupMethods = yield* pollProtocolMethods(protocolEvents);
         assert.include(startupMethods, "session/resume");
         assert.notInclude(startupMethods, "session/new");
-        const loaded = yield* runtime.readThreadSnapshot({ providerThread });
+        const loaded = yield* oracle.read;
         assert.deepEqual(
           loaded.messages.map((message) => `${message.role}:${message.text}`),
           ["user:replay"],
@@ -2116,7 +2120,7 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("replaces the ACP session and clears conversation state on rollback", () =>
+  it.effect("replaces the ACP session and clears conversation state on forced replacement", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -2147,7 +2151,9 @@ describe("AcpAdapterV2", () => {
           return nativeRuntime;
         },
       });
+      const oracle = makeAcpSnapshotOracle();
       const adapter = yield* makeAcpAdapterV2({
+        testHooks: { onSnapshotState: oracle.onSnapshotState },
         instanceId,
         flavor: {
           driver: ACP_TEST_DRIVER,
@@ -2197,21 +2203,16 @@ describe("AcpAdapterV2", () => {
           now: yield* DateTime.now,
         }),
       );
-      const activeRollback = yield* runtime
-        .rollbackThread({
-          providerThread,
-          providerThreadTurns: [],
-          target: {
-            type: "thread_start",
-            checkpointId: CheckpointId.make("checkpoint-acp-active-rollback"),
-            appRunOrdinal: 0,
-          },
-        })
-        .pipe(Effect.result);
-      assert.equal(activeRollback._tag, "Failure");
-      if (activeRollback._tag === "Failure") {
-        assert.include(String(activeRollback.failure.cause), "while turn");
-      }
+      const replaceSession = (targetThreadId: ThreadId) =>
+        runtime.ensureThread({
+          threadId: targetThreadId,
+          modelSelection,
+          runtimePolicy,
+          existingProviderThread: providerThread,
+          forceNewNativeThread: true,
+        });
+      const activeReplacement = yield* replaceSession(threadId).pipe(Effect.flip);
+      assert.include(String(activeReplacement.cause), "while a turn");
       const firstProviderTurnId = idAllocator.derive.providerTurn({
         driver: ACP_TEST_DRIVER,
         nativeTurnId: acpScopedNativeId(instanceId, `${firstSessionId}:turn:1`),
@@ -2220,16 +2221,8 @@ describe("AcpAdapterV2", () => {
         const event = yield* Queue.take(events);
         if (event.type === "turn.terminal" && event.providerTurnId === firstProviderTurnId) break;
       }
-      const rolledBack = yield* runtime.rollbackThread({
-        providerThread: { ...providerThread, appThreadId: rollbackThreadId },
-        providerThreadTurns: [],
-        target: {
-          type: "thread_start",
-          checkpointId: CheckpointId.make("checkpoint-acp-rollback-session"),
-          appRunOrdinal: 0,
-        },
-      });
-      assert.isString(rolledBack.providerThread.nativeThreadRef?.nativeId);
+      const replacement = yield* replaceSession(rollbackThreadId);
+      assert.isString(replacement.nativeThreadRef?.nativeId);
       assert.equal(
         runtimeInputs[1]?.processEnvironment?.HOBOTNICA_ACP_MCP_AUTHORIZATION,
         "Bearer rollback-target-token",
@@ -2251,16 +2244,14 @@ describe("AcpAdapterV2", () => {
         )?.value,
         "Bearer rollback-target-token",
       );
-      const snapshotAfterRollback = yield* runtime.readThreadSnapshot({
-        providerThread: rolledBack.providerThread,
-      });
-      assert.deepEqual(snapshotAfterRollback.messages, []);
+      const snapshotAfterReplacement = yield* oracle.read;
+      assert.deepEqual(snapshotAfterReplacement.messages, []);
       const sessionEventsBeforeSecondTurn = sessionEventCount;
 
       yield* runtime.startTurn(
         makeTurnInput({
           threadId: rollbackThreadId,
-          providerThread: rolledBack.providerThread,
+          providerThread: replacement,
           instanceId,
           runtimePolicy,
           now: yield* DateTime.now,
@@ -2271,7 +2262,7 @@ describe("AcpAdapterV2", () => {
         driver: ACP_TEST_DRIVER,
         nativeTurnId: acpScopedNativeId(
           instanceId,
-          `${rolledBack.providerThread.nativeThreadRef?.nativeId}:turn:2`,
+          `${replacement.nativeThreadRef?.nativeId}:turn:2`,
         ),
       });
       let secondStatus: string | null = null;
@@ -2291,12 +2282,12 @@ describe("AcpAdapterV2", () => {
         )
         .map(rawProtocolPromptTextBlocks);
       assert.lengthOf(prompts, 2);
-      // The mock agent reuses its session id, so only the rollback reset resends these notes.
+      // The mock agent reuses its session id, so only the replacement reset resends these notes.
       assert.include(prompts[1]?.at(-1)?.text ?? "", "<runtime_info>");
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("quarantines callbacks from a failed rollback replacement before retrying", () =>
+  it.effect("quarantines callbacks from a failed session replacement before retrying", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const selfInvocation = yield* resolveSelfInvocation();
@@ -2327,7 +2318,7 @@ describe("AcpAdapterV2", () => {
                   start: () =>
                     Effect.fail(
                       new EffectAcpErrors.AcpTransportError({
-                        detail: "Forced first rollback replacement failure",
+                        detail: "Forced first session replacement failure",
                         cause: "test",
                       }),
                     ),
@@ -2408,15 +2399,15 @@ describe("AcpAdapterV2", () => {
         runtimePolicy,
       });
 
-      yield* runtime.rollbackThread({
-        providerThread,
-        providerThreadTurns: [],
-        target: {
-          type: "thread_start",
-          checkpointId: CheckpointId.make("checkpoint-acp-rollback-retry-generation"),
-          appRunOrdinal: 0,
-        },
-      });
+      yield* runtime
+        .ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+          existingProviderThread: providerThread,
+          forceNewNativeThread: true,
+        })
+        .pipe(Effect.retry({ times: 1 }));
 
       assert.equal(runtimeOrdinalSeen, 3);
       assert.deepEqual(

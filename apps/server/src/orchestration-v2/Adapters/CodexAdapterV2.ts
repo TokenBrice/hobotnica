@@ -1,8 +1,4 @@
-import {
-  applyCodexRollback,
-  codexTurnHistory,
-  revertCodexThread,
-} from "../../provider/CodexThreadRevert.ts";
+import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@hobotnica/provider-core/server/handoffBudget";
 import { strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
 import { codexTimeZone } from "../../provider/codexUsageLimits.ts";
@@ -52,11 +48,7 @@ import {
   CodexAppServerClientFactory,
   layerAppServerClientFactoryWithSpawn,
 } from "./codexAppServer.ts";
-import {
-  resolveCodexForkBoundary,
-  readCodexThreadHistoryMetadata,
-  resolveCodexRollbackTurnCount,
-} from "./codexRollback.ts";
+import { resolveCodexForkBoundary, readCodexThreadHistoryMetadata } from "./codexRollback.ts";
 import type { CodexAdapterV2Options, ActiveCodexTurnContext } from "./CodexAdapterV2.types.ts";
 import {
   CODEX_APP_SERVER_REQUEST_DEADLINE,
@@ -306,10 +298,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           "mcpServer/startupStatus/updated",
           ops.onMcpStartupStatusUpdated,
         );
-        yield* client.handleServerNotification(
-          "mcpServer/oauthLogin/completed",
-          ops.onMcpLoginCompleted,
-        );
         yield* client.handleServerNotification("hook/completed", ops.onHookCompleted);
         yield* client.handleServerNotification("turn/started", ops.onTurnStarted);
         yield* client.handleServerNotification("thread/goal/updated", ops.onGoalUpdated);
@@ -356,7 +344,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           sessionApprovals,
           threadClosings,
           interruptingNativeTurns,
-          turnTokenUsageByThread,
         } = state;
         const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
           instanceId: adapterOptions.instanceId,
@@ -783,210 +770,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ),
           interruptTurn: ops.interruptTurn,
           respondToRuntimeRequest: ops.respondToRuntimeRequest,
-          uploadFeedback: Effect.fn("CodexAdapterV2.uploadFeedback")(
-            function* (feedbackInput) {
-              const threadId = yield* getNativeThreadId(feedbackInput.providerThread);
-              const response = yield* ops.ensureInitialized.pipe(
-                Effect.andThen(
-                  client.request("feedback/upload", {
-                    classification: "bug",
-                    includeLogs: true,
-                    ...(feedbackInput.reason ? { reason: feedbackInput.reason } : {}),
-                    threadId,
-                  }),
-                ),
-              );
-              return { feedbackId: response.threadId };
-            },
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: CODEX_PROVIDER,
-                  detail: "Failed to upload Codex thread feedback.",
-                  payload: cause,
-                }),
-            ),
-          ),
-          mcpApps: ops.mcpApps,
-          mcpSignIn: ops.mcpSignIn,
-          readThreadSnapshot: Effect.fn("CodexAdapterV2.readThreadSnapshot")(
-            function* (threadInput) {
-              const threadId = yield* getNativeThreadId(threadInput.providerThread);
-              const response = yield* ops.ensureInitialized.pipe(
-                Effect.andThen(client.request("thread/read", { threadId, includeTurns: true })),
-              );
-              return {
-                providerThread: {
-                  ...threadInput.providerThread,
-                  nativeThreadRef: strongNativeRef(CODEX_PROVIDER, response.thread.id),
-                  nativeConversationHeadRef: threadInput.providerThread.nativeConversationHeadRef,
-                  updatedAt: codexTimestamp(response.thread.updatedAt),
-                },
-                messages: [],
-                runtimeRequests: [],
-                providerPayload: response.thread,
-              };
-            },
-            (effect, threadInput) =>
-              effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterReadThreadSnapshotError({
-                      driver: CODEX_PROVIDER,
-                      providerThreadId: threadInput.providerThread.id,
-                      cause,
-                    }),
-                ),
-              ),
-          ),
-          prepareRollback: Effect.fn("CodexAdapterV2.prepareRollback")(
-            function* (threadInput) {
-              const threadId = yield* getNativeThreadId(threadInput.providerThread);
-              yield* ops.ensureInitialized;
-              const metadata = yield* readCodexThreadHistoryMetadata(client.raw, threadId);
-              const fail = (cause: string) =>
-                new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                  driver: CODEX_PROVIDER,
-                  providerThreadId: threadInput.providerThread.id,
-                  cause,
-                });
-              if (metadata.historyMode !== "paginated") {
-                return yield* fail("Codex history does not support an exact rollback.");
-              }
-              const originalTurns = yield* codexTurnHistory(client, threadId);
-              const removedIndex = originalTurns.indexOf(threadInput.firstRemovedTurn);
-              const expectedRetainedHead =
-                threadInput.target.type === "thread_start"
-                  ? null
-                  : threadInput.target.providerTurn.nativeTurnRef?.nativeId;
-              const originalHead = originalTurns.at(-1) ?? null;
-              if (
-                expectedRetainedHead === undefined ||
-                removedIndex < 0 ||
-                new Set(originalTurns).size !== originalTurns.length ||
-                (removedIndex === 0 ? null : originalTurns[removedIndex - 1]) !==
-                  expectedRetainedHead ||
-                threadInput.expectedOriginalHead !== originalHead
-              ) {
-                return yield* fail(
-                  "Codex history no longer matches the selected rollback boundary.",
-                );
-              }
-              return {
-                checkpointId: threadInput.target.checkpointId,
-                nativeThreadId: threadId,
-                originalHead,
-                firstRemovedTurn: threadInput.firstRemovedTurn,
-                expectedRetainedHead,
-                originalTurns,
-              };
-            },
-            (effect, threadInput) =>
-              effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                      driver: CODEX_PROVIDER,
-                      providerThreadId: threadInput.providerThread.id,
-                      cause,
-                    }),
-                ),
-              ),
-          ),
-          rollbackThread: Effect.fn("CodexAdapterV2.rollbackThread")(
-            function* (threadInput) {
-              const threadId = yield* getNativeThreadId(threadInput.providerThread);
-              const boundary = threadInput.boundary;
-              const numTurns =
-                boundary === undefined
-                  ? yield* resolveCodexRollbackTurnCount(threadInput)
-                  : undefined;
-              const nativeConversationHeadRef =
-                threadInput.target.type === "provider_turn"
-                  ? threadInput.target.providerTurn.nativeTurnRef
-                  : null;
-              if (numTurns === 0) {
-                return {
-                  providerThread: {
-                    ...threadInput.providerThread,
-                    nativeConversationHeadRef,
-                    status: "idle" as const,
-                  },
-                  messages: [],
-                  runtimeRequests: [],
-                };
-              }
-              const { historyMode, loaded } = yield* ops.ensureInitialized.pipe(
-                Effect.andThen(readCodexThreadHistoryMetadata(client.raw, threadId)),
-              );
-              if (historyMode !== "paginated") {
-                return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                  driver: CODEX_PROVIDER,
-                  providerThreadId: threadInput.providerThread.id,
-                  cause: `Cannot roll back Codex thread ${threadId}: the thread uses legacy history, which Codex 0.156 cannot revert.`,
-                });
-              }
-              // thread/revert requires the thread loaded in this app-server; resume after restart or idle release.
-              // Like withLoadedThread, resume with the thread's saved model and cwd, not the session's.
-              if (!loaded) {
-                yield* ops.resumeNativeThread(threadId, {
-                  excludeTurns: true,
-                  ...codexThreadRuntimeParams({
-                    threadId: threadInput.providerThread.appThreadId,
-                    mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
-                    stdioMcpServers: yield* ops.readStdioMcpServers(undefined),
-                  }),
-                });
-              }
-              const response = yield* Effect.gen(function* () {
-                if (boundary === undefined)
-                  return yield* revertCodexThread(client, threadId, numTurns!);
-                if (
-                  boundary.nativeThreadId !== threadId ||
-                  boundary.checkpointId !== threadInput.target.checkpointId
-                ) {
-                  return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                    driver: CODEX_PROVIDER,
-                    providerThreadId: threadInput.providerThread.id,
-                    cause: "The saved Codex rollback boundary is invalid.",
-                  });
-                }
-                return yield* applyCodexRollback(client, boundary);
-              });
-              turnTokenUsageByThread.delete(threadId);
-              return {
-                providerThread: {
-                  ...threadInput.providerThread,
-                  nativeThreadRef: strongNativeRef(CODEX_PROVIDER, response.thread.id),
-                  nativeConversationHeadRef,
-                  ...(boundary === undefined
-                    ? {}
-                    : {
-                        lastRunOrdinal: threadInput.target.appRunOrdinal || null,
-                        ...(threadInput.target.type === "thread_start"
-                          ? { firstRunOrdinal: null }
-                          : {}),
-                      }),
-                  status: "idle" as const,
-                  updatedAt: codexTimestamp(response.thread.updatedAt),
-                },
-                messages: [],
-                runtimeRequests: [],
-                providerPayload: response.thread,
-              };
-            },
-            (effect, threadInput) =>
-              effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                      driver: CODEX_PROVIDER,
-                      providerThreadId: threadInput.providerThread.id,
-                      cause,
-                    }),
-                ),
-              ),
-          ),
           forkThread: Effect.fn("CodexAdapterV2.forkThread")(
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);

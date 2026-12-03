@@ -1,9 +1,9 @@
+import { providerThreadFixture } from "../testkit/OrchestrationBuilders.ts";
 import { historyResponseItems, selectHistory } from "@hobotnica/provider-core/server/handoffBudget";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
-  CheckpointId,
   EventId,
   MessageId,
   NodeId,
@@ -40,7 +40,7 @@ import * as EventSink from "../EventSink.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import { resolveCodexForkBoundary, resolveCodexRollbackTurnCount } from "./codexRollback.ts";
+import { resolveCodexForkBoundary } from "./codexRollback.ts";
 import { CODEX_THREAD_CONFIG } from "./codexTurnStart.ts";
 import { CODEX_DRIVER_KIND } from "./codexIdentity.ts";
 import * as CodexAdapterV2Testkit from "./CodexAdapterV2.testkit.ts";
@@ -58,72 +58,6 @@ import {
   withReplayRequestId,
   makeCodexReplayHarness,
 } from "./CodexAdapterV2.testkit.ts";
-import { providerThreadFixture } from "../testkit/OrchestrationBuilders.ts";
-
-describe("CodexAdapterV2 rollback mapping", () => {
-  it.effect("derives native rollback count from durable provider turns", () =>
-    Effect.gen(function* () {
-      const now = yield* DateTime.now;
-      const providerThreadId = ProviderThreadId.make("provider-thread-codex-rollback");
-      const providerThread: OrchestrationV2ProviderThread = providerThreadFixture({
-        id: providerThreadId,
-        driver: CODEX_DRIVER_KIND,
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        providerSessionId: ProviderSessionId.make("provider-session-codex-rollback"),
-        appThreadId: ThreadId.make("thread-codex-rollback"),
-        nativeThreadRef: {
-          driver: CODEX_DRIVER_KIND,
-          nativeId: "native-thread-codex-rollback",
-          strength: "strong",
-        },
-        status: "idle",
-        firstRunOrdinal: 1,
-        lastRunOrdinal: 3,
-        createdAt: now,
-      });
-      const providerTurn = (
-        id: string,
-        ordinal: number,
-        status: OrchestrationV2ProviderTurn["status"],
-      ): OrchestrationV2ProviderTurn => ({
-        id: ProviderTurnId.make(id),
-        providerThreadId,
-        nodeId: NodeId.make(`node-${id}`),
-        runAttemptId: RunAttemptId.make(`run-attempt-${id}`),
-        nativeTurnRef: {
-          driver: CODEX_DRIVER_KIND,
-          nativeId: `native-${id}`,
-          strength: "strong",
-        },
-        ordinal,
-        status,
-        startedAt: now,
-        completedAt: status === "running" || status === "pending" ? null : now,
-      });
-      const firstTurn = providerTurn("provider-turn-first", 1, "completed");
-      const secondTurn = providerTurn("provider-turn-second", 2, "completed");
-      const runningTurn = providerTurn("provider-turn-running", 3, "running");
-      const interruptedTurn = providerTurn("provider-turn-interrupted", 4, "interrupted");
-      const goalCommandTurn = {
-        ...providerTurn("provider-turn-goal-command", 5, "completed"),
-        nativeTurnRef: null,
-      };
-
-      const numTurns = yield* resolveCodexRollbackTurnCount({
-        providerThread,
-        target: {
-          type: "provider_turn",
-          checkpointId: CheckpointId.make("checkpoint-first"),
-          appRunOrdinal: 1,
-          providerTurn: firstTurn,
-        },
-        providerThreadTurns: [goalCommandTurn, interruptedTurn, runningTurn, secondTurn, firstTurn],
-      });
-
-      assert.equal(numTurns, 2);
-    }),
-  );
-});
 
 describe("CodexAdapterV2 fork boundary", () => {
   const providerThreadId = ProviderThreadId.make("provider-thread-codex-fork-boundary");
@@ -1236,214 +1170,6 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     startedAt: input.now,
     completedAt: input.now,
   });
-
-  it.effect("fails honestly when rolling back a legacy Codex thread", () =>
-    Effect.gen(function* () {
-      const nativeThreadId = "legacy-rollback-thread";
-      const preamble = codexReplayPreamble({
-        nativeThreadId,
-        nativeTurnId: "legacy-rollback-turn",
-        prompt: "unused",
-      });
-      const transcript = makeCodexReplayTranscript({
-        scenario: "codex-legacy-rollback",
-        entries: [
-          ...preamble.slice(0, 5),
-          {
-            type: "expect_outbound",
-            label: "thread/read",
-            frame: {
-              id: 3,
-              method: "thread/read",
-              params: { threadId: nativeThreadId, includeTurns: false },
-            },
-          },
-          {
-            type: "emit_inbound",
-            label: "thread/read",
-            frame: {
-              id: 3,
-              result: { thread: { id: nativeThreadId, historyMode: "legacy" } },
-            },
-          },
-        ],
-      });
-      const outbound: Array<string> = [];
-      const harness = yield* makeCodexReplayHarness(
-        transcript,
-        () => Effect.void,
-        (method) =>
-          Effect.sync(() => {
-            outbound.push(method);
-          }),
-      );
-      const now = yield* DateTime.now;
-      const firstTurn = codexReplaySourceTurn({
-        id: "provider-turn-first",
-        ordinal: 1,
-        nativeId: "native-turn-first",
-        providerThreadId: harness.providerThread.id,
-        now,
-      });
-      const secondTurn = codexReplaySourceTurn({
-        id: "provider-turn-second",
-        ordinal: 2,
-        nativeId: "native-turn-second",
-        providerThreadId: harness.providerThread.id,
-        now,
-      });
-
-      const error = yield* Effect.flip(
-        harness.runtime.rollbackThread({
-          providerThread: harness.providerThread,
-          target: {
-            type: "provider_turn",
-            checkpointId: CheckpointId.make("checkpoint-legacy-rollback"),
-            appRunOrdinal: 1,
-            providerTurn: firstTurn,
-          },
-          providerThreadTurns: [firstTurn, secondTurn],
-        }),
-      );
-
-      assert.instanceOf(error, ProviderAdapter.ProviderAdapterRollbackThreadError);
-      assert.include(
-        errorCauseChainText(error),
-        "legacy",
-        "legacy rollback must surface an honest unsupported-history failure",
-      );
-      assert.notInclude(
-        outbound,
-        "thread/rollback",
-        "thread/rollback must not be sent to a legacy Codex thread",
-      );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
-  );
-
-  it.effect("unarchives an unloaded Codex thread before rolling it back", () =>
-    Effect.gen(function* () {
-      const nativeThreadId = "archived-rollback-thread";
-      const resumeParams = {
-        threadId: nativeThreadId,
-        excludeTurns: true,
-        cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
-        model: CODEX_TEST_MODEL_SELECTION.model,
-        config: CODEX_THREAD_CONFIG,
-      };
-      const thread = codexReplayThreadResult({ nativeThreadId, forkedFromId: null });
-      const exchange = (
-        id: number,
-        method: string,
-        params: unknown,
-        reply: { readonly result: unknown } | { readonly error: unknown },
-      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
-        { type: "expect_outbound", label: method, frame: { id, method, params } },
-        { type: "emit_inbound", label: method, frame: { id, ...reply } },
-      ];
-      const transcript = makeCodexReplayTranscript({
-        scenario: "codex-archived-rollback",
-        entries: [
-          ...codexReplayPreamble({
-            nativeThreadId,
-            nativeTurnId: "archived-rollback-turn",
-            prompt: "unused",
-          }).slice(0, 5),
-          ...exchange(
-            3,
-            "thread/read",
-            { threadId: nativeThreadId, includeTurns: false },
-            {
-              result: {
-                thread: {
-                  id: nativeThreadId,
-                  historyMode: "paginated",
-                  status: { type: "notLoaded" },
-                },
-              },
-            },
-          ),
-          ...exchange(4, "thread/resume", resumeParams, {
-            error: { code: -32600, message: `session ${nativeThreadId} is archived` },
-          }),
-          ...exchange(5, "thread/unarchive", { threadId: nativeThreadId }, { result: thread }),
-          ...exchange(6, "thread/resume", resumeParams, { result: thread }),
-          ...exchange(
-            7,
-            "thread/turns/list",
-            {
-              threadId: nativeThreadId,
-              cursor: null,
-              limit: 1,
-              sortDirection: "desc",
-              itemsView: "summary",
-            },
-            {
-              result: {
-                data: [{ id: "native-turn-second", items: [], status: "completed", error: null }],
-                nextCursor: null,
-              },
-            },
-          ),
-          ...exchange(
-            8,
-            "thread/revert",
-            { threadId: nativeThreadId, beforeTurnId: "native-turn-second" },
-            { result: thread },
-          ),
-        ],
-      });
-      const harness = yield* makeCodexReplayHarness(transcript);
-      const now = yield* DateTime.now;
-      const firstTurn = codexReplaySourceTurn({
-        id: "provider-turn-first",
-        ordinal: 1,
-        nativeId: "native-turn-first",
-        providerThreadId: harness.providerThread.id,
-        now,
-      });
-      const secondTurn = codexReplaySourceTurn({
-        id: "provider-turn-second",
-        ordinal: 2,
-        nativeId: "native-turn-second",
-        providerThreadId: harness.providerThread.id,
-        now,
-      });
-
-      const snapshot = yield* harness.runtime.rollbackThread({
-        providerThread: harness.providerThread,
-        target: {
-          type: "provider_turn",
-          checkpointId: CheckpointId.make("checkpoint-archived-rollback"),
-          appRunOrdinal: 1,
-          providerTurn: firstTurn,
-        },
-        providerThreadTurns: [firstTurn, secondTurn],
-      });
-
-      assert.equal(snapshot.providerThread.nativeThreadRef?.nativeId, nativeThreadId);
-      assert.deepEqual(snapshot.providerThread.nativeConversationHeadRef, firstTurn.nativeTurnRef);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
-  );
 
   it.effect(
     "falls back to fork-local thread/revert on paginated history when the source turn lacks a native reference",

@@ -1172,8 +1172,6 @@ const runForkWithFailingNativeSource = (forkFailures: number) => {
           steerTurn: () => Effect.void,
           interruptTurn: () => Effect.void,
           respondToRuntimeRequest: () => Effect.void,
-          readThreadSnapshot: () => Effect.die("unused"),
-          rollbackThread: () => Effect.die("unused"),
           forkThread: ({ sourceProviderThread, targetThreadId }) =>
             ++forkCalls <= forkFailures
               ? Effect.fail(

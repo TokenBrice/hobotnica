@@ -5,7 +5,6 @@ import type { CodexRateLimitSnapshot } from "../../provider/codexUsageLimits.ts"
 import type {
   OrchestrationV2GoalCommand,
   OrchestrationV2ProviderGoal,
-  ProviderMcpSignInError,
   ThreadId,
   OrchestrationV2ExecutionNode,
   ModelSelection,
@@ -45,7 +44,6 @@ import type {
   CodexTurnStartParams,
   ActiveCodexTurnContext,
   CodexMcpStartupFailure,
-  CodexMcpSignIn,
   PendingCodexRootTurn,
   CodexSubagentThreadContext,
   PendingCodexSubagentTurnStarted,
@@ -353,22 +351,6 @@ export interface CodexOps {
     context: ActiveCodexTurnContext,
     nativeTurnId: string,
   ) => Effect.Effect<void>;
-  readonly mcpApps: ProviderAdapter.ProviderAdapterV2McpApps;
-  readonly mcpSignIn: {
-    readonly start: (input: {
-      readonly providerThread: OrchestrationV2ProviderThread;
-      readonly server: string;
-    }) => Effect.Effect<
-      { authorizationUrl: string | null },
-      ProviderAdapter.ProviderAdapterProtocolError | ProviderMcpSignInError
-    >;
-    readonly complete: (input: {
-      readonly providerThread: OrchestrationV2ProviderThread;
-      readonly server: string;
-      readonly callbackUrl: string;
-    }) => Effect.Effect<void, ProviderMcpSignInError>;
-  };
-
   readonly buildFileChangeArtifacts: (
     context: ActiveCodexTurnContext,
     item: Extract<CodexSchema.V2ItemCompletedNotification__ThreadItem, { type: "fileChange" }>,
@@ -561,9 +543,6 @@ export interface CodexOps {
   readonly onMcpStartupStatusUpdated: (
     payload: CodexSchema.V2McpServerStatusUpdatedNotification,
   ) => Effect.Effect<void>;
-  readonly onMcpLoginCompleted: (
-    payload: CodexSchema.V2McpServerOauthLoginCompletedNotification,
-  ) => Effect.Effect<void>;
   readonly onHookCompleted: (
     payload: CodexSchema.V2HookCompletedNotification,
   ) => Effect.Effect<void>;
@@ -685,7 +664,6 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
     // Codex reports MCP startup on thread start, usually before the turn context exists.
     const mcpStartupFailures = new Map<string, Map<string, CodexMcpStartupFailure>>();
     // By server name: the shared app-server signs a server in for every thread at once.
-    const mcpSignIns = new Map<string, CodexMcpSignIn>();
     const turnTokenUsageByThread = new Map<string, CodexTurnTokenUsageState>();
     const pendingRootTurns = yield* Ref.make(new Map<string, PendingCodexRootTurn>());
     const turnWaiters = yield* Ref.make(new Map<string, Deferred.Deferred<void, never>>());
@@ -767,7 +745,6 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
       limitedTurnItems,
       activeTurns,
       mcpStartupFailures,
-      mcpSignIns,
       turnTokenUsageByThread,
       pendingRootTurns,
       turnWaiters,

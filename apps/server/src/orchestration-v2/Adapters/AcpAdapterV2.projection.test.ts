@@ -1,3 +1,4 @@
+import { makeAcpSnapshotOracle } from "../testkit/acpSnapshotOracle.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   ProviderInstanceId,
@@ -598,7 +599,9 @@ describe("AcpAdapterV2", () => {
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
       const instanceId = ProviderInstanceId.make("acp-test-v2-plan-replay-boundary");
+      const oracle = makeAcpSnapshotOracle();
       const adapter = yield* makeAcpAdapterV2({
+        testHooks: { onSnapshotState: oracle.onSnapshotState },
         instanceId,
         flavor: {
           driver: ACP_TEST_DRIVER,
@@ -630,7 +633,7 @@ describe("AcpAdapterV2", () => {
         modelSelection,
         runtimePolicy,
       });
-      const providerThread = yield* runtime.ensureThread({
+      yield* runtime.ensureThread({
         threadId,
         modelSelection,
         runtimePolicy,
@@ -678,7 +681,7 @@ describe("AcpAdapterV2", () => {
         },
       });
 
-      const snapshot = yield* runtime.readThreadSnapshot({ providerThread });
+      const snapshot = yield* oracle.read;
       assert.deepEqual(
         snapshot.messages.map((message) => message.text),
         ["before plan", "after plan", "weighing it", "settled on it"],
@@ -701,7 +704,9 @@ describe("AcpAdapterV2", () => {
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
       const instanceId = ProviderInstanceId.make("acp-test-v2-replay-order");
+      const oracle = makeAcpSnapshotOracle();
       const adapter = yield* makeAcpAdapterV2({
+        testHooks: { onSnapshotState: oracle.onSnapshotState },
         instanceId,
         flavor: {
           driver: ACP_TEST_DRIVER,
@@ -733,7 +738,7 @@ describe("AcpAdapterV2", () => {
         modelSelection,
         runtimePolicy,
       });
-      const providerThread = yield* runtime.ensureThread({
+      yield* runtime.ensureThread({
         threadId,
         modelSelection,
         runtimePolicy,
@@ -770,7 +775,7 @@ describe("AcpAdapterV2", () => {
         "u5",
         'Monitor "019f44a5-87d1-7640-8e35-6a4667ffc873" ended: exit 0',
       );
-      const first = yield* runtime.readThreadSnapshot({ providerThread });
+      const first = yield* oracle.read;
       yield* replay("agent_message_chunk", "a2", "done");
       yield* replay("user_message_chunk", "u2", "\n");
       yield* replay("user_message_chunk", "u2", "\tone");
@@ -781,7 +786,7 @@ describe("AcpAdapterV2", () => {
           content: { type: "text", text: "Child private work" },
         },
       });
-      const second = yield* runtime.readThreadSnapshot({ providerThread });
+      const second = yield* oracle.read;
 
       const texts = (snapshot: typeof first) =>
         snapshot.messages.map((message) => `${message.role}:${message.text}`);
@@ -890,7 +895,9 @@ describe("AcpAdapterV2", () => {
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
       const instanceId = ProviderInstanceId.make("acp-test-v2-fidelity");
+      const oracle = makeAcpSnapshotOracle();
       const adapter = yield* makeAcpAdapterV2({
+        testHooks: { onSnapshotState: oracle.onSnapshotState },
         instanceId,
         flavor: {
           driver: ACP_TEST_DRIVER,
@@ -1137,7 +1144,7 @@ describe("AcpAdapterV2", () => {
           messageId: "late-authoritative-message",
         },
       });
-      const afterOmittedPatch = yield* runtime.readThreadSnapshot({ providerThread });
+      const afterOmittedPatch = yield* oracle.read;
       assert.isTrue(
         afterOmittedPatch.messages.some((message) => message.text === "late authoritative text"),
         "omitted late message content must preserve the authoritative text",

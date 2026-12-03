@@ -30,10 +30,10 @@ Add a second Claude instance under `providerInstances` in `<hobotnica-home>/user
 - **Auto mode**: Uses Claude Code's native auto mode (disabled if `disableAutoMode` is set in Claude's managed, user, or project settings). See [Permission modes](./permission-modes.md).
 - **Probe timeouts**: If Claude readiness checks time out on a slower host, set `HOBOTNICA_CLAUDE_PROBE_TIMEOUT_MS=60000` in the server environment and restart.
 
-## Skills and MCP sign-in
+## Skills and MCP authentication
 
 - **Skills**: Loaded from `<CLAUDE_CONFIG_DIR>/skills`, the project's `.claude/skills` (config dir wins on name collisions), and enabled Claude plugins (e.g. `plugin:review`). Send `disable-model-invocation` skills one per message.
-- **MCP OAuth**: When a Claude MCP server requires sign-in, follow the sign-in flow and return the redirect URL to finish authentication. Connectors added on `claude.ai` authenticate there instead.
+- **MCP OAuth**: When a Claude MCP server requires sign-in, authenticate it in Claude Code. Connectors added on `claude.ai` authenticate there.
 
 ## OpenRouter and local routers
 

@@ -126,8 +126,6 @@ const holdProviderResponse = Effect.fnUntraced(function* (session: Orchestration
           steerTurn: unused,
           interruptTurn: () => Effect.void,
           respondToRuntimeRequest: unused,
-          readThreadSnapshot: unused,
-          rollbackThread: unused,
           forkThread: unused,
         }),
   );

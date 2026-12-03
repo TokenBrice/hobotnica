@@ -2,7 +2,6 @@ import type { OrchestrationV2HistoricalMessage } from "@hobotnica/contracts";
 import {
   type AgentFeedbackMode,
   ChatAttachment,
-  CheckpointId,
   MessageId,
   ModelSelection,
   NodeId,
@@ -25,7 +24,6 @@ import {
   ProviderInteractionMode,
   ProviderDriverKind,
   ProviderInstanceId,
-  ProviderMcpSignInError,
   PositiveInt,
   ProviderUserInputAnswers,
   ProviderSessionId,
@@ -372,33 +370,6 @@ export class ProviderAdapterEnsureThreadError extends Schema.TaggedError<Provide
   }
 }
 
-export class ProviderAdapterReadThreadSnapshotError extends Schema.TaggedError<ProviderAdapterReadThreadSnapshotError>()(
-  "ProviderAdapterReadThreadSnapshotError",
-  {
-    driver: ProviderDriverKind,
-    providerThreadId: ProviderThreadId,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
-  override get message(): string {
-    return `Failed to read ${this.driver} provider thread snapshot ${this.providerThreadId}.`;
-  }
-}
-
-export class ProviderAdapterRollbackThreadError extends Schema.TaggedError<ProviderAdapterRollbackThreadError>()(
-  "ProviderAdapterRollbackThreadError",
-  {
-    driver: ProviderDriverKind,
-    providerThreadId: ProviderThreadId,
-    checkpointId: Schema.optional(CheckpointId),
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
-  override get message(): string {
-    return `Failed to roll back ${this.driver} provider thread ${this.providerThreadId}.`;
-  }
-}
-
 export class ProviderAdapterForkThreadError extends Schema.TaggedError<ProviderAdapterForkThreadError>()(
   "ProviderAdapterForkThreadError",
   {
@@ -567,8 +538,6 @@ export const ProviderAdapterV2Error = Schema.Union([
   ProviderAdapterResumeThreadError,
   ProviderAdapterThreadInUseError,
   ProviderAdapterEnsureThreadError,
-  ProviderAdapterReadThreadSnapshotError,
-  ProviderAdapterRollbackThreadError,
   ProviderAdapterForkThreadError,
   ProviderAdapterTurnStartError,
   ProviderResumeUnsupportedError,
@@ -684,50 +653,6 @@ export interface ProviderAdapterV2RuntimeRequestResponseInput {
   readonly answers?: ProviderUserInputAnswers;
 }
 
-export interface ProviderAdapterV2ThreadSnapshot {
-  readonly providerThread: OrchestrationV2ProviderThread;
-  readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
-  /** Ids in `messages` that hold the agent's reasoning, not its reply. */
-  readonly reasoningMessageIds?: ReadonlyArray<OrchestrationV2ConversationMessage["id"]>;
-  readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
-  readonly providerPayload?: unknown;
-}
-
-export interface ProviderAdapterV2ReadThreadSnapshotInput {
-  readonly providerThread: OrchestrationV2ProviderThread;
-}
-
-export type ProviderAdapterV2RollbackTarget =
-  | {
-      readonly type: "thread_start";
-      readonly checkpointId: CheckpointId;
-      readonly appRunOrdinal: 0;
-    }
-  | {
-      readonly type: "provider_turn";
-      readonly checkpointId: CheckpointId;
-      readonly appRunOrdinal: number;
-      readonly providerTurn: OrchestrationV2ProviderTurn;
-      readonly message?: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "attachments">;
-    };
-
-export interface ProviderRollbackBoundary {
-  readonly checkpointId: CheckpointId;
-  readonly nativeThreadId: string;
-  readonly originalHead: string | null;
-  readonly firstRemovedTurn: string;
-  readonly expectedRetainedHead: string | null;
-  readonly originalTurns?: ReadonlyArray<string> | undefined;
-  readonly replacementSessionId?: string | undefined;
-}
-
-export interface ProviderAdapterV2RollbackThreadInput {
-  readonly providerThread: OrchestrationV2ProviderThread;
-  readonly target: ProviderAdapterV2RollbackTarget;
-  readonly boundary?: ProviderRollbackBoundary;
-  readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
-}
-
 export interface ProviderAdapterV2ForkThreadInput {
   readonly sourceProviderThread: OrchestrationV2ProviderThread;
   readonly sourceProviderTurns?: ReadonlyArray<OrchestrationV2ProviderTurn>;
@@ -746,59 +671,6 @@ export interface ProviderAdapterV2EventSubscription {
 export interface ProviderAdapterV2HistoricalContext {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
   readonly context: string;
-}
-
-export interface ProviderAdapterV2McpTool {
-  readonly name: string;
-  // Apps reject a `hostContext.toolInfo.tool` without one.
-  readonly inputSchema: unknown;
-  readonly _meta?: unknown;
-  readonly annotations?: unknown;
-}
-
-export interface ProviderAdapterV2McpCallToolResult {
-  readonly content: ReadonlyArray<unknown>;
-  readonly structuredContent?: unknown;
-  readonly isError?: boolean;
-  readonly _meta?: unknown;
-}
-
-export interface ProviderAdapterV2McpApps {
-  readonly listTools: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly server: string;
-  }) => Effect.Effect<ReadonlyArray<ProviderAdapterV2McpTool>, ProviderAdapterV2Error>;
-  readonly callTool: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly server: string;
-    readonly tool: string;
-    readonly arguments: Record<string, unknown>;
-  }) => Effect.Effect<ProviderAdapterV2McpCallToolResult, ProviderAdapterV2Error>;
-  readonly readResource: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly server: string;
-    readonly uri: string;
-  }) => Effect.Effect<{ readonly contents: ReadonlyArray<unknown> }, ProviderAdapterV2Error>;
-}
-
-/**
- * Signs one of the session's MCP servers in. `start` returns the page to approve
- * on; `complete` takes the address the browser was sent back to afterwards,
- * usually a localhost page that may sit on another machine, and finishes here.
- */
-export interface ProviderAdapterV2McpSignIn {
-  readonly start: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly server: string;
-  }) => Effect.Effect<
-    { readonly authorizationUrl: string | null },
-    ProviderMcpSignInError | ProviderAdapterV2Error
-  >;
-  readonly complete: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly server: string;
-    readonly callbackUrl: string;
-  }) => Effect.Effect<void, ProviderMcpSignInError | ProviderAdapterV2Error>;
 }
 
 export type ProviderAdapterV2SubagentOutcome = {
@@ -914,26 +786,6 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly respondToRuntimeRequest: (
     input: ProviderAdapterV2RuntimeRequestResponseInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
-  readonly readThreadSnapshot: (
-    input: ProviderAdapterV2ReadThreadSnapshotInput,
-  ) => Effect.Effect<ProviderAdapterV2ThreadSnapshot, ProviderAdapterV2Error>;
-  readonly uploadFeedback?: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly reason?: string;
-  }) => Effect.Effect<{ readonly feedbackId: string }, ProviderAdapterV2Error>;
-  /** Absent means non-interactive apps with plain tool rows. */
-  readonly mcpApps?: ProviderAdapterV2McpApps;
-  /** Absent when the agent has no way to sign an MCP server in. */
-  readonly mcpSignIn?: ProviderAdapterV2McpSignIn;
-  readonly prepareRollback?: (
-    input: ProviderAdapterV2RollbackThreadInput & {
-      readonly firstRemovedTurn: string;
-      readonly expectedOriginalHead: string;
-    },
-  ) => Effect.Effect<ProviderRollbackBoundary, ProviderAdapterV2Error>;
-  readonly rollbackThread: (
-    input: ProviderAdapterV2RollbackThreadInput,
-  ) => Effect.Effect<ProviderAdapterV2ThreadSnapshot, ProviderAdapterV2Error>;
   readonly forkThread: (
     input: ProviderAdapterV2ForkThreadInput,
   ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;

@@ -104,7 +104,6 @@ export const makeCodexSessionEvents = (ctx: CodexSessionContext) => {
           status: "completed",
           title: `MCP server ${name} failed to start`,
           message: failure.message,
-          ...(failure.signIn ? { mcpSignIn: { server: name } } : {}),
           startedAt,
           completedAt: startedAt,
           updatedAt: startedAt,

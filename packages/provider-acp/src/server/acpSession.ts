@@ -890,6 +890,7 @@ function* allocateAcpSessionState(
     options.testHooks?.onNativeResponseLifecycle ?? (() => Effect.void);
   const nextElicitationOrdinal = yield* Ref.make(0);
   const snapshot = yield* Ref.make(emptySnapshotState());
+  options.testHooks?.onSnapshotState?.(Ref.get(snapshot));
   const lastTurnRoute = yield* Ref.make<{
     readonly threadId: ThreadId;
     readonly providerThreadId: ProviderThreadId;

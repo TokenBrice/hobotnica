@@ -47,7 +47,6 @@ import type {
 import type { BackgroundWorkReport } from "@hobotnica/provider-core/server/notification";
 import type {
   SDKMessage,
-  McpServerStatus as ClaudeMcpServerStatus,
   SDKAssistantMessage,
   SDKResultMessage,
   CanUseTool,
@@ -485,21 +484,10 @@ export interface ClaudeOps {
       readonly startedAt: DateTime.Utc;
     },
   ) => Effect.Effect<ActiveClaudeToolCall>;
-  readonly liveQueryForThread: (
-    providerThread: OrchestrationV2ProviderThread,
-  ) => Effect.Effect<ClaudeLiveQueryContext, ProviderAdapter.ProviderAdapterSessionStoppedError>;
   readonly announceMcpSignIns: (
     liveQuery: ClaudeLiveQueryContext,
     context: ActiveClaudeTurnContext,
   ) => Effect.Effect<void>;
-  readonly mcpAppServerStatuses: (
-    providerThread: OrchestrationV2ProviderThread,
-    server: string,
-  ) => Effect.Effect<
-    { liveQuery: ClaudeLiveQueryContext; statuses: ReadonlyArray<ClaudeMcpServerStatus> },
-    | ProviderAdapter.ProviderAdapterProtocolError
-    | ProviderAdapter.ProviderAdapterSessionStoppedError
-  >;
   readonly captureClaudeMcpApp: (input: {
     readonly liveQuery: ClaudeLiveQueryContext;
     readonly toolCall: ActiveClaudeToolCall;

@@ -3229,9 +3229,6 @@ export interface WireOrchestrationV2SystemNoticeTurnItem {
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
   readonly level?: WireOrchestrationV2SystemNoticeLevel;
-  readonly mcpSignIn?: {
-    readonly server: string;
-  };
 }
 
 export interface WireOrchestrationV2ErrorTurnItem {
