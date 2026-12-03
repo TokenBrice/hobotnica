@@ -81,8 +81,8 @@ resolved worker count, so the rollback restores full per-file costs.
 - A whole package: `vp run --filter <pkg> test`. Packages without their own config run
   `vp test run --config ../../vite.config.ts --dir .`, so run that from the package directory, not
   a bare `vp test run`.
-- Before pushing: `vp run check:changed` runs the changed packages' suites, sibling tests of
-  changed server files, the audit tests, and the docs parity tests.
+- Before pushing, `vp run check:changed` runs the changed packages' suites, sibling and mapped
+  test families for changed server code, the audit tests, and the docs parity tests.
 - Installed-bundle smoke: `vp run build && TMPDIR=/tmp vp run smoke:artifact` verifies
   `apps/server/dist/bin.mjs` and the bundled cockpit assets.
 - Wire fixtures: regenerate `orchestrationV2.golden.json` with

@@ -11,6 +11,7 @@ import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -499,12 +500,95 @@ const planFor = (files: ReadonlyArray<string>, concurrency = 4, browser = true) 
   );
 const vitestCommands = (plan: Awaited<ReturnType<typeof planFor>>) =>
   plan.commands.filter(({ args }) => args[0] === "test");
-const vitestArgs = (plan: Awaited<ReturnType<typeof planFor>>) =>
+const vitestArgs = (plan: Awaited<ReturnType<typeof planFor>>, root = repoRoot) =>
   vitestCommands(plan).flatMap(({ args }) =>
-    args.slice(4).map((file) => NodePath.relative(repoRoot, file).replaceAll("\\", "/")),
+    args.slice(4).map((file) => NodePath.relative(root, file).replaceAll("\\", "/")),
   );
 
 describe("planChecks test selection", () => {
+  const serverSrc = "apps/server/src";
+  const orchestration = `${serverSrc}/orchestration-v2`;
+  const adapters = `${orchestration}/Adapters`;
+  const orchestrationStems = (...stems: Array<string>) =>
+    stems.map((stem) => `${orchestration}/${stem}`);
+
+  it.effect.each([
+    { source: `${adapters}/ClaudeAdapterV2.frames.ts`, stems: [`${adapters}/ClaudeAdapterV2`] },
+    {
+      source: `${serverSrc}/vcs/GitVcsDriverCore.execute.ts`,
+      stems: [`${serverSrc}/vcs/GitVcsDriverCore`],
+    },
+    { source: `${serverSrc}/git/GitManager.prLookup.ts`, stems: [`${serverSrc}/git/GitManager`] },
+    { source: `${adapters}/claudeLaunchSettings.ts`, stems: [`${adapters}/ClaudeAdapterV2`] },
+    { source: `${adapters}/codexLaunch.ts`, stems: [`${adapters}/CodexAdapterV2`] },
+    { source: `${adapters}/acpLaunch.ts`, stems: [`${adapters}/AcpAdapterV2`] },
+    { source: `${adapters}/CodexAdapterV2Launch.ts`, stems: [`${adapters}/CodexAdapterV2`] },
+    { source: `${adapters}/AcpAdapterV2Launch.ts`, stems: [`${adapters}/AcpAdapterV2`] },
+    { source: "packages/provider-acp/src/server/adapter.ts", stems: [`${adapters}/AcpAdapterV2`] },
+    {
+      source: "packages/provider-acp/src/server/acpPostSettle.ts",
+      stems: [`${adapters}/AcpAdapterV2`],
+    },
+    {
+      source: `${orchestration}/projection/windowReads.ts`,
+      stems: [
+        ...orchestrationStems(
+          "ProjectionStore",
+          "ProjectionControlReads",
+          "ProjectionRecovery",
+          "WireProjection",
+          "GoldenSchema",
+        ),
+        `${serverSrc}/persistence/GoldenSchema`,
+      ],
+    },
+    {
+      source: `${orchestration}/orchestrator/messageRunStart.ts`,
+      stems: orchestrationStems(
+        "Orchestrator",
+        "DelegatedCompletionDelivery",
+        "SteeringCompletion.integration",
+        "ThreadStop",
+        "WaveCoordinator",
+      ),
+    },
+    {
+      source: `${serverSrc}/mcp/orchestrator/taskStatus.ts`,
+      stems: [
+        `${serverSrc}/mcp/OrchestratorMcpService`,
+        `${serverSrc}/mcp/OrchestratorMcpToolkit.integration`,
+      ],
+    },
+    {
+      source: `${orchestration}/providerSession/sessionLifetime.ts`,
+      stems: orchestrationStems("ProviderSessionManager"),
+    },
+    {
+      source: `${orchestration}/turnStart/deliverHandoffs.ts`,
+      stems: orchestrationStems("ProviderTurnStartService", "TurnStartReads"),
+    },
+    { source: "packages/provider-acp/src/server/missingAdapters.ts", stems: [] },
+  ])("discovers test families for $source", ({ source, stems }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const tests = stems.flatMap((stem) => [`${stem}.test.ts`, `${stem}.split.test.ts`]);
+        if (stems.length > 0) tests.push(`${stems[0]}.browser.test.ts`);
+        for (const file of [source, ...tests, ...stems.map((stem) => `${stem}Extra.test.ts`)]) {
+          const absolute = NodePath.join(root, file);
+          yield* fs.makeDirectory(NodePath.dirname(absolute), { recursive: true });
+          yield* fs.writeFileString(absolute, "");
+        }
+
+        const plan = yield* planChecks(root, [source], readWorkspace(), 4, () =>
+          Effect.succeed([]),
+        );
+        assert.deepStrictEqual(vitestArgs(plan, root).sort(), tests.sort());
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("names only test files that exist", () => {
     for (const file of [
       ...SELECTED_SERVER_AUDITS,

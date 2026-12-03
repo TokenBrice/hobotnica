@@ -361,6 +361,67 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
   [/^packaging\/linux\//, ["apps/server/src/bridge/LinuxPackaging.test.ts"]],
 ];
 
+const ORCHESTRATION_DIR = "apps/server/src/orchestration-v2";
+const ADAPTERS_DIR = `${ORCHESTRATION_DIR}/Adapters`;
+const PROJECTION_SOURCE = /^apps\/server\/src\/orchestration-v2\/projection\//;
+const RELATED_TEST_STEMS: ReadonlyArray<
+  readonly [source: RegExp, directory: string, stems: ReadonlyArray<string>]
+> = [
+  [
+    /^(?:packages\/provider-acp\/src\/server\/|apps\/server\/src\/orchestration-v2\/Adapters\/(?:acp|AcpAdapterV2)[^/]*\.ts$)/,
+    ADAPTERS_DIR,
+    ["AcpAdapterV2"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/Adapters\/(?:claude|ClaudeAdapterV2)[^/]*\.ts$/,
+    ADAPTERS_DIR,
+    ["ClaudeAdapterV2"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/Adapters\/(?:codex|CodexAdapterV2)[^/]*\.ts$/,
+    ADAPTERS_DIR,
+    ["CodexAdapterV2"],
+  ],
+  [
+    PROJECTION_SOURCE,
+    ORCHESTRATION_DIR,
+    [
+      "ProjectionStore",
+      "ProjectionControlReads",
+      "ProjectionRecovery",
+      "WireProjection",
+      "GoldenSchema",
+    ],
+  ],
+  [PROJECTION_SOURCE, "apps/server/src/persistence", ["GoldenSchema"]],
+  [
+    /^apps\/server\/src\/orchestration-v2\/orchestrator\//,
+    ORCHESTRATION_DIR,
+    [
+      "Orchestrator",
+      "DelegatedCompletionDelivery",
+      "SteeringCompletion.integration",
+      "ThreadStop",
+      "WaveCoordinator",
+    ],
+  ],
+  [
+    /^apps\/server\/src\/mcp\/orchestrator\//,
+    "apps/server/src/mcp",
+    ["OrchestratorMcpService", "OrchestratorMcpToolkit.integration"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/providerSession\//,
+    ORCHESTRATION_DIR,
+    ["ProviderSessionManager"],
+  ],
+  [
+    /^apps\/server\/src\/orchestration-v2\/turnStart\//,
+    ORCHESTRATION_DIR,
+    ["ProviderTurnStartService", "TurnStartReads"],
+  ],
+];
+
 // These audit tests read files across packages, so no changed file beside them selects them.
 export const SERVER_AUDITS = [
   "apps/server/src/provider/AgentContextBudget.test.ts",
@@ -429,11 +490,28 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   // `related` reaches most of a package: one leaf server file pulled in 252 of
   // 406 server test files and took 7 minutes. CI runs the rest.
   const tests = new Set(code.filter((file) => TEST.test(file)));
+  const prefixesByDirectory = new Map<string, Set<string>>();
+  const addTestStems = (dir: string, stems: ReadonlyArray<string>) => {
+    const prefixes = prefixesByDirectory.get(dir) ?? new Set<string>();
+    for (const stem of stems) prefixes.add(`${stem}.`);
+    prefixesByDirectory.set(dir, prefixes);
+  };
   for (const file of code) {
-    const dir = path.dirname(file);
-    const prefix = `${path.basename(file).replace(CODE, "")}.`;
-    for (const entry of yield* fs.readDirectory(inRoot(dir))) {
-      if (entry.startsWith(prefix) && TEST.test(entry)) {
+    const dir = posixPath(path.dirname(file));
+    const stem = path.basename(file).replace(CODE, "");
+    const dot = stem.indexOf(".");
+    addTestStems(dir, dot > 0 && !TEST.test(file) ? [stem, stem.slice(0, dot)] : [stem]);
+  }
+  for (const [pattern, dir, stems] of RELATED_TEST_STEMS) {
+    if (files.some((file) => pattern.test(file) && !TEST.test(file))) addTestStems(dir, stems);
+  }
+  for (const [dir, registeredPrefixes] of prefixesByDirectory) {
+    const prefixes = [...registeredPrefixes];
+    const entries = yield* fs
+      .readDirectory(inRoot(dir))
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])));
+    for (const entry of entries) {
+      if (TEST.test(entry) && prefixes.some((prefix) => entry.startsWith(prefix))) {
         tests.add(posixPath(path.join(dir, entry)));
       }
     }
