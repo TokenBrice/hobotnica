@@ -92,7 +92,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderFailure,
-  OrchestrationV2ProviderGoal,
+  type OrchestrationV2ProviderGoal,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2PlanStep,
   type OrchestrationV2PendingBackgroundTask,
@@ -346,7 +346,6 @@ const WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS = 500;
 // subagents to move to the background before it is sent.
 const BACKGROUND_MOVE_TIMEOUT_MS = 5_000;
 // How long a Stop waits for the CLI to exit before the user is offered Force stop.
-const CLAUDE_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 const CLAUDE_FORKED_SKILL_TRANSCRIPT_POLL = "1 second";
 
 type ClaudeQueryStreamExit = Exit.Exit<void, ClaudeAgentSdkQueryRunnerError>;
@@ -358,9 +357,6 @@ const isClaudeConversationNotFound = (cause: Cause.Cause<ClaudeAgentSdkQueryRunn
     Predicate.isTagged(error.cause, "ClaudeConversationNotFoundError")
   );
 };
-const isProviderAdapterRuntimeRequestResponseError = Schema.is(
-  ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
-);
 const isProviderAdapterRollbackThreadError = Schema.is(
   ProviderAdapter.ProviderAdapterRollbackThreadError,
 );
@@ -863,8 +859,6 @@ function isClaudeGoalAcknowledgement(message: SDKMessage): boolean {
   return text.startsWith(CLAUDE_GOAL_SET_PREFIX) || text.startsWith("Goal cleared: ");
 }
 
-const providerGoalsEqual = Schema.toEquivalence(Schema.NullOr(OrchestrationV2ProviderGoal));
-
 function normalizeClaudeResultText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
@@ -1112,13 +1106,10 @@ const withClaudeAppContext = (
   if (appContext.length === 0 || (typeof content === "string" && content.startsWith("/"))) {
     return message;
   }
-  const contextBlocks = appContext.map((entry) => {
-    const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
-    return {
-      type: "text" as const,
-      text: `<external_${entry.key}${updatedAt}>${entry.text}</external_${entry.key}>`,
-    };
-  });
+  const contextBlocks = appContext.map((entry) => ({
+    type: "text" as const,
+    text: ProviderAdapter.formatExternalAppContextBlock(entry),
+  }));
   const bytes = Buffer.byteLength(encodeClaudeJson(contextBlocks));
   reservation.budget.pending.bytes += bytes;
   reservation.bytes += bytes;
@@ -3665,7 +3656,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             providerThread: context.input.providerThread,
             providerTurnId: context.providerTurnId,
           }).pipe(
-            Effect.timeoutOption(CLAUDE_STOP_CONFIRM_TIMEOUT_MS),
+            Effect.timeoutOption(ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS),
             Effect.catch((cause) =>
               Effect.logWarning("orchestration-v2.claude-retry-budget-stop-failed", { cause }),
             ),
@@ -3678,7 +3669,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (!ownedLiveQuery) return;
           liveQuery.stopping = true;
           yield* liveQuery.query.close.pipe(
-            Effect.timeoutOption(CLAUDE_STOP_CONFIRM_TIMEOUT_MS),
+            Effect.timeoutOption(ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS),
             Effect.ignore,
           );
           yield* finalizeActiveTurnAfterQueryExit(liveQuery);
@@ -3924,7 +3915,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             goalCheckedTurns.add(input.context.providerTurnId);
           }
           const next = nextClaudeGoal(current, input.message);
-          if (next === undefined || providerGoalsEqual(current, next)) return;
+          if (next === undefined || ProviderAdapter.providerGoalsEqual(current, next)) return;
           goalsByNativeThread.set(input.nativeThreadId, next);
           const providerThread = (yield* Ref.get(lastProviderThreadByNativeThread)).get(
             input.nativeThreadId,
@@ -11325,7 +11316,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* existing.query.close.pipe(Effect.ignore);
             }
             const closed = yield* Deferred.await(existing.closed).pipe(
-              Effect.timeoutOption(CLAUDE_STOP_CONFIRM_TIMEOUT_MS),
+              Effect.timeoutOption(ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS),
             );
             if (Option.isSome(closed)) {
               return;
@@ -11341,7 +11332,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               driver: CLAUDE_PROVIDER,
               providerThreadId: turnInput.providerThread.id,
               providerTurnId: turnInput.providerTurnId,
-              timeoutMs: CLAUDE_STOP_CONFIRM_TIMEOUT_MS,
+              timeoutMs: ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS,
             });
           },
           (effect, turnInput) =>
@@ -12223,7 +12214,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             (effect, requestInput) =>
               effect.pipe(
                 Effect.mapError((cause) =>
-                  isProviderAdapterRuntimeRequestResponseError(cause)
+                  ProviderAdapter.isProviderAdapterRuntimeRequestResponseError(cause)
                     ? cause
                     : new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
                         driver: CLAUDE_PROVIDER,

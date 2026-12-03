@@ -14,6 +14,7 @@ import {
   OrchestrationV2PlanArtifact,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderFailure,
+  OrchestrationV2ProviderGoal,
   OrchestrationV2ProviderRetry,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
@@ -47,6 +48,15 @@ import type {
   ProviderSelectionTransitionInput,
   ProviderSelectionTransitionPlan,
 } from "./selectionTransition.ts";
+
+export const providerGoalsEqual = Schema.toEquivalence(Schema.NullOr(OrchestrationV2ProviderGoal));
+
+export function formatExternalAppContextBlock(
+  entry: NonNullable<ProviderAdapterV2TurnInput["appContext"]>[number],
+): string {
+  const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
+  return `<external_${entry.key}${updatedAt}>${entry.text}</external_${entry.key}>`;
+}
 
 /** The folders of a multi-folder thread besides `cwd`. Single-folder threads omit it. */
 export const ProviderAdapterV2RuntimeWorkspace = Schema.Struct({
@@ -476,6 +486,8 @@ export class ProviderAdapterInterruptError extends Schema.TaggedError<ProviderAd
   }
 }
 
+export const PROVIDER_STOP_CONFIRM_TIMEOUT_MS = 10_000;
+
 /** The provider did not confirm a stop in time; its processes may still be running. */
 export class ProviderAdapterInterruptTimeoutError extends Schema.TaggedError<ProviderAdapterInterruptTimeoutError>()(
   "ProviderAdapterInterruptTimeoutError",
@@ -503,6 +515,10 @@ export class ProviderAdapterRuntimeRequestResponseError extends Schema.TaggedErr
     return `Failed to respond to ${this.driver} runtime request ${this.requestId}.`;
   }
 }
+
+export const isProviderAdapterRuntimeRequestResponseError = Schema.is(
+  ProviderAdapterRuntimeRequestResponseError,
+);
 
 export class ProviderAdapterEventStreamError extends Schema.TaggedError<ProviderAdapterEventStreamError>()(
   "ProviderAdapterEventStreamError",

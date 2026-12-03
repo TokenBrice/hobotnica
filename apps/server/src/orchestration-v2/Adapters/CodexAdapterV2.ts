@@ -41,7 +41,7 @@ import {
   CodexSettings,
   isOrchestrationV2WorkActive,
   type OrchestrationV2GoalCommand,
-  OrchestrationV2ProviderGoal,
+  type OrchestrationV2ProviderGoal,
   parseGoalCommand,
   ProviderMcpSignInError,
   ProviderSetupError,
@@ -208,7 +208,6 @@ const CODEX_CAPACITY_MAX_RETRIES = 5;
 // Each session is one native app-server process, lighter than the default agent CLI budget assumes.
 const CODEX_MAX_CONCURRENT_DELEGATED_SESSIONS = 16;
 // How long Stop waits for Codex to end the turn before the user is offered Force stop.
-const CODEX_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 
 export function normalizeCodexThreadLoadModelSelection(selection: ModelSelection): ModelSelection {
   // Codex applies effort on turn/start; resume discards its pinned request effort.
@@ -368,9 +367,6 @@ function codexPlanStepStatus(
 
 type CodexTurnStartParams = typeof CodexClient.V2TurnStartParams.Type;
 const isProviderMcpSignInError = Schema.is(ProviderMcpSignInError);
-const isProviderAdapterRuntimeRequestResponseError = Schema.is(
-  ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
-);
 
 function codexCyberAccess(
   models: ReadonlyArray<ServerProviderModel>,
@@ -502,8 +498,6 @@ function providerGoalFromCodex(goal: CodexThreadGoal): OrchestrationV2ProviderGo
     timeUsedSeconds: Math.max(0, goal.timeUsedSeconds),
   };
 }
-
-const providerGoalsEqual = Schema.toEquivalence(Schema.NullOr(OrchestrationV2ProviderGoal));
 
 function describeCodexGoal(goal: OrchestrationV2ProviderGoal): string {
   return `Goal ${goal.status.replace("_", " ")}: ${goal.objective}`;
@@ -1443,7 +1437,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return;
           }
           const goal = goalsByNativeThread.get(nativeThreadId) ?? null;
-          if (providerGoalsEqual(providerThread.goal ?? null, goal)) return;
+          if (ProviderAdapter.providerGoalsEqual(providerThread.goal ?? null, goal)) return;
           const updated = { ...providerThread, goal, updatedAt: yield* DateTime.now };
           rootProviderThreads.set(nativeThreadId, updated);
           yield* emitProviderEvent({
@@ -7771,7 +7765,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       interruptTargets,
                       (target) => Deferred.await(target.completion),
                       { concurrency: "unbounded", discard: true },
-                    ).pipe(Effect.timeoutOption(CODEX_STOP_CONFIRM_TIMEOUT_MS)),
+                    ).pipe(Effect.timeoutOption(ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS)),
                   ],
                   { concurrency: "unbounded" },
                 );
@@ -7800,7 +7794,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   driver: CODEX_PROVIDER,
                   providerThreadId: turnInput.providerThread.id,
                   providerTurnId: turnInput.providerTurnId,
-                  timeoutMs: CODEX_STOP_CONFIRM_TIMEOUT_MS,
+                  timeoutMs: ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS,
                 });
               }
             },
@@ -7877,7 +7871,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             (effect, requestInput) =>
               effect.pipe(
                 Effect.mapError((cause) =>
-                  isProviderAdapterRuntimeRequestResponseError(cause)
+                  ProviderAdapter.isProviderAdapterRuntimeRequestResponseError(cause)
                     ? cause
                     : new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
                         driver: CODEX_PROVIDER,

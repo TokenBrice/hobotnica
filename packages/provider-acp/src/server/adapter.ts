@@ -198,11 +198,6 @@ type AcpAppContextEntry = NonNullable<
   ProviderAdapter.ProviderAdapterV2TurnInput["appContext"]
 >[number];
 
-function formatAcpAppContextEntry(entry: AcpAppContextEntry): string {
-  const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
-  return `<external_${entry.key}${updatedAt}>${entry.text}</external_${entry.key}>`;
-}
-
 function unsentAcpAppContext(
   appContext: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
   seen: ReadonlyMap<string, string> | undefined,
@@ -1407,7 +1402,6 @@ const emptySnapshotState = (): SnapshotMessageState => ({
 });
 
 /** How long a Stop waits for the agent to confirm before the user is offered Force stop. */
-const ACP_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 const TOOL_UPDATE_PERSIST_EVERY = 10;
 
 // Agents can resend whole calls while streaming arguments.
@@ -8588,7 +8582,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             prompt.unshift(
               ...appContextEntries.map((entry) => ({
                 type: "text" as const,
-                text: formatAcpAppContextEntry(entry),
+                text: ProviderAdapter.formatExternalAppContextBlock(entry),
               })),
             );
           }
@@ -9396,7 +9390,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const steerPrompt: Array<EffectAcpSchema.ContentBlock> = [
                     ...appContextEntries.map((entry) => ({
                       type: "text" as const,
-                      text: formatAcpAppContextEntry(entry),
+                      text: ProviderAdapter.formatExternalAppContextBlock(entry),
                     })),
                     { type: "text", text },
                     ...attachmentBlocks,
@@ -9794,8 +9788,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 appContextEntries.length === 0
                   ? text
                   : text.length > 0
-                    ? `${appContextEntries.map(formatAcpAppContextEntry).join("\n")}\n\n${text}`
-                    : appContextEntries.map(formatAcpAppContextEntry).join("\n");
+                    ? `${appContextEntries.map(ProviderAdapter.formatExternalAppContextBlock).join("\n")}\n\n${text}`
+                    : appContextEntries
+                        .map(ProviderAdapter.formatExternalAppContextBlock)
+                        .join("\n");
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
               const steerId = yield* steering.send(
@@ -10089,7 +10085,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                               Deferred.await(context.promptWireSettled),
                             ).pipe(Effect.as(true)),
                             Deferred.await(context.completed).pipe(Effect.as(false)),
-                          ).pipe(Effect.timeoutOption(ACP_STOP_CONFIRM_TIMEOUT_MS));
+                          ).pipe(
+                            Effect.timeoutOption(ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS),
+                          );
                           if (Option.isNone(admitted)) {
                             yield* runtimeCallbackPermit.withPermit(
                               Effect.gen(function* () {
@@ -10111,7 +10109,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         }
                       }
                       const stopped = yield* Deferred.await(context.completed).pipe(
-                        Effect.timeoutOption(ACP_STOP_CONFIRM_TIMEOUT_MS),
+                        Effect.timeoutOption(ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS),
                       );
                       // The turn stays open: the agent may still be working, and the user
                       // decides whether to Force stop it.
@@ -10120,7 +10118,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           driver,
                           providerThreadId: turnInput.providerThread.id,
                           providerTurnId: turnInput.providerTurnId,
-                          timeoutMs: ACP_STOP_CONFIRM_TIMEOUT_MS,
+                          timeoutMs: ProviderAdapter.PROVIDER_STOP_CONFIRM_TIMEOUT_MS,
                         });
                       }
                     });
