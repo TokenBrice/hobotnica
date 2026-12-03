@@ -1,5 +1,4 @@
 import {
-  OrchestratorMcpEnvironmentTarget,
   OrchestrationSearchThreadsInput,
   OrchestratorMcpThreadSearchScope,
   OrchestratorMcpActivitySearchHit,
@@ -36,7 +35,6 @@ const ThreadOrganizeTool = Tool.make("hobotnica_thread_organize", {
   description:
     "Settle, unsettle, or mark unread. Current thread by default. Self-settle at turn end unless failure or queued message.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     action: Schema.Literals(["settle", "unsettle", "mark_unread"]),
   }),
@@ -88,7 +86,6 @@ const QueueTool = Tool.make("hobotnica_queue", {
       "reorder",
       "promote_to_steer",
     ]),
-    environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     queuedRunId: Schema.optional(RunId),
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(100000))),
@@ -129,7 +126,6 @@ const PendingRequestTool = Tool.make("hobotnica_pending_request", {
     "Current thread's pending questions by default. list: IDs. read/respond: `requestId`; respond: `answers`. Excludes approvals.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
-    environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     requestId: Schema.optional(RuntimeRequestId),
     answers: Schema.optional(ProviderUserInputAnswers),
@@ -162,7 +158,6 @@ const ThreadConfigureTool = Tool.make("hobotnica_thread_configure", {
   description:
     "Read provider/model/modes (default: current thread). Update via `modelSelection` from `orchestrator_capabilities`. Modes stay.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     modelSelection: Schema.optional(ModelSelection),
   }),
@@ -178,7 +173,6 @@ const ThreadTransferTool = Tool.make("hobotnica_thread_transfer", {
     "Fork ONLY when the user explicitly asks to fork or branch this conversation. Default sourcePoint: latest stable run. For parallel work use `delegate_task`, never `fork`. status lists transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "status"]),
-    environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     sourcePoint: Schema.optional(OrchestrationV2ThreadForkSourcePoint),
     title: Schema.optional(TrimmedNonEmptyString),
@@ -204,7 +198,6 @@ const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
   ...commandTool,
   description: "Search threads and messages. Extended scopes cover activity and subagent history.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,
     projectId: Schema.optional(ProjectId),
     includeArchived: Schema.optional(Schema.Boolean),

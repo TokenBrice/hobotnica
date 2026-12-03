@@ -7,14 +7,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PreviewTabId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
 } from "@hobotnica/contracts";
-import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -1951,15 +1949,15 @@ it.effect("gives external callers an upload URL on the origin their request reac
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("hides tools for links and refuses another environment while the beta is off", () =>
+it.effect("refuses an environmentId argument instead of running the call here", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const token = "linksToken";
+      const token = "whereToken";
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: token,
         thread: {
-          threadId: ThreadId.make("thread-links"),
+          threadId: ThreadId.make("thread-where"),
           providerSessionId: token,
           providerInstanceId: ProviderInstanceId.make("codex"),
         },
@@ -1967,36 +1965,23 @@ it.effect("hides tools for links and refuses another environment while the beta 
         capabilities: new Set(["orchestration"]),
         issuedAt: 1,
       };
-      const LinksToolkit = Toolkit.make(
-        Tool.make("links", {
-          description: "Lists links.",
-          success: Schema.Struct({ links: Schema.Number }),
-          failure: OrchestratorMcpFailure,
-          failureMode: "return",
-        }).annotate(
-          McpSchema.EnabledWhen,
-          () => McpInvocationContext.currentScope()?.linkedEnvironments !== false,
-        ),
+      const WhereToolkit = Toolkit.make(
         Tool.make("where", {
           description: "Says where it ran.",
-          parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
+          parameters: Schema.Struct({ note: Schema.optionalKey(Schema.String) }),
           success: Schema.Struct({ ranIn: Schema.String }),
           failure: OrchestratorMcpFailure,
           failureMode: "return",
         }),
       );
-      const settingsContext = yield* Layer.build(ServerSettings.layerTest());
-      const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
       const serverLayer = McpHttpServer.layerMcpTransport(
         McpHttpServer.toolkitRegistration(
-          LinksToolkit,
-          McpToolAccess.toLayer(LinksToolkit, {
-            links: McpToolAccess.reads(() => Effect.succeed({ links: 0 })),
+          WhereToolkit,
+          McpToolAccess.toLayer(WhereToolkit, {
             where: McpToolAccess.reads(() => Effect.succeed({ ranIn: "here" })),
           }),
         ),
       ).pipe(
-        Layer.provide(Layer.succeedContext(settingsContext)),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
@@ -2033,45 +2018,23 @@ it.effect("hides tools for links and refuses another environment while the beta 
             ),
           })
           .pipe(Effect.flatMap((response) => response.json));
-      const listed = () =>
-        rpc("tools/list", {}).pipe(
-          Effect.map((body) =>
-            (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools.map(
-              (tool) => tool.name,
-            ),
-          ),
-        );
-      const ranIn = (where: EnvironmentId) =>
-        rpc("tools/call", { name: "where", arguments: { environmentId: where } }).pipe(
+      const call = (args: object) =>
+        rpc("tools/call", { name: "where", arguments: args }).pipe(
           Effect.map(
             (body) =>
-              (
-                body as {
-                  result: {
-                    isError?: boolean;
-                    structuredContent?: unknown;
-                    content: ReadonlyArray<{ text: string }>;
-                  };
-                }
-              ).result,
+              body as {
+                error?: { message: string };
+                result?: { structuredContent?: unknown };
+              },
           ),
         );
-      const elsewhere = EnvironmentId.make("environment-elsewhere");
-
-      expect(yield* listed()).toEqual(["where"]);
-      expect(yield* ranIn(elsewhere)).toMatchObject({
-        isError: true,
-        content: [{ text: expect.stringContaining("cannot reach linked environments") }],
-      });
-      expect((yield* ranIn(environmentId)).structuredContent).toEqual({ ranIn: "here" });
-
-      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
-      expect(yield* listed()).toEqual(["links", "where"]);
-      // On, the call goes on to the forwarding, which this server lacks.
-      expect(yield* ranIn(elsewhere)).toMatchObject({
-        isError: true,
-        content: [{ text: expect.stringContaining("cannot reach linked environments") }],
-      });
+      // No tool takes an environment, so naming any one, even this one, is refused, never run here.
+      for (const where of [EnvironmentId.make("environment-elsewhere"), environmentId]) {
+        const refused = yield* call({ environmentId: where });
+        expect(refused.result).toBeUndefined();
+        expect(refused.error?.message).toContain('Unknown argument "environmentId"');
+      }
+      expect((yield* call({})).result?.structuredContent).toEqual({ ranIn: "here" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

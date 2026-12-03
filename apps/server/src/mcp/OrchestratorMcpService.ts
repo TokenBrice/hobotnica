@@ -3727,11 +3727,15 @@ const make = Effect.gen(function* () {
         : { ...result.wave, warnings: [...(result.wave.warnings ?? []), ...warnings] };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+      // A task never runs elsewhere, so a foreign environment is refused, never run here.
       if (
         input.target?.environmentId !== undefined &&
         input.target.environmentId !== callerScope.environmentId
       ) {
-        return yield* failure("orchestration_error", "Linked environments are unavailable.");
+        return yield* failure(
+          "invalid_request",
+          "Delegated tasks run only in this environment. Omit target.environmentId.",
+        );
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
       if (
@@ -3740,7 +3744,7 @@ const make = Effect.gen(function* () {
       ) {
         return yield* failure(
           "invalid_request",
-          "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
+          "A delegated task runs in this thread's project. Omit target.projectId.",
         );
       }
       const key = yield* requestKey(input.clientRequestId);

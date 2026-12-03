@@ -3,7 +3,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
-  type ManagedPolicyDocument,
   type TaskFolder,
   type WorktreeCleanupState,
   TaskFolderError,
@@ -39,9 +38,8 @@ const threadId = ThreadId.make("thread:task-folders");
 
 const layerFor = (
   state: TaskFoldersTestState,
-  policy?: ManagedPolicyDocument,
-  options?: Parameters<typeof layerTaskFoldersWithGit>[2],
-) => layerTaskFoldersWithGit(state, policy, options).pipe(Layer.provideMerge(testDependencies));
+  options?: Parameters<typeof layerTaskFoldersWithGit>[1],
+) => layerTaskFoldersWithGit(state, options).pipe(Layer.provideMerge(testDependencies));
 
 const testDependencies = GitVcsDriver.layer.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-task-folders-" })),
@@ -129,11 +127,10 @@ const withState = <A, E>(
   test: (
     state: TaskFoldersTestState,
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>> | Scope.Scope>,
-  policy?: ManagedPolicyDocument,
-  options?: Parameters<typeof layerTaskFoldersWithGit>[2],
+  options?: Parameters<typeof layerTaskFoldersWithGit>[1],
 ) => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", thread: null };
-  return test(state).pipe(Effect.provide(layerFor(state, policy, options)), Effect.scoped);
+  return test(state).pipe(Effect.provide(layerFor(state, options)), Effect.scoped);
 };
 
 it.live(
@@ -576,7 +573,6 @@ it.live.each(["unreadable cwd", "another UID", "vanished", "non-Linux"] as const
             assert.equal(cleanup.checkouts[0]?.status, "removed", JSON.stringify(cleanup));
           }
         }),
-      undefined,
       {
         platform: scenario === "non-Linux" ? "darwin" : "linux",
         fileSystem: (fs) =>
@@ -622,7 +618,7 @@ it.live(
       const state: TaskFoldersTestState = { workspaceRoot: project, thread: null };
       const db = SqlitePersistence.layerFromPath(path.join(tmp, "state.sqlite"));
       const services = () =>
-        layerTaskFoldersWithGit(state, undefined, {
+        layerTaskFoldersWithGit(state, {
           persistence: db,
           liveProjections: true,
         });
@@ -770,7 +766,7 @@ it.live(
       const state: TaskFoldersTestState = { workspaceRoot: project, thread: null };
       const db = SqlitePersistence.layerFromPath(path.join(tmp, "recreated.sqlite"));
       const services = () =>
-        layerTaskFoldersWithGit(state, undefined, {
+        layerTaskFoldersWithGit(state, {
           persistence: db,
         });
       yield* Effect.gen(function* () {

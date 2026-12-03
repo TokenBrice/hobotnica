@@ -85,6 +85,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
+import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
@@ -752,15 +753,20 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           worktreePath: null,
         });
         yield* orchestrator.dispatch({
-          type: "thread.fork",
-          commandId: CommandId.make("runtime-side-chat-delete-fork"),
-          sourceThreadId: parentId,
-          targetThreadId: sideChatId,
-          sourcePoint: { type: "latest_stable" },
-          sideChat: true,
+          type: "thread.create",
+          commandId: CommandId.make("runtime-side-chat-delete-side-chat"),
           createdBy: "user",
           creationSource: "web",
+          threadId: sideChatId,
+          projectId,
+          title: "Side chat",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
         });
+        yield* markHistoricalSideChat(sideChatId, parentId);
 
         const updateReady = yield* Deferred.make<void>();
         const releaseUpdate = yield* Deferred.make<void>();
@@ -866,15 +872,20 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         worktreePath: null,
       });
       yield* orchestrator.dispatch({
-        type: "thread.fork",
-        commandId: CommandId.make("runtime-side-chat-lock-order-fork"),
-        sourceThreadId: parentId,
-        targetThreadId: sideChatId,
-        sourcePoint: { type: "latest_stable" },
-        sideChat: true,
+        type: "thread.create",
+        commandId: CommandId.make("runtime-side-chat-lock-order-side-chat"),
         createdBy: "user",
         creationSource: "web",
+        threadId: sideChatId,
+        projectId,
+        title: "Side chat",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
       });
+      yield* markHistoricalSideChat(sideChatId, parentId);
 
       const deleteHoldsParent = yield* Deferred.make<void>();
       const releaseDelete = yield* Deferred.make<void>();
@@ -918,7 +929,6 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
             sourceThreadId: sideChatId,
             targetThreadId: parentId,
             sourcePoint: { type: "latest_stable" },
-            sideChat: true,
             createdBy: "user",
             creationSource: "web",
           })
@@ -2897,26 +2907,21 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         shell.threads.find((thread) => thread.id === threadId)!;
       const untaggedShell = shellOf(yield* orchestrator.getShellSnapshot());
       yield* TestClock.adjust("1 minute");
-      for (const [step, tag, tagged, expected] of [
-        ["add", "demo", true, ["demo"]],
-        ["retry", "demo", true, ["demo"]],
-        ["add-other", "private", true, ["demo", "private"]],
-        ["remove", "demo", false, ["private"]],
-        ["remove-last", "private", false, []],
-      ] as const) {
-        yield* orchestrator.dispatch({
-          type: "thread.tag.set",
-          commandId: CommandId.make(`runtime-layer-lifecycle-tag-${step}`),
-          threadId,
-          tag,
-          tagged,
-        });
-        assert.deepEqual(
-          shellOf(yield* orchestrator.getShellSnapshot()).tags ?? [],
-          expected,
-          step,
-        );
-      }
+      // Nothing sets tags any more; tags an older server stored still read back.
+      const tagged = yield* orchestrator.getThreadProjection(threadId);
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("runtime-layer-lifecycle-historical-tags"),
+            type: "thread.tags-updated",
+            threadId,
+            providerInstanceId: tagged.thread.providerInstanceId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...tagged.thread, tags: ["demo", "private"] },
+          },
+        ],
+      });
+      assert.deepEqual(shellOf(yield* orchestrator.getShellSnapshot()).tags, ["demo", "private"]);
       const taggedShell = shellOf(yield* orchestrator.getShellSnapshot());
       // Tags are not activity, so the thread keeps its place in thread lists.
       assert.equal(

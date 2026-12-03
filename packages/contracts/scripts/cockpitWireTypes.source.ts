@@ -10,12 +10,6 @@ import type * as Schema from "effect/Schema";
 
 import type { AcpRegistryUrlAuthAction } from "../src/acpRegistry.ts";
 import type {
-  AgentFeedbackKind,
-  AgentFeedbackPreview,
-  AgentFeedbackRequestStatus,
-  AgentFeedbackTrace,
-} from "../src/agentFeedback.ts";
-import type {
   AssetCreateMarkdownMediaUrlsInput,
   AssetCreateMarkdownMediaUrlsResult,
   AssetCreateUrlInput,
@@ -98,13 +92,7 @@ import type {
   VcsRef,
   VcsRemoveWorktreeInput,
 } from "../src/git.ts";
-import type {
-  ThreadGuestMessage,
-  ThreadGuestMessageStatus,
-  ThreadGuestShare,
-} from "../src/guestShare.ts";
 import type { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "../src/issue.ts";
-import type { ManagedPolicySummary } from "../src/managedPolicy.ts";
 import type {
   BooleanProviderOptionDescriptor,
   CustomModelSetting,
@@ -842,9 +830,6 @@ export type WireOrchestrationV2ThreadOpens = JsonEmitted<typeof OrchestrationV2T
 export type WireThreadTitleRegeneration = JsonEmitted<typeof ThreadTitleRegeneration>;
 export type WireThreadTitleRegenerationStatus = JsonEmitted<typeof ThreadTitleRegenerationStatus>;
 export type WireLastThreadTitleRegeneration = JsonEmitted<typeof LastThreadTitleRegeneration>;
-export type WireThreadGuestMessageStatus = JsonEmitted<typeof ThreadGuestMessageStatus>;
-export type WireThreadGuestMessage = JsonEmitted<typeof ThreadGuestMessage>;
-export type WireThreadGuestShare = JsonEmitted<typeof ThreadGuestShare>;
 export type WireOrchestrationV2RunStatus = JsonEmitted<typeof OrchestrationV2RunStatus>;
 export type WireOrchestrationV2ShellThreadStatus = JsonEmitted<
   typeof OrchestrationV2ShellThreadStatus
@@ -1027,10 +1012,6 @@ export type WireOrchestrationV2SecretRequestField = JsonEmitted<
 export type WireOrchestrationV2LinkRequestStatus = JsonEmitted<
   typeof OrchestrationV2LinkRequestStatus
 >;
-export type WireAgentFeedbackKind = JsonEmitted<typeof AgentFeedbackKind>;
-export type WireAgentFeedbackRequestStatus = JsonEmitted<typeof AgentFeedbackRequestStatus>;
-export type WireAgentFeedbackTrace = JsonEmitted<typeof AgentFeedbackTrace>;
-export type WireAgentFeedbackPreview = JsonEmitted<typeof AgentFeedbackPreview>;
 export type WireOrchestrationV2NotificationTurnItem = TurnItemOf<"notification">;
 export type WireOrchestrationV2UserMessageTurnItem = TurnItemOf<"user_message">;
 export type WireOrchestrationV2AssistantMessageTurnItem = TurnItemOf<"assistant_message">;
@@ -1253,7 +1234,6 @@ export type WireServerAuthDescriptor = JsonEmitted<typeof ServerAuthDescriptor>;
 export type WireServerObservability = JsonEmitted<typeof ServerObservability>;
 export type WireServerEventLoopStall = JsonEmitted<typeof ServerEventLoopStall>;
 export type WireEnvironmentTheme = JsonEmitted<typeof EnvironmentTheme>;
-export type WireManagedPolicySummary = JsonEmitted<typeof ManagedPolicySummary>;
 export type WireSettingsSecretValue = JsonEmitted<typeof SettingsSecretValue>;
 export type WireProviderInstanceEnvironmentVariable = PartialKeys<
   ProviderInstanceEnvironmentElement,

@@ -1,6 +1,5 @@
 import {
   McpCapabilityUnavailableError,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PositiveInt,
   PullRequestCheck,
@@ -55,7 +54,6 @@ const forgeDependencies = [...dependencies, PullRequestService.PullRequestServic
 const watchDependencies = [...dependencies, PullRequestWatchService.PullRequestWatchService];
 
 export const PullRequestTargetInput = Schema.Struct({
-  environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: Schema.optional(
     ThreadId.annotate({
       description: "Default: thread.",
@@ -339,7 +337,6 @@ const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
   description:
     "List linked PRs with last known state and bottom-up stack order. Not an end-of-work check.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId.annotate({ description: "Default: thread." })),
     states: Schema.optional(Schema.Array(PullRequestState)),
     cursor: Schema.optional(Schema.String),
@@ -380,7 +377,6 @@ const WatchPullRequestTool = Tool.make("watch_pull_request", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 
 export const ThreadPullRequestInput = Schema.Struct({
-  environmentId: OrchestratorMcpEnvironmentTarget,
   url: Schema.optionalKey(TrimmedNonEmptyString),
   number: Schema.optional(PositiveInt.annotate({ description: "Default: branch PR." })),
   repository: Schema.optional(TrimmedNonEmptyString),
@@ -563,7 +559,6 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
 const ListPullRequestsTool = Tool.make("pull_request_list", {
   description: "List thread repo PRs by latest update.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     state: Schema.optional(PullRequestListState.annotate({ description: "Default: open." })),
     involvement: Schema.optional(PullRequestInvolvement),
     query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
@@ -584,7 +579,6 @@ const ListPullRequestsTool = Tool.make("pull_request_list", {
 const CreatePullRequestTool = Tool.make("pull_request_create", {
   description: "Push branch, open/link its PR, or return its open PR.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     title: TrimmedNonEmptyString,
     body: Schema.String,
     base: Schema.optional(TrimmedNonEmptyString),

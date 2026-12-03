@@ -167,15 +167,6 @@ describe("isAutoSettlementCandidate", () => {
     ).toBe(false);
   });
 
-  it("never settles a thread whose guest is waiting on the owner", () => {
-    expect(
-      ThreadSettlementService.isAutoSettlementCandidate(
-        shell({ pendingGuestMessageCount: 1 }),
-        NOW_MS,
-      ),
-    ).toBe(false);
-  });
-
   it("settles a thread that still carries a pin or snooze from before their removal", () => {
     const legacy = {
       ...shell(),

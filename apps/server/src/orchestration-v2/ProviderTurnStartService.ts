@@ -1036,17 +1036,7 @@ export const layer: Layer.Layer<
           modelSelection: run.modelSelection,
         })
         .pipe(Effect.result);
-      if (resolvedPolicy._tag === "Failure") {
-        const error = resolvedPolicy.failure;
-        if (error._tag !== "RuntimePolicyAboveCeilingError") return yield* error;
-        yield* settleStartFailure({
-          signal: "runtime-mode-above-ceiling",
-          title: "Thread mode is above the policy limit",
-          error,
-          message: error.message,
-        });
-        return;
-      }
+      if (resolvedPolicy._tag === "Failure") return yield* resolvedPolicy.failure;
       const isMaintenance = run.maintenanceExpiresAt !== undefined;
       const capCeiling =
         run.requiredNativeSessionId === undefined || isMaintenance

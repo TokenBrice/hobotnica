@@ -31,7 +31,6 @@ import * as LocalAuth from "../security/LocalAuth.ts";
 import { hasAnySessionCookie, parseBearerToken } from "../security/utils.ts";
 import { browserArtifactThreadDirectoryName } from "../assets/browserArtifactPaths.ts";
 import * as ServerConfig from "../config.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -268,12 +267,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const localAuth = yield* Effect.serviceOption(LocalAuth.LocalAuth);
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
-  const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
-  const linkedEnvironmentsFlag = serverSettings.getSettings.pipe(
-    Effect.map((settings) => settings.linkedEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
-  );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const issues = yield* Effect.serviceOption(IssueService.IssueService);
@@ -383,32 +376,32 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       });
       return unauthorized(token.length > 0);
     }
-    const limited = McpInvocationContext.withRuntimeModeCeiling(invocation, runtimeModeCeiling);
-    const linkedEnvironments = yield* linkedEnvironmentsFlag;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =
-      limited.thread === undefined
+      invocation.thread === undefined
         ? undefined
-        : yield* Cache.get(forgeOfThread, limited.thread.threadId);
+        : yield* Cache.get(forgeOfThread, invocation.thread.threadId);
     const issueTracker =
-      limited.thread === undefined
+      invocation.thread === undefined
         ? undefined
-        : yield* Cache.get(issueTrackerOfThread, limited.thread.threadId);
-    const run = limited.thread === undefined ? undefined : yield* runScope(limited.thread.threadId);
+        : yield* Cache.get(issueTrackerOfThread, invocation.thread.threadId);
+    const run =
+      invocation.thread === undefined ? undefined : yield* runScope(invocation.thread.threadId);
     const submitOutput = run?.submitOutput;
     const scoped = {
-      ...limited,
-      ...(limited.workspaceAccess === "read_only" || run?.workspaceAccess === "read_only"
+      ...invocation,
+      ...(invocation.workspaceAccess === "read_only" || run?.workspaceAccess === "read_only"
         ? { workspaceAccess: "read_only" as const }
         : {}),
     };
     return {
       ...scoped,
-      linkedEnvironments,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(issueTracker === undefined ? {} : { issueTracker }),
-      ...(limited.thread?.subagent !== true || submitOutput === undefined ? {} : { submitOutput }),
+      ...(invocation.thread?.subagent !== true || submitOutput === undefined
+        ? {}
+        : { submitOutput }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.

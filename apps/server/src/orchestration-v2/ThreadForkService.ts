@@ -59,7 +59,6 @@ export interface ThreadForkServiceV2Shape {
     readonly transferId: ContextTransferId;
     readonly targetThreadId: ThreadId;
     readonly title?: string;
-    readonly sideChat?: boolean;
     readonly createdBy: OrchestrationV2Actor;
     readonly creationSource: OrchestrationV2CreationSource;
     readonly createdAt: DateTime.Utc;
@@ -76,22 +75,6 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
   ThreadForkServiceV2.of({
     plan: Effect.fn("ThreadForkService.plan")(function* (input) {
       const { sourceRun } = input;
-      const sourceLineage = input.sourceProjection.thread.lineage;
-      // A task a linked environment delegated here is a subagent of a remote thread.
-      if (
-        input.sideChat &&
-        (sourceLineage.sideChat ||
-          sourceLineage.relationshipToParent === "subagent" ||
-          input.sourceProjection.thread.delegatedFrom !== undefined)
-      ) {
-        return yield* new ThreadForkPlanError({
-          sourceThreadId: input.sourceProjection.thread.id,
-          targetThreadId: input.targetThreadId,
-          cause: sourceLineage.sideChat
-            ? "A side chat cannot start another side chat."
-            : "A subagent cannot start a side chat.",
-        });
-      }
       if (sourceRun !== null && !isForkableSourceRunStatus(sourceRun.status)) {
         return yield* new ThreadForkPlanError({
           sourceThreadId: input.sourceProjection.thread.id,
@@ -128,7 +111,6 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           parentThreadId: input.sourceProjection.thread.id,
           relationshipToParent: "fork",
           rootThreadId: input.sourceProjection.thread.lineage.rootThreadId,
-          ...(input.sideChat ? { sideChat: true } : {}),
         },
         forkedFrom:
           sourceRun === null

@@ -29,6 +29,7 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 
@@ -752,54 +753,6 @@ const writeParentRun = (input: {
   });
 
 /** Marks `threadId` as imported from V1 and gives it one runless imported user message. */
-const writeImportedHistory = (threadId: ThreadId, text: string) =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const eventSink = yield* EventSink.EventSinkV2;
-    const now = yield* DateTime.now;
-    const { thread } = yield* orchestrator.getThreadProjection(threadId);
-    yield* eventSink.write({
-      events: [
-        {
-          id: EventId.make(`${threadId}:imported`),
-          type: "thread.metadata-updated",
-          threadId,
-          occurredAt: now,
-          payload: { ...thread, historyOrigin: "v1_import" },
-        },
-        {
-          id: EventId.make(`${threadId}:imported-item`),
-          type: "turn-item.updated",
-          threadId,
-          occurredAt: now,
-          payload: {
-            id: TurnItemId.make(`${threadId}:imported-item`),
-            threadId,
-            runId: null,
-            nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 1,
-            status: "completed",
-            title: null,
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-            type: "user_message",
-            createdBy: "user",
-            creationSource: "web",
-            inputIntent: "turn_start",
-            messageId: MessageId.make(`${threadId}:imported-message`),
-            text,
-            attachments: [],
-          },
-        },
-      ],
-    });
-  });
-
 const createParent = (threadId: ThreadId) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -822,16 +775,17 @@ const createParent = (threadId: ThreadId) =>
 const forkSideChat = (commandId: string, sourceThreadId: ThreadId, targetThreadId: ThreadId) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    return yield* orchestrator.dispatch({
-      type: "thread.fork",
-      commandId: CommandId.make(commandId),
-      sourceThreadId,
-      targetThreadId,
-      sourcePoint: { type: "latest_stable" },
-      sideChat: true,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    return yield* orchestrator
+      .dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make(commandId),
+        sourceThreadId,
+        targetThreadId,
+        sourcePoint: { type: "latest_stable" },
+        createdBy: "user",
+        creationSource: "web",
+      })
+      .pipe(Effect.tap(() => markHistoricalSideChat(targetThreadId)));
   });
 
 const askSideChat = (
@@ -1115,84 +1069,6 @@ it.effect("a side chat of an idle parent still starts with the framing note", ()
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 
-it.effect("a side chat waits for the parent's new worktree, also after its setup ended", () =>
-  Effect.gen(function* () {
-    for (const status of ["preparing", "failed", "interrupted"] as const) {
-      const parentId = ThreadId.make(`side-chat-worktree-parent-${status}`);
-      yield* createParent(parentId);
-      yield* writeParentRun({
-        threadId: parentId,
-        runId: RunId.make(`side-chat-worktree-parent-run-${status}`),
-        ordinal: 1,
-        status,
-        text: "Parent work",
-      });
-
-      const rejected = yield* forkSideChat(
-        `side-chat-worktree-fork-${status}`,
-        parentId,
-        ThreadId.make(`side-chat-worktree-child-${status}`),
-      ).pipe(Effect.flip);
-      assert.include(String(rejected.cause), "has no worktree yet", status);
-    }
-  }).pipe(Effect.provide(forkCases[0]!.layer)),
-);
-
-it.effect("a side chat opens once a later run has worked in the project checkout", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const parentId = ThreadId.make("side-chat-worktree-abandoned-parent");
-    const sideChatId = ThreadId.make("side-chat-worktree-abandoned-child");
-    yield* createParent(parentId);
-    yield* writeParentRun({
-      threadId: parentId,
-      runId: RunId.make("side-chat-worktree-abandoned-run-1"),
-      ordinal: 1,
-      status: "interrupted",
-      text: "Stopped during setup",
-    });
-    yield* writeParentRun({
-      threadId: parentId,
-      runId: RunId.make("side-chat-worktree-abandoned-run-2"),
-      ordinal: 2,
-      status: "completed",
-      text: "Worked in the project checkout",
-      stable: true,
-    });
-
-    yield* forkSideChat("side-chat-worktree-abandoned-fork", parentId, sideChatId);
-    assert.isNull((yield* orchestrator.getThreadProjection(sideChatId)).thread.deletedAt);
-
-    // A retried setup that is running again, or failed again, comes after the later run.
-    for (const status of ["preparing", "failed"] as const) {
-      const retriedParentId = ThreadId.make(`side-chat-worktree-retried-parent-${status}`);
-      yield* createParent(retriedParentId);
-      yield* writeParentRun({
-        threadId: retriedParentId,
-        runId: RunId.make(`side-chat-worktree-retried-run-2-${status}`),
-        ordinal: 2,
-        status: "completed",
-        text: "Worked in the project checkout",
-        stable: true,
-      });
-      yield* TestClock.adjust("1 second");
-      yield* writeParentRun({
-        threadId: retriedParentId,
-        runId: RunId.make(`side-chat-worktree-retried-run-1-${status}`),
-        ordinal: 1,
-        status,
-        text: "Retried setup",
-      });
-      const rejected = yield* forkSideChat(
-        `side-chat-worktree-retried-fork-${status}`,
-        retriedParentId,
-        ThreadId.make(`side-chat-worktree-retried-child-${status}`),
-      ).pipe(Effect.flip);
-      assert.include(String(rejected.cause), "has no worktree yet", status);
-    }
-  }).pipe(Effect.provide(forkCases[0]!.layer)),
-);
-
 it.effect("closing a side chat deletes it only while unused; a deleted parent takes no more", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1239,144 +1115,6 @@ it.effect("closing a side chat deletes it only while unused; a deleted parent ta
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 
-it.effect("a side chat opened during the parent's first turn starts from a digest", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const grandparentId = ThreadId.make("side-chat-busy-grandparent");
-    const grandparentRunId = RunId.make("side-chat-busy-grandparent-run");
-    const parentId = ThreadId.make("side-chat-busy-parent");
-    const sideChatId = ThreadId.make("side-chat-busy-child");
-    yield* createParent(grandparentId);
-    yield* writeParentRun({
-      threadId: grandparentId,
-      runId: grandparentRunId,
-      ordinal: 1,
-      status: "completed",
-      text: "GRANDPARENT_MARKER",
-      stable: true,
-    });
-    yield* orchestrator.dispatch({
-      type: "thread.fork",
-      commandId: CommandId.make("side-chat-busy-parent-fork"),
-      sourceThreadId: grandparentId,
-      targetThreadId: parentId,
-      sourcePoint: { type: "run", runId: grandparentRunId },
-      createdBy: "user",
-      creationSource: "web",
-    });
-    yield* writeImportedHistory(parentId, "PARENT_IMPORTED_MARKER");
-    yield* writeParentRun({
-      threadId: parentId,
-      runId: RunId.make("side-chat-rewound-parent-run"),
-      ordinal: 1,
-      status: "rolled_back",
-      text: "PARENT_ROLLED_BACK_MARKER",
-    });
-    yield* writeParentRun({
-      threadId: parentId,
-      runId: RunId.make("side-chat-busy-parent-run"),
-      ordinal: 2,
-      status: "running",
-      text: "PARENT_RUNNING_MARKER",
-    });
-    yield* writeParentRun({
-      threadId: parentId,
-      runId: RunId.make("side-chat-queued-parent-run"),
-      ordinal: 3,
-      status: "queued",
-      text: "PARENT_QUEUED_MARKER",
-    });
-    const fork = (commandId: string, sourceThreadId: ThreadId, targetThreadId: ThreadId) =>
-      orchestrator.dispatch({
-        type: "thread.fork",
-        commandId: CommandId.make(commandId),
-        sourceThreadId,
-        targetThreadId,
-        sourcePoint: { type: "latest_stable" },
-        sideChat: true,
-        createdBy: "user",
-        creationSource: "web",
-      });
-
-    yield* fork("side-chat-busy-fork", parentId, sideChatId);
-    const created = yield* orchestrator.getThreadProjection(sideChatId);
-    assert.isTrue(created.thread.lineage.sideChat);
-    assert.equal(created.thread.runtimeMode, "full-access");
-    assert.isNull(created.thread.forkedFrom);
-    assert.deepEqual(created.contextTransfers[0]?.sourcePoint, { threadId: parentId });
-
-    const nested = yield* fork(
-      "side-chat-busy-nested",
-      sideChatId,
-      ThreadId.make("side-chat-busy-nested"),
-    ).pipe(Effect.flip);
-    assert.equal(nested._tag, "OrchestratorDispatchError");
-    // Either would take the side chat's lock before the parent's, against the delete cascade.
-    const ontoParent = yield* fork("side-chat-busy-onto-parent", sideChatId, parentId).pipe(
-      Effect.flip,
-    );
-    assert.equal(ontoParent._tag, "OrchestratorThreadAlreadyExistsError");
-    const ontoExisting = yield* fork("side-chat-busy-onto-existing", parentId, sideChatId).pipe(
-      Effect.flip,
-    );
-    assert.equal(ontoExisting._tag, "OrchestratorThreadAlreadyExistsError");
-    const plainOntoExisting = yield* orchestrator
-      .dispatch({
-        type: "thread.fork",
-        commandId: CommandId.make("side-chat-busy-plain-onto-existing"),
-        sourceThreadId: parentId,
-        targetThreadId: sideChatId,
-        sourcePoint: { type: "latest_stable" },
-        createdBy: "user",
-        creationSource: "web",
-      })
-      .pipe(Effect.flip);
-    assert.equal(plainOntoExisting._tag, "OrchestratorThreadAlreadyExistsError");
-
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("side-chat-busy-first-message"),
-      threadId: sideChatId,
-      messageId: MessageId.make("side-chat-busy-first-message"),
-      text: "What is the main thread doing?",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
-    const started = yield* orchestrator.getThreadProjection(sideChatId);
-    const [handoff] = started.contextHandoffs;
-    assert.lengthOf(started.contextHandoffs, 1);
-    assert.deepEqual(started.contextTransfers[0]?.resolution, {
-      strategy: "portable_context",
-      contextHandoffId: handoff!.id,
-    });
-    assert.include(handoff!.summaryText, "You are in a side chat beside the main thread.");
-    // Inherited rows come first, so the cap truncates them first.
-    assert.isAbove(
-      handoff!.summaryText.indexOf("- User: PARENT_IMPORTED_MARKER"),
-      handoff!.summaryText.indexOf("- User: GRANDPARENT_MARKER"),
-    );
-    assert.include(handoff!.summaryText, "- User: GRANDPARENT_MARKER");
-    assert.notInclude(handoff!.summaryText, "PARENT_ROLLED_BACK_MARKER");
-    assert.notInclude(handoff!.summaryText, "PARENT_QUEUED_MARKER");
-    assert.include(handoff!.summaryText, "- User: PARENT_IMPORTED_MARKER");
-    assert.include(handoff!.summaryText, "- User: PARENT_RUNNING_MARKER");
-    assert.include(handoff!.summaryText, `hobotnica_thread_read on thread ${parentId}`);
-    assert.equal(
-      started.messages.find((message) => message.role === "user")?.text,
-      "What is the main thread doing?",
-    );
-
-    yield* orchestrator.dispatch({
-      type: "thread.delete",
-      commandId: CommandId.make("side-chat-busy-delete-parent"),
-      threadId: parentId,
-    });
-    assert.isNotNull((yield* orchestrator.getThreadProjection(sideChatId)).thread.deletedAt);
-  }).pipe(Effect.provide(forkCases[0]!.layer)),
-);
-
 it.effect("merge-back transfers recorded before the upgrade are superseded, never applied", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1401,10 +1139,10 @@ it.effect("merge-back transfers recorded before the upgrade are superseded, neve
           sourceThreadId: parentId,
           targetThreadId: threadId,
           sourcePoint: { type: "run", runId: parentRunId },
-          sideChat: true,
           createdBy: "user",
           creationSource: "web",
         });
+        yield* markHistoricalSideChat(threadId);
         yield* writeParentRun({ threadId, runId, ordinal: 1, status: "completed", text: name });
         return { threadId, runId };
       });

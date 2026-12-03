@@ -46,10 +46,7 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
     });
   }
   const { caller, limits, scope, threads } = yield* loadCaller();
-  const fullAccess =
-    limits.runtimeMode === "full-access" &&
-    (scope.runtimeModeCeiling ?? "full-access") === "full-access";
-  if (fullAccess) return source satisfies HtmlRender.HtmlRenderSource;
+  if (limits.runtimeMode === "full-access") return source satisfies HtmlRender.HtmlRenderSource;
   // Resolve the active provider's checkout only when the renderer finds local image references.
   const localImageRoot =
     caller === undefined

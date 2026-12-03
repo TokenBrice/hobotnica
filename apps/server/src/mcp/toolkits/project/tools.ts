@@ -18,7 +18,6 @@ import {
   ProjectUpdatePayload,
   ProjectId,
   OrchestratorMcpClientRequestId,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   SourceControlCloneRepositoryInput,
   SourceControlCloneRepositoryResult,
@@ -57,7 +56,6 @@ const ProjectListTool = Tool.make("hobotnica_project_list", {
   ...shared,
   description: "List projects. Pages can shift.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
   }),
@@ -72,7 +70,6 @@ const ProjectReadTool = Tool.make("hobotnica_project_read", {
   ...shared,
   description: "Read project workspace and scripts. Defaults to this thread’s project.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optionalKey(ProjectId),
   }),
 })
@@ -83,7 +80,6 @@ const ProjectCreateTool = Tool.make("hobotnica_project_create", {
   description:
     "Register a folder once. Without workspaceRoot, initialize a repo from title. The project survives commitError.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     ...Struct.omit(ProjectCreatePayload.fields, ["defaultModelSelection"]),
     workspaceRoot: Schema.optional(ProjectCreatePayload.fields.workspaceRoot),
   }),
@@ -96,7 +92,6 @@ const ProjectUpdateTool = Tool.make("hobotnica_project_update", {
   ...shared,
   description: "Patch project settings.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
     ...Struct.omit(ProjectUpdatePayload.fields, ["projectIcon", "faviconPath", "pinned"]),
   }),
@@ -107,7 +102,6 @@ const ProjectDeleteTool = Tool.make("hobotnica_project_delete", {
   ...shared,
   description: "Delete a project, retaining its folder. Nonempty needs `force:true`.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
     force: Schema.optionalKey(Schema.Boolean),
   }),
@@ -121,9 +115,8 @@ const ProjectDeleteTool = Tool.make("hobotnica_project_delete", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromSubagents);
 const ProjectCloneTool = Tool.make("hobotnica_project_clone", {
   ...shared,
-  description: "Clone into a new or empty folder. Register it with the same environmentId.",
+  description: "Clone into a new or empty folder, then register it.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     ...SourceControlCloneRepositoryInput.fields,
   }),
   success: SourceControlCloneRepositoryResult,
@@ -140,7 +133,6 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
   description:
     "Launch a top-level thread (CLI/external only). Use `projectId` or `scratch`. Retry by `clientRequestId`. Cite `link`.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
     scratch: Schema.optional(
       Schema.Boolean.annotate({

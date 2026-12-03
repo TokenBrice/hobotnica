@@ -16,7 +16,6 @@ import {
   ServerSettings,
   ServerSettingsError,
   type ServerSettingsPatch,
-  type ManagedPolicySummary,
   globalIdleCompaction,
   isSecretReference,
   type SecretReference,
@@ -276,9 +275,6 @@ export class ServerSettingsService extends Context.Service<
 
     readonly ready: Effect.Effect<void, ServerSettingsError>;
 
-    /** The administrator's policy as clients see it; absent when unmanaged. */
-    readonly managedPolicy?: ManagedPolicySummary | undefined;
-
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
     readonly getSourceControlSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
@@ -305,15 +301,11 @@ export class ServerSettingsService extends Context.Service<
     readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
   }
 >()("hobotnica/serverSettings/ServerSettingsService") {
-  static readonly layerTest = (
-    overrides: DeepPartial<ServerSettings> = {},
-    managedPolicy?: ManagedPolicySummary,
-  ) => layerTest(overrides, managedPolicy);
+  static readonly layerTest = (overrides: DeepPartial<ServerSettings> = {}) => layerTest(overrides);
 }
 
 const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   overrides: DeepPartial<ServerSettings> = {},
-  managedPolicy?: ManagedPolicySummary,
 ) {
   const { automaticGitFetchInterval, providerHealthRefreshInterval, ...overridesForMerge } =
     overrides;
@@ -348,7 +340,6 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     );
 
   return {
-    managedPolicy,
     start: Effect.void,
     ready: Effect.void,
     getSettings,
@@ -384,11 +375,8 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   } satisfies ServerSettingsService["Service"];
 });
 
-/** Test settings; `managedPolicy` only tells consumers a policy applies, it does not lock values. */
-export const layerTest = (
-  overrides: DeepPartial<ServerSettings> = {},
-  managedPolicy?: ManagedPolicySummary,
-) => Layer.effect(ServerSettingsService, makeTest(overrides, managedPolicy));
+export const layerTest = (overrides: DeepPartial<ServerSettings> = {}) =>
+  Layer.effect(ServerSettingsService, makeTest(overrides));
 
 // Accept retired token delivery only on load so one old value cannot reset all settings.
 const PersistedResponseStreamingMode = Schema.Union([
@@ -696,7 +684,6 @@ const make = Effect.gen(function* () {
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const sql = yield* SqlClient.SqlClient;
-  const managedPolicy: ManagedPolicySummary | undefined = undefined;
   const toEffective = (settings: ServerSettings) =>
     resolveTextGenerationProvider(settings, () => true);
   const writeSemaphore = yield* Semaphore.make(1);
@@ -1359,7 +1346,6 @@ const make = Effect.gen(function* () {
   });
 
   return {
-    managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings(),

@@ -475,20 +475,72 @@ const cancelBackgroundOnlyTask = (
         }
         yield* Fiber.join(started);
         if (remote) {
-          yield* orchestrator.dispatch({
-            type: "delegated_task.remote.request",
+          // A task recorded before linked environments were removed still runs there.
+          const remoteTaskId = NodeId.make("node:remote-descendant");
+          const at = {
+            threadId: task.childThreadId!,
+            runId: child.turn.runId,
+            nodeId: remoteTaskId,
+            occurredAt: now,
+          };
+          yield* (yield* EventSink.EventSinkV2).write({
             commandId: CommandId.make("remote-descendant"),
-            parentThreadId: task.childThreadId!,
-            parentRunId: child.turn.runId,
-            parentNodeId: child.turn.rootNodeId,
-            task: "Work in a linked environment",
-            driver,
-            modelSelection,
-            remoteChild: {
-              environmentId: EnvironmentId.make("environment:remote-descendant"),
-              threadId: ThreadId.make("thread:remote-descendant"),
-              label: "Remote",
-            },
+            events: [
+              {
+                ...at,
+                id: EventId.make("event:remote-descendant-node"),
+                type: "node.updated",
+                payload: {
+                  id: remoteTaskId,
+                  threadId: task.childThreadId!,
+                  runId: child.turn.runId,
+                  parentNodeId: child.turn.rootNodeId,
+                  rootNodeId: child.turn.rootNodeId,
+                  kind: "subagent",
+                  status: "running",
+                  countsForRun: false,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  runtimeRequestId: null,
+                  checkpointScopeId: null,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+              {
+                ...at,
+                id: EventId.make("event:remote-descendant-task"),
+                type: "subagent.updated",
+                payload: {
+                  id: remoteTaskId,
+                  threadId: task.childThreadId!,
+                  runId: child.turn.runId,
+                  parentNodeId: child.turn.rootNodeId,
+                  origin: "app_owned",
+                  createdBy: "agent",
+                  driver,
+                  providerInstanceId: instanceId,
+                  providerThreadId: null,
+                  childThreadId: null,
+                  remoteChild: {
+                    environmentId: EnvironmentId.make("environment:remote-descendant"),
+                    threadId: ThreadId.make("thread:remote-descendant"),
+                    label: "Remote",
+                  },
+                  nativeTaskRef: null,
+                  prompt: "Work in a linked environment",
+                  title: null,
+                  model: modelSelection.model,
+                  modelSelection,
+                  status: "running",
+                  result: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                },
+              },
+            ],
           });
         }
         const turnEndEvents = [

@@ -33,6 +33,7 @@ import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
+import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { placeholderThreadTitle } from "./placeholderThreadTitle.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -312,10 +313,10 @@ function forkSeededSource(prefix: string, sideChat = false, rollbackPriorRun = t
       sourceThreadId,
       targetThreadId: forkThreadId,
       sourcePoint: { type: "run", runId: forkRunId },
-      sideChat,
       createdBy: "user",
       creationSource: "web",
     });
+    if (sideChat) yield* markHistoricalSideChat(forkThreadId);
     return { sourceThreadId, forkRunId, forkThreadId };
   });
 }

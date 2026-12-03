@@ -108,7 +108,7 @@
   "src/orchestration-v2/EffectWorker.test.ts": 0.145,
   "src/orchestration-v2/EventSink.test.ts": 0.079,
   "src/orchestration-v2/FoundationPersistence.test.ts": 5.737,
-  "src/orchestration-v2/GuestShare.test.ts": 0.519,
+  "src/orchestration-v2/GuestAttribution.test.ts": 0.2,
   "src/orchestration-v2/IdleCompaction.test.ts": 0.029,
   "src/orchestration-v2/LiveStreamBudget.test.ts": 0.045,
   "src/orchestration-v2/NativeChildWorkQuery.test.ts": 0.055,

@@ -4,7 +4,6 @@ import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
   CommandId,
-  isRuntimeModeAbove,
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
@@ -363,8 +362,6 @@ const make = Effect.gen(function* () {
         cause,
       });
 
-  // The administrator's limit, fixed for the server's life as it is where turns start.
-  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   /**
    * Whether the project's own code may run for this preparation. An agent has it run only from a
    * thread in Full access: the thread it asked from, or the one being prepared when it named
@@ -387,7 +384,6 @@ const make = Effect.gen(function* () {
     return TaskFolders.projectCommandsForAgent(
       input.linkOrigin,
       asker ?? { runtimeMode: "approval-required", interactionMode: "default" },
-      maxRuntimeMode,
     );
   });
 
@@ -1621,8 +1617,7 @@ const make = Effect.gen(function* () {
         Option.isNone(launchReceipt) &&
         input.selectionSource === "default" &&
         input.reuseExistingThread !== true &&
-        input.importedNativeThread === undefined &&
-        !isRuntimeModeAbove(input.runtimeMode, maxRuntimeMode);
+        input.importedNativeThread === undefined;
       const readSettings = serverSettings.getSettings.pipe(
         Effect.mapError(mapError(input, "resolve-project")),
       );
@@ -1714,7 +1709,6 @@ const make = Effect.gen(function* () {
               runtimeMode: effectiveRuntimeMode,
               interactionMode,
               cwd,
-              ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
             },
             settings: routingSettings,
             providers,

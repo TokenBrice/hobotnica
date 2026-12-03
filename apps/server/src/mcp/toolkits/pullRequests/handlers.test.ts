@@ -157,7 +157,6 @@ interface HarnessOptions {
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly watches?: Partial<PullRequestWatchService.PullRequestWatchService["Service"]>;
-  readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
 }
 
 const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
@@ -194,7 +193,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     }),
     Layer.mock(GitManager.GitManager)(options.git ?? {}),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
-    ServerSettings.layerTest({}, options.managedPolicy),
+    ServerSettings.layerTest(),
     McpToolAccessTestkit.liveThreadsLayer,
   );
   const layerDependencies = (
@@ -1522,17 +1521,6 @@ describe("source control tools", () => {
       [
         "a Full access thread in plan mode",
         { thread: { ...lowerThread("full-access"), interactionMode: "plan" as const } },
-      ],
-      [
-        "a Full access thread above the administrator's limit",
-        {
-          thread: lowerThread("full-access"),
-          managedPolicy: {
-            organization: "Example Corp",
-            lockedSettings: [],
-            limits: { maxRuntimeMode: "auto" },
-          },
-        },
       ],
     ] as const)("%s runs no hook before a person is asked", ([, options]) =>
       Effect.gen(function* () {

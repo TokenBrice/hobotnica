@@ -59,16 +59,13 @@ it.effect("points a bare uuid at the mcp: thread it belongs to", () =>
 
 it.effect("reports a missing thread without removed linked-environment tool hints", () =>
   Effect.gen(function* () {
-    const error = yield* readBare([], { ...client, linkedEnvironments: true });
+    const error = yield* readBare([], client);
 
     expect(error.code).toBe("thread_not_found");
     expect(error.message).toBe("The thread was not found.");
 
-    const linksOff = yield* readBare([], { ...client, linkedEnvironments: false });
-    expect(linksOff.message).toBe("The thread was not found.");
     const peerLink = yield* readBare([], {
       ...client,
-      linkedEnvironments: true,
       client: { ...claudeCode, linked: true },
     });
     expect(peerLink.message).toBe("The thread was not found.");
@@ -83,7 +80,6 @@ it.effect("reports a missing thread without removed linked-environment tool hint
       ],
       {
         ...client,
-        linkedEnvironments: true,
         client: undefined,
         thread: {
           threadId: fencedThread,

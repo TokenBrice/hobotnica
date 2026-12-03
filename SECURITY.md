@@ -108,9 +108,18 @@ stays in the file until the user enters a value in Settings.
 An agent can stop its own wave only after the server checks the caller's runtime and interaction
 modes against the affected descendants and the resolved modes of unlaunched seats. Deferred stop
 effects retain that authority limit and recheck a paused child's modes under its lock before
-committing cancellation. Mode-limited wave stops refuse linked-environment descendants because
-the local server cannot establish authority over their modes. A seat cannot read its sibling seats' results. Batch and wave
+committing cancellation. Mode-limited wave stops refuse descendants recorded in a linked
+environment before linked environments were removed, because the local server cannot establish
+authority over their modes. A seat cannot read its sibling seats' results. Batch and wave
 inspection preserve completion delivery.
+
+## Environment targets
+
+MCP tools act only in this environment. No top-level tool takes an `environmentId`, and `/mcp`
+refuses any argument a tool does not advertise, so a call that names another environment fails
+instead of running here. `delegate_task` and `delegate_wave` refuse a foreign
+`target.environmentId`. Threads a linked environment started before linked environments were
+removed keep their `linkOrigin` fence.
 
 ## Delegated history
 

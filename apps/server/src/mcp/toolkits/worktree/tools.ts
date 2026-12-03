@@ -2,7 +2,6 @@ import {
   WorktreeMcpFailure,
   WorktreeMcpCleanupInput,
   WorktreeMcpCleanupResult,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   VcsListRefsInput,
   VcsListRefsResult,
@@ -89,7 +88,6 @@ const WorktreeStatusTool = Tool.make("hobotnica_worktree_status", {
 const WorktreeListTool = Tool.make("hobotnica_worktree_list", {
   description: "List branch refs and checkout paths. Defaults to this thread’s workspace.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     query: VcsListRefsInput.fields.query,
     cursor: VcsListRefsInput.fields.cursor,

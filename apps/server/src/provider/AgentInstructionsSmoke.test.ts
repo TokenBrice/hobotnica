@@ -63,13 +63,18 @@ describe("AgentInstructionsSmoke", () => {
     );
   });
 
-  it("advertises MCP project fields and keeps environment routing", () => {
+  it("advertises MCP project fields and no tool that routes to another environment", () => {
     const create = advertisedJsonSchema(ProjectToolkit.tools.hobotnica_project_create).properties;
-    expect(create).toHaveProperty("environmentId");
     expect(create).not.toHaveProperty("defaultModelSelection");
     const update = advertisedJsonSchema(ProjectToolkit.tools.hobotnica_project_update).properties;
-    expect(update).toHaveProperty("environmentId");
     expect(update).toHaveProperty("defaultModelSelection");
+    // The server refuses an argument no tool advertises, so a foreign environment never runs here.
+    const routed = SERVER_MCP_TOOLKITS.flatMap((toolkit) =>
+      Object.values<Tool.Any>(toolkit.tools).filter((tool) =>
+        Object.hasOwn(advertisedJsonSchema(tool).properties ?? {}, "environmentId"),
+      ),
+    ).map((tool) => tool.name);
+    expect(routed).toEqual([]);
     for (const field of ["projectIcon", "faviconPath", "pinned"]) {
       expect(update).not.toHaveProperty(field);
     }

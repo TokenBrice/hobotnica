@@ -1,5 +1,4 @@
 import {
-  isRuntimeModeAbove,
   linkOriginIsFenced,
   type OrchestrationV2LinkOrigin,
   type ProjectId,
@@ -178,9 +177,7 @@ export const projectCommandsForLink = (
 
 /**
  * For work an agent asked for. Below Full access the agent's own commands wait for a person, so
- * the project's do not run for it either. `maxRuntimeMode` is the administrator's limit: a thread
- * recorded above it starts no work in that mode, so it is not in Full access here whatever it
- * records.
+ * the project's do not run for it either.
  */
 export const projectCommandsForAgent = (
   origin: OrchestrationV2LinkOrigin | undefined,
@@ -188,13 +185,10 @@ export const projectCommandsForAgent = (
     readonly runtimeMode: RuntimeMode;
     readonly interactionMode: ProviderInteractionMode;
   },
-  maxRuntimeMode: RuntimeMode | undefined,
 ): ProjectCommands => {
   const link = projectCommandsForLink(origin);
   if (link !== "permitted") return link;
-  return modes.runtimeMode === "full-access" &&
-    !isRuntimeModeAbove(modes.runtimeMode, maxRuntimeMode) &&
-    modes.interactionMode === "default"
+  return modes.runtimeMode === "full-access" && modes.interactionMode === "default"
     ? "permitted"
     : "agent-below-full-access";
 };

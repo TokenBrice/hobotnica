@@ -7,7 +7,6 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   AuthSessionId,
   CommandId,
-  GuestMessageId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   PUBLIC_ORCHESTRATION_V2_COMMAND_TYPES,
@@ -346,84 +345,59 @@ describe("mounted WS RPC surface", () => {
     ).toBe(true);
   });
 
-  it.effect(
-    "keeps non-public commands, guest messages, and turn-cap continuations from dispatching",
-    () =>
-      Effect.gen(function* () {
-        let dispatched = 0;
-        const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
-          dispatch: () =>
-            Effect.sync(() => {
-              dispatched++;
-              return { sequence: 1, storedEvents: [] };
-            }),
-        });
-        const intakeEnv = Layer.mergeAll(
-          mockThreads,
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3-ws-allowlist-" }).pipe(
-            Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
-            Layer.provideMerge(ServerSettings.layerTest()),
-          ),
-        );
+  it.effect("keeps non-public commands and turn-cap continuations from dispatching", () =>
+    Effect.gen(function* () {
+      let dispatched = 0;
+      const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        dispatch: () =>
+          Effect.sync(() => {
+            dispatched++;
+            return { sequence: 1, storedEvents: [] };
+          }),
+      });
+      const intakeEnv = Layer.mergeAll(
+        mockThreads,
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-ws-allowlist-" }).pipe(
+          Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+          Layer.provideMerge(ServerSettings.layerTest()),
+        ),
+      );
 
-        const rejectedCommands: ReadonlyArray<OrchestrationV2Command> = [
-          {
-            type: "thread.guest-share.close",
-            commandId: CommandId.make("cmd-1"),
-            threadId: ThreadId.make("thread-1"),
-          },
-          {
-            type: "thread.guest-message.dismiss",
-            commandId: CommandId.make("cmd-2"),
-            threadId: ThreadId.make("thread-1"),
-            guestMessageId: GuestMessageId.make("guest-1"),
-          },
-          {
-            type: "prepared-run.fail",
-            commandId: CommandId.make("cmd-3"),
-            threadId: ThreadId.make("thread-1"),
-            runId: RunId.make("run-1"),
-            failure: { class: "unknown", message: "boom", code: null, retryable: false },
-          },
-          {
-            type: "message.dispatch",
-            commandId: CommandId.make("cmd-4"),
-            threadId: ThreadId.make("thread-1"),
-            messageId: MessageId.make("msg-1"),
-            guestMessageId: GuestMessageId.make("guest-1"),
-            text: "hi",
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-            createdBy: "user",
-            creationSource: "web",
-          },
-        ];
-
-        const capContinuation = {
-          type: "message.dispatch",
-          commandId: CommandId.make("cmd-turn-cap"),
+      const rejectedCommands: ReadonlyArray<OrchestrationV2Command> = [
+        {
+          type: "prepared-run.fail",
+          commandId: CommandId.make("cmd-3"),
           threadId: ThreadId.make("thread-1"),
-          messageId: MessageId.make("msg-turn-cap"),
-          text: "Continue",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          turnLimitContinuation: {
-            taskId: "node-1",
-            sourceRunId: "run-1",
-            requiredNativeSessionId: "session-1",
-          },
-          createdBy: "user",
-          creationSource: "web",
-        } as const;
-        for (const command of [...rejectedCommands, capContinuation]) {
-          const error = yield* ThreadMessageIntake.dispatchCommand(command, {
-            managesProviders: true,
-            publicOnly: true,
-          }).pipe(Effect.provide(intakeEnv), Effect.flip);
-          expect(error._tag).toBe("OrchestratorCommandRejectedError");
-        }
-        expect(dispatched).toBe(0);
-      }),
+          runId: RunId.make("run-1"),
+          failure: { class: "unknown", message: "boom", code: null, retryable: false },
+        },
+      ];
+
+      const capContinuation = {
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd-turn-cap"),
+        threadId: ThreadId.make("thread-1"),
+        messageId: MessageId.make("msg-turn-cap"),
+        text: "Continue",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        turnLimitContinuation: {
+          taskId: "node-1",
+          sourceRunId: "run-1",
+          requiredNativeSessionId: "session-1",
+        },
+        createdBy: "user",
+        creationSource: "web",
+      } as const;
+      for (const command of [...rejectedCommands, capContinuation]) {
+        const error = yield* ThreadMessageIntake.dispatchCommand(command, {
+          managesProviders: true,
+          publicOnly: true,
+        }).pipe(Effect.provide(intakeEnv), Effect.flip);
+        expect(error._tag).toBe("OrchestratorCommandRejectedError");
+      }
+      expect(dispatched).toBe(0);
+    }),
   );
 });
 

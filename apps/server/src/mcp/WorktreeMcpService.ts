@@ -107,8 +107,6 @@ const make = Effect.gen(function* () {
   const setupScriptRunner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const taskFolders = yield* TaskFolders.TaskFolders;
-  // The administrator's limit, fixed for the server's life as it is where turns start.
-  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
   // Serialize handoffs per thread to avoid creating two worktrees and orphaning one.
   const handoffThreadsInFlight = new Set<string>();
@@ -347,7 +345,7 @@ const make = Effect.gen(function* () {
         // The saved setup script is the project's code too: below Full access it waits for a person.
         const setupWaitsForFullAccess =
           setupRequested &&
-          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
+          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread) ===
             "agent-below-full-access";
         const runSetup = setupRequested && !setupWaitsForFullAccess;
         const cancelSetupRunner = Effect.suspend(() =>
@@ -685,7 +683,6 @@ const make = Effect.gen(function* () {
       .pipe(asOperationFailed("Unable to read caller"));
     if (
       callerScope.thread.subagent === true ||
-      (maxRuntimeMode !== undefined && maxRuntimeMode !== "full-access") ||
       !(yield* hasVerificationAuthority(scope, caller, threadManagement.getThreadShell).pipe(
         asOperationFailed("Unable to verify caller"),
       ))

@@ -11,6 +11,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -28,9 +29,9 @@ import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/P
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
-// A delegated task whose child runs in a linked environment is recorded on
-// its parent without a child thread here, and completing it wakes the parent
-// the way a local child's result does.
+// A delegated task recorded before linked environments were removed still has
+// its child there. Its stored record replays, a Stop or result for it still
+// lands, and completing it wakes the parent the way a local child's result does.
 
 const instanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
@@ -192,35 +193,127 @@ const remoteChild = {
   label: "Box",
 };
 
-it.layer(layerTest)("a delegated task in a linked environment", (it) => {
-  it.effect("is recorded on its parent without a child thread here, once", () =>
+/** The stored records a remote delegated task left on its parent. */
+const seedHistoricalRemoteTask = (
+  parent: { readonly threadId: ThreadId; readonly runId: RunId; readonly rootNodeId: NodeId },
+  name: string,
+  completionWake?: "always",
+) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const taskId = NodeId.make(`node:${name}:remote-task`);
+    const common = {
+      threadId: parent.threadId,
+      runId: parent.runId,
+      nodeId: taskId,
+      driver: ProviderDriverKind.make("remote"),
+      providerInstanceId: instanceId,
+      occurredAt: now,
+    };
+    yield* sink.write({
+      commandId: CommandId.make(`command:historical-remote-task:${name}`),
+      events: [
+        {
+          ...common,
+          id: EventId.make(`event:historical-remote-node:${name}`),
+          type: "node.updated",
+          payload: {
+            id: taskId,
+            threadId: parent.threadId,
+            runId: parent.runId,
+            parentNodeId: parent.rootNodeId,
+            rootNodeId: parent.rootNodeId,
+            kind: "subagent",
+            status: "running",
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: null,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          ...common,
+          id: EventId.make(`event:historical-remote-task:${name}`),
+          type: "subagent.updated",
+          payload: {
+            id: taskId,
+            threadId: parent.threadId,
+            runId: parent.runId,
+            parentNodeId: parent.rootNodeId,
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: ProviderDriverKind.make("remote"),
+            providerInstanceId: instanceId,
+            providerThreadId: null,
+            childThreadId: null,
+            remoteChild,
+            nativeTaskRef: null,
+            prompt: "Run the suite there.",
+            title: null,
+            model: modelSelection.model,
+            modelSelection,
+            ...(completionWake === undefined ? {} : { completionWake }),
+            status: "running",
+            result: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+          },
+        },
+        {
+          ...common,
+          id: EventId.make(`event:historical-remote-item:${name}`),
+          type: "turn-item.updated",
+          payload: {
+            id: TurnItemId.make(`turn-item:${name}:remote-task`),
+            threadId: parent.threadId,
+            runId: parent.runId,
+            nodeId: taskId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "running",
+            title: "Run the suite there.",
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "subagent",
+            subagentId: taskId,
+            origin: "app_owned",
+            driver: ProviderDriverKind.make("remote"),
+            providerInstanceId: instanceId,
+            childThreadId: null,
+            remoteChild,
+            prompt: "Run the suite there.",
+            result: null,
+          },
+        },
+      ],
+    });
+    return taskId;
+  });
+
+it.layer(layerTest)("a delegated task recorded in a linked environment", (it) => {
+  it.effect("replays on its parent without a child thread here", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const parent = yield* seedLiveParent("records");
-      const request = {
-        type: "delegated_task.remote.request" as const,
-        commandId: CommandId.make("command:remote-delegate:records"),
-        parentThreadId: parent.threadId,
-        parentRunId: parent.runId,
-        parentNodeId: parent.rootNodeId,
-        task: "Run the suite there.",
-        driver: ProviderDriverKind.make("remote"),
-        modelSelection,
-        remoteChild,
-        completionWake: "always" as const,
-      };
-      yield* orchestrator.dispatch(request);
-      yield* orchestrator.dispatch(request);
+      yield* seedHistoricalRemoteTask(parent, "records");
       const projection = yield* orchestrator.getThreadProjection(parent.threadId);
       assert.equal(projection.subagents.length, 1);
       const [task] = projection.subagents;
       assert.equal(task?.childThreadId, null);
       assert.deepEqual(task?.remoteChild, remoteChild);
-      assert.deepEqual(task?.modelSelection, modelSelection);
       assert.equal(task?.status, "running");
       const item = projection.turnItems.find((candidate) => candidate.type === "subagent");
       assert.deepEqual(item?.type === "subagent" ? item.remoteChild : undefined, remoteChild);
-      // No thread was created here for the child.
       assert.equal(yield* orchestrator.getThreadShell(remoteChild.threadId), null);
       const other = yield* seedLiveParent("records-no-task");
       const index = yield* (yield* ProjectionStore.ProjectionStoreV2).listActiveShellIndex();
@@ -232,27 +325,12 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
   it.effect("keeps a newer stop recoverable after an older acknowledgement", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
       const parent = yield* seedLiveParent("stop-generation");
-      yield* orchestrator.dispatch({
-        type: "delegated_task.remote.request",
-        commandId: CommandId.make("command:remote-delegate:stop-generation"),
-        parentThreadId: parent.threadId,
-        parentRunId: parent.runId,
-        parentNodeId: parent.rootNodeId,
-        task: "Run a check.",
-        driver: ProviderDriverKind.make("remote"),
-        modelSelection,
-        remoteChild,
-      });
-      const task = (yield* orchestrator.getThreadProjection(parent.threadId)).subagents[0]!;
-      const openFor = projections.getOpenRemoteDelegatedTasks.pipe(
-        Effect.map((open) => open.filter((entry) => entry.parentThreadId === parent.threadId)),
-      );
+      const taskId = yield* seedHistoricalRemoteTask(parent, "stop-generation");
       const complete = {
         type: "delegated_task.remote.complete" as const,
         parentThreadId: parent.threadId,
-        taskId: task.id,
+        taskId,
         status: "completed" as const,
         result: "Original result.",
       };
@@ -265,7 +343,7 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
         yield* orchestrator.dispatch({
           type: "delegated_task.remote.stop",
           parentThreadId: parent.threadId,
-          taskId: task.id,
+          taskId,
           commandId: CommandId.make(`command:stop-generation:${count}`),
         });
       }
@@ -280,7 +358,6 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
           })
           .pipe(Effect.flip);
         assert.equal(rejected._tag, "OrchestratorDispatchError");
-        assert.deepEqual(yield* openFor, [{ parentThreadId: parent.threadId, taskId: task.id }]);
       }
       yield* orchestrator.dispatch({
         ...complete,
@@ -292,31 +369,18 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       assert.equal(settled.result, "Original result.");
       assert.equal(settled.status, "completed");
       assert.equal(settled.remoteChild?.stoppedThere, true);
-      assert.deepEqual(yield* openFor, []);
     }),
   );
 
   it.effect("owes a stop there for a Stop here that loses the race to its result", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
       const parent = yield* seedLiveParent("stop-after-result");
-      yield* orchestrator.dispatch({
-        type: "delegated_task.remote.request",
-        commandId: CommandId.make("command:remote-delegate:stop-after-result"),
-        parentThreadId: parent.threadId,
-        parentRunId: parent.runId,
-        parentNodeId: parent.rootNodeId,
-        task: "Run a check.",
-        driver: ProviderDriverKind.make("remote"),
-        modelSelection,
-        remoteChild,
-      });
-      const task = (yield* orchestrator.getThreadProjection(parent.threadId)).subagents[0]!;
+      const taskId = yield* seedHistoricalRemoteTask(parent, "stop-after-result");
       const complete = {
         type: "delegated_task.remote.complete" as const,
         parentThreadId: parent.threadId,
-        taskId: task.id,
+        taskId,
       };
       yield* orchestrator.dispatch({
         ...complete,
@@ -338,11 +402,6 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       assert.equal(stopped.result, "Done there.");
       assert.equal(stopped.remoteChild?.stoppedThere, false);
       assert.equal(stopped.remoteChild?.stopCount, 1);
-      const open = yield* projections.getOpenRemoteDelegatedTasks;
-      assert.deepEqual(
-        open.filter((entry) => entry.parentThreadId === parent.threadId),
-        [{ parentThreadId: parent.threadId, taskId: task.id }],
-      );
     }),
   );
 
@@ -350,30 +409,7 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const parent = yield* seedLiveParent("completes");
-      const recorded = yield* orchestrator.dispatch({
-        type: "delegated_task.remote.request",
-        commandId: CommandId.make("command:remote-delegate:completes"),
-        parentThreadId: parent.threadId,
-        parentRunId: parent.runId,
-        parentNodeId: parent.rootNodeId,
-        task: "Run the suite there.",
-        driver: ProviderDriverKind.make("remote"),
-        modelSelection,
-        remoteChild,
-        completionWake: "always",
-      });
-      const taskEvent = recorded.storedEvents.find(
-        (stored) => stored.event.type === "subagent.updated",
-      );
-      const taskId =
-        taskEvent?.event.type === "subagent.updated" ? taskEvent.event.payload.id : undefined;
-      assert.isDefined(taskId);
-      // Until it completes, it is open, and a restarted follower picks it up.
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const openFor = projections.getOpenRemoteDelegatedTasks.pipe(
-        Effect.map((open) => open.filter((task) => task.parentThreadId === parent.threadId)),
-      );
-      assert.deepEqual(yield* openFor, [{ parentThreadId: parent.threadId, taskId: taskId! }]);
+      const taskId = yield* seedHistoricalRemoteTask(parent, "completes", "always");
       const offers = yield* Offers;
       yield* Ref.set(offers, []);
       const complete = (result: string) =>
@@ -381,7 +417,7 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
           type: "delegated_task.remote.complete",
           commandId: CommandId.make(`command:remote-complete:${result}`),
           parentThreadId: parent.threadId,
-          taskId: taskId!,
+          taskId,
           status: "completed",
           result,
           stoppedThere: "ran-out",
@@ -397,8 +433,6 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       assert.equal(task?.result, "All 412 tests pass on the box.");
       // The live parent run claimed it, so task_status acknowledges it as for a local child.
       assert.equal(task?.completionDelivery?.state, "claimed");
-      // Nothing is left for the follower to pick up after a restart.
-      assert.deepEqual(yield* openFor, []);
       const item = projection.turnItems.find(
         (candidate) => candidate.type === "subagent" && candidate.subagentId === taskId,
       );

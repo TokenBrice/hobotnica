@@ -18,7 +18,9 @@ import {
   AgentFeedbackPreview,
   AgentFeedbackRequestStatus,
   AgentFeedbackTrace,
-} from "./agentFeedback.ts";
+  StoredThreadTags,
+  ThreadGuestShare,
+} from "./historicalRecords.ts";
 import {
   GitRefName,
   CheckpointScopeId,
@@ -26,8 +28,6 @@ import {
   ContextHandoffId,
   ContextTransferId,
   EventId,
-  GuestMessageId,
-  GuestShareId,
   IsoDateTime,
   MessageId,
   EnvironmentId,
@@ -54,8 +54,6 @@ import {
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
-import { ThreadGuestShare } from "./guestShare.ts";
-import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import {
   OrchestrationSearchThreadsInput,
@@ -2740,8 +2738,6 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
       Schema.isMaxLength(SHELL_PENDING_OPERATOR_ACTIONS_MAX_ITEMS),
     ),
   ),
-  /** Guest messages waiting for the owner to send or dismiss. Absent from older servers. */
-  pendingGuestMessageCount: Schema.optional(NonNegativeInt),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   /** Excludes wakes and agent messages that advance latestUserMessageAt through the user role. */
@@ -3823,11 +3819,7 @@ const PublicMessageDispatchCommand = Schema.Struct({
   quotaSwitch: Schema.optionalKey(Schema.Never),
 });
 
-const MessageDispatchCommand = Schema.Struct({
-  ...PublicMessageDispatchCommandFields,
-  /** Sends this pending guest message; the server uses the guest's text, not `text`. */
-  guestMessageId: Schema.optional(GuestMessageId),
-});
+const MessageDispatchCommand = Schema.Struct(PublicMessageDispatchCommandFields);
 
 const InternalMessageDispatchCommand = Schema.Struct({
   ...MessageDispatchCommand.fields,
@@ -3955,7 +3947,6 @@ const ThreadForkCommand = Schema.Struct({
   targetThreadId: ThreadId,
   sourcePoint: OrchestrationV2ThreadForkSourcePoint,
   title: Schema.optional(TrimmedNonEmptyString),
-  sideChat: Schema.optional(Schema.Boolean),
   createdAt: Schema.optional(Schema.DateTimeUtc),
 });
 
@@ -4035,17 +4026,6 @@ export const OrchestrationV2Command = Schema.Union([
     stopDelegatedTasks: Schema.optional(Schema.Boolean),
   }),
   ThreadCreateCommand,
-  Schema.Struct({
-    type: Schema.Literal("thread.guest-share.close"),
-    commandId: CommandId,
-    threadId: ThreadId,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.guest-message.dismiss"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    guestMessageId: GuestMessageId,
-  }),
   ThreadDeleteCommand,
   ThreadSettleCommand,
   /** Rejects changes since snapshotAt or any explicit settled override to preserve user actions. */
@@ -4058,13 +4038,6 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   ThreadUnsettleCommand,
   ThreadAutoSettleSetCommand,
-  Schema.Struct({
-    type: Schema.Literal("thread.tag.set"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    tag: ThreadTag,
-    tagged: Schema.Boolean,
-  }),
   ThreadActiveReorderCommand,
   ThreadVisitCommand,
   Schema.Struct({
@@ -4262,15 +4235,6 @@ export const OrchestrationV2Command = Schema.Union([
     parentThreadId: ThreadId,
     taskId: NodeId,
   }),
-  Schema.Struct({
-    type: Schema.Literal("thread.created.record"),
-    commandId: CommandId,
-    parentThreadId: ThreadId,
-    parentRunId: RunId,
-    parentNodeId: NodeId,
-    targetThreadId: ThreadId,
-    targetRunId: Schema.NullOr(RunId),
-  }),
 
   ProviderSwitchCommand,
 ]);
@@ -4346,31 +4310,6 @@ const OrchestrationV2InternalCommand = Schema.Union([
     runId: RunId,
     value: Schema.Json,
   }),
-  // Guest share commands the server issues after checking the remote tunnel and guest token.
-  Schema.Struct({
-    type: Schema.Literal("thread.guest-share.open"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    shareId: GuestShareId,
-    host: TrimmedNonEmptyString,
-    expiresAt: IsoDateTime,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.guest-share.redeem"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    shareId: GuestShareId,
-    guestName: TrimmedNonEmptyString,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.guest-message.submit"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    shareId: GuestShareId,
-    guestMessageId: GuestMessageId,
-    text: Schema.String,
-    attachments: Schema.optional(Schema.Array(ChatAttachment)),
-  }),
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
     type: Schema.Literal("thread.project.adopt-folder"),
@@ -4427,25 +4366,6 @@ const OrchestrationV2InternalCommand = Schema.Union([
         sections: Schema.optional(Schema.Array(PullRequestWakeSection)),
       }),
     ),
-  }),
-  /**
-   * Records a delegated task that runs in a linked environment: the task, its
-   * node and its turn item on the parent, as `delegated_task.request` does,
-   * without a child thread here. `remoteChild` is the thread already launched
-   * there. The ids derive from `commandId`, so a retry records nothing new.
-   */
-  Schema.Struct({
-    type: Schema.Literal("delegated_task.remote.request"),
-    commandId: CommandId,
-    parentThreadId: ThreadId,
-    parentRunId: RunId,
-    parentNodeId: NodeId,
-    task: TrimmedNonEmptyString,
-    title: Schema.optional(TrimmedNonEmptyString),
-    driver: ProviderDriverKind,
-    modelSelection: ModelSelection,
-    remoteChild: OrchestrationV2RemoteTaskChild,
-    completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   }),
   /**
    * Completes a delegated task that ran in a linked environment, with what its
@@ -4537,54 +4457,6 @@ const OrchestrationV2InternalCommand = Schema.Union([
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
     answerGeneration: Schema.optionalKey(Schema.Int),
-  }),
-  /** Internal so no client can mark a report sent without it being stored and sent. */
-  Schema.Struct({
-    type: Schema.Literal("feedback_request.record"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    runId: RunId,
-    nodeId: NodeId,
-    turnItemId: TurnItemId,
-    preview: AgentFeedbackPreview,
-    conversationTrace: Schema.optionalKey(AgentFeedbackTrace),
-    feedbackStatus: AgentFeedbackRequestStatus,
-  }),
-  /**
-   * Records or updates a link an agent asked the user to make. Internal so no
-   * client can mark a request linked without the link being made.
-   */
-  Schema.Struct({
-    type: Schema.Literal("link_request.record"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    runId: RunId,
-    nodeId: NodeId,
-    turnItemId: TurnItemId,
-    url: Schema.optional(TrimmedNonEmptyString),
-    reason: Schema.String,
-    environmentId: Schema.optional(EnvironmentId),
-    label: Schema.optional(Schema.String),
-    hint: Schema.optional(Schema.String),
-    requestedAccess: Schema.optional(AuthMcpClientAccess),
-    linkStatus: OrchestrationV2LinkRequestStatus,
-    linkedEnvironmentId: Schema.optional(EnvironmentId),
-    linkedLabel: Schema.optional(Schema.String),
-    linkedAccess: Schema.optional(AuthMcpClientAccess),
-    failure: Schema.optional(Schema.String),
-    /**
-     * Cards still being answered when this one linked. Their own answers end
-     * them, so the link leaves them open; never stored on a card.
-     */
-    answeringTurnItemIds: Schema.optional(Schema.Array(TurnItemId)),
-    /** Tells the agent how the card ended, in the same commit that closes it. */
-    wake: Schema.optional(
-      Schema.Struct({
-        messageId: MessageId,
-        text: Schema.String,
-        notification: OrchestrationV2Notification,
-      }),
-    ),
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;

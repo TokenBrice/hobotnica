@@ -790,9 +790,11 @@ it.effect("search names the calling thread, so an agent can tell its own match a
     ).toMatchObject({
       code: "capability_denied",
     });
-    expect((yield* search(scope, { scope: "activity", environmentId: "foreign" })).isError).toBe(
-      true,
+    // A named environment is refused as an unknown argument, never searched here.
+    const foreign = yield* search(scope, { scope: "activity", environmentId: "foreign" }).pipe(
+      Effect.flip,
     );
+    expect(foreign.message).toContain('Unknown argument "environmentId"');
     expect((yield* search(scope, { scope: "activity" })).structuredContent).toMatchObject({
       currentThreadId: threadId,
       backfillIncomplete: true,

@@ -107,7 +107,6 @@ function makeSourceProjection(sourceRun: OrchestrationV2Run): OrchestrationV2Thr
 const planFork = (
   sourceRun: OrchestrationV2Run,
   sourceProjection = makeSourceProjection(sourceRun),
-  options: { readonly sideChat?: boolean } = {},
 ) =>
   Effect.gen(function* () {
     const service = yield* ThreadForkService.ThreadForkServiceV2;
@@ -122,7 +121,6 @@ const planFork = (
       transferId: ContextTransferId.make("context-transfer:fork-source"),
       targetThreadId,
       title: "Awake fork",
-      ...options,
       createdBy: "user",
       creationSource: "mobile",
       createdAt: forkCreatedAt,
@@ -280,14 +278,9 @@ it.effect("rejects in-progress and rolled-back fork sources", () =>
   }),
 );
 
-it.effect("marks only requested forks as side chats and inherits parent permissions", () =>
+it.effect("a fork inherits its parent's permissions, and a fork of a side chat is not one", () =>
   Effect.gen(function* () {
     const sourceRun = makeSourceRun("completed");
-    const sideChat = yield* planFork(sourceRun, makeSourceProjection(sourceRun), {
-      sideChat: true,
-    });
-    assert.isTrue(sideChat.targetThread.lineage.sideChat);
-    assert.equal(sideChat.targetThread.runtimeMode, "full-access");
     for (const runtimeMode of [
       "approval-required",
       "auto-accept-edits",
@@ -295,64 +288,24 @@ it.effect("marks only requested forks as side chats and inherits parent permissi
       "full-access",
     ] as const) {
       const source = makeSourceProjection(sourceRun);
-      const inherited = yield* planFork(
-        sourceRun,
-        {
-          ...source,
-          thread: { ...source.thread, runtimeMode },
-        },
-        { sideChat: true },
-      );
+      const inherited = yield* planFork(sourceRun, {
+        ...source,
+        thread: { ...source.thread, runtimeMode },
+      });
       assert.equal(inherited.targetThread.runtimeMode, runtimeMode);
+      assert.isUndefined(inherited.targetThread.lineage.sideChat);
     }
 
+    // A side chat stored before side chats were removed forks into an ordinary thread.
     const sideChatSource = makeSourceProjection(sourceRun);
-    const sideChatProjection = {
+    const forkOfSideChat = yield* planFork(sourceRun, {
       ...sideChatSource,
       thread: {
         ...sideChatSource.thread,
         lineage: { ...sideChatSource.thread.lineage, sideChat: true },
       },
-    };
-    const forkOfSideChat = yield* planFork(sourceRun, sideChatProjection);
+    });
     assert.isUndefined(forkOfSideChat.targetThread.lineage.sideChat);
     assert.equal(forkOfSideChat.targetThread.runtimeMode, "full-access");
-
-    const nested = yield* planFork(sourceRun, sideChatProjection, { sideChat: true }).pipe(
-      Effect.flip,
-    );
-    assert.equal(nested.cause, "A side chat cannot start another side chat.");
-
-    const subagentSource = makeSourceProjection(sourceRun);
-    const fromSubagent = yield* planFork(
-      sourceRun,
-      {
-        ...subagentSource,
-        thread: {
-          ...subagentSource.thread,
-          lineage: { ...subagentSource.thread.lineage, relationshipToParent: "subagent" },
-        },
-      },
-      { sideChat: true },
-    ).pipe(Effect.flip);
-    assert.equal(fromSubagent.cause, "A subagent cannot start a side chat.");
-
-    const delegatedSource = makeSourceProjection(sourceRun);
-    const fromDelegated = yield* planFork(
-      sourceRun,
-      {
-        ...delegatedSource,
-        thread: {
-          ...delegatedSource.thread,
-          delegatedFrom: {
-            environmentId: EnvironmentId.make("linked-environment"),
-            threadId: ThreadId.make("linked-parent"),
-            title: "Linked parent",
-          },
-        },
-      },
-      { sideChat: true },
-    ).pipe(Effect.flip);
-    assert.equal(fromDelegated.cause, "A subagent cannot start a side chat.");
   }),
 );

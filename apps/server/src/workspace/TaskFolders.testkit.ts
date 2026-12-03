@@ -1,5 +1,4 @@
 import {
-  type ManagedPolicyDocument,
   type OrchestrationV2ThreadShell,
   ProjectId,
   type TaskFolderError,
@@ -40,7 +39,6 @@ export interface TaskFoldersTestState {
  */
 export const layerTaskFoldersWithGit = (
   state: TaskFoldersTestState,
-  _policy?: ManagedPolicyDocument,
   options?: {
     readonly persistence?: ReturnType<typeof SqlitePersistence.layerFromPath>;
     readonly liveProjections?: boolean;

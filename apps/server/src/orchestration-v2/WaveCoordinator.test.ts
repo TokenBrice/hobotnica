@@ -3318,20 +3318,69 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           ],
         });
       });
-      const addRemote = orchestrator.dispatch({
-        type: "delegated_task.remote.request",
-        commandId: CommandId.make(`command:wave-stop-worker:${scenario}:remote`),
-        parentThreadId: child,
-        parentRunId: childRun!.id,
-        parentNodeId: childRun!.rootNodeId!,
-        task: "Work on a linked environment",
-        driver: ProviderDriverKind.make("codex"),
-        modelSelection,
-        remoteChild: {
-          environmentId: EnvironmentId.make("environment:wave-stop-worker"),
-          threadId: ThreadId.make("thread:wave-stop-worker:remote"),
-          label: "Linked environment",
-        },
+      // A task recorded before linked environments were removed still runs there.
+      const addRemote = Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const remoteTaskId = NodeId.make(`node:wave-stop-worker:${scenario}:remote`);
+        const at = { threadId: child, runId: childRun!.id, nodeId: remoteTaskId, occurredAt: now };
+        yield* sink.write({
+          events: [
+            {
+              ...at,
+              id: EventId.make(`event:wave-stop-worker:${scenario}:remote-node`),
+              type: "node.updated",
+              payload: {
+                id: remoteTaskId,
+                threadId: child,
+                runId: childRun!.id,
+                parentNodeId: childRun!.rootNodeId!,
+                rootNodeId: childRun!.rootNodeId!,
+                kind: "subagent",
+                status: "running",
+                countsForRun: false,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            {
+              ...at,
+              id: EventId.make(`event:wave-stop-worker:${scenario}:remote-task`),
+              type: "subagent.updated",
+              payload: {
+                id: remoteTaskId,
+                threadId: child,
+                runId: childRun!.id,
+                parentNodeId: childRun!.rootNodeId!,
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: null,
+                childThreadId: null,
+                remoteChild: {
+                  environmentId: EnvironmentId.make("environment:wave-stop-worker"),
+                  threadId: ThreadId.make("thread:wave-stop-worker:remote"),
+                  label: "Linked environment",
+                },
+                nativeTaskRef: null,
+                prompt: "Work on a linked environment",
+                title: null,
+                model: modelSelection.model,
+                modelSelection,
+                status: "running",
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
       });
       yield* orchestrator.dispatch({
         type: "thread.runtime-mode.set",

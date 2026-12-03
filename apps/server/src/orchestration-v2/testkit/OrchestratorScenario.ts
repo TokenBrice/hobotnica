@@ -142,14 +142,11 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "thread.create":
     case "thread.stop":
     case "thread.delete":
-    case "thread.guest-share.close":
-    case "thread.guest-message.dismiss":
     case "thread.settle":
     case "thread.auto-settle":
     case "thread.unsettle":
     case "thread.auto-settle.set":
     case "thread.active.reorder":
-    case "thread.tag.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.worktree-cleanup.record":
@@ -190,7 +187,6 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "delegated_task.wake-policy":
     case "delegated_task.completion-delivery.acknowledge":
     case "delegated_task.completion-delivery.dispose":
-    case "thread.created.record":
       return [command.parentThreadId];
     case "thread.fork":
       return [command.sourceThreadId, command.targetThreadId];

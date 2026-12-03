@@ -397,26 +397,6 @@ function launchInput(input: {
   };
 }
 
-const forkSideChat = (
-  threads: ThreadManagement.ThreadManagementService["Service"],
-  sourceThreadId: ThreadId,
-  suffix: string,
-) => {
-  const targetThreadId = ThreadId.make(`thread:side-chat:${suffix}`);
-  return threads
-    .dispatch({
-      type: "thread.fork",
-      commandId: CommandId.make(`fork:side-chat:${suffix}`),
-      sourceThreadId,
-      targetThreadId,
-      sourcePoint: { type: "latest_stable" },
-      sideChat: true,
-      createdBy: "user",
-      creationSource: "web",
-    })
-    .pipe(Effect.as(targetThreadId));
-};
-
 it.effect("leaves delegated tasks and workflow agent steps out of the top-level list", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
@@ -3576,11 +3556,6 @@ it.effect.each([0, 1])("releases an async setup before its completion with exit 
       const running = yield* threads.getThreadProjection(launched.threadId);
       assert.equal(running.runs[0]?.status, "starting");
       assert.equal((yield* tracker.get(launched.threadId))?.phase, "running");
-      const sideChatId = yield* forkSideChat(threads, launched.threadId, "released-async-setup");
-      assert.equal(
-        (yield* threads.getThreadProjection(sideChatId)).thread.worktreePath,
-        running.thread.worktreePath,
-      );
       yield* Deferred.succeed(completion, { exitCode, durationMs: 1 });
       yield* tracker.stream(launched.threadId).pipe(
         Stream.filter((snapshot) => snapshot?.phase === "done"),

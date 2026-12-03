@@ -30,16 +30,6 @@ export const PersistedServerRuntimeState = Schema.Struct({
   serviceManaged: Schema.optional(Schema.Boolean),
   serverVersion: Schema.optional(Schema.String),
   buildInfo: Schema.optional(ServerBuildInfo),
-  // The managed policy this server loaded at startup, null for none; absent from older servers.
-  managedPolicy: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({
-        source: Schema.String,
-        organization: Schema.String,
-        fingerprint: Schema.String,
-      }),
-    ),
-  ),
 });
 export type PersistedServerRuntimeState = typeof PersistedServerRuntimeState.Type;
 
@@ -79,7 +69,6 @@ export const makePersistedServerRuntimeState = Effect.fn(
   readonly port: number;
   readonly serviceManaged?: boolean;
   readonly buildInfo?: ServerBuildInfo;
-  readonly managedPolicy?: PersistedServerRuntimeState["managedPolicy"];
 }) {
   const now = yield* DateTime.now;
   const processStartedAt = yield* readProcessStartedAt(process.pid);
@@ -96,7 +85,6 @@ export const makePersistedServerRuntimeState = Effect.fn(
     ...(input.serviceManaged ? { serviceManaged: true } : {}),
     serverVersion: packageJson.version,
     ...(input.buildInfo === undefined ? {} : { buildInfo: input.buildInfo }),
-    ...(input.managedPolicy === undefined ? {} : { managedPolicy: input.managedPolicy }),
   } satisfies PersistedServerRuntimeState;
 });
 

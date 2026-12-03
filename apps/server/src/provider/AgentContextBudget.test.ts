@@ -230,7 +230,6 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues"] as const),
       thread: undefined,
       client: { sessionId: "local-owner-cli", label: "Hobotnica CLI", access: "full-access" },
-      linkedEnvironments: false,
     } satisfies McpInvocationScope;
     const threadScope = (
       provider: string,
@@ -311,13 +310,8 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
     );
     const credentials = new Map(
       threadScopes.map(
-        ({
-          forge: _forge,
-          issueTracker: _tracker,
-          submitOutput: _output,
-          linkedEnvironments: _linked,
-          ...credential
-        }) => [credential.requestNamespace, credential] as const,
+        ({ forge: _forge, issueTracker: _tracker, submitOutput: _output, ...credential }) =>
+          [credential.requestNamespace, credential] as const,
       ),
     );
     const shellFor = (threadId: ThreadId) => ({

@@ -364,16 +364,12 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       assert.equal((yield* projections.getThreadShell(users))?.title, "The user's own");
       // An ordinary outside agent is not fenced.
       assert.equal((yield* rename(claudeCode, users)).isError, false);
-      // Naming this environment's own id is still this environment's thread.
+      // Sends and interrupts are fenced the same way.
       for (const [name, args] of [
         ["hobotnica_thread_send", { message: "From the laptop." }],
         ["hobotnica_thread_interrupt", {}],
       ] as const) {
-        const result = yield* call(laptop, name, {
-          ...args,
-          environmentId: laptop.environmentId,
-          threadId: users,
-        });
+        const result = yield* call(laptop, name, { ...args, threadId: users });
         assert.equal(failureCode(result), "capability_denied", name);
       }
 

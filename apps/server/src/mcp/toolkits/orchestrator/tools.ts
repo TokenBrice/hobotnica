@@ -5,7 +5,6 @@ import {
   OrchestratorMcpDelegateWaveInput,
   OrchestratorMcpDelegateWaveResult,
   OrchestratorMcpDelegateTaskResult,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpRequestSecretInput,
   OrchestratorMcpRequestSecretResult,
   OrchestratorMcpFailure,
@@ -30,7 +29,6 @@ import {
 } from "@hobotnica/contracts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
-import * as Struct from "effect/Struct";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -214,11 +212,7 @@ const ThreadReadTool = Tool.make("hobotnica_thread_read", {
 
 const ThreadUpdateTool = Tool.make("hobotnica_thread_update", {
   description: "Rename or regenerate a thread title. Default: current thread.",
-  // Keeps the input's action/field check, which rebuilding the struct would drop.
-  parameters: ThreadMetadataMcpUpdateInput.mapFields(
-    Struct.assign({ environmentId: OrchestratorMcpEnvironmentTarget }),
-    { unsafePreserveChecks: true },
-  ),
+  parameters: ThreadMetadataMcpUpdateInput,
   success: ThreadMetadataMcpUpdateResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",

@@ -64,44 +64,21 @@ it.effect("refuses thread-owned capabilities to a caller signed in from outside 
   });
 });
 
-it("acts at an administrator's ceiling for a client approved above it", () => {
-  const scope = (
+it("acts at a client's approved modes, narrowed by what it asked for", () => {
+  const modes = (
     access: McpInvocationContext.McpClientCaller["access"],
     narrowedTo?: McpInvocationContext.ClientModes,
-  ): McpInvocationContext.McpInvocationScope => ({
-    environmentId: EnvironmentId.make("environment-1"),
-    requestNamespace: "client:session-1",
-    thread: undefined,
-    client: { sessionId: "session-1", label: "Claude Code", access, narrowedTo },
-    capabilities: new Set(["orchestration"]),
-    issuedAt: 1,
-  });
-  const modes = (invocation: McpInvocationContext.McpInvocationScope, ceiling?: "auto") =>
-    McpInvocationContext.clientModeCeiling(
-      McpInvocationContext.withRuntimeModeCeiling(invocation, ceiling).client,
-    );
+  ) =>
+    McpInvocationContext.clientModeCeiling({
+      sessionId: "session-1",
+      label: "Claude Code",
+      access,
+      narrowedTo,
+    });
 
-  expect(modes(scope("full-access"), "auto")).toEqual({
-    runtimeMode: "auto",
-    interactionMode: "default",
-  });
-  // A narrower request and the approved mode still win below the ceiling.
   expect(
-    modes(
-      scope("full-access", { runtimeMode: "approval-required", interactionMode: "plan" }),
-      "auto",
-    ),
+    modes("full-access", { runtimeMode: "approval-required", interactionMode: "plan" }),
   ).toEqual({ runtimeMode: "approval-required", interactionMode: "plan" });
-  expect(modes(scope("auto-accept-edits"), "auto").runtimeMode).toBe("auto-accept-edits");
-  expect(modes(scope("full-access")).runtimeMode).toBe("full-access");
-  // The scope says what the ceiling is, for a thread caller too.
-  expect(
-    McpInvocationContext.withRuntimeModeCeiling(scope("full-access"), "auto").runtimeModeCeiling,
-  ).toBe("auto");
-  expect(
-    McpInvocationContext.withRuntimeModeCeiling(
-      { ...scope("full-access"), client: undefined },
-      "auto",
-    ).runtimeModeCeiling,
-  ).toBe("auto");
+  expect(modes("auto-accept-edits").runtimeMode).toBe("auto-accept-edits");
+  expect(modes("full-access").runtimeMode).toBe("full-access");
 });

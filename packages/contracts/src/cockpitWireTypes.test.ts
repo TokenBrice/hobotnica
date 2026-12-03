@@ -42,7 +42,6 @@ import type {
   WireLocalAuthDeleteSessionResult,
   WireLocalAuthLaunchNonceResult,
   WireLocalAuthSessionState,
-  WireManagedPolicySummary,
   WireModelSelection,
   WireOrchestrationV2CompactedThreadHistoryPage,
   WireOrchestrationV2CompactedThreadSnapshotStreamItem,
@@ -543,16 +542,20 @@ const invalidPatches: ReadonlyArray<WireClientServerSettingsPatch> = [
 ];
 
 // Nonempty schema arrays stay nonempty on the wire.
-type PolicyLimits = NonNullable<WireManagedPolicySummary["limits"]>;
-const nonEmptyPolicyLimits = {
-  clients: ["desktop"],
-  providers: { allowedDrivers: ["codex"] },
-} satisfies PolicyLimits;
-const emptyPolicyLimits: ReadonlyArray<PolicyLimits> = [
-  // @ts-expect-error `clients` is a nonempty array.
-  { clients: [] },
-  // @ts-expect-error `allowedDrivers` is a nonempty array.
-  { providers: { allowedDrivers: [] } },
+const NonEmptyWireFixture = Schema.Struct({
+  ids: Schema.NonEmptyArray(Schema.String),
+  nested: Schema.optionalKey(Schema.Struct({ kinds: Schema.NonEmptyArray(Schema.String) })),
+});
+type NonEmptyWireFixture = JsonEmitted<typeof NonEmptyWireFixture>;
+const nonEmptyWireFixture = {
+  ids: ["a"],
+  nested: { kinds: ["b"] },
+} satisfies NonEmptyWireFixture;
+const emptyWireFixtures: ReadonlyArray<NonEmptyWireFixture> = [
+  // @ts-expect-error `ids` is a nonempty array.
+  { ids: [] },
+  // @ts-expect-error `kinds` is a nonempty array.
+  { ids: ["a"], nested: { kinds: [] } },
 ];
 
 type _CheckOmittedSettingsKey = AssertExtends<
@@ -860,8 +863,8 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       removed: null,
     });
     expect(invalidPatches).toHaveLength(5);
-    expect(nonEmptyPolicyLimits.clients).toHaveLength(1);
-    expect(emptyPolicyLimits).toHaveLength(2);
+    expect(nonEmptyWireFixture.ids).toHaveLength(1);
+    expect(emptyWireFixtures).toHaveLength(2);
   });
 
   it("re-exports only the generated types, and the generated file re-exports nothing", () => {
