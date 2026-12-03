@@ -128,6 +128,12 @@ describe("chatMarkdownImageSources", () => {
     ["html comment", "<!-- ![x](/tmp/comment.png) -->", []],
     ["escaped image", "\\![x](/tmp/escaped.png)", []],
     ["script body", '<script>\n<img src="/tmp/script.png">\n</script>', []],
+    [
+      "template content",
+      '<template><img src="/tmp/t.png"><img data-light-src="/tmp/l.png" data-dark-src="/tmp/d.png"></template>',
+      [],
+    ],
+    ["unclosed template", '<template>\n\n![x](/tmp/after.png)\n\n<img src="/tmp/t.png">', []],
     ["unsafe protocol", '<img src="javascript:alert(1)"> ![x](data:image/png;base64,AA)', []],
     ["unquoted value with slash", "<img src=/tmp/unquoted.png>", []],
   ])("%s", (_name, markdown, expected) => {
@@ -139,6 +145,65 @@ describe("chatMarkdownImageSources", () => {
     expect(chatMarkdownImageSources('<img src="x.png" data-local-src="/tmp/secret.png">')).toEqual([
       "x.png",
     ]);
+  });
+});
+
+describe("searchable text", () => {
+  const assistant = (text: string) =>
+    searchableMessageSegments({ role: "assistant", text, streaming: false }, undefined, SKILLS);
+
+  it("leaves inert template content out", () => {
+    expect(assistant("shown <template>hidden words</template> after")?.join("")).toBe(
+      "shown  after",
+    );
+  });
+
+  it("decodes HTML5 named entities as the renderer displays them", () => {
+    expect(
+      assistant("caf&eacute; na&iuml;ve &Scaron;koda &ccaron; &hellip; &lsqb;x&rsqb;")?.join(""),
+    ).toBe("café naïve Škoda č … [x]");
+    expect(assistant("&constructor; &toString; &nosuch;")?.join("")).toBe(
+      "&constructor; &toString; &nosuch;",
+    );
+  });
+});
+
+function plainText(root: MarkdownNode): string {
+  let out = "";
+  const pending = [root];
+  while (pending.length > 0) {
+    const node = pending.pop()!;
+    out += node.value ?? "";
+    pending.push(...(node.children ?? []).toReversed());
+  }
+  return out;
+}
+
+// A quadratic scan takes tens of seconds on these sizes, so it fails on the test timeout.
+describe("adversarial inline input", () => {
+  const n = 100_000;
+
+  it("matches unpaired emphasis delimiters in linear time", () => {
+    const unmatched = `${"*a ".repeat(n)}${"a_ ".repeat(n)}`.trim();
+    expect(plainText(markdownTree(unmatched))).toBe(unmatched);
+    const oddRuns = `${"a**a ".repeat(n)}${"a*a ".repeat(n)}`.trim();
+    expect(plainText(markdownTree(oddRuns))).toBe(`${"aa ".repeat(n)}${"aa ".repeat(n)}`.trim());
+    expect(plainText(markdownTree("*a* _b_ ~~c~~ ".repeat(n).trim()))).toBe(
+      "a b c ".repeat(n).trim(),
+    );
+  });
+
+  it("trims an autolink's trailing parentheses in linear time", () => {
+    const path = "x".repeat(n);
+    const tree = markdownTree(`see http://a.b/${path}${")".repeat(n)}.`);
+    expect(findElement(tree, "a")?.properties?.href).toBe(`http://a.b/${path}`);
+    expect(plainText(tree)).toBe(`see http://a.b/${path}${")".repeat(n)}.`);
+    const balanced = markdownTree(`http://a.b/${"(".repeat(n)}${")".repeat(n + 3)}`);
+    expect(findElement(balanced, "a")?.properties?.href).toBe(
+      `http://a.b/${"(".repeat(n)}${")".repeat(n)}`,
+    );
+    const dots = markdownTree(`http://a.b/${".".repeat(n)}x${".".repeat(n)}`);
+    expect(findElement(dots, "a")?.properties?.href).toBe(`http://a.b/${".".repeat(n)}x`);
   });
 });
 

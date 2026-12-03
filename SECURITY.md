@@ -40,10 +40,11 @@ On Unix, `hobotnica open`, `hobotnica project`, and `hobotnica thread` send loca
 credentials over the `0600` control socket in the `0700` state directory. The socket shares
 the regular HTTP Host and authentication checks. The CLI requires root- or user-owned socket
 ancestors, with sticky permissions on any shared writable directory. HTTPS is the only TCP
-transport for CLI owner credentials. The Linux desktop verifies the socket peer's UID and PID
-before reading the owner token, then sends the nonce to the runtime record's exact advertised
-browser origin. A configured loopback HTTPS origin without a matching runtime record uses browser
-authentication once TLS readiness succeeds.
+transport for CLI owner credentials. The Linux desktop shell (`hobotnica-desktop`) opens only a
+loopback `http://` origin and refuses `https://` or non-loopback targets. It verifies the socket
+peer's UID and PID before reading the owner token, then sends the nonce to the runtime record's
+exact advertised browser origin. HTTPS setups, such as a server behind a TLS proxy, use the
+browser launcher (`HOBOTNICA_LAUNCHER=chrome`) or a browser and authenticate there.
 The desktop checks paths against the lexical and resolved `.t3` directories under both
 `$HOME` and the effective user's account home.
 

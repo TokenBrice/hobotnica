@@ -39,8 +39,8 @@ invariants. The trust model for rendered HTML, local media, and auth lives in
   enrichment-only snapshot (resolved repository identities with empty thread lists) never wipes
   threads, and a resync that shifts the older-settled cutoff resets per-project pagination.
   Enforced by [`shellReducer.test.ts`](../../apps/cockpit/src/state/shellReducer.test.ts).
-- **`storeEpoch` fences async continuations.** The store keeps a closure-local `storeEpoch` that
-  `signOut` increments. Every async action captures the epoch before awaiting and drops its result
+- **`StoreRuntime.epoch` fences async continuations.** The store's shared `StoreRuntime.epoch`
+  goes up on every sign-out or reset. Every async action captures the epoch before awaiting and drops its result
   when the epoch moved, so a reply from a previous session (provider auth writes, draft uploads,
   launches, session bootstrap) cannot land in the next one. New async store actions must follow the
   same pattern. Covered by [`cockpitStore.test.ts`](../../apps/cockpit/src/state/cockpitStore.test.ts).

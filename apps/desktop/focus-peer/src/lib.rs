@@ -108,8 +108,20 @@ mod tests {
         let worker = std::thread::spawn(move || {
             let mut request = Vec::new();
             let mut buffer = [0; 1024];
-            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+            // Read the head, then its declared body, so a split write never truncates the request.
+            let complete = |request: &[u8]| {
+                let split = request.windows(4).position(|part| part == b"\r\n\r\n")?;
+                let head = std::str::from_utf8(&request[..split]).ok()?;
+                let length = head
+                    .split("\r\n")
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+                (request.len() >= split + 4 + length).then_some(())
+            };
+            while complete(&request).is_none() {
                 let read = server.read(&mut buffer).unwrap();
+                assert_ne!(read, 0, "request ended before its declared body");
                 request.extend_from_slice(&buffer[..read]);
             }
             server.write_all(reply).unwrap();

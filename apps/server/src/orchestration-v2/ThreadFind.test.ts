@@ -753,6 +753,23 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("matches decoded named entities and skips inert template content", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      yield* putItems([
+        item("entities", 1, "Meet at the caf&eacute; &mdash; na&iuml;ve plan"),
+        item("template", 2, "shown <template>templated-needle</template> text"),
+      ]);
+      const count = (query: string) =>
+        projection.searchThread({ threadId, query }).pipe(Effect.map((r) => r.totalMatches));
+      assert.equal(yield* count("café"), 1);
+      assert.equal(yield* count("naïve"), 1);
+      assert.equal(yield* count("eacute"), 0);
+      assert.equal(yield* count("templated-needle"), 0);
+      assert.equal(yield* count("shown"), 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("skips the empty-response fallback the timeline hides beside an HTML render", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

@@ -118,9 +118,8 @@ const LiveChildInspector = retryableLazy(() =>
 const NewThreadDraft = retryableLazy(() =>
   import("./components/NewThreadDraft.tsx").then((mod) => ({ default: mod.NewThreadDraft })),
 );
-const NavRail = retryableLazy(() =>
-  import("./components/NavRail.tsx").then((mod) => ({ default: mod.NavRail })),
-);
+const loadNavRail = () => import("./components/NavRail.tsx");
+const NavRail = retryableLazy(() => loadNavRail().then((mod) => ({ default: mod.NavRail })));
 const GitHobotnicaDraftBanner = retryableLazy(() =>
   import("./components/GitHobotnicaDraftUI.tsx").then((mod) => ({
     default: mod.GitHobotnicaDraftBanner,
@@ -188,18 +187,20 @@ const INSPECTOR_RAIL_FALLBACK = (
   />
 );
 
-// Lazy rails may still be fetching their chunk when Alt+3/Alt+4 opens them, so retry for a few frames.
+// Lazy rails may still be fetching their chunk when Alt+1/Alt+3/Alt+4 opens them, so retry for a few frames.
 function focusPanelWhenMounted(
   ref: RefObject<HTMLElement | null>,
+  select = false,
   framesLeft = PANEL_FOCUS_MAX_FRAMES,
 ): void {
   const panel = ref.current;
   if (panel?.isConnected) {
     panel.focus();
+    if (select && panel instanceof HTMLInputElement) panel.select();
     return;
   }
   if (framesLeft > 0) {
-    globalThis.requestAnimationFrame?.(() => focusPanelWhenMounted(ref, framesLeft - 1));
+    globalThis.requestAnimationFrame?.(() => focusPanelWhenMounted(ref, select, framesLeft - 1));
   }
 }
 
@@ -334,6 +335,11 @@ function CockpitWorkspace() {
     if (activeThreadId === null) return;
     void loadStreamColumn().catch(() => undefined);
   }, [activeThreadId]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prefetches the lazy nav rail so Alt+1 can focus its search while the sidebar starts collapsed
+  useEffect(() => {
+    void loadNavRail().catch(() => undefined);
+  }, []);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- cancels stale delayed composer focus requests if the user switches away to another thread
   useEffect(() => {
@@ -545,24 +551,13 @@ function CockpitWorkspace() {
           if (viewportWidthNow < SIDEBAR_OVERLAY_BREAKPOINT_PX) {
             const nextOpen = !currentState.navOverlayOpen;
             currentState.setNavOverlayOpen(nextOpen);
-            if (nextOpen) {
-              setTimeout(() => {
-                navSearchRef.current?.focus();
-                navSearchRef.current?.select();
-              }, 0);
-            }
-          } else if (currentState.uiPrefs.sidebarCollapsed) {
-            currentState.setSidebarCollapsed(false);
-            if (currentState.navOverlayOpen) {
-              currentState.setNavOverlayOpen(false);
-            }
-            setTimeout(() => {
-              navSearchRef.current?.focus();
-              navSearchRef.current?.select();
-            }, 0);
+            if (nextOpen) focusPanelWhenMounted(navSearchRef, true);
           } else {
-            navSearchRef.current?.focus();
-            navSearchRef.current?.select();
+            if (currentState.uiPrefs.sidebarCollapsed) {
+              currentState.setSidebarCollapsed(false);
+              if (currentState.navOverlayOpen) currentState.setNavOverlayOpen(false);
+            }
+            focusPanelWhenMounted(navSearchRef, true);
           }
           return true;
         }

@@ -42,103 +42,78 @@ const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/;
 const UNICODE_PUNCTUATION = /[\p{P}\p{S}]/u;
 const UNICODE_WHITESPACE = /\s/u;
 
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: "&",
-  AMP: "&",
-  lt: "<",
-  LT: "<",
-  gt: ">",
-  GT: ">",
-  quot: '"',
-  QUOT: '"',
-  COPY: "©",
-  REG: "®",
-  apos: "'",
-  nbsp: " ",
-  Tab: "\t",
-  NewLine: "\n",
-  copy: "©",
-  reg: "®",
-  trade: "™",
-  hellip: "…",
-  mdash: String.fromCodePoint(0x2014),
-  ndash: "–",
-  lsquo: "‘",
-  rsquo: "’",
-  ldquo: "“",
-  rdquo: "”",
-  laquo: "«",
-  raquo: "»",
-  bull: "•",
-  middot: "·",
-  times: "×",
-  divide: "÷",
-  deg: "°",
-  plusmn: "±",
-  sect: "§",
-  para: "¶",
-  euro: "€",
-  pound: "£",
-  yen: "¥",
-  cent: "¢",
-  larr: "←",
-  rarr: "→",
-  uarr: "↑",
-  darr: "↓",
-  harr: "↔",
-  rArr: "⇒",
-  lArr: "⇐",
-  check: "✓",
-  hearts: "♥",
-  star: "☆",
-  ensp: " ",
-  emsp: " ",
-  thinsp: " ",
-  zwj: "‍",
-  zwnj: "‌",
-  shy: "­",
-  iexcl: "¡",
-  iquest: "¿",
-  micro: "µ",
-  frac12: "½",
-  frac14: "¼",
-  frac34: "¾",
-  sup2: "²",
-  sup3: "³",
-  le: "≤",
-  ge: "≥",
-  ne: "≠",
-  infin: "∞",
-  asymp: "≈",
-  minus: "−",
-  lowast: "∗",
-  grave: "`",
-  lbrack: "[",
-  rbrack: "]",
-  lpar: "(",
-  rpar: ")",
-  ast: "*",
-  lowbar: "_",
-  verbar: "|",
-  num: "#",
-  excl: "!",
-  colon: ":",
-  semi: ";",
-  comma: ",",
-  period: ".",
-  sol: "/",
-  bsol: "\\",
-  commat: "@",
-  dollar: "$",
-  percnt: "%",
-  plus: "+",
-  equals: "=",
-  quest: "?",
-  Hat: "^",
-  tilde: "˜",
-  lcub: "{",
-  rcub: "}",
-};
+// HTML5 named references for ASCII, Latin-1, Latin Extended-A and general punctuation, plus
+// the HTML 4 symbol, Greek, math and arrow names, as `name:hex` pairs. A Map, so `&constructor;`
+// stays text.
+const NAMED_ENTITIES = new Map(
+  (
+    "AElig:c6 AMP:26 Aacute:c1 Abreve:102 Acirc:c2 Agrave:c0 Alpha:391 Amacr:100 Aogon:104 " +
+    "ApplyFunction:2061 Aring:c5 Atilde:c3 Auml:c4 Beta:392 COPY:a9 Cacute:106 Ccaron:10c " +
+    "Ccedil:c7 Ccirc:108 Cdot:10a Cedilla:b8 CenterDot:b7 Chi:3a7 " +
+    "CloseCurlyDoubleQuote:201d CloseCurlyQuote:2019 Dagger:2021 Dcaron:10e Delta:394 " +
+    "DiacriticalAcute:b4 DiacriticalGrave:60 Dot:a8 DoubleDot:a8 Dstrok:110 ENG:14a ETH:d0 " +
+    "Eacute:c9 Ecaron:11a Ecirc:ca Edot:116 Egrave:c8 Emacr:112 Eogon:118 Epsilon:395 " +
+    "Eta:397 Euml:cb GT:3e Gamma:393 Gbreve:11e Gcedil:122 Gcirc:11c Gdot:120 Hat:5e " +
+    "Hcirc:124 Hstrok:126 IJlig:132 Iacute:cd Icirc:ce Idot:130 Igrave:cc Imacr:12a " +
+    "InvisibleComma:2063 InvisibleTimes:2062 Iogon:12e Iota:399 Itilde:128 Iuml:cf " +
+    "Jcirc:134 Kappa:39a Kcedil:136 LT:3c Lacute:139 Lambda:39b Lcaron:13d Lcedil:13b " +
+    "Lmidot:13f Lstrok:141 MediumSpace:205f Mu:39c Nacute:143 Ncaron:147 Ncedil:145 " +
+    "NegativeMediumSpace:200b NegativeThickSpace:200b NegativeThinSpace:200b " +
+    "NegativeVeryThinSpace:200b NewLine:a NoBreak:2060 NonBreakingSpace:a0 Ntilde:d1 Nu:39d " +
+    "OElig:152 Oacute:d3 Ocirc:d4 Odblac:150 Ograve:d2 Omacr:14c Omega:3a9 Omicron:39f " +
+    "OpenCurlyDoubleQuote:201c OpenCurlyQuote:2018 Oslash:d8 Otilde:d5 Ouml:d6 OverBar:203e " +
+    "Phi:3a6 Pi:3a0 PlusMinus:b1 Prime:2033 Psi:3a8 QUOT:22 REG:ae Racute:154 Rcaron:158 " +
+    "Rcedil:156 Rho:3a1 Sacute:15a Scaron:160 Scedil:15e Scirc:15c Sigma:3a3 THORN:de Tab:9 " +
+    "Tau:3a4 Tcaron:164 Tcedil:162 Theta:398 ThinSpace:2009 Tstrok:166 Uacute:da Ubreve:16c " +
+    "Ucirc:db Udblac:170 Ugrave:d9 Umacr:16a UnderBar:5f Uogon:172 Upsilon:3a5 Uring:16e " +
+    "Utilde:168 Uuml:dc Verbar:2016 Vert:2016 VerticalLine:7c VeryThinSpace:200a Wcirc:174 " +
+    "Xi:39e Yacute:dd Ycirc:176 Yuml:178 Zacute:179 Zcaron:17d Zdot:17b ZeroWidthSpace:200b " +
+    "Zeta:396 aacute:e1 abreve:103 acirc:e2 acute:b4 aelig:e6 af:2061 agrave:e0 " +
+    "alefsym:2135 alpha:3b1 amacr:101 amp:26 and:2227 ang:2220 angst:c5 aogon:105 apos:27 " +
+    "aring:e5 ast:2a asymp:2248 atilde:e3 auml:e4 backprime:2035 bdquo:201e beta:3b2 " +
+    "bprime:2035 brvbar:a6 bsemi:204f bsol:5c bull:2022 bullet:2022 cacute:107 cap:2229 " +
+    "caret:2041 ccaron:10d ccedil:e7 ccirc:109 cdot:10b cedil:b8 cent:a2 centerdot:b7 " +
+    "check:2713 chi:3c7 circ:2c6 circledR:ae clubs:2663 colon:3a comma:2c commat:40 " +
+    "cong:2245 copy:a9 crarr:21b5 cup:222a curren:a4 dArr:21d3 dagger:2020 darr:2193 " +
+    "dash:2010 dcaron:10f ddagger:2021 deg:b0 delta:3b4 diams:2666 die:a8 div:f7 divide:f7 " +
+    "dollar:24 dstrok:111 eacute:e9 ecaron:11b ecirc:ea edot:117 egrave:e8 emacr:113 " +
+    "empty:2205 emsp13:2004 emsp14:2005 emsp:2003 eng:14b ensp:2002 eogon:119 epsilon:3b5 " +
+    "equals:3d equiv:2261 eta:3b7 eth:f0 euml:eb euro:20ac excl:21 exist:2203 fnof:192 " +
+    "forall:2200 frac12:bd frac14:bc frac34:be frasl:2044 gamma:3b3 gbreve:11f gcirc:11d " +
+    "gdot:121 ge:2265 grave:60 gt:3e hArr:21d4 hairsp:200a half:bd harr:2194 hcirc:125 " +
+    "hearts:2665 hellip:2026 horbar:2015 hstrok:127 hybull:2043 hyphen:2010 iacute:ed " +
+    "ic:2063 icirc:ee iexcl:a1 igrave:ec ijlig:133 imacr:12b image:2111 imath:131 " +
+    "infin:221e inodot:131 int:222b iogon:12f iota:3b9 iquest:bf isin:2208 it:2062 " +
+    "itilde:129 iuml:ef jcirc:135 kappa:3ba kcedil:137 kgreen:138 lArr:21d0 lacute:13a " +
+    "lambda:3bb lang:27e8 laquo:ab larr:2190 lbrace:7b lbrack:5b lcaron:13e lcedil:13c " +
+    "lceil:2308 lcub:7b ldquo:201c ldquor:201e le:2264 lfloor:230a lmidot:140 lowast:2217 " +
+    "lowbar:5f loz:25ca lpar:28 lrm:200e lsaquo:2039 lsqb:5b lsquo:2018 lsquor:201a " +
+    "lstrok:142 lt:3c macr:af mdash:2014 micro:b5 midast:2a middot:b7 minus:2212 mldr:2026 " +
+    "mu:3bc nabla:2207 nacute:144 napos:149 nbsp:a0 ncaron:148 ncedil:146 ndash:2013 " +
+    "ne:2260 ni:220b nldr:2025 not:ac notin:2209 nsub:2284 ntilde:f1 nu:3bd num:23 " +
+    "numsp:2007 oacute:f3 ocirc:f4 odblac:151 oelig:153 ograve:f2 oline:203e omacr:14d " +
+    "omega:3c9 omicron:3bf oplus:2295 or:2228 ordf:aa ordm:ba oslash:f8 otilde:f5 " +
+    "otimes:2297 ouml:f6 para:b6 part:2202 percnt:25 period:2e permil:2030 perp:22a5 " +
+    "pertenk:2031 phi:3c6 pi:3c0 piv:3d6 plus:2b plusmn:b1 pm:b1 pound:a3 prime:2032 " +
+    "prod:220f prop:221d psi:3c8 puncsp:2008 qprime:2057 quest:3f quot:22 rArr:21d2 " +
+    "racute:155 radic:221a rang:27e9 raquo:bb rarr:2192 rbrace:7d rbrack:5d rcaron:159 " +
+    "rcedil:157 rceil:2309 rcub:7d rdquo:201d rdquor:201d real:211c reg:ae rfloor:230b " +
+    "rho:3c1 rlm:200f rpar:29 rsaquo:203a rsqb:5d rsquo:2019 rsquor:2019 sacute:15b " +
+    "sbquo:201a scaron:161 scedil:15f scirc:15d sdot:22c5 sect:a7 semi:3b shy:ad sigma:3c3 " +
+    "sigmaf:3c2 sim:223c sol:2f spades:2660 star:2606 strns:af sub:2282 sube:2286 sum:2211 " +
+    "sup1:b9 sup2:b2 sup3:b3 sup:2283 supe:2287 szlig:df tau:3c4 tcaron:165 tcedil:163 " +
+    "there4:2234 theta:3b8 thetasym:3d1 thinsp:2009 thorn:fe tilde:2dc times:d7 tprime:2034 " +
+    "trade:2122 tstrok:167 uArr:21d1 uacute:fa uarr:2191 ubreve:16d ucirc:fb udblac:171 " +
+    "ugrave:f9 umacr:16b uml:a8 uogon:173 upsih:3d2 upsilon:3c5 uring:16f utilde:169 " +
+    "uuml:fc verbar:7c vert:7c wcirc:175 weierp:2118 xi:3be yacute:fd ycirc:177 yen:a5 " +
+    "yuml:ff zacute:17a zcaron:17e zdot:17c zeta:3b6 zwj:200d zwnj:200c"
+  )
+    .split(" ")
+    .map((pair) => {
+      const [name, hex] = pair.split(":");
+      return [name!, String.fromCodePoint(parseInt(hex!, 16))] as const;
+    }),
+);
 
 const ENTITY = /&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]{1,31}));/y;
 
@@ -148,7 +123,7 @@ function readEntity(text: string, index: number): [string, number] | undefined {
   const match = ENTITY.exec(text);
   if (!match) return undefined;
   if (match[3] !== undefined) {
-    const named = NAMED_ENTITIES[match[3]];
+    const named = NAMED_ENTITIES.get(match[3]);
     return named === undefined ? undefined : [named, match[0].length];
   }
   const code = parseInt(match[1] ?? match[2]!, match[1] === undefined ? 10 : 16);
@@ -1078,7 +1053,6 @@ interface Delimiter {
   remaining: number;
   readonly canOpen: boolean;
   readonly canClose: boolean;
-  active: boolean;
 }
 
 interface Bracket {
@@ -1106,41 +1080,65 @@ function flanking(before: string, after: string) {
   return { left, right, beforePunctuation, afterPunctuation };
 }
 
+/**
+ * CommonMark's delimiter run matching. `below` links each delimiter to the nearest one under it
+ * that may still open, a match unlinks the run between the pair, and `openersBottom` keeps a
+ * failed scan from being repeated, so a paragraph's matching stays linear.
+ */
 function processEmphasis(delimiters: Delimiter[], bottom: number) {
+  const below: number[] = [];
+  for (let index = bottom; index < delimiters.length; index++) below.push(index - 1);
+  const previous = (index: number) => below[index - bottom]!;
+  const openersBottom = new Map<string, number>();
   for (let closerIndex = bottom; closerIndex < delimiters.length; closerIndex++) {
     const closer = delimiters[closerIndex]!;
-    if (!closer.canClose || !closer.active || closer.remaining === 0) continue;
-    for (let openerIndex = closerIndex - 1; openerIndex >= bottom; openerIndex--) {
+    if (!closer.canClose || closer.remaining === 0) continue;
+    const key =
+      closer.character === "~"
+        ? `~${closer.length}`
+        : `${closer.character}${closer.length % 3}${closer.canOpen ? "o" : ""}`;
+    const floor = openersBottom.get(key) ?? bottom - 1;
+    let above = closerIndex;
+    let openerIndex = previous(closerIndex);
+    for (; openerIndex > floor; openerIndex = previous(openerIndex)) {
       const opener = delimiters[openerIndex]!;
-      if (opener.character !== closer.character || !opener.canOpen || !opener.active) continue;
-      if (opener.remaining === 0) continue;
-      if (closer.character === "~") {
-        if (opener.remaining !== closer.remaining) continue;
-      } else if (
-        (opener.canClose || closer.canOpen) &&
-        (opener.length + closer.length) % 3 === 0 &&
-        !(opener.length % 3 === 0 && closer.length % 3 === 0)
-      ) {
+      if (!opener.canOpen || opener.remaining === 0) {
+        below[above - bottom] = previous(openerIndex);
         continue;
       }
-      const used =
-        closer.character === "~"
-          ? closer.remaining
-          : opener.remaining >= 2 && closer.remaining >= 2
-            ? 2
-            : 1;
-      opener.remaining -= used;
-      closer.remaining -= used;
-      for (let index = openerIndex + 1; index < closerIndex; index++)
-        delimiters[index]!.active = false;
-      if (closer.remaining > 0) closerIndex -= 1;
-      break;
+      above = openerIndex;
+      if (opener.character !== closer.character) continue;
+      if (closer.character === "~") {
+        if (opener.remaining === closer.remaining) break;
+      } else if (
+        !(
+          (opener.canClose || closer.canOpen) &&
+          (opener.length + closer.length) % 3 === 0 &&
+          !(opener.length % 3 === 0 && closer.length % 3 === 0)
+        )
+      ) {
+        break;
+      }
     }
+    if (openerIndex <= floor) {
+      openersBottom.set(key, closerIndex - 1);
+      continue;
+    }
+    const opener = delimiters[openerIndex]!;
+    const used =
+      closer.character === "~"
+        ? closer.remaining
+        : opener.remaining >= 2 && closer.remaining >= 2
+          ? 2
+          : 1;
+    opener.remaining -= used;
+    closer.remaining -= used;
+    below[closerIndex - bottom] = opener.remaining > 0 ? openerIndex : previous(openerIndex);
+    if (closer.remaining > 0) closerIndex -= 1;
   }
   for (let index = bottom; index < delimiters.length; index++) {
     const delimiter = delimiters[index]!;
     delimiter.node.value = delimiter.character.repeat(delimiter.remaining);
-    delimiter.active = false;
   }
   delimiters.length = bottom;
 }
@@ -1220,20 +1218,28 @@ function readAutolinkLiteral(source: string, index: number, inBrackets: boolean)
   if (punctuation > 0 && SCRIPT_PUNCTUATION.test(label.charAt(punctuation))) {
     label = label.slice(0, punctuation);
   }
-  for (;;) {
-    const trimmed = label.replace(/[?!.,:*_~]+$|&[A-Za-z0-9]+;$/, "");
-    if (trimmed !== label) {
-      label = trimmed;
-      continue;
-    }
-    const open = label.split("(").length - 1;
-    const close = label.split(")").length - 1;
-    if (label.endsWith(")") && close > open) {
-      label = label.slice(0, -1);
-      continue;
-    }
-    break;
+  // One backward pass: trailing punctuation, a trailing entity, or an unbalanced `)` each end it.
+  let open = 0;
+  let close = 0;
+  for (const character of label) {
+    if (character === "(") open++;
+    else if (character === ")") close++;
   }
+  let end = label.length;
+  for (;;) {
+    const last = label[end - 1];
+    if (last !== undefined && "?!.,:*_~".includes(last)) end--;
+    else if (last === ")" && close > open) {
+      end--;
+      close--;
+    } else if (last === ";") {
+      let start = end - 1;
+      while (start > 0 && /[A-Za-z0-9]/.test(label[start - 1]!)) start--;
+      if (start === end - 1 || label[start - 1] !== "&") break;
+      end = start - 1;
+    } else break;
+  }
+  label = label.slice(0, end);
   if (label.length <= scheme.length) return undefined;
   return { label, href: /^www\./i.test(label) ? `http://${label}` : label };
 }
@@ -1391,7 +1397,9 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
       }
     }
     if (character === "*" || character === "_" || character === "~") {
-      const run = new RegExp(`^\\${character}+`).exec(source.slice(index))![0];
+      let runEnd = index + 1;
+      while (source[runEnd] === character) runEnd++;
+      const run = source.slice(index, runEnd);
       const before =
         index > 0 ? Array.from(source.slice(Math.max(0, index - 2), index)).at(-1)! : "";
       const after = Array.from(source.slice(index + run.length, index + run.length + 2))[0] ?? "";
@@ -1415,7 +1423,6 @@ function parseInline(source: string, options: InlineOptions): MarkdownNode[] {
           remaining: run.length,
           canOpen,
           canClose,
-          active: true,
         });
       }
       index += run.length;
@@ -2086,7 +2093,8 @@ function sanitize(nodes: MarkdownNode[], inTable = false): MarkdownNode[] {
   return nodes.flatMap((node): MarkdownNode[] => {
     if (node.type !== "element") return node.type === "raw" ? [] : [node];
     const tagName = node.tagName!;
-    if (tagName === "script") return [];
+    // A template's content is an inert fragment the renderer never shows, so none of it counts.
+    if (tagName === "script" || tagName === "template") return [];
     if (tagName === "picture") {
       const image = node.children?.find((child) => child.tagName === "img");
       for (const source of node.children ?? []) {

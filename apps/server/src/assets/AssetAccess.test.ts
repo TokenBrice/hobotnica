@@ -576,6 +576,18 @@ describe("AssetAccess", () => {
         );
         expect(delegated.map(({ path }) => path)).toEqual([ownScreenshot]);
 
+        const shown = path.join(workspace, "shown.png");
+        const templated = ["hidden.png", "hidden-light.png", "hidden-dark.png"].map((name) =>
+          path.join(workspace, name),
+        );
+        for (const image of [shown, ...templated]) yield* fs.writeFile(image, screenshotPng);
+        const inert = yield* mint(
+          messageId,
+          [shown, ...templated],
+          `![shown](<${shown}>)\n\n<template><img src="${templated[0]}"><img data-light-src="${templated[1]}" data-dark-src="${templated[2]}"></template>`,
+        );
+        expect(inert.map(({ path }) => path)).toEqual([shown]);
+
         const [screenshot, audio] = urls;
         if (!screenshot || !audio) throw new Error("Expected both media URLs");
         const resolve = ({ relativeUrl }: { readonly relativeUrl: string }) => {

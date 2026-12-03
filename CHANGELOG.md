@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Native `--needs-you` in the desktop shell:** `hobotnica-desktop --needs-you` opens the verified instance's oldest Needs You thread, also when forwarded to a running window. `hobotnica-open` passes `--needs-you`, `--thread` and `hobotnica://thread/...` links straight to the shell, which now exits with an error on a malformed thread ID or link, so the desktop path no longer needs Node.js. The Chromium fallback keeps its Node.js resolver.
 
+### Changed
+
+- **Live child inspector tool rows:** The live child inspector now folds tool rows with the same rules as the thread timeline, so to-do lists and finished reasoning join tool groups and a group never spans two runs or source threads.
+
 ### Removed
 
 - **Desktop shell remote and HTTPS modes:** `hobotnica-desktop` now opens only a loopback `http://` server. It refuses `https://` and non-loopback `HOBOTNICA_URL` or `HOBOTNICA_HOST` values, ignores `HOBOTNICA_ALLOW_NON_LOOPBACK` (the server still honors it) and `HOBOTNICA_NODE_BIN`, and no longer runs a Node.js readiness probe. The shell now builds for Linux only. Use the Chromium fallback (`HOBOTNICA_LAUNCHER=chrome`) or a browser to reach a server behind a TLS proxy.
