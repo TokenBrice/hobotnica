@@ -1,6 +1,6 @@
 import type { WireServerTheme } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { PERSISTENCE_KEYS, type StorageLike } from "./localPersistence.ts";
+import { PERSISTENCE_KEYS, type StorageLike, resolveStorage } from "./localPersistence.ts";
 
 const THEME_TOKEN_KEY_RE = /^--[a-z0-9-]+$/;
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
@@ -31,15 +31,6 @@ export interface CachedCaelestiaTheme {
 }
 
 const appliedRootThemeKeys = new Set<string>();
-
-function resolveStorage(override?: StorageLike | null): StorageLike | null {
-  if (override !== undefined) return override;
-  try {
-    return globalThis.window?.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
 
 function resolveDocumentRoot(override?: HTMLElement | null): HTMLElement | null {
   if (override !== undefined) return override;

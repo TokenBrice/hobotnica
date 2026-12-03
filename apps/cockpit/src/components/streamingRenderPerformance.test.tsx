@@ -215,7 +215,7 @@ it("streams 200 assistant frames without navigation commits or fleet re-derivati
 
     const workspaceCommit = vi.fn();
     await act(async () => {
-      await import("./StreamColumn.tsx");
+      await Promise.all([import("./StreamColumn.tsx"), import("./NavRail.tsx")]);
       root.render(
         <Profiler id="workspace" onRender={workspaceCommit}>
           <App />

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { hasKnownProjectThreads, isProjectNotEmptyError } from "../state/projectRemoval.ts";
+import { ModalShell } from "./ModalShell.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
 
 export interface RemovableProject {
@@ -162,35 +163,29 @@ export function RemoveProjectDialog({ project, onClose }: RemoveProjectDialogPro
   const body = globalThis.document?.body;
   if (!body) return null;
   return createPortal(
-    <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--surface-scrim)] p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !pendingRef.current) onClose();
+    <ModalShell
+      label="Remove project"
+      dialogRef={dialogRef}
+      onDismiss={() => {
+        if (!pendingRef.current) onClose();
       }}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        handleModalFocusTrap(event, dialogRef.current);
+        event.stopPropagation();
+      }}
+      className="w-full max-w-sm p-1.5"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Remove project"
-        onKeyDown={(event) => {
-          if (event.key !== "Tab") return;
-          handleModalFocusTrap(event, dialogRef.current);
-          event.stopPropagation();
+      <RemoveProjectConfirm
+        project={project}
+        onCancel={onClose}
+        onRemoved={onClose}
+        onPendingChange={(_projectId, pending) => {
+          pendingRef.current = pending;
         }}
-        className="w-full max-w-sm rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1.5 shadow-[var(--shadow-dialog)]"
-      >
-        <RemoveProjectConfirm
-          project={project}
-          onCancel={onClose}
-          onRemoved={onClose}
-          onPendingChange={(_projectId, pending) => {
-            pendingRef.current = pending;
-          }}
-          className="border-transparent"
-        />
-      </div>
-    </div>,
+        className="border-transparent"
+      />
+    </ModalShell>,
     body,
   );
 }

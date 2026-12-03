@@ -1,7 +1,6 @@
 import type {
   WireOrchestrationV2DynamicToolTurnItem,
   WireOrchestrationV2ThreadShell,
-  WireSubagentTelemetryEntry,
   WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -20,7 +19,6 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
-import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectChildPendingOperatorActionsForRoot } from "../state/shellReducer.ts";
 import {
   formatCompactModelEffort,
@@ -32,6 +30,8 @@ import {
   formatRunLedger,
   summarizeFleet,
   type AgentStatusDescription,
+  resolveAgentCwd,
+  resolveWaveCompletedAtMs,
 } from "../state/subagentFormat.ts";
 import {
   availableRosterId,
@@ -44,10 +44,11 @@ import {
 } from "../state/teamRosters.ts";
 import { selectPendingOperatorActions } from "../state/threadSync.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
+import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
 import { resolveDynamicToolDisplayLabel } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { ModalShell } from "./ModalShell.tsx";
 import { PausedTaskContinue } from "./PausedTaskContinue.tsx";
-import { PlanStepIcon } from "./PlanStepIcon.tsx";
 import { RosterEditor } from "./RosterEditor.tsx";
 
 export interface DelegationWaveCardProps {
@@ -64,42 +65,6 @@ const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const MAX_VISIBLE_AVATARS = 6;
 const MAX_EXPANDED_WAVE_CHILDREN = 4;
 
-function resolveWaveCompletedAtMs(
-  wave: FleetWaveGroup,
-  hasActive: boolean,
-  hasAttention: boolean,
-): number | null {
-  if (hasActive || hasAttention || wave.agents.length === 0) {
-    return null;
-  }
-  let maxCompletedAt: number | null = null;
-  for (const agent of wave.agents) {
-    const candidate = agent.completedAtMs ?? (agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
-    if (candidate !== null && (maxCompletedAt === null || candidate > maxCompletedAt)) {
-      maxCompletedAt = candidate;
-    }
-  }
-  return maxCompletedAt ?? (wave.startedAtMs > 0 ? wave.startedAtMs : null);
-}
-
-function resolveAgentCwd(
-  agent: FleetAgentEntry,
-  telemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>,
-  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
-): string | null {
-  const telemetryCwd =
-    telemetryByKey[agent.key]?.cwd ??
-    (agent.childThreadId !== null ? telemetryByKey[agent.childThreadId]?.cwd : null) ??
-    telemetryByKey[agent.subagentId]?.cwd ??
-    null;
-  if (telemetryCwd && telemetryCwd.trim().length > 0) return telemetryCwd.trim();
-  if (agent.childThreadId !== null) {
-    const childWorktree = threadsById[agent.childThreadId]?.worktreePath;
-    if (childWorktree && childWorktree.trim().length > 0) return childWorktree.trim();
-  }
-  return null;
-}
-
 function formatToolPayload(value: unknown): string {
   if (value === undefined) return "";
   if (typeof value === "string") return value;
@@ -112,17 +77,6 @@ function formatToolPayload(value: unknown): string {
 
 function resolveFoldedToolLabel(item: WireOrchestrationV2DynamicToolTurnItem): string {
   return resolveDynamicToolDisplayLabel(item, { includeInputDetail: true });
-}
-
-function keyPlanSteps<T extends { readonly text: string }>(
-  steps: ReadonlyArray<T>,
-): ReadonlyArray<{ readonly key: string; readonly step: T }> {
-  const counts = new Map<string, number>();
-  return steps.map((step) => {
-    const occurrence = (counts.get(step.text) ?? 0) + 1;
-    counts.set(step.text, occurrence);
-    return { key: `${step.text}:${occurrence}`, step };
-  });
 }
 
 function waveChildPriority(status: AgentStatusDescription): number {
@@ -324,22 +278,10 @@ const SubagentChildRow = memo(function SubagentChildRow({
   readonly onInspect: (agent: FleetAgentEntry) => void;
   readonly onReview: (agent: FleetAgentEntry, requestId: string | null) => void;
 }) {
-  const [stepsExpanded, setStepsExpanded] = useState(false);
-
-  const provider = agent.providerDriver || agent.providerInstanceId;
-  const providerMeta = resolveProviderVisualMeta(provider);
   const status = describeAgentStatus(agent, childShell);
   const modelEffort = formatCompactModelEffort(agent.model, agent.effort, true);
   const pendingRequestId = resolveFirstOperatorPendingRequestId(agent, threadsById);
-  const planProgress = agent.planProgress;
-  const planSteps = planProgress?.steps ?? [];
-  const planPercent =
-    planProgress && planProgress.total > 0
-      ? Math.min(100, Math.max(0, Math.round((planProgress.completed / planProgress.total) * 100)))
-      : 0;
-  const effectiveCompletedAtMs =
-    agent.completedAtMs ??
-    ((status.isTerminal || agent.isPaused) && agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
+  const effectiveCompletedAtMs = resolveAgentCompletedAtMs(agent, status);
   const statusDetail = status.detail ?? status.label;
 
   const detailToneClass =
@@ -352,196 +294,102 @@ const SubagentChildRow = memo(function SubagentChildRow({
           : "text-[var(--ink-muted)]";
 
   return (
-    <div
-      data-wave-child-key={agent.key}
-      className={`flex items-stretch gap-2 rounded-lg px-2 py-1.5 ${
-        isInspected ? "bg-[var(--surface-active)]" : "hover:bg-[var(--surface-hover)]"
-      }`}
+    <AgentRow
+      variant="wave"
+      agent={agent}
+      isInspected={isInspected}
+      rowAttributes={{ "data-wave-child-key": agent.key }}
     >
-      <span
-        aria-hidden="true"
-        data-provider-bar={providerMeta.key}
-        className="my-0.5 w-[2px] shrink-0 rounded-full"
-        style={{ backgroundColor: providerMeta.colorVar }}
-      />
+      <div className="flex min-w-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onInspect(agent)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md text-left"
+        >
+          <AgentRowPortrait variant="wave" agent={agent} status={status} />
 
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onInspect(agent)}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md text-left"
-          >
-            <AgentPortrait
-              provider={provider}
-              model={agent.model}
-              effort={agent.effort}
-              threadId={agent.childThreadId ?? agent.owningThreadId}
-              nativeSessionId={agent.nativeSessionId}
-              subagentId={agent.subagentId}
-              mood={deriveAgentPortraitMood(status, agent.role)}
-              size={24}
-              fallbackIconSize={13}
-              framed={true}
-              dimmed={status.isTerminal}
-              statusDotColorVar={status.dotColorVar}
-              statusActive={status.isActive && !status.needsOperatorAttention}
-              statusRingClass="ring-[var(--surface-panel)]"
-            />
-
-            <span className="min-w-0 flex-1">
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate text-ui font-medium text-[var(--ink-primary)]">
-                  {agent.title}
-                </span>
-                {modelEffort ? (
-                  <span className="max-w-[140px] shrink-0 truncate font-mono text-2xs text-[var(--ink-muted)]">
-                    {modelEffort}
-                  </span>
-                ) : null}
-                {agent.origin === "provider_native" ? (
-                  <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-muted)]">
-                    Native
-                  </span>
-                ) : null}
-                {hasSeparateWorktree ? (
-                  <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
-                    WT
-                  </span>
-                ) : null}
+          <span className="min-w-0 flex-1">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="min-w-0 flex-1 truncate text-ui font-medium text-[var(--ink-primary)]">
+                {agent.title}
               </span>
-
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className={`min-w-0 truncate text-xs ${detailToneClass}`}>
-                  {statusDetail}
-                </span>
-                {status.isActive &&
-                !status.needsOperatorAttention &&
-                status.kind !== "asked_parent" &&
-                status.kind !== "waiting_children" ? (
-                  <ElapsedTimer
-                    startedAtMs={agent.updatedAtMs}
-                    completedAtMs={null}
-                    format="quiet"
-                    className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-muted)]"
-                  />
-                ) : null}
-              </span>
-            </span>
-
-            <span className="flex shrink-0 items-center gap-1.5">
-              <ElapsedTimer
-                startedAtMs={agent.startedAtMs}
-                completedAtMs={effectiveCompletedAtMs}
-                format={status.isActive ? "detailed" : "compact"}
-                className="font-mono text-2xs text-[var(--ink-muted)]"
-              />
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
-            </span>
-          </button>
-
-          {agent.pause !== null ? (
-            <span className="flex shrink-0 items-center gap-1.5">
-              <span
-                data-wave-paused-badge=""
-                className="rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1 py-0.5 font-mono text-2xs font-medium text-[var(--status-needs-you)]"
-              >
-                Paused
-              </span>
-              <PausedTaskContinue
-                parentThreadId={agent.owningThreadId}
-                taskId={agent.subagentId}
-                pause={agent.pause}
-              />
-            </span>
-          ) : status.needsOperatorAttention ? (
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onReview(agent, pendingRequestId);
-              }}
-              className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium hover:opacity-90 ${
-                status.tone === "input"
-                  ? "bg-[var(--status-input-surface)] text-[var(--status-input)]"
-                  : "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
-              }`}
-            >
-              <AlertTriangle className="h-3 w-3" />
-              Review
-            </button>
-          ) : null}
-        </div>
-
-        {planProgress ? (
-          <div className="space-y-1 pl-8">
-            <div className="flex min-w-0 items-center gap-2 text-2xs">
-              <div className="h-[2px] w-12 shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]">
-                <div
-                  className="h-full rounded-full bg-[var(--status-working)]"
-                  style={{ width: `${planPercent}%` }}
-                />
-              </div>
-              {planSteps.length > 0 ? (
-                <button
-                  type="button"
-                  aria-expanded={stepsExpanded}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setStepsExpanded((prev) => !prev);
-                  }}
-                  className="tabular-nums inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-[var(--radius-chip)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <span>
-                    {planProgress.completed}/{planProgress.total}
-                  </span>
-                  {stepsExpanded ? (
-                    <ChevronDown className="h-2.5 w-2.5 opacity-70" />
-                  ) : (
-                    <ChevronRight className="h-2.5 w-2.5 opacity-70" />
-                  )}
-                </button>
-              ) : (
-                <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-secondary)]">
-                  {planProgress.completed}/{planProgress.total}
-                </span>
-              )}
-              {planProgress.currentStep ? (
-                <span className="min-w-0 truncate text-[var(--ink-muted)]">
-                  · {planProgress.currentStep}
+              {modelEffort ? (
+                <span className="max-w-[140px] shrink-0 truncate font-mono text-2xs text-[var(--ink-muted)]">
+                  {modelEffort}
                 </span>
               ) : null}
-            </div>
+              {agent.origin === "provider_native" ? (
+                <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-muted)]">
+                  Native
+                </span>
+              ) : null}
+              {hasSeparateWorktree ? (
+                <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
+                  WT
+                </span>
+              ) : null}
+            </span>
 
-            {stepsExpanded && planSteps.length > 0 ? (
-              <ul
-                data-plan-steps-preview="true"
-                className="space-y-1 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-2xs"
-              >
-                {keyPlanSteps(planSteps).map(({ key, step }) => (
-                  <li key={key} className="flex items-start gap-1.5">
-                    <PlanStepIcon status={step.status} className="mt-0.5" />
-                    <span
-                      className={
-                        step.status === "completed"
-                          ? "text-[var(--ink-muted)] line-through"
-                          : step.status === "running"
-                            ? "font-medium text-[var(--ink-primary)]"
-                            : step.status === "failed"
-                              ? "text-[var(--status-failed)]"
-                              : "text-[var(--ink-secondary)]"
-                      }
-                    >
-                      {step.text}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className={`min-w-0 truncate text-xs ${detailToneClass}`}>{statusDetail}</span>
+              {status.isActive &&
+              !status.needsOperatorAttention &&
+              status.kind !== "asked_parent" &&
+              status.kind !== "waiting_children" ? (
+                <ElapsedTimer
+                  startedAtMs={agent.updatedAtMs}
+                  completedAtMs={null}
+                  format="quiet"
+                  className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-muted)]"
+                />
+              ) : null}
+            </span>
+          </span>
+
+          <span className="flex shrink-0 items-center gap-1.5">
+            <ElapsedTimer
+              startedAtMs={agent.startedAtMs}
+              completedAtMs={effectiveCompletedAtMs}
+              format={status.isActive ? "detailed" : "compact"}
+              className="font-mono text-2xs text-[var(--ink-muted)]"
+            />
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
+          </span>
+        </button>
+
+        {agent.pause !== null ? (
+          <span className="flex shrink-0 items-center gap-1.5">
+            <span
+              data-wave-paused-badge=""
+              className="rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1 py-0.5 font-mono text-2xs font-medium text-[var(--status-needs-you)]"
+            >
+              Paused
+            </span>
+            <PausedTaskContinue
+              parentThreadId={agent.owningThreadId}
+              taskId={agent.subagentId}
+              pause={agent.pause}
+            />
+          </span>
+        ) : status.needsOperatorAttention ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onReview(agent, pendingRequestId);
+            }}
+            className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium hover:opacity-90 ${
+              status.tone === "input"
+                ? "bg-[var(--status-input-surface)] text-[var(--status-input)]"
+                : "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
+            }`}
+          >
+            <AlertTriangle className="h-3 w-3" />
+            Review
+          </button>
         ) : null}
       </div>
-    </div>
+    </AgentRow>
   );
 });
 
@@ -590,58 +438,48 @@ function SaveRosterDialog({
   const body = globalThis.document?.body;
   if (!body) return null;
   return createPortal(
-    <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--surface-scrim)] p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+    <ModalShell
+      label="Save as roster"
+      dialogRef={dialogRef}
+      onDismiss={onClose}
+      onKeyDown={(event) => handleModalFocusTrap(event, dialogRef.current)}
+      focusable
+      className="flex h-[min(640px,calc(100vh-48px))] w-[780px] max-w-[calc(100vw-32px)] flex-col overflow-hidden"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Save as roster"
-        tabIndex={-1}
-        onKeyDown={(event) => handleModalFocusTrap(event, dialogRef.current)}
-        className="flex h-[min(640px,calc(100vh-48px))] w-[780px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)] focus:outline-none"
-      >
-        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-popover)] px-4 py-3">
-          <h2 className="truncate text-sm font-semibold text-[var(--ink-primary)]">
-            Save as roster
-          </h2>
-        </header>
-        <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4">
-          <p className="mb-2.5 text-2xs text-[var(--ink-secondary)]">
-            Seats come from this wave&apos;s models and efforts. Task prompts and roles are left to
-            the orchestrating agent.
-          </p>
-          <RosterEditor
-            draft={draft}
-            providers={providers}
-            error={saveError ?? validationError}
-            nameInputRef={nameInputRef}
-            onChange={setDraft}
-          />
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--hairline-subtle)] px-4 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={saving || validationError !== null || !settingsLoaded}
-            onClick={() => void handleSave()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {saving ? "Saving..." : "Save roster"}
-          </button>
-        </div>
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-popover)] px-4 py-3">
+        <h2 className="truncate text-sm font-semibold text-[var(--ink-primary)]">Save as roster</h2>
+      </header>
+      <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4">
+        <p className="mb-2.5 text-2xs text-[var(--ink-secondary)]">
+          Seats come from this wave&apos;s models and efforts. Task prompts and roles are left to
+          the orchestrating agent.
+        </p>
+        <RosterEditor
+          draft={draft}
+          providers={providers}
+          error={saveError ?? validationError}
+          nameInputRef={nameInputRef}
+          onChange={setDraft}
+        />
       </div>
-    </div>,
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--hairline-subtle)] px-4 py-3">
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={saving || validationError !== null || !settingsLoaded}
+          onClick={() => void handleSave()}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {saving ? "Saving..." : "Save roster"}
+        </button>
+      </div>
+    </ModalShell>,
     body,
   );
 }
@@ -697,7 +535,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   const defaultExpanded = !fleetVisible && (hasActive || hasAttention || hasFailed);
   const isExpanded = expandedOverride ?? defaultExpanded;
 
-  const waveCompletedAtMs = resolveWaveCompletedAtMs(wave, hasActive, hasAttention);
+  const waveCompletedAtMs = resolveWaveCompletedAtMs(wave, hasActive || hasAttention);
   const isWaveLive = hasActive || hasAttention;
 
   const firstAttentionAgent = useMemo(

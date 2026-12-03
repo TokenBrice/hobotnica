@@ -35,8 +35,6 @@ import {
 } from "react";
 
 import {
-  extractHtmlRenderMeta,
-  extractSentMessage,
   formatRelativeAge,
   type ForwardedShortcutEvent,
   type LightboxImage,
@@ -54,10 +52,11 @@ import {
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectStickyTodoPlan } from "../state/threadSync.ts";
 import { useFollowBottom, type PersistedScrollPosition } from "../state/useFollowBottom.ts";
-import { MessageAttachments } from "./MessageAttachments.tsx";
 import { CommandRow } from "./CommandRow.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
+import { MessageAttachments } from "./MessageAttachments.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
+import { groupToolRuns } from "./toolRowGrouping.ts";
 
 const DelegationWaveCard = retryableLazy(() =>
   import("./DelegationWaveCard.tsx").then((mod) => ({ default: mod.DelegationWaveCard })),
@@ -954,30 +953,6 @@ function classifyNarration(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnI
   return narrationKeys;
 }
 
-function isGroupableCompletedToolRow(row: WireOrchestrationV2ProjectedTurnItem): boolean {
-  const { item } = row;
-  if (item.deferredWork !== undefined) return false;
-  if (item.status !== "completed") return false;
-
-  switch (item.type) {
-    case "command_execution":
-      return !item.outputIndicatesFailure && (item.exitCode === undefined || item.exitCode === 0);
-    case "file_search":
-    case "file_change":
-    case "web_search":
-    case "todo_list":
-      return true;
-    case "reasoning":
-      return !item.streaming;
-    case "dynamic_tool":
-      return (
-        extractHtmlRenderMeta(item.output) === null && extractSentMessage(item.output) === null
-      );
-    default:
-      return false;
-  }
-}
-
 function resolveSpacingClass(
   entry: TimelineDisplayEntry,
   previousEntry: TimelineDisplayEntry | undefined,
@@ -1219,66 +1194,33 @@ export const Timeline = memo(function Timeline({
       });
     }
 
-    const grouped: TimelineDisplayEntry[] = [];
-    let toolRun: Array<Extract<RawDisplayEntry, { kind: "row" }>> = [];
-
-    const flushToolRun = () => {
-      if (toolRun.length === 0) return;
-      if (toolRun.length === 1) {
-        grouped.push(toolRun[0]!);
-      } else {
+    return groupToolRuns(
+      rawEntries,
+      (entry) => (!showRawDelegationTools && entry.kind === "row" ? entry.row : null),
+      (run) => {
+        const toolRun = run as ReadonlyArray<Extract<RawDisplayEntry, { kind: "row" }>>;
         const first = toolRun[0]!;
         const previous = toolGroups.get(first.row);
-        const sameLength = previous?.rows.length === toolRun.length;
-        const rows =
-          sameLength && toolRun.every(({ row }, index) => row === previous.rows[index])
-            ? previous.rows
-            : toolRun.map((entry) => entry.row);
+        const nextRows = toolRun.map((entry) => entry.row);
+        const nextLabels = toolRun.map((entry) => entry.planDeltaLabel);
+        const rows = previous && sameItems(previous.rows, nextRows) ? previous.rows : nextRows;
         const planDeltaLabels =
-          sameLength &&
-          toolRun.every(
-            ({ planDeltaLabel }, index) => planDeltaLabel === previous.planDeltaLabels[index],
-          )
+          previous && sameItems(previous.planDeltaLabels, nextLabels)
             ? previous.planDeltaLabels
-            : toolRun.map((entry) => entry.planDeltaLabel);
+            : nextLabels;
         if (previous?.rows === rows && previous.planDeltaLabels === planDeltaLabels) {
-          grouped.push(previous);
-        } else {
-          const group = {
-            kind: "tool_group" as const,
-            key: `tool-group:${first.key}`,
-            rows,
-            planDeltaLabels,
-          };
-          toolGroups.set(first.row, group);
-          grouped.push(group);
+          return previous;
         }
-      }
-      toolRun = [];
-    };
-
-    for (const entry of rawEntries) {
-      const firstTool = toolRun[0]?.row;
-      if (
-        !showRawDelegationTools &&
-        entry.kind === "row" &&
-        isGroupableCompletedToolRow(entry.row)
-      ) {
-        if (
-          firstTool !== undefined &&
-          (firstTool.item.runId !== entry.row.item.runId ||
-            firstTool.sourceThreadId !== entry.row.sourceThreadId)
-        )
-          flushToolRun();
-        toolRun.push(entry);
-      } else {
-        flushToolRun();
-        grouped.push(entry);
-      }
-    }
-    flushToolRun();
-
-    return grouped;
+        const group = {
+          kind: "tool_group" as const,
+          key: `tool-group:${first.key}`,
+          rows,
+          planDeltaLabels,
+        };
+        toolGroups.set(first.row, group);
+        return group;
+      },
+    );
   }, [
     delegationWaveLookups,
     narrationKeys,

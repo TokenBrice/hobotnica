@@ -1,15 +1,23 @@
 import type {
+  WireClaudeVilleFocusStatus,
   WireDelegatedTaskPause,
   WireOrchestrationV2ThreadShell,
   WireRunLedgerRollup,
   WireSubagentPendingAction,
+  WireSubagentTelemetryEntry,
+  WireSubagentTokenUsage,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { ClaudeVillePortraitMood } from "./claudevillePortraitCache.ts";
 import { formatCompactTokens } from "./cockpitHelpers.ts";
 import { formatDurationMs } from "./elapsedTimer.ts";
 
-import type { FleetAgentEntry } from "./fleetReducer.ts";
+import {
+  isShellRuntimeRequestOperatorTargeted,
+  type FleetAgentEntry,
+  type FleetWaveGroup,
+} from "./fleetReducer.ts";
+import { nonEmptyString } from "./valueHelpers.ts";
 
 export type CanonicalAgentStatusKind =
   | "starting"
@@ -103,12 +111,6 @@ const TONE_DOT_VARS: Readonly<Record<AgentStatusTone, string>> = {
 
 const DETAIL_MAX_CHARS = 180;
 
-function nonEmpty(value: string | null | undefined): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
 function collapseSingleLine(value: string, maxChars = DETAIL_MAX_CHARS): string {
   const single = value.trim().replace(/\s+/gu, " ");
   if (single.length <= maxChars) return single;
@@ -124,7 +126,7 @@ function dedupeAgainstTitle(
   title: string,
   maxChars = DETAIL_MAX_CHARS,
 ): string | null {
-  const cleaned = nonEmpty(value);
+  const cleaned = nonEmptyString(value);
   if (cleaned === null) return null;
   const single = collapseSingleLine(cleaned, maxChars);
   if (normalizeForDedupe(single) === normalizeForDedupe(title)) {
@@ -134,7 +136,7 @@ function dedupeAgainstTitle(
 }
 
 function humanizeToolName(toolName: string | null | undefined): string | null {
-  const cleaned = nonEmpty(toolName);
+  const cleaned = nonEmptyString(toolName);
   if (cleaned === null) return null;
   const lower = cleaned.toLowerCase();
   const direct = RAW_TOOL_LABELS[lower];
@@ -154,13 +156,13 @@ function humanizeToolName(toolName: string | null | undefined): string | null {
 }
 
 function humanizeIfRawToolEnum(value: string | null | undefined): string | null {
-  const cleaned = nonEmpty(value);
+  const cleaned = nonEmptyString(value);
   if (cleaned === null) return null;
   return RAW_TOOL_LABELS[cleaned.toLowerCase()] ?? cleaned;
 }
 
 function formatUsageLimitResetHint(resetAt: string | null | undefined): string | null {
-  const cleaned = nonEmpty(resetAt);
+  const cleaned = nonEmptyString(resetAt);
   if (cleaned === null) return null;
   const parsed = Date.parse(cleaned);
   if (!Number.isFinite(parsed)) {
@@ -170,34 +172,6 @@ function formatUsageLimitResetHint(resetAt: string | null | undefined): string |
   const hh = String(date.getUTCHours()).padStart(2, "0");
   const mm = String(date.getUTCMinutes()).padStart(2, "0");
   return `resets ${hh}:${mm} UTC`;
-}
-
-export function isShellRuntimeRequestOperatorTargeted(
-  childShell: WireOrchestrationV2ThreadShell | null | undefined,
-  parentPendingCount: number,
-): boolean {
-  if (!childShell || childShell.pendingRuntimeRequest === null) return false;
-  const req = childShell.pendingRuntimeRequest;
-  if (Array.isArray(childShell.pendingOperatorActions)) {
-    if (childShell.pendingOperatorActions.some((action) => action.id === req.id)) {
-      return true;
-    }
-    const totalCount =
-      typeof childShell.pendingOperatorActionCount === "number"
-        ? childShell.pendingOperatorActionCount
-        : 0;
-    if (childShell.pendingOperatorActions.length < totalCount && req.kind !== "user_input") {
-      return true;
-    }
-    return false;
-  }
-  if (typeof childShell.pendingOperatorActionCount === "number") {
-    return childShell.pendingOperatorActionCount > 0;
-  }
-  if (req.userOnly === true) {
-    return true;
-  }
-  return parentPendingCount === 0;
 }
 
 export function getOperatorPendingActions(
@@ -247,10 +221,10 @@ export function describeAgentStatus(
   if (isTerminal) {
     if (agent.isFailed || agent.status === "failed" || agent.phase === "failed") {
       const baseDetail =
-        nonEmpty(agent.failureSummary) ??
-        nonEmpty(childShell?.lastError) ??
-        nonEmpty(agent.failureClass) ??
-        nonEmpty(childShell?.lastErrorClass) ??
+        nonEmptyString(agent.failureSummary) ??
+        nonEmptyString(childShell?.lastError) ??
+        nonEmptyString(agent.failureClass) ??
+        nonEmptyString(childShell?.lastErrorClass) ??
         "Failed";
       const resetHint = formatUsageLimitResetHint(childShell?.usageLimitResetAt);
       const detail =
@@ -492,4 +466,61 @@ export function formatRunLedger(ledger: WireRunLedgerRollup | undefined): string
   }
   if (ledger.pausedCount > 0) parts.push(`${ledger.pausedCount} paused`);
   return parts.join(" · ");
+}
+
+export function resolveTotalTokens(
+  usage: WireSubagentTokenUsage | null | undefined,
+): number | null {
+  if (!usage) return null;
+  if (
+    typeof usage.totalTokens === "number" &&
+    Number.isFinite(usage.totalTokens) &&
+    usage.totalTokens > 0
+  ) {
+    return usage.totalTokens;
+  }
+  const sum = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+  return Number.isFinite(sum) && sum > 0 ? sum : null;
+}
+
+export function resolveAgentCwd(
+  agent: FleetAgentEntry,
+  telemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>,
+  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
+): string | null {
+  const telemetryCwd =
+    telemetryByKey[agent.key]?.cwd ??
+    (agent.childThreadId !== null ? telemetryByKey[agent.childThreadId]?.cwd : null) ??
+    telemetryByKey[agent.subagentId]?.cwd ??
+    null;
+  if (telemetryCwd && telemetryCwd.trim().length > 0) return telemetryCwd.trim();
+  if (agent.childThreadId !== null) {
+    const childWorktree = threadsById[agent.childThreadId]?.worktreePath;
+    if (childWorktree && childWorktree.trim().length > 0) return childWorktree.trim();
+  }
+  return null;
+}
+
+/** When a settled wave finished: its latest agent completion, else its start. */
+export function resolveWaveCompletedAtMs(wave: FleetWaveGroup, isLive: boolean): number | null {
+  if (isLive || wave.agents.length === 0) return null;
+  let maxCompletedAt: number | null = null;
+  for (const agent of wave.agents) {
+    const candidate = agent.completedAtMs ?? (agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
+    if (candidate !== null && (maxCompletedAt === null || candidate > maxCompletedAt)) {
+      maxCompletedAt = candidate;
+    }
+  }
+  return maxCompletedAt ?? (wave.startedAtMs > 0 ? wave.startedAtMs : null);
+}
+
+export function labelForClaudeVilleStatus(status: WireClaudeVilleFocusStatus): string {
+  switch (status) {
+    case "focused":
+      return "Focused";
+    case "unreachable":
+      return "Offline";
+    case "rejected":
+      return "Rejected";
+  }
 }

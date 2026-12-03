@@ -13,6 +13,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { activeOrderTier, compareOrderKey } from "./threadOrder.ts";
+import { parseIsoMs } from "./valueHelpers.ts";
 
 export interface ShellState {
   readonly cursor: number | null;
@@ -717,12 +718,6 @@ export interface ThreadCardStatus {
   readonly label: string | null;
   readonly startedAtMs: number | null;
   readonly attentionCount: number;
-}
-
-function parseIsoMs(value: string | null | undefined): number | null {
-  if (typeof value !== "string" || value.length === 0) return null;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : null;
 }
 
 function isBeforeIso(ts: string, before: string): boolean {

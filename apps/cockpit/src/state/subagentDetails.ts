@@ -1,20 +1,12 @@
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 
-import type { FleetAgentEntry } from "./fleetReducer.ts";
-import {
-  getOperatorPendingActions,
-  isShellRuntimeRequestOperatorTargeted,
-} from "./subagentFormat.ts";
+import { isShellRuntimeRequestOperatorTargeted, type FleetAgentEntry } from "./fleetReducer.ts";
+import { getOperatorPendingActions } from "./subagentFormat.ts";
+import { nonEmptyString } from "./valueHelpers.ts";
 
 export interface WorkingSetCollision {
   readonly path: string;
   readonly peerTitles: ReadonlyArray<string>;
-}
-
-function nonEmpty(value: string | null | undefined): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
 }
 
 function compactModelName(model: string): string {
@@ -34,8 +26,8 @@ export function formatCompactModelEffort(
   effort: string | null | undefined,
   compact = false,
 ): string | null {
-  const cleanModel = nonEmpty(model);
-  const cleanEffort = nonEmpty(effort);
+  const cleanModel = nonEmptyString(model);
+  const cleanEffort = nonEmptyString(effort);
   const formattedModel =
     cleanModel !== null ? (compact ? compactModelName(cleanModel) : cleanModel) : null;
 

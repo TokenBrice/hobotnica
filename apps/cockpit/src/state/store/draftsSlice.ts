@@ -1,0 +1,335 @@
+import { newClientId } from "../cockpitHelpers.ts";
+import {
+  appendMarkdownToDraftText,
+  formatGitHobotnicaDraftMarkdown,
+} from "../gitHobotnicaDraft.ts";
+import {
+  prunePersistedDrafts,
+  removePersistedDraft,
+  writePersistedDraft,
+  writePersistedScrollPositions,
+  type ComposerDraft,
+} from "../localPersistence.ts";
+import type { StoreContext } from "./context.ts";
+import { DRAFT_PERSIST_DEBOUNCE_MS, EMPTY_COMPOSER_DRAFT, omitKey } from "./storeHelpers.ts";
+import { errorMessageOf } from "../valueHelpers.ts";
+import type { CockpitStoreState, PendingDraftUpload } from "./types.ts";
+
+type DraftActionKeys =
+  | "setThreadDraft"
+  | "updateThreadDraft"
+  | "setFreshContext"
+  | "clearSubmittedDraft"
+  | "clearThreadDraft"
+  | "assignGitHobotnicaDraftThread"
+  | "insertGitHobotnicaDraft"
+  | "dismissGitHobotnicaDraft"
+  | "startDraftImageUploads"
+  | "retryDraftImageUpload"
+  | "removeDraftImageUpload"
+  | "clearDraftUploads"
+  | "setThreadScrollPosition";
+
+type PendingUploads = CockpitStoreState["pendingUploadsByDraftKey"];
+
+function removePendingUploadEntry(
+  map: PendingUploads,
+  draftKey: string,
+  uploadId: string,
+): PendingUploads {
+  const current = map[draftKey];
+  if (!current) return map;
+  const nextList = current.filter((entry) => entry.id !== uploadId);
+  if (nextList.length === current.length) return map;
+  return nextList.length === 0 ? omitKey(map, draftKey) : { ...map, [draftKey]: nextList };
+}
+
+function isUploading(uploads: PendingUploads, draftKey: string, uploadId: string): boolean {
+  return (
+    uploads[draftKey]?.some((item) => item.id === uploadId && item.status === "uploading") ?? false
+  );
+}
+
+/** Composer drafts, their debounced persistence, pending image uploads, and scroll positions. */
+export function createDraftsSlice(ctx: StoreContext) {
+  const { set, get, storage } = ctx;
+  let persistTimer: ReturnType<typeof setTimeout> | null = null;
+  const dirtyDraftKeys = new Set<string>();
+  let uploadRunSeq = 0;
+  const uploadRunToken = new Map<string, number>();
+
+  const flushPersistedDrafts = () => {
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    if (dirtyDraftKeys.size === 0) return;
+    const { draftsByThreadId } = get();
+    for (const threadId of dirtyDraftKeys) {
+      const draft = Object.hasOwn(draftsByThreadId, threadId)
+        ? draftsByThreadId[threadId]
+        : undefined;
+      const saved =
+        draft === undefined
+          ? removePersistedDraft(threadId, storage)
+          : writePersistedDraft(threadId, draft, storage);
+      if (saved) dirtyDraftKeys.delete(threadId);
+    }
+    prunePersistedDrafts(storage);
+  };
+
+  const schedulePersistedDraftsWrite = (threadId: string) => {
+    dirtyDraftKeys.add(threadId);
+    if (persistTimer !== null) clearTimeout(persistTimer);
+    persistTimer = setTimeout(flushPersistedDrafts, DRAFT_PERSIST_DEBOUNCE_MS);
+  };
+
+  const cancelPersistTimer = () => {
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    dirtyDraftKeys.clear();
+  };
+
+  const writeDraft = (threadId: string, draft: ComposerDraft) => {
+    set((state) => ({ draftsByThreadId: { ...state.draftsByThreadId, [threadId]: draft } }));
+    schedulePersistedDraftsWrite(threadId);
+  };
+
+  const runDraftUpload = (draftKey: string, threadId: string, entry: PendingDraftUpload) => {
+    const epoch = ctx.runtime.epoch;
+    uploadRunSeq += 1;
+    const runToken = uploadRunSeq;
+    uploadRunToken.set(entry.id, runToken);
+    const isCurrentRun = () =>
+      epoch === ctx.runtime.epoch && uploadRunToken.get(entry.id) === runToken;
+    void get()
+      .uploadAttachment(threadId, entry.file)
+      .then((attachment) => {
+        if (!isCurrentRun()) return;
+        uploadRunToken.delete(entry.id);
+        let committed = false;
+        set((state) => {
+          if (!isUploading(state.pendingUploadsByDraftKey, draftKey, entry.id)) return state;
+          committed = true;
+          const currentDraft = state.draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT;
+          return {
+            pendingUploadsByDraftKey: removePendingUploadEntry(
+              state.pendingUploadsByDraftKey,
+              draftKey,
+              entry.id,
+            ),
+            draftsByThreadId: {
+              ...state.draftsByThreadId,
+              [draftKey]: {
+                ...currentDraft,
+                attachments: [...currentDraft.attachments, attachment],
+                updatedAtMs: Date.now(),
+              },
+            },
+          };
+        });
+        if (committed) schedulePersistedDraftsWrite(draftKey);
+      })
+      .catch((error: unknown) => {
+        if (!isCurrentRun()) return;
+        uploadRunToken.delete(entry.id);
+        const message = errorMessageOf(error);
+        set((state) => {
+          const existing = state.pendingUploadsByDraftKey[draftKey];
+          if (!existing || !isUploading(state.pendingUploadsByDraftKey, draftKey, entry.id)) {
+            return state;
+          }
+          return {
+            pendingUploadsByDraftKey: {
+              ...state.pendingUploadsByDraftKey,
+              [draftKey]: existing.map((item) =>
+                item.id === entry.id
+                  ? { ...item, status: "failed" as const, error: message }
+                  : item,
+              ),
+            },
+          };
+        });
+      });
+  };
+
+  const actions: Pick<CockpitStoreState, DraftActionKeys> = {
+    setThreadDraft: (threadId, draft) => {
+      writeDraft(threadId, { ...draft, updatedAtMs: draft.updatedAtMs ?? Date.now() });
+    },
+
+    updateThreadDraft: (threadId, updater) => {
+      const current = get().draftsByThreadId[threadId] ?? EMPTY_COMPOSER_DRAFT;
+      writeDraft(threadId, { ...updater(current), updatedAtMs: Date.now() });
+    },
+
+    setFreshContext: (threadId, pending, expected) => {
+      set((state) => {
+        const current = state.freshContextByThreadId.get(threadId);
+        if (expected !== undefined && current !== expected) return state;
+        if (pending === null && current === undefined) return state;
+        const freshContextByThreadId = new Map(state.freshContextByThreadId);
+        if (pending === null) freshContextByThreadId.delete(threadId);
+        else freshContextByThreadId.set(threadId, pending);
+        return { freshContextByThreadId };
+      });
+    },
+
+    clearSubmittedDraft: (threadId, expected) => {
+      const submittedAttachmentIds = new Set(expected.attachmentIds);
+      set((state) => {
+        const latest = state.draftsByThreadId[threadId];
+        if (latest === undefined) return state;
+        dirtyDraftKeys.add(threadId);
+        const { suppressedRosterIds, ...base } = latest;
+        const attachments = base.attachments.filter(
+          (attachment) => !submittedAttachmentIds.has(attachment.id),
+        );
+        const sentText = base.text === expected.text;
+        const text = sentText ? "" : base.text;
+        const remainingRosterIds = sentText ? undefined : suppressedRosterIds;
+        if (text === "" && attachments.length === 0 && !remainingRosterIds?.length) {
+          return { draftsByThreadId: omitKey(state.draftsByThreadId, threadId) };
+        }
+        const nextDraft: ComposerDraft = {
+          ...base,
+          ...(remainingRosterIds === undefined ? {} : { suppressedRosterIds: remainingRosterIds }),
+          text,
+          attachments,
+          ultrathink: false,
+          ...(expected.nextModelSelection !== undefined
+            ? { modelSelection: expected.nextModelSelection }
+            : {}),
+          updatedAtMs: Date.now(),
+        };
+        return { draftsByThreadId: { ...state.draftsByThreadId, [threadId]: nextDraft } };
+      });
+      flushPersistedDrafts();
+    },
+
+    clearThreadDraft: (threadId) => {
+      get().setFreshContext(threadId, null);
+      set((state) =>
+        Object.hasOwn(state.draftsByThreadId, threadId)
+          ? { draftsByThreadId: omitKey(state.draftsByThreadId, threadId) }
+          : state,
+      );
+      dirtyDraftKeys.add(threadId);
+      flushPersistedDrafts();
+    },
+
+    assignGitHobotnicaDraftThread: (draftId, threadId) => {
+      set((state) => {
+        if (!state.pendingGitHobotnicaDrafts.some((entry) => entry.id === draftId)) return state;
+        return {
+          pendingGitHobotnicaDrafts: state.pendingGitHobotnicaDrafts.map((entry) =>
+            entry.id === draftId
+              ? { ...entry, targetThreadId: threadId, candidateThreadIds: [] }
+              : entry,
+          ),
+        };
+      });
+    },
+
+    insertGitHobotnicaDraft: (draftId, threadId) => {
+      const entry = get().pendingGitHobotnicaDrafts.find((item) => item.id === draftId);
+      if (!entry) return false;
+      const snippet = formatGitHobotnicaDraftMarkdown(entry);
+      get().updateThreadDraft(threadId, (current) => ({
+        ...current,
+        text: appendMarkdownToDraftText(current.text, snippet),
+      }));
+      get().dismissGitHobotnicaDraft(draftId);
+      return true;
+    },
+
+    dismissGitHobotnicaDraft: (draftId) => {
+      set((state) => {
+        const next = state.pendingGitHobotnicaDrafts.filter((item) => item.id !== draftId);
+        return next.length === state.pendingGitHobotnicaDrafts.length
+          ? state
+          : { pendingGitHobotnicaDrafts: next };
+      });
+    },
+
+    startDraftImageUploads: (draftKey, threadId, files) => {
+      if (files.length === 0) return;
+      const entries: PendingDraftUpload[] = files.map((file) => ({
+        id: newClientId("upload"),
+        name: file.name || "image",
+        mimeType: file.type || "application/octet-stream",
+        status: "uploading",
+        file,
+      }));
+      set((state) => ({
+        pendingUploadsByDraftKey: {
+          ...state.pendingUploadsByDraftKey,
+          [draftKey]: [...(state.pendingUploadsByDraftKey[draftKey] ?? []), ...entries],
+        },
+      }));
+      for (const entry of entries) runDraftUpload(draftKey, threadId, entry);
+    },
+
+    retryDraftImageUpload: (draftKey, threadId, uploadId) => {
+      const existing = get().pendingUploadsByDraftKey[draftKey]?.find(
+        (entry) => entry.id === uploadId && entry.status === "failed",
+      );
+      if (!existing) return;
+      const retrying: PendingDraftUpload = {
+        id: existing.id,
+        name: existing.name,
+        mimeType: existing.mimeType,
+        status: "uploading",
+        file: existing.file,
+      };
+      set((state) => {
+        const list = state.pendingUploadsByDraftKey[draftKey];
+        if (!list) return state;
+        return {
+          pendingUploadsByDraftKey: {
+            ...state.pendingUploadsByDraftKey,
+            [draftKey]: list.map((item) => (item.id === uploadId ? retrying : item)),
+          },
+        };
+      });
+      runDraftUpload(draftKey, threadId, retrying);
+    },
+
+    removeDraftImageUpload: (draftKey, uploadId) => {
+      uploadRunToken.delete(uploadId);
+      set((state) => {
+        const next = removePendingUploadEntry(state.pendingUploadsByDraftKey, draftKey, uploadId);
+        return next === state.pendingUploadsByDraftKey ? state : { pendingUploadsByDraftKey: next };
+      });
+    },
+
+    clearDraftUploads: (draftKey) => {
+      for (const entry of get().pendingUploadsByDraftKey[draftKey] ?? []) {
+        uploadRunToken.delete(entry.id);
+      }
+      set((state) =>
+        draftKey in state.pendingUploadsByDraftKey
+          ? { pendingUploadsByDraftKey: omitKey(state.pendingUploadsByDraftKey, draftKey) }
+          : state,
+      );
+    },
+
+    setThreadScrollPosition: (threadId, position) => {
+      set((state) => {
+        const scrollByThreadId = { ...state.scrollByThreadId, [threadId]: position };
+        writePersistedScrollPositions(scrollByThreadId, storage);
+        return { scrollByThreadId };
+      });
+    },
+  };
+
+  return {
+    actions,
+    flushPersistedDrafts,
+    cancelPersistTimer,
+    /** Sign-out and reset: in-flight uploads must not land in the next session's drafts. */
+    forgetUploads: () => uploadRunToken.clear(),
+  };
+}

@@ -16,7 +16,7 @@ export interface ProviderIconProps extends VectorIconProps {
   readonly providerName?: string | null | undefined;
 }
 
-function iconClassName(className: string | undefined): string {
+export function iconClassName(className: string | undefined): string {
   return className ? `shrink-0 ${className}` : "shrink-0";
 }
 

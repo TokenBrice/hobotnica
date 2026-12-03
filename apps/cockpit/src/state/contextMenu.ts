@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 
+import { createExternalStoreCache } from "./externalStoreCache.ts";
+
 export interface ContextMenuActionItem {
   readonly kind: "action";
   readonly id: string;
@@ -80,11 +82,7 @@ export interface OpenContextMenuOptions {
 let currentMenu: ContextMenuState | null = null;
 let returnFocusTarget: HTMLElement | null = null;
 let nextMenuId = 1;
-const listeners = new Set<() => void>();
-
-function notify(): void {
-  for (const listener of listeners) listener();
-}
+const { subscribe, notify } = createExternalStoreCache();
 
 function readFocusedElement(): HTMLElement | null {
   const active = globalThis.document?.activeElement;
@@ -120,13 +118,6 @@ export function closeContextMenu(options?: { readonly restoreFocus?: boolean }):
 
 export function getContextMenuState(): ContextMenuState | null {
   return currentMenu;
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
 }
 
 export function useContextMenuState(): ContextMenuState | null {

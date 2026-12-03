@@ -1,6 +1,7 @@
 import type { WireOrchestrationV2DynamicToolTurnItem } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { isDelegationLaunchToolItem, type FleetWaveGroup } from "./fleetReducer.ts";
+import { nonEmptyString } from "./valueHelpers.ts";
 
 const GENERIC_WAVE_LABEL_REGEX = /^wave\s+\d+$/iu;
 
@@ -19,12 +20,6 @@ const HUMAN_ROLE_LABELS: Readonly<Record<string, string>> = {
   architect: "Architecture",
   explorer: "Exploration",
 };
-
-function nonEmptyString(value: string | null | undefined): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
 
 function truncateLabel(text: string | null | undefined, maxChars: number): string | null {
   const cleaned = nonEmptyString(text);

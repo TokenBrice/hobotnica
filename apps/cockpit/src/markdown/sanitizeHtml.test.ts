@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { escapeHtmlText, type LocalMarkdownMedia } from "./sanitizeBridge.ts";
 import {
-  escapeHtmlText,
   isSafeCockpitHref,
   isSafeCockpitImageSrc,
   sanitizeMarkdownHtml,
   sanitizeMarkdownMediaHtml,
 } from "./sanitizeHtml.ts";
-import type { LocalMarkdownMedia } from "./sanitizeBridge.ts";
 
 describe("sanitizeHtml", () => {
   it("keeps drive paths as media metadata and suppresses local media inside quotes", () => {

@@ -15,6 +15,13 @@ export function readViewportWidth(): number {
   return Number.isFinite(width) && width > 0 ? width : 1440;
 }
 
+export function readIsHalfTileViewport(): boolean {
+  if (typeof globalThis.window?.innerWidth === "number") {
+    return globalThis.window.innerWidth <= HALF_TILE_BREAKPOINT_PX;
+  }
+  return false;
+}
+
 export function resolveEffectiveFleetOpen(
   viewportWidth: number,
   fleetAgentCount: number,

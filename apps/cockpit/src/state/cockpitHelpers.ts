@@ -322,3 +322,10 @@ export function matchesLetterShortcut(
   const isMacOptionCompose = IS_MAC && shortcut.altKey && !shortcut.ctrlKey && !shortcut.metaKey;
   return !isMacOptionCompose && shortcut.code === code;
 }
+
+/** Whether a keyboard event target is a text-entry control that owns its own keys. */
+export function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
+}

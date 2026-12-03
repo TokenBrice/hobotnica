@@ -1,0 +1,222 @@
+import { readAttentionScroll } from "../attentionScroll.ts";
+import { resolveCompareCandidateKeys, selectThreadFleet } from "../fleetReducer.ts";
+import { isLiveShellThread } from "../shellReducer.ts";
+import { RIGHT_PANEL_OVERLAY_BREAKPOINT_PX } from "../workspaceLayout.ts";
+import type { StoreContext } from "./context.ts";
+import { NEW_THREAD_DRAFT_KEY } from "./pendingLaunch.ts";
+import { INITIAL_FOCUS_NEEDS_YOU_TARGET } from "./storeHelpers.ts";
+import { resolveFocusTarget } from "./subagentsSlice.ts";
+import type {
+  AttentionReturnPoint,
+  CockpitStoreState,
+  FocusNeedsYouInput,
+  InspectedChildTarget,
+} from "./types.ts";
+
+type AttentionActionKeys =
+  | "jumpToAttention"
+  | "returnToInterruptedWork"
+  | "requestFocusNeedsYou"
+  | "clearFocusNeedsYou";
+
+/**
+ * Jumping to work that needs the operator, and returning to the exact view (thread, inspector
+ * tab, compare seats, scroll) that the jump interrupted.
+ */
+export function createAttentionSlice(
+  ctx: StoreContext,
+  deps: {
+    readonly selectThread: (threadId: string | null) => void;
+    readonly inspect: (target: InspectedChildTarget | null, clearPending?: boolean) => void;
+    readonly clearPendingFocus: () => void;
+    readonly getViewportWidth: () => number;
+  },
+) {
+  const { set, get } = ctx;
+
+  function captureAttentionReturnPoint() {
+    const state = get();
+    if (state.attentionReturnPoint) return;
+    const origin = state.activeThreadId;
+    const inspected = state.inspectedChild.target;
+    const tab = state.inspectorTab;
+    const compare: AttentionReturnPoint["compare"] =
+      origin !== null && state.compareOpen
+        ? {
+            kind: "fleet",
+            seatKeys:
+              state.compareSeatKeysByThreadId[origin] ??
+              resolveCompareCandidateKeys(
+                selectThreadFleet(state, origin),
+                state.pinnedCompareKeysByThreadId[origin] ?? [],
+              ),
+          }
+        : null;
+    set({
+      attentionReturnPoint: {
+        threadId: origin,
+        draftKey: origin ?? NEW_THREAD_DRAFT_KEY,
+        scroll:
+          origin === null
+            ? null
+            : (readAttentionScroll(`timeline:${origin}`) ??
+              state.attentionScrollRestores.timeline?.position ??
+              state.scrollByThreadId[origin] ??
+              null),
+        inspector:
+          inspected === null
+            ? null
+            : {
+                target: inspected,
+                tab,
+                scroll:
+                  readAttentionScroll(`inspector:${inspected.key}:${tab}`) ??
+                  state.attentionScrollRestores.inspector?.position ??
+                  null,
+              },
+        compare,
+        halfTileMode: state.halfTileMode,
+        fleetOpen: origin === null ? undefined : state.fleetOpenByThreadId[origin],
+      },
+    });
+  }
+
+  function focusRootThreadView() {
+    deps.clearPendingFocus();
+    if (get().inspectedChild.target !== null) deps.inspect(null, true);
+    set((state) => ({
+      compareOpen: false,
+      compareSeatKeysByThreadId: {},
+      navOverlayOpen: false,
+      ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
+    }));
+  }
+
+  const actions: Pick<CockpitStoreState, AttentionActionKeys> = {
+    jumpToAttention: (threadId, target) => {
+      const state = get();
+      captureAttentionReturnPoint();
+      if (threadId !== state.activeThreadId) deps.selectThread(threadId);
+      set({ attentionInboxOpen: false, attentionScrollRestores: {} });
+      get().requestFocusNeedsYou(target);
+    },
+
+    returnToInterruptedWork: () => {
+      const state = get();
+      const point = state.attentionReturnPoint;
+      if (point === null) return;
+      const { threadId, inspector, compare } = point;
+      if (threadId !== null && !isLiveShellThread(state.shell.threadsById[threadId])) {
+        set({
+          attentionReturnPoint: null,
+          lastError: "The interrupted thread is no longer available.",
+        });
+        return;
+      }
+      get().clearFocusNeedsYou();
+      if (state.activeThreadId !== threadId) deps.selectThread(threadId);
+      let inspectorTarget: InspectedChildTarget | null = null;
+      if (inspector) {
+        const { owningThreadId, childThreadId, subagentId } = inspector.target;
+        const child = childThreadId === null ? null : state.shell.threadsById[childThreadId];
+        const resolved = resolveFocusTarget(get(), owningThreadId, subagentId, childThreadId);
+        if (child ? isLiveShellThread(child) : resolved.resolved) {
+          inspectorTarget = resolved.resolved ? resolved.target : inspector.target;
+        }
+      }
+      const currentInspector = get().inspectedChild.target;
+      if (
+        inspectorTarget?.key !== currentInspector?.key ||
+        inspectorTarget?.childThreadId !== currentInspector?.childThreadId
+      ) {
+        deps.inspect(inspectorTarget);
+      }
+      const fleetOpenByThreadId = { ...get().fleetOpenByThreadId };
+      if (threadId !== null) {
+        if (point.fleetOpen === undefined) delete fleetOpenByThreadId[threadId];
+        else fleetOpenByThreadId[threadId] = point.fleetOpen;
+      }
+      const current = get();
+      const awaitingSnapshot = current.activeThread.projection === null;
+      // Projection-only seats can be resolved only when the origin snapshot arrives.
+      const seatKeys =
+        compare?.kind === "fleet" && threadId !== null
+          ? awaitingSnapshot
+            ? compare.seatKeys
+            : compare.seatKeys.filter((key) =>
+                selectThreadFleet(current, threadId).some((agent) => agent.key === key),
+              )
+          : [];
+      set({
+        attentionReturnPoint: null,
+        attentionInboxOpen: false,
+        fleetOpenByThreadId,
+        halfTileMode:
+          inspectorTarget === null && point.halfTileMode === "inspect"
+            ? "orchestrate"
+            : point.halfTileMode,
+        inspectorTab: inspectorTarget === null ? "all" : (inspector?.tab ?? "all"),
+        compareOpen: !awaitingSnapshot && seatKeys.length >= 2,
+        compareSeatKeysByThreadId:
+          seatKeys.length >= 2 && threadId !== null ? { [threadId]: seatKeys } : {},
+        attentionScrollRestores: {
+          ...(point.scroll && { timeline: { key: point.draftKey, position: point.scroll } }),
+          ...(inspectorTarget &&
+            inspector?.scroll && {
+              inspector: {
+                key: `${inspectorTarget.key}:${inspector.tab}`,
+                position: inspector.scroll,
+              },
+            }),
+        },
+      });
+    },
+
+    requestFocusNeedsYou: (target?: FocusNeedsYouInput) => {
+      const childKey = typeof target?.childKey === "string" ? target.childKey : null;
+      const requestId = typeof target?.requestId === "string" ? target.requestId : null;
+      const dismissRightOverlay = deps.getViewportWidth() <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX;
+      if (dismissRightOverlay && get().inspectedChild.target !== null) {
+        deps.inspect(null, true);
+      }
+      set((state) => {
+        const nextNonce = Math.max(state.focusNeedsYouNonce, state.consumedFocusNeedsYouNonce) + 1;
+        return {
+          focusNeedsYouNonce: nextNonce,
+          focusNeedsYouTarget: {
+            nonce: nextNonce,
+            childKey,
+            requestId,
+            ...(target?.pausedSubagentId && { pausedSubagentId: target.pausedSubagentId }),
+            ...(target?.sourceAction && { sourceAction: target.sourceAction }),
+          },
+          compareOpen: false,
+          compareSeatKeysByThreadId: {},
+          navOverlayOpen: false,
+          ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
+          ...(dismissRightOverlay && state.activeThreadId !== null
+            ? {
+                fleetOpenByThreadId: {
+                  ...state.fleetOpenByThreadId,
+                  [state.activeThreadId]: false,
+                },
+              }
+            : {}),
+        };
+      });
+    },
+
+    clearFocusNeedsYou: () => {
+      set((state) => ({
+        consumedFocusNeedsYouNonce: Math.max(
+          state.consumedFocusNeedsYouNonce,
+          state.focusNeedsYouNonce,
+          state.focusNeedsYouTarget.nonce,
+        ),
+        focusNeedsYouTarget: INITIAL_FOCUS_NEEDS_YOU_TARGET,
+      }));
+    },
+  };
+
+  return { actions, captureAttentionReturnPoint, focusRootThreadView };
+}

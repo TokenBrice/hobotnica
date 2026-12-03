@@ -1,6 +1,7 @@
 import DOMPurify, { type Config, type DOMPurify as DOMPurifyInstance } from "dompurify";
 
 import type { LocalMarkdownMedia } from "./sanitizeBridge.ts";
+import { escapeHtmlText } from "./sanitizeBridge.ts";
 
 const SAFE_LINK_SCHEMES = new Set(["http:", "https:", "mailto:", "hobotnica-thread:", "file:"]);
 const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i;
@@ -338,16 +339,6 @@ function ensureHooks(purifier: DOMPurifyInstance): void {
     }
   });
   configuredPurifiers.add(purifier);
-}
-
-/** Escape plain text for safe inclusion in HTML markup. */
-export function escapeHtmlText(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
 }
 
 /**

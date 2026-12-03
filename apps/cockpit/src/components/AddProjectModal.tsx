@@ -30,7 +30,9 @@ import {
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
+import { errorMessageOf } from "../state/valueHelpers.ts";
 import { GitHubLogoIcon, GitLogoIcon } from "./GitIcons.tsx";
+import { ModalShell } from "./ModalShell.tsx";
 import { shortenHomePath } from "./ProjectSwitcher.tsx";
 
 export interface AddProjectModalProps {
@@ -267,10 +269,6 @@ function clonePhaseBadgeClass(phase: WireProjectCloneSnapshot["phase"] | string)
   return "bg-[var(--surface-chip)] text-[var(--ink-secondary)]";
 }
 
-function errorMessageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 const SOURCE_OPTIONS: ReadonlyArray<SourceOption> = [
   {
     id: "new",
@@ -316,6 +314,79 @@ interface ScopedBrowseState {
 interface ResolvedGithubRepo {
   readonly forInput: string;
   readonly repo: WireSourceControlLookupRepositoryResult;
+}
+
+const STEP_CTA_CLASS =
+  "cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40";
+
+function CloseAddProjectButton({
+  onClose,
+  shrink = false,
+}: {
+  readonly onClose: () => void;
+  readonly shrink?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClose}
+      aria-label="Close add project dialog"
+      className={`${shrink ? "shrink-0 " : ""}cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]`}
+    >
+      <X className="h-4 w-4" />
+    </button>
+  );
+}
+
+/** Header of a step reached from the sources list: a way back, the step title, and close. */
+function AddProjectStepHeader({
+  onBack,
+  onClose,
+  children,
+}: {
+  readonly onBack: () => void;
+  readonly onClose: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back to sources"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>Sources</span>
+        </button>
+        <span className="text-[var(--ink-muted)]">/</span>
+        {children}
+      </div>
+      <CloseAddProjectButton onClose={onClose} />
+    </div>
+  );
+}
+
+function AddProjectStepActions({
+  onBack,
+  children,
+}: {
+  readonly onBack: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="flex justify-end gap-2 pt-1">
+      <button
+        type="button"
+        onClick={onBack}
+        className="cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+      >
+        Back
+      </button>
+      {children}
+    </div>
+  );
 }
 
 function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDialogProps) {
@@ -1141,835 +1212,730 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 ];
 
   return (
-    <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--surface-scrim)] p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
-      }}
+    <ModalShell
+      label="Add project"
+      dialogRef={dialogRef}
+      onDismiss={onClose}
+      focusable
+      className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col overflow-hidden"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Add project"
-        tabIndex={-1}
-        className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)] focus:outline-none"
-      >
-        {backgroundRunningClone !== null ? (
-          <div
-            role="status"
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2 text-2xs text-[var(--ink-secondary)]"
+      {backgroundRunningClone !== null ? (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2 text-2xs text-[var(--ink-secondary)]"
+        >
+          <span className="min-w-0 truncate">
+            Cloning{" "}
+            <span className="font-mono text-[var(--ink-primary)]">
+              {backgroundRunningClone.repository?.nameWithOwner ?? backgroundRunningClone.remoteUrl}
+            </span>{" "}
+            ({cloneStageLabel(backgroundRunningClone.stage)}
+            {backgroundRunningClone.percent !== null ? ` · ${backgroundRunningClone.percent}%` : ""}
+            )
+          </span>
+          <button
+            type="button"
+            disabled={cancellingClone}
+            onClick={() => void handleCancelClone(backgroundRunningClone.projectId)}
+            className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
           >
-            <span className="min-w-0 truncate">
-              Cloning{" "}
-              <span className="font-mono text-[var(--ink-primary)]">
-                {backgroundRunningClone.repository?.nameWithOwner ??
-                  backgroundRunningClone.remoteUrl}
-              </span>{" "}
-              ({cloneStageLabel(backgroundRunningClone.stage)}
-              {backgroundRunningClone.percent !== null
-                ? ` · ${backgroundRunningClone.percent}%`
-                : ""}
-              )
-            </span>
-            <button
-              type="button"
-              disabled={cancellingClone}
-              onClick={() => void handleCancelClone(backgroundRunningClone.projectId)}
-              className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-            >
-              Cancel
-            </button>
+            Cancel
+          </button>
+        </div>
+      ) : null}
+      {view === "sources" ? (
+        <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleSourcesKeyDown}>
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
+            <div className="flex items-center gap-2">
+              <FolderPlus className="h-4 w-4 text-[var(--ink-secondary)]" />
+              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">Add project</h2>
+            </div>
+            <CloseAddProjectButton onClose={onClose} />
           </div>
-        ) : null}
-        {view === "sources" ? (
-          <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleSourcesKeyDown}>
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
-              <div className="flex items-center gap-2">
-                <FolderPlus className="h-4 w-4 text-[var(--ink-secondary)]" />
-                <h2 className="text-sm font-semibold text-[var(--ink-primary)]">Add project</h2>
-              </div>
+
+          <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2.5 transition-colors focus-within:border-[var(--ring-focus)]">
+            <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+            <input
+              ref={sourcesInputRef}
+              type="text"
+              value={sourcesQuery}
+              onChange={(event) => {
+                setSourcesQuery(event.target.value);
+                setSourceIndex(0);
+              }}
+              onPaste={handleSourcesPaste}
+              placeholder="Filter sources or paste path / URL / owner/repo..."
+              aria-label="Filter sources or paste path, URL, or owner/repo"
+              className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+            />
+          </div>
+
+          {smartMatch !== null ? (
+            <div className="shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2">
               <button
                 type="button"
-                onClick={onClose}
-                aria-label="Close add project dialog"
-                className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                onClick={() => navigateToView(smartMatch.view, smartMatch.value)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--surface-active)] px-2.5 py-1.5 text-left text-xs text-[var(--ink-primary)]"
               >
-                <X className="h-4 w-4" />
+                <span className="truncate">
+                  Open <span className="font-mono">{smartMatch.value}</span> in{" "}
+                  <span className="font-medium">{smartMatch.label}</span>
+                </span>
+                <kbd className="cockpit-kbd shrink-0">Enter</kbd>
               </button>
             </div>
+          ) : null}
 
-            <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2.5 transition-colors focus-within:border-[var(--ring-focus)]">
-              <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
-              <input
-                ref={sourcesInputRef}
-                type="text"
-                value={sourcesQuery}
-                onChange={(event) => {
-                  setSourcesQuery(event.target.value);
-                  setSourceIndex(0);
-                }}
-                onPaste={handleSourcesPaste}
-                placeholder="Filter sources or paste path / URL / owner/repo..."
-                aria-label="Filter sources or paste path, URL, or owner/repo"
-                className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
-              />
-            </div>
-
-            {smartMatch !== null ? (
-              <div className="shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2">
-                <button
-                  type="button"
-                  onClick={() => navigateToView(smartMatch.view, smartMatch.value)}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--surface-active)] px-2.5 py-1.5 text-left text-xs text-[var(--ink-primary)]"
-                >
-                  <span className="truncate">
-                    Open <span className="font-mono">{smartMatch.value}</span> in{" "}
-                    <span className="font-medium">{smartMatch.label}</span>
-                  </span>
-                  <kbd className="cockpit-kbd shrink-0">Enter</kbd>
-                </button>
-              </div>
-            ) : null}
-
-            <div
-              role="listbox"
-              aria-label="Project sources"
-              className="min-h-0 flex-1 space-y-1 overflow-x-hidden overflow-y-auto p-2"
-            >
-              {filteredSources.length === 0 ? (
-                <p className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
-                  No matching sources.
-                </p>
-              ) : (
-                filteredSources.map((option, index) => {
-                  const isActive = index === clampedSourceIndex;
-                  return (
-                    <button
-                      key={option.id}
-                      ref={(el) => {
-                        sourceOptionRefs.current[index] = el;
-                      }}
-                      type="button"
-                      role="option"
-                      aria-selected={isActive}
-                      onMouseEnter={() => setSourceIndex(index)}
-                      onClick={() => navigateToView(option.id)}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--radius-card)] px-3 py-2.5 text-left transition-colors ${
-                        isActive
-                          ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                          : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-3">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]">
-                          {option.icon}
-                        </span>
-                        <span className="flex min-w-0 flex-col">
-                          <span className="text-xs font-medium text-[var(--ink-primary)]">
-                            {option.title}
-                          </span>
-                          <span className="truncate text-2xs text-[var(--ink-muted)]">
-                            {option.description}
-                          </span>
-                        </span>
-                      </span>
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        ) : null}
-
-        {view === "new" ? (
           <div
-            className="flex min-h-0 flex-1 flex-col"
-            onKeyDown={(event) => {
-              if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-                event.preventDefault();
-                void submitNewProject();
-                return;
-              }
-              if (
-                event.key === "Backspace" &&
-                event.target instanceof HTMLElement &&
-                !event.target.closest("button, a, input, textarea, select")
-              ) {
-                event.preventDefault();
-                setView("sources");
-              }
-            }}
+            role="listbox"
+            aria-label="Project sources"
+            className="min-h-0 flex-1 space-y-1 overflow-x-hidden overflow-y-auto p-2"
           >
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setView("sources")}
-                  aria-label="Back to sources"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Sources</span>
-                </button>
-                <span className="text-[var(--ink-muted)]">/</span>
-                <span className="text-sm font-semibold text-[var(--ink-primary)]">New project</span>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close add project dialog"
-                className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {newProjectWarning !== null ? (
-              <div className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto p-4">
-                <div
-                  role="status"
-                  className="flex items-start gap-2.5 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] p-3 text-xs"
-                >
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-needs-you)]" />
-                  <div className="min-w-0 space-y-1">
-                    <p className="font-medium text-[var(--ink-primary)]">
-                      Project created at{" "}
-                      <span className="font-mono">
-                        {shortenHomePath(newProjectWarning.workspaceRoot)}
-                      </span>
-                      , but the initial Git commit failed.
-                    </p>
-                    <p className="text-2xs text-[var(--ink-secondary)]">
-                      {newProjectWarning.commitError}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onProjectCreated?.(newProjectWarning.projectId);
-                      onClose();
-                    }}
-                    className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
+            {filteredSources.length === 0 ? (
+              <p className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
+                No matching sources.
+              </p>
             ) : (
-              <form
-                onSubmit={handleNewProjectSubmit}
-                className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
-              >
-                <div className="space-y-1">
-                  <label
-                    htmlFor="add-project-new-name"
-                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                  >
-                    Project name
-                  </label>
-                  <input
-                    id="add-project-new-name"
-                    ref={newNameInputRef}
-                    type="text"
-                    value={newProjectName}
-                    onChange={(event) => setNewProjectName(event.target.value)}
-                    placeholder="my-new-app"
-                    className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="add-project-new-parent"
-                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                  >
-                    Parent directory
-                  </label>
-                  <input
-                    id="add-project-new-parent"
-                    type="text"
-                    value={newProjectParent}
-                    onChange={(event) => setNewProjectParent(event.target.value)}
-                    placeholder={defaultNewParent || "~/Projects"}
-                    className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                  />
-                </div>
-
-                <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 text-2xs text-[var(--ink-secondary)]">
-                  Creates{" "}
-                  <span className="font-mono text-[var(--ink-primary)]">
-                    {newProjectDestPreview}
-                  </span>{" "}
-                  with README &amp; initial Git commit
-                </p>
-
-                {newProjectError ? (
-                  <p
-                    role="alert"
-                    className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
-                  >
-                    {newProjectError}
-                  </p>
-                ) : null}
-
-                <div className="flex justify-end gap-2 pt-1">
+              filteredSources.map((option, index) => {
+                const isActive = index === clampedSourceIndex;
+                return (
                   <button
+                    key={option.id}
+                    ref={(el) => {
+                      sourceOptionRefs.current[index] = el;
+                    }}
                     type="button"
-                    onClick={() => setView("sources")}
-                    className="cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    role="option"
+                    aria-selected={isActive}
+                    onMouseEnter={() => setSourceIndex(index)}
+                    onClick={() => navigateToView(option.id)}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--radius-card)] px-3 py-2.5 text-left transition-colors ${
+                      isActive
+                        ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
                   >
-                    Back
+                    <span className="flex min-w-0 items-center gap-3">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]">
+                        {option.icon}
+                      </span>
+                      <span className="flex min-w-0 flex-col">
+                        <span className="text-xs font-medium text-[var(--ink-primary)]">
+                          {option.title}
+                        </span>
+                        <span className="truncate text-2xs text-[var(--ink-muted)]">
+                          {option.description}
+                        </span>
+                      </span>
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                   </button>
-                  <button
-                    type="submit"
-                    disabled={newProjectName.trim().length === 0 || creatingNew}
-                    className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
-                  >
-                    {creatingNew ? "Creating..." : "Create project"}
-                  </button>
-                </div>
-              </form>
+                );
+              })
             )}
           </div>
-        ) : null}
+        </div>
+      ) : null}
 
-        {view === "local" ? (
-          <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleLocalKeyDown}>
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-3 py-2.5">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setView("sources")}
-                  aria-label="Back to sources"
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Back</span>
-                </button>
-                <nav
-                  aria-label="Current directory path"
-                  className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden font-mono text-2xs"
-                >
-                  {breadcrumbs.map((segment, index) => {
-                    const isLast = index === breadcrumbs.length - 1;
-                    return (
-                      <span
-                        key={segment.path}
-                        className="inline-flex shrink-0 items-center gap-0.5"
-                      >
-                        {index > 0 ? <span className="text-[var(--ink-muted)]">/</span> : null}
-                        <button
-                          type="button"
-                          onClick={() => navigateLocalDir(segment.path)}
-                          className={`cursor-pointer rounded-[var(--radius-chip)] px-1.5 py-0.5 transition-colors hover:bg-[var(--surface-hover)] ${
-                            isLast
-                              ? "font-semibold text-[var(--ink-primary)]"
-                              : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          {segment.label}
-                        </button>
-                      </span>
-                    );
-                  })}
-                </nav>
-              </div>
+      {view === "new" ? (
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+              event.preventDefault();
+              void submitNewProject();
+              return;
+            }
+            if (
+              event.key === "Backspace" &&
+              event.target instanceof HTMLElement &&
+              !event.target.closest("button, a, input, textarea, select")
+            ) {
+              event.preventDefault();
+              setView("sources");
+            }
+          }}
+        >
+          <AddProjectStepHeader onBack={() => setView("sources")} onClose={onClose}>
+            <span className="text-sm font-semibold text-[var(--ink-primary)]">New project</span>
+          </AddProjectStepHeader>
 
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close add project dialog"
-                className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 transition-colors focus-within:border-[var(--ring-focus)]">
-              <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-              <input
-                ref={localFilterInputRef}
-                type="text"
-                value={localFilterText}
-                onChange={(event) => {
-                  setLocalFilterText(event.target.value);
-                  setLocalSelectedIndex(0);
-                }}
-                placeholder="Filter folders or paste path..."
-                aria-label="Filter folders or paste path"
-                className="min-w-0 flex-1 bg-transparent font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:outline-none"
-              />
-              <button
-                type="button"
-                aria-pressed={showHidden}
-                onClick={() => {
-                  setShowHidden((prev) => !prev);
-                  setLocalSelectedIndex(0);
-                }}
-                className={`shrink-0 cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-2xs font-medium transition-colors ${
-                  showHidden
-                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                    : "bg-[var(--surface-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
-                }`}
-              >
-                .hidden
-              </button>
-            </div>
-
-            {browseError ? (
+          {newProjectWarning !== null ? (
+            <div className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto p-4">
               <div
-                role="alert"
-                className="shrink-0 border-b border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
+                role="status"
+                className="flex items-start gap-2.5 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] p-3 text-xs"
               >
-                {browseError}
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-needs-you)]" />
+                <div className="min-w-0 space-y-1">
+                  <p className="font-medium text-[var(--ink-primary)]">
+                    Project created at{" "}
+                    <span className="font-mono">
+                      {shortenHomePath(newProjectWarning.workspaceRoot)}
+                    </span>
+                    , but the initial Git commit failed.
+                  </p>
+                  <p className="text-2xs text-[var(--ink-secondary)]">
+                    {newProjectWarning.commitError}
+                  </p>
+                </div>
               </div>
-            ) : null}
-
-            <div
-              role="listbox"
-              aria-label="Folders"
-              className="h-[280px] min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto p-1.5"
-            >
-              {browseLoading && visibleEntries.length === 0 ? (
-                <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
-                  Loading folders...
-                </p>
-              ) : visibleEntries.length === 0 ? (
-                <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
-                  {trimmedLocalFilter.length > 0
-                    ? "No matching folders."
-                    : "No subfolders in this directory."}
-                </p>
-              ) : (
-                visibleEntries.map((entry, index) => {
-                  const isSelected = index === clampedLocalIndex;
-                  const alreadyAdded = existingWorkspaceRoots.has(
-                    stripTrailingSlashes(entry.fullPath),
-                  );
-                  return (
-                    <button
-                      key={entry.fullPath}
-                      ref={(el) => {
-                        localOptionRefs.current[index] = el;
-                      }}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      onMouseEnter={() => setLocalSelectedIndex(index)}
-                      onClick={() => navigateLocalDir(entry.fullPath)}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs transition-colors ${
-                        isSelected
-                          ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                          : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" />
-                        <span className="truncate font-medium">{entry.name}</span>
-                        {alreadyAdded ? (
-                          <span
-                            className={`shrink-0 rounded-full px-2 py-0.5 text-2xs ${
-                              isSelected
-                                ? "bg-[var(--surface-kbd)] text-[var(--ink-secondary)]"
-                                : "bg-[var(--surface-chip)] text-[var(--ink-muted)]"
-                            }`}
-                          >
-                            Already added
-                          </span>
-                        ) : null}
-                      </span>
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-                    </button>
-                  );
-                })
-              )}
-            </div>
-
-            {matchingBrowseResult?.truncated === true ? (
-              <div className="shrink-0 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-2xs text-[var(--ink-muted)]">
-                Showing first 500 folders. Type to filter.
-              </div>
-            ) : null}
-
-            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] bg-[var(--surface-popover)] px-3.5 py-2.5">
-              <div className="flex min-w-0 items-center gap-2">
-                {canOpenFileManager ? (
-                  <button
-                    type="button"
-                    onClick={handleOpenInFiles}
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    <span>Open in Files</span>
-                  </button>
-                ) : null}
-                <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-                  {shortenHomePath(addTargetDir)}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={addingLocal || addTargetDir.trim().length === 0}
-                onClick={() => void handleAddLocalDirectory()}
-                className="inline-flex shrink-0 cursor-pointer items-center rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
-              >
-                {addingLocal ? "Adding..." : "Add"}
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        {view === "git-url" ? (
-          <div
-            className="flex min-h-0 flex-1 flex-col"
-            onKeyDown={(event) => {
-              if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-                event.preventDefault();
-                if (activeCloneSnapshot === null) {
-                  void handleStartClone("git-url");
-                }
-                return;
-              }
-              if (
-                event.key === "Backspace" &&
-                event.target instanceof HTMLElement &&
-                !event.target.closest("button, a, input, textarea, select")
-              ) {
-                event.preventDefault();
-                setActiveCloneId(null);
-                setView("sources");
-              }
-            }}
-          >
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
-              <div className="flex items-center gap-2">
+              <div className="flex justify-end">
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveCloneId(null);
-                    setView("sources");
+                    onProjectCreated?.(newProjectWarning.projectId);
+                    onClose();
                   }}
-                  aria-label="Back to sources"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
                 >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Sources</span>
+                  Done
                 </button>
-                <span className="text-[var(--ink-muted)]">/</span>
-                <GitLogoIcon size={14} />
-                <span className="text-sm font-semibold text-[var(--ink-primary)]">Git URL</span>
               </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleNewProjectSubmit}
+              className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
+            >
+              <div className="space-y-1">
+                <label
+                  htmlFor="add-project-new-name"
+                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                >
+                  Project name
+                </label>
+                <input
+                  id="add-project-new-name"
+                  ref={newNameInputRef}
+                  type="text"
+                  value={newProjectName}
+                  onChange={(event) => setNewProjectName(event.target.value)}
+                  placeholder="my-new-app"
+                  className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="add-project-new-parent"
+                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                >
+                  Parent directory
+                </label>
+                <input
+                  id="add-project-new-parent"
+                  type="text"
+                  value={newProjectParent}
+                  onChange={(event) => setNewProjectParent(event.target.value)}
+                  placeholder={defaultNewParent || "~/Projects"}
+                  className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                />
+              </div>
+
+              <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 text-2xs text-[var(--ink-secondary)]">
+                Creates{" "}
+                <span className="font-mono text-[var(--ink-primary)]">{newProjectDestPreview}</span>{" "}
+                with README &amp; initial Git commit
+              </p>
+
+              {newProjectError ? (
+                <p
+                  role="alert"
+                  className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
+                >
+                  {newProjectError}
+                </p>
+              ) : null}
+
+              <AddProjectStepActions onBack={() => setView("sources")}>
+                <button
+                  type="submit"
+                  disabled={newProjectName.trim().length === 0 || creatingNew}
+                  className={STEP_CTA_CLASS}
+                >
+                  {creatingNew ? "Creating..." : "Create project"}
+                </button>
+              </AddProjectStepActions>
+            </form>
+          )}
+        </div>
+      ) : null}
+
+      {view === "local" ? (
+        <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleLocalKeyDown}>
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-3 py-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
               <button
                 type="button"
-                onClick={onClose}
-                aria-label="Close add project dialog"
-                className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                onClick={() => setView("sources")}
+                aria-label="Back to sources"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
-                <X className="h-4 w-4" />
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Back</span>
               </button>
+              <nav
+                aria-label="Current directory path"
+                className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden font-mono text-2xs"
+              >
+                {breadcrumbs.map((segment, index) => {
+                  const isLast = index === breadcrumbs.length - 1;
+                  return (
+                    <span key={segment.path} className="inline-flex shrink-0 items-center gap-0.5">
+                      {index > 0 ? <span className="text-[var(--ink-muted)]">/</span> : null}
+                      <button
+                        type="button"
+                        onClick={() => navigateLocalDir(segment.path)}
+                        className={`cursor-pointer rounded-[var(--radius-chip)] px-1.5 py-0.5 transition-colors hover:bg-[var(--surface-hover)] ${
+                          isLast
+                            ? "font-semibold text-[var(--ink-primary)]"
+                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {segment.label}
+                      </button>
+                    </span>
+                  );
+                })}
+              </nav>
             </div>
 
-            {activeCloneSnapshot !== null ? (
-              renderCloneProgress(activeCloneSnapshot)
+            <CloseAddProjectButton onClose={onClose} shrink />
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 transition-colors focus-within:border-[var(--ring-focus)]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+            <input
+              ref={localFilterInputRef}
+              type="text"
+              value={localFilterText}
+              onChange={(event) => {
+                setLocalFilterText(event.target.value);
+                setLocalSelectedIndex(0);
+              }}
+              placeholder="Filter folders or paste path..."
+              aria-label="Filter folders or paste path"
+              className="min-w-0 flex-1 bg-transparent font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:outline-none"
+            />
+            <button
+              type="button"
+              aria-pressed={showHidden}
+              onClick={() => {
+                setShowHidden((prev) => !prev);
+                setLocalSelectedIndex(0);
+              }}
+              className={`shrink-0 cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-2xs font-medium transition-colors ${
+                showHidden
+                  ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                  : "bg-[var(--surface-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+              }`}
+            >
+              .hidden
+            </button>
+          </div>
+
+          {browseError ? (
+            <div
+              role="alert"
+              className="shrink-0 border-b border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
+            >
+              {browseError}
+            </div>
+          ) : null}
+
+          <div
+            role="listbox"
+            aria-label="Folders"
+            className="h-[280px] min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto p-1.5"
+          >
+            {browseLoading && visibleEntries.length === 0 ? (
+              <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
+                Loading folders...
+              </p>
+            ) : visibleEntries.length === 0 ? (
+              <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
+                {trimmedLocalFilter.length > 0
+                  ? "No matching folders."
+                  : "No subfolders in this directory."}
+              </p>
             ) : (
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void handleStartClone("git-url");
-                }}
-                className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
-              >
-                <div className="space-y-1">
-                  <label
-                    htmlFor="add-project-git-url"
-                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+              visibleEntries.map((entry, index) => {
+                const isSelected = index === clampedLocalIndex;
+                const alreadyAdded = existingWorkspaceRoots.has(
+                  stripTrailingSlashes(entry.fullPath),
+                );
+                return (
+                  <button
+                    key={entry.fullPath}
+                    ref={(el) => {
+                      localOptionRefs.current[index] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseEnter={() => setLocalSelectedIndex(index)}
+                    onClick={() => navigateLocalDir(entry.fullPath)}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      isSelected
+                        ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
                   >
-                    Remote URL
-                  </label>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" />
+                      <span className="truncate font-medium">{entry.name}</span>
+                      {alreadyAdded ? (
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-2xs ${
+                            isSelected
+                              ? "bg-[var(--surface-kbd)] text-[var(--ink-secondary)]"
+                              : "bg-[var(--surface-chip)] text-[var(--ink-muted)]"
+                          }`}
+                        >
+                          Already added
+                        </span>
+                      ) : null}
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {matchingBrowseResult?.truncated === true ? (
+            <div className="shrink-0 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-2xs text-[var(--ink-muted)]">
+              Showing first 500 folders. Type to filter.
+            </div>
+          ) : null}
+
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] bg-[var(--surface-popover)] px-3.5 py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              {canOpenFileManager ? (
+                <button
+                  type="button"
+                  onClick={handleOpenInFiles}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>Open in Files</span>
+                </button>
+              ) : null}
+              <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
+                {shortenHomePath(addTargetDir)}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={addingLocal || addTargetDir.trim().length === 0}
+              onClick={() => void handleAddLocalDirectory()}
+              className="inline-flex shrink-0 cursor-pointer items-center rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
+            >
+              {addingLocal ? "Adding..." : "Add"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {view === "git-url" ? (
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+              event.preventDefault();
+              if (activeCloneSnapshot === null) {
+                void handleStartClone("git-url");
+              }
+              return;
+            }
+            if (
+              event.key === "Backspace" &&
+              event.target instanceof HTMLElement &&
+              !event.target.closest("button, a, input, textarea, select")
+            ) {
+              event.preventDefault();
+              setActiveCloneId(null);
+              setView("sources");
+            }
+          }}
+        >
+          <AddProjectStepHeader
+            onBack={() => {
+              setActiveCloneId(null);
+              setView("sources");
+            }}
+            onClose={onClose}
+          >
+            <GitLogoIcon size={14} />
+            <span className="text-sm font-semibold text-[var(--ink-primary)]">Git URL</span>
+          </AddProjectStepHeader>
+
+          {activeCloneSnapshot !== null ? (
+            renderCloneProgress(activeCloneSnapshot)
+          ) : (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleStartClone("git-url");
+              }}
+              className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
+            >
+              <div className="space-y-1">
+                <label
+                  htmlFor="add-project-git-url"
+                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                >
+                  Remote URL
+                </label>
+                <input
+                  id="add-project-git-url"
+                  ref={gitUrlInputRef}
+                  type="text"
+                  value={remoteUrlInput}
+                  onChange={(event) => {
+                    const nextUrl = event.target.value;
+                    setRemoteUrlInput(nextUrl);
+                    if (!cloneDestEdited) {
+                      const inferred = inferRepoNameFromRemote(nextUrl);
+                      setCloneDestInput(
+                        inferred.length > 0 ? deriveDestinationForRepo(inferred) : "",
+                      );
+                    }
+                  }}
+                  placeholder="https://github.com/org/repo.git or git@github.com:org/repo.git"
+                  className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="add-project-git-dest"
+                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                >
+                  Destination directory
+                </label>
+                <input
+                  id="add-project-git-dest"
+                  type="text"
+                  value={cloneDestInput}
+                  onChange={(event) => {
+                    setCloneDestInput(event.target.value);
+                    setCloneDestEdited(true);
+                  }}
+                  placeholder={joinPathDisplay(defaultCloneBase, "repo")}
+                  className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                />
+              </div>
+
+              {renderProtocolToggle()}
+
+              {cloneError ? (
+                <p
+                  role="alert"
+                  className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
+                >
+                  {cloneError}
+                </p>
+              ) : null}
+
+              <AddProjectStepActions onBack={() => setView("sources")}>
+                <button
+                  type="submit"
+                  disabled={
+                    startingClone ||
+                    remoteUrlInput.trim().length === 0 ||
+                    cloneDestInput.trim().length === 0
+                  }
+                  className={STEP_CTA_CLASS}
+                >
+                  {startingClone ? "Starting clone..." : "Clone"}
+                </button>
+              </AddProjectStepActions>
+            </form>
+          )}
+        </div>
+      ) : null}
+
+      {view === "github" ? (
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+              event.preventDefault();
+              if (activeCloneSnapshot === null) {
+                if (activeResolvedRepo === null) {
+                  void handleLookupGithub();
+                } else {
+                  void handleStartClone("github");
+                }
+              }
+              return;
+            }
+            if (
+              event.key === "Backspace" &&
+              event.target instanceof HTMLElement &&
+              !event.target.closest("button, a, input, textarea, select")
+            ) {
+              event.preventDefault();
+              lookupSeqRef.current += 1;
+              setActiveCloneId(null);
+              setView("sources");
+            }
+          }}
+        >
+          <AddProjectStepHeader
+            onBack={() => {
+              lookupSeqRef.current += 1;
+              setActiveCloneId(null);
+              setView("sources");
+            }}
+            onClose={onClose}
+          >
+            <GitHubLogoIcon size={14} colored />
+            <span className="text-sm font-semibold text-[var(--ink-primary)]">
+              GitHub repository
+            </span>
+          </AddProjectStepHeader>
+
+          {activeCloneSnapshot !== null ? (
+            renderCloneProgress(activeCloneSnapshot)
+          ) : (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (activeResolvedRepo === null) {
+                  void handleLookupGithub();
+                } else {
+                  void handleStartClone("github");
+                }
+              }}
+              className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
+            >
+              <div className="space-y-1">
+                <label
+                  htmlFor="add-project-github-repo"
+                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                >
+                  Repository
+                </label>
+                <div className="flex items-center gap-2">
                   <input
-                    id="add-project-git-url"
-                    ref={gitUrlInputRef}
+                    id="add-project-github-repo"
+                    ref={githubInputRef}
                     type="text"
-                    value={remoteUrlInput}
+                    value={githubRepoInput}
                     onChange={(event) => {
-                      const nextUrl = event.target.value;
-                      setRemoteUrlInput(nextUrl);
+                      const nextRepo = event.target.value;
+                      latestGithubInputRef.current = nextRepo;
+                      lookupSeqRef.current += 1;
+                      setGithubRepoInput(nextRepo);
+                      setResolvedRepo(null);
+                      setLookingUpRepo(false);
+                      setCloneError(null);
                       if (!cloneDestEdited) {
-                        const inferred = inferRepoNameFromRemote(nextUrl);
+                        const inferred = inferRepoNameFromRemote(nextRepo);
                         setCloneDestInput(
                           inferred.length > 0 ? deriveDestinationForRepo(inferred) : "",
                         );
                       }
                     }}
-                    placeholder="https://github.com/org/repo.git or git@github.com:org/repo.git"
-                    className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                    placeholder="owner/repo"
+                    className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
                   />
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="add-project-git-dest"
-                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                  >
-                    Destination directory
-                  </label>
-                  <input
-                    id="add-project-git-dest"
-                    type="text"
-                    value={cloneDestInput}
-                    onChange={(event) => {
-                      setCloneDestInput(event.target.value);
-                      setCloneDestEdited(true);
-                    }}
-                    placeholder={joinPathDisplay(defaultCloneBase, "repo")}
-                    className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                  />
-                </div>
-
-                {renderProtocolToggle()}
-
-                {cloneError ? (
-                  <p
-                    role="alert"
-                    className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
-                  >
-                    {cloneError}
-                  </p>
-                ) : null}
-
-                <div className="flex justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setView("sources")}
-                    className="cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    disabled={lookingUpRepo || githubRepoInput.trim().length === 0}
+                    onClick={() => void handleLookupGithub()}
+                    className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-40"
                   >
-                    Back
+                    {lookingUpRepo ? "Looking up..." : "Look up"}
                   </button>
+                </div>
+              </div>
+
+              {activeResolvedRepo !== null ? (
+                <div className="space-y-3">
+                  <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3 text-xs shadow-[var(--edge-light)]">
+                    <div className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
+                      <GitHubLogoIcon size={14} colored />
+                      <span>{activeResolvedRepo.nameWithOwner}</span>
+                    </div>
+                    <dl className="mt-2 space-y-1 font-mono text-2xs text-[var(--ink-secondary)]">
+                      <div className="flex items-center gap-2">
+                        <dt className="w-11 shrink-0 text-[var(--ink-muted)]">HTTPS</dt>
+                        <dd className="min-w-0 truncate">{activeResolvedRepo.url}</dd>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <dt className="w-11 shrink-0 text-[var(--ink-muted)]">SSH</dt>
+                        <dd className="min-w-0 truncate">{activeResolvedRepo.sshUrl}</dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="add-project-github-dest"
+                      className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                    >
+                      Destination directory
+                    </label>
+                    <input
+                      id="add-project-github-dest"
+                      type="text"
+                      value={cloneDestInput}
+                      onChange={(event) => {
+                        setCloneDestInput(event.target.value);
+                        setCloneDestEdited(true);
+                      }}
+                      placeholder={joinPathDisplay(defaultCloneBase, "repo")}
+                      className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                    />
+                  </div>
+
+                  {renderProtocolToggle()}
+                </div>
+              ) : null}
+
+              {cloneError ? (
+                <p
+                  role="alert"
+                  className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
+                >
+                  {cloneError}
+                </p>
+              ) : null}
+
+              <AddProjectStepActions
+                onBack={() => {
+                  lookupSeqRef.current += 1;
+                  setView("sources");
+                }}
+              >
+                {activeResolvedRepo !== null ? (
                   <button
                     type="submit"
-                    disabled={
-                      startingClone ||
-                      remoteUrlInput.trim().length === 0 ||
-                      cloneDestInput.trim().length === 0
-                    }
-                    className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
+                    disabled={startingClone || cloneDestInput.trim().length === 0}
+                    className={STEP_CTA_CLASS}
                   >
                     {startingClone ? "Starting clone..." : "Clone"}
                   </button>
-                </div>
-              </form>
-            )}
-          </div>
-        ) : null}
-
-        {view === "github" ? (
-          <div
-            className="flex min-h-0 flex-1 flex-col"
-            onKeyDown={(event) => {
-              if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-                event.preventDefault();
-                if (activeCloneSnapshot === null) {
-                  if (activeResolvedRepo === null) {
-                    void handleLookupGithub();
-                  } else {
-                    void handleStartClone("github");
-                  }
-                }
-                return;
-              }
-              if (
-                event.key === "Backspace" &&
-                event.target instanceof HTMLElement &&
-                !event.target.closest("button, a, input, textarea, select")
-              ) {
-                event.preventDefault();
-                lookupSeqRef.current += 1;
-                setActiveCloneId(null);
-                setView("sources");
-              }
-            }}
-          >
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    lookupSeqRef.current += 1;
-                    setActiveCloneId(null);
-                    setView("sources");
-                  }}
-                  aria-label="Back to sources"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Sources</span>
-                </button>
-                <span className="text-[var(--ink-muted)]">/</span>
-                <GitHubLogoIcon size={14} colored />
-                <span className="text-sm font-semibold text-[var(--ink-primary)]">
-                  GitHub repository
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close add project dialog"
-                className="cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {activeCloneSnapshot !== null ? (
-              renderCloneProgress(activeCloneSnapshot)
-            ) : (
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (activeResolvedRepo === null) {
-                    void handleLookupGithub();
-                  } else {
-                    void handleStartClone("github");
-                  }
-                }}
-                className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
-              >
-                <div className="space-y-1">
-                  <label
-                    htmlFor="add-project-github-repo"
-                    className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                  >
-                    Repository
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      id="add-project-github-repo"
-                      ref={githubInputRef}
-                      type="text"
-                      value={githubRepoInput}
-                      onChange={(event) => {
-                        const nextRepo = event.target.value;
-                        latestGithubInputRef.current = nextRepo;
-                        lookupSeqRef.current += 1;
-                        setGithubRepoInput(nextRepo);
-                        setResolvedRepo(null);
-                        setLookingUpRepo(false);
-                        setCloneError(null);
-                        if (!cloneDestEdited) {
-                          const inferred = inferRepoNameFromRemote(nextRepo);
-                          setCloneDestInput(
-                            inferred.length > 0 ? deriveDestinationForRepo(inferred) : "",
-                          );
-                        }
-                      }}
-                      placeholder="owner/repo"
-                      className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={lookingUpRepo || githubRepoInput.trim().length === 0}
-                      onClick={() => void handleLookupGithub()}
-                      className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-40"
-                    >
-                      {lookingUpRepo ? "Looking up..." : "Look up"}
-                    </button>
-                  </div>
-                </div>
-
-                {activeResolvedRepo !== null ? (
-                  <div className="space-y-3">
-                    <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3 text-xs shadow-[var(--edge-light)]">
-                      <div className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
-                        <GitHubLogoIcon size={14} colored />
-                        <span>{activeResolvedRepo.nameWithOwner}</span>
-                      </div>
-                      <dl className="mt-2 space-y-1 font-mono text-2xs text-[var(--ink-secondary)]">
-                        <div className="flex items-center gap-2">
-                          <dt className="w-11 shrink-0 text-[var(--ink-muted)]">HTTPS</dt>
-                          <dd className="min-w-0 truncate">{activeResolvedRepo.url}</dd>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <dt className="w-11 shrink-0 text-[var(--ink-muted)]">SSH</dt>
-                          <dd className="min-w-0 truncate">{activeResolvedRepo.sshUrl}</dd>
-                        </div>
-                      </dl>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="add-project-github-dest"
-                        className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                      >
-                        Destination directory
-                      </label>
-                      <input
-                        id="add-project-github-dest"
-                        type="text"
-                        value={cloneDestInput}
-                        onChange={(event) => {
-                          setCloneDestInput(event.target.value);
-                          setCloneDestEdited(true);
-                        }}
-                        placeholder={joinPathDisplay(defaultCloneBase, "repo")}
-                        className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                      />
-                    </div>
-
-                    {renderProtocolToggle()}
-                  </div>
                 ) : null}
-
-                {cloneError ? (
-                  <p
-                    role="alert"
-                    className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
-                  >
-                    {cloneError}
-                  </p>
-                ) : null}
-
-                <div className="flex justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      lookupSeqRef.current += 1;
-                      setView("sources");
-                    }}
-                    className="cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    Back
-                  </button>
-                  {activeResolvedRepo !== null ? (
-                    <button
-                      type="submit"
-                      disabled={startingClone || cloneDestInput.trim().length === 0}
-                      className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
-                    >
-                      {startingClone ? "Starting clone..." : "Clone"}
-                    </button>
-                  ) : null}
-                </div>
-              </form>
-            )}
-          </div>
-        ) : null}
-
-        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3.5 py-2 text-2xs text-[var(--ink-muted)]">
-          {footerHints.map((hint) => (
-            <span key={`${hint.keycap}:${hint.label}`} className="inline-flex items-center gap-1">
-              <kbd className="cockpit-kbd">{hint.keycap}</kbd>
-              <span>{hint.label}</span>
-            </span>
-          ))}
+              </AddProjectStepActions>
+            </form>
+          )}
         </div>
+      ) : null}
+
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3.5 py-2 text-2xs text-[var(--ink-muted)]">
+        {footerHints.map((hint) => (
+          <span key={`${hint.keycap}:${hint.label}`} className="inline-flex items-center gap-1">
+            <kbd className="cockpit-kbd">{hint.keycap}</kbd>
+            <span>{hint.label}</span>
+          </span>
+        ))}
       </div>
-    </div>
+    </ModalShell>
   );
 }
 

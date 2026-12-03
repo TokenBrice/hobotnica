@@ -43,9 +43,10 @@ import {
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { formatDurationMs } from "../state/elapsedTimer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
+import { computeItemDurationMs, relativizePath, SplitFilePath } from "./commandRowShared.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
-import { MessageAttachments } from "./MessageAttachments.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
+import { MessageAttachments } from "./MessageAttachments.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
@@ -372,59 +373,6 @@ const ACTION_TOOL_RESOLVERS: Readonly<Record<string, (action: string) => string 
       status: "hobotnica_thread_transfers",
     })[action],
 };
-
-function relativizePath(rawPath: string, projectRoot?: string | null): string {
-  const trimmed = rawPath.trim();
-  if (!trimmed || !projectRoot) return trimmed;
-  const normRoot = projectRoot.replace(/[\\/]+$/u, "");
-  if (normRoot.length === 0) return trimmed;
-  if (trimmed === normRoot) return ".";
-  if (trimmed.startsWith(`${normRoot}/`) || trimmed.startsWith(`${normRoot}\\`)) {
-    return trimmed.slice(normRoot.length + 1);
-  }
-  return trimmed;
-}
-
-function splitPathParts(displayPath: string): { readonly dir: string; readonly base: string } {
-  const lastSep = Math.max(displayPath.lastIndexOf("/"), displayPath.lastIndexOf("\\"));
-  if (lastSep === -1) return { dir: "", base: displayPath };
-  return {
-    dir: displayPath.slice(0, lastSep + 1),
-    base: displayPath.slice(lastSep + 1),
-  };
-}
-
-function SplitFilePath({
-  path,
-  suffix,
-  className,
-}: {
-  readonly path: string;
-  readonly suffix?: string | undefined;
-  readonly className?: string | undefined;
-}) {
-  const { dir, base } = splitPathParts(path);
-  return (
-    <span className={`inline-flex min-w-0 items-baseline font-mono text-xs ${className ?? ""}`}>
-      {dir ? <span className="min-w-0 truncate text-[var(--ink-muted)]">{dir}</span> : null}
-      <span className="shrink-0 text-[var(--ink-primary)]">
-        {base}
-        {suffix ?? ""}
-      </span>
-    </span>
-  );
-}
-
-function computeItemDurationMs(item: {
-  readonly startedAt: string | null;
-  readonly completedAt: string | null;
-}): number | null {
-  if (!item.startedAt || !item.completedAt) return null;
-  const start = Date.parse(item.startedAt);
-  const end = Date.parse(item.completedAt);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
-  return end - start;
-}
 
 function ItemDurationMeta({
   item,

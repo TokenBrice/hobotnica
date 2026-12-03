@@ -1,8 +1,5 @@
 import type { VectorIconProps } from "./ProviderIcons.tsx";
-
-function iconClassName(className: string | undefined): string {
-  return className ? `shrink-0 ${className}` : "shrink-0";
-}
+import { iconClassName } from "./ProviderIcons.tsx";
 
 export function GitLogoIcon({ size = 14, className, colored = true }: VectorIconProps) {
   return (

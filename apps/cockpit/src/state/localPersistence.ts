@@ -83,7 +83,7 @@ export const PERSISTENCE_KEYS = {
 const MAX_PERSISTED_THREADS = 100;
 const DRAFTS_KEY_PREFIX = "hobotnica.cockpit.v2.draft:";
 
-function resolveStorage(override?: StorageLike | null): StorageLike | null {
+export function resolveStorage(override?: StorageLike | null): StorageLike | null {
   if (override !== undefined) return override;
   try {
     return globalThis.window?.localStorage ?? null;

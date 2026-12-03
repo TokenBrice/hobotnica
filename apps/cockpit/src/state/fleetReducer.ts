@@ -23,6 +23,7 @@ import { extractHtmlRenderMeta, extractSentMessage } from "./cockpitHelpers.ts";
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import { getProjectionTurnItemTypeKey } from "./orchestrationV2Projection.ts";
 import { resolveProviderVisualMeta } from "./providerOptions.ts";
+import { nonEmptyString, parseIsoMs, truncatePreview } from "./valueHelpers.ts";
 
 export type FleetFilterMode = "active" | "all" | "failed" | "attention";
 
@@ -121,27 +122,32 @@ const TERMINAL_STATUSES = new Set<WireOrchestrationV2SubagentStatus>([
 const PREVIEW_MAX_CHARS = 240;
 const MAX_ARM_SEGMENTS = 8;
 
-function parseIsoMs(iso: string | null | undefined): number | null {
-  if (!iso) return null;
-  const parsed = Date.parse(iso);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function nonEmptyString(value: string | null | undefined): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-function truncatePreview(
-  text: string | null | undefined,
-  maxChars = PREVIEW_MAX_CHARS,
-): string | null {
-  const cleaned = nonEmptyString(text);
-  if (cleaned === null) return null;
-  const singleLine = cleaned.replace(/\s+/gu, " ");
-  if (singleLine.length <= maxChars) return singleLine;
-  return `${singleLine.slice(0, Math.max(1, maxChars - 1))}…`;
+export function isShellRuntimeRequestOperatorTargeted(
+  childShell: WireOrchestrationV2ThreadShell | null | undefined,
+  parentPendingCount: number,
+): boolean {
+  if (!childShell || childShell.pendingRuntimeRequest === null) return false;
+  const req = childShell.pendingRuntimeRequest;
+  if (Array.isArray(childShell.pendingOperatorActions)) {
+    if (childShell.pendingOperatorActions.some((action) => action.id === req.id)) {
+      return true;
+    }
+    const totalCount =
+      typeof childShell.pendingOperatorActionCount === "number"
+        ? childShell.pendingOperatorActionCount
+        : 0;
+    if (childShell.pendingOperatorActions.length < totalCount && req.kind !== "user_input") {
+      return true;
+    }
+    return false;
+  }
+  if (typeof childShell.pendingOperatorActionCount === "number") {
+    return childShell.pendingOperatorActionCount > 0;
+  }
+  if (req.userOnly === true) {
+    return true;
+  }
+  return parentPendingCount === 0;
 }
 
 function phaseFromStatus(status: WireOrchestrationV2SubagentStatus): WireSubagentActivityPhase {
@@ -761,10 +767,12 @@ function deriveFleetAgents(
 
     const promptPreview =
       nonEmptyString(summary?.promptPreview) ??
-      truncatePreview(proj?.prompt ?? turnItem?.prompt) ??
+      truncatePreview(proj?.prompt ?? turnItem?.prompt, PREVIEW_MAX_CHARS) ??
       "";
     const resultPreview =
-      nonEmptyString(summary?.resultPreview) ?? truncatePreview(rawFullResult) ?? null;
+      nonEmptyString(summary?.resultPreview) ??
+      truncatePreview(rawFullResult, PREVIEW_MAX_CHARS) ??
+      null;
 
     const telemetryToolCallCount =
       typeof telemetry?.toolCallCount === "number" && Number.isFinite(telemetry.toolCallCount)
@@ -818,12 +826,12 @@ function deriveFleetAgents(
       currentActivityLabel:
         telemetry?.currentActivityLabel ??
         summary?.currentActivityLabel ??
-        truncatePreview(proj?.progress ?? turnItem?.progress) ??
+        truncatePreview(proj?.progress ?? turnItem?.progress, PREVIEW_MAX_CHARS) ??
         null,
       latestSnippet:
         telemetry?.latestSnippet ??
         summary?.latestSnippet ??
-        truncatePreview(rawFullResult ?? proj?.progress ?? turnItem?.progress) ??
+        truncatePreview(rawFullResult ?? proj?.progress ?? turnItem?.progress, PREVIEW_MAX_CHARS) ??
         null,
       planProgress: telemetry?.planProgress ?? summary?.planProgress ?? null,
       workingSet,
@@ -870,34 +878,6 @@ function deriveFleetAgents(
       if (left.startedAtMs !== right.startedAtMs) return left.startedAtMs - right.startedAtMs;
       return left.key.localeCompare(right.key);
     });
-}
-
-function isShellRuntimeRequestOperatorTargeted(
-  childShell: WireOrchestrationV2ThreadShell | null | undefined,
-  parentPendingCount: number,
-): boolean {
-  if (!childShell || childShell.pendingRuntimeRequest === null) return false;
-  const req = childShell.pendingRuntimeRequest;
-  if (Array.isArray(childShell.pendingOperatorActions)) {
-    if (childShell.pendingOperatorActions.some((action) => action.id === req.id)) {
-      return true;
-    }
-    const totalCount =
-      typeof childShell.pendingOperatorActionCount === "number"
-        ? childShell.pendingOperatorActionCount
-        : 0;
-    if (childShell.pendingOperatorActions.length < totalCount && req.kind !== "user_input") {
-      return true;
-    }
-    return false;
-  }
-  if (typeof childShell.pendingOperatorActionCount === "number") {
-    return childShell.pendingOperatorActionCount > 0;
-  }
-  if (req.userOnly === true) {
-    return true;
-  }
-  return parentPendingCount === 0;
 }
 
 export function countAgentOperatorPendingActions(

@@ -1,8 +1,7 @@
-import type { WireDelegatedVerdict } from "@hobotnica/contracts/cockpitWireTypes";
 import type {
+  WireDelegatedVerdict,
   WireOrchestrationV2SubagentSummary,
   WireSubagentTelemetryEntry,
-  WireSubagentTokenUsage,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
@@ -24,6 +23,7 @@ import {
   formatCompactTokens,
   type ForwardedShortcutEvent,
   type LightboxImage,
+  isEditableElement,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -46,12 +46,13 @@ import {
   deriveAgentPortraitMood,
   describeAgentStatus,
   type AgentStatusDescription,
+  resolveTotalTokens,
 } from "../state/subagentFormat.ts";
-import { HALF_TILE_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
+import { readViewportWidth, readIsHalfTileViewport } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
-import { ProviderIcon } from "./ProviderIcons.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
+import { ProviderIcon } from "./ProviderIcons.tsx";
 
 export interface CouncilCompareProps {
   readonly threadId: string;
@@ -108,32 +109,6 @@ function resolveMaxColumnsForWidth(widthPx: number): 1 | 2 | 3 {
   if (widthPx < SINGLE_COLUMN_MAX_WIDTH_PX) return 1;
   if (widthPx < TWO_COLUMN_MAX_WIDTH_PX) return 2;
   return 3;
-}
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
-}
-
-function readIsHalfTileViewport(): boolean {
-  if (typeof globalThis.window?.innerWidth === "number") {
-    return globalThis.window.innerWidth <= HALF_TILE_BREAKPOINT_PX;
-  }
-  return false;
-}
-
-function resolveTotalTokens(usage: WireSubagentTokenUsage | null | undefined): number | null {
-  if (!usage) return null;
-  if (
-    typeof usage.totalTokens === "number" &&
-    Number.isFinite(usage.totalTokens) &&
-    usage.totalTokens > 0
-  ) {
-    return usage.totalTokens;
-  }
-  const sum = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-  return Number.isFinite(sum) && sum > 0 ? sum : null;
 }
 
 function verdictBadgeClasses(kind: CouncilVerdictKind): string {

@@ -1,5 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
+import { createExternalStoreCache } from "./externalStoreCache.ts";
+
 const CLAUDEVILLE_PORTRAIT_MOODS = ["working", "reviewing", "blocked", "paused", "done"] as const;
 export type ClaudeVillePortraitMood = (typeof CLAUDEVILLE_PORTRAIT_MOODS)[number];
 
@@ -118,20 +120,7 @@ let enabledSubscriberCount = 0;
 let visibilityListenerAttached = false;
 let errorRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let lastErrorRefreshAtMs = 0;
-const listeners = new Set<() => void>();
-
-function notifyListeners(): void {
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+const { subscribe, notify: notifyListeners } = createExternalStoreCache();
 
 function getSnapshot(): ClaudeVillePortraitStatus {
   return currentStatus;

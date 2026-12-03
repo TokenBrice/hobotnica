@@ -1,11 +1,9 @@
-import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
 import type {
-  WireClaudeVilleFocusStatus,
+  WireDelegatedStructuredResult,
   WireOrchestrationV2NativeChildStep,
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2TurnItem,
-  WireSubagentTokenUsage,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertCircle,
@@ -45,8 +43,10 @@ import {
 } from "react";
 
 import {
-  extractHtmlRenderMeta,
-  extractSentMessage,
+  BoardFeedbackRoutingContext,
+  buildChildSteerBoardRouting,
+} from "../state/boardFeedbackRouting.ts";
+import {
   formatCompactTokens,
   formatRelativeAge,
   newClientId,
@@ -54,11 +54,8 @@ import {
   resolvePreferredEditor,
   type ForwardedShortcutEvent,
   type LightboxImage,
+  isEditableElement,
 } from "../state/cockpitHelpers.ts";
-import {
-  BoardFeedbackRoutingContext,
-  buildChildSteerBoardRouting,
-} from "../state/boardFeedbackRouting.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import {
@@ -69,6 +66,8 @@ import {
   deriveAgentPortraitMood,
   describeAgentStatus,
   type AgentStatusTone,
+  labelForClaudeVilleStatus,
+  resolveTotalTokens,
 } from "../state/subagentFormat.ts";
 import {
   selectActiveRun,
@@ -76,13 +75,14 @@ import {
   selectStickyTodoPlan,
 } from "../state/threadSync.ts";
 import { useFollowBottom } from "../state/useFollowBottom.ts";
-import { HALF_TILE_BREAKPOINT_PX } from "../state/workspaceLayout.ts";
+import { readIsHalfTileViewport } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { CommandRow } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { PausedTaskContinue, TurnProgress } from "./PausedTaskContinue.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
+import { groupToolRuns } from "./toolRowGrouping.ts";
 
 export interface LiveChildInspectorProps {
   readonly inspectorRef?: RefObject<HTMLElement | null> | undefined;
@@ -128,53 +128,6 @@ const TOOL_ITEM_TYPES = new Set<WireOrchestrationV2TurnItem["type"]>([
   "subagent",
 ]);
 
-function readIsHalfTileViewport(): boolean {
-  if (typeof globalThis.window?.innerWidth === "number") {
-    return globalThis.window.innerWidth <= HALF_TILE_BREAKPOINT_PX;
-  }
-  return false;
-}
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
-}
-
-function resolveTotalTokens(usage: WireSubagentTokenUsage | null | undefined): number | null {
-  if (!usage) return null;
-  if (
-    typeof usage.totalTokens === "number" &&
-    Number.isFinite(usage.totalTokens) &&
-    usage.totalTokens > 0
-  ) {
-    return usage.totalTokens;
-  }
-  const sum = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-  return Number.isFinite(sum) && sum > 0 ? sum : null;
-}
-
-function isGroupableCompletedToolRow(row: WireOrchestrationV2ProjectedTurnItem): boolean {
-  const { item } = row;
-  if (item.deferredWork !== undefined) return false;
-  if (item.status !== "completed") return false;
-
-  switch (item.type) {
-    case "command_execution":
-      return !item.outputIndicatesFailure && (item.exitCode === undefined || item.exitCode === 0);
-    case "file_search":
-    case "file_change":
-    case "web_search":
-      return true;
-    case "dynamic_tool":
-      return (
-        extractHtmlRenderMeta(item.output) === null && extractSentMessage(item.output) === null
-      );
-    default:
-      return false;
-  }
-}
-
 function statusPillClasses(tone: AgentStatusTone): string {
   switch (tone) {
     case "working":
@@ -189,17 +142,6 @@ function statusPillClasses(tone: AgentStatusTone): string {
       return "bg-[var(--status-failed-surface)] text-[var(--status-failed)]";
     case "muted":
       return "bg-[var(--surface-subtle)] text-[var(--ink-muted)]";
-  }
-}
-
-function labelForClaudeVilleStatus(status: WireClaudeVilleFocusStatus): string {
-  switch (status) {
-    case "focused":
-      return "Focused";
-    case "unreachable":
-      return "Offline";
-    case "rejected":
-      return "Rejected";
   }
 }
 
@@ -678,48 +620,24 @@ function LiveChildInspectorBody({
   const tabIdBase = useId();
   const tabPanelId = `${tabIdBase}-panel`;
 
-  const displayEntries = useMemo<ReadonlyArray<InspectorDisplayEntry>>(() => {
-    const grouped: InspectorDisplayEntry[] = [];
-    let toolRun: WireOrchestrationV2ProjectedTurnItem[] = [];
-
-    const flushToolRun = () => {
-      if (toolRun.length === 0) return;
-      if (toolRun.length === 1) {
-        const only = toolRun[0]!;
-        grouped.push({
-          kind: "row",
-          key: `${only.sourceThreadId}:${only.sourceItemId}`,
-          row: only,
-          index: -1,
-        });
-      } else {
-        const first = toolRun[0]!;
-        grouped.push({
-          kind: "tool_group",
-          key: `tool-group:${first.sourceThreadId}:${first.sourceItemId}`,
-          rows: toolRun,
-        });
-      }
-      toolRun = [];
-    };
-
-    for (let index = 0; index < visibleRows.length; index += 1) {
-      const row = visibleRows[index]!;
-      if (isGroupableCompletedToolRow(row)) {
-        toolRun.push(row);
-        continue;
-      }
-      flushToolRun();
-      grouped.push({
-        kind: "row",
-        key: `${row.sourceThreadId}:${row.sourceItemId}`,
-        row,
-        index,
-      });
-    }
-    flushToolRun();
-    return grouped;
-  }, [visibleRows]);
+  const displayEntries = useMemo<ReadonlyArray<InspectorDisplayEntry>>(
+    () =>
+      groupToolRuns(
+        visibleRows.map((row, index) => ({
+          kind: "row" as const,
+          key: `${row.sourceThreadId}:${row.sourceItemId}`,
+          row,
+          index,
+        })),
+        (entry) => entry.row,
+        (run) => ({
+          kind: "tool_group" as const,
+          key: `tool-group:${run[0]!.key}`,
+          rows: run.map((entry) => entry.row),
+        }),
+      ),
+    [visibleRows],
+  );
 
   if (target === null) {
     return null;

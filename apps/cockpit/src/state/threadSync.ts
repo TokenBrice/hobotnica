@@ -20,6 +20,7 @@ import {
   applyOrchestrationV2ProjectionEvent,
   getProjectionTurnItemTypeKey,
 } from "./orchestrationV2Projection.ts";
+import { compareIsoTimestamps } from "./valueHelpers.ts";
 
 export interface ActiveThreadState {
   readonly threadId: string | null;
@@ -645,15 +646,6 @@ export function mergeDeferredWorkPage(
 export interface ExpectedTurnItemRevision {
   readonly updatedAt?: string | null;
   readonly revision?: number | null;
-}
-
-function compareIsoTimestamps(left: string, right: string): number {
-  const leftMs = Date.parse(left);
-  const rightMs = Date.parse(right);
-  if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
-    return leftMs - rightMs;
-  }
-  return left.localeCompare(right);
 }
 
 export function applyFetchedTurnItem(

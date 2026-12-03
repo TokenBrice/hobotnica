@@ -42,16 +42,16 @@ import {
 import { useShallow } from "zustand/react/shallow";
 
 import {
+  beginDraftSubmission,
+  endDraftSubmission,
+  hasBlockingDraftUploads,
+} from "../state/boardFeedbackRouting.ts";
+import {
   IS_MAC,
   parseBuiltinSlashCommand,
   resolveComposerSendIntent,
   type ComposerSendIntent,
 } from "../state/cockpitHelpers.ts";
-import {
-  beginDraftSubmission,
-  endDraftSubmission,
-  hasBlockingDraftUploads,
-} from "../state/boardFeedbackRouting.ts";
 import { useCockpitStore, type PendingDraftUpload } from "../state/cockpitStore.ts";
 import { selectThreadFleet } from "../state/fleetReducer.ts";
 import type { ComposerDraft } from "../state/localPersistence.ts";
@@ -68,6 +68,7 @@ import {
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
+import { rosterSeatCount } from "../state/teamRosters.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { GitHobotnicaDraftStrip } from "./GitHobotnicaDraftUI.tsx";
@@ -130,10 +131,6 @@ const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [] };
 const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const EMPTY_IDS: ReadonlyArray<string> = [];
-
-function rosterSeatCount(roster: WireTeamRoster): number {
-  return roster.seats.reduce((total, seat) => total + (seat.count ?? 1), 0);
-}
 
 function rosterSeatTitle(seat: WireTeamRoster["seats"][number]): string {
   if (seat.target?.model !== undefined) return seat.target.model;

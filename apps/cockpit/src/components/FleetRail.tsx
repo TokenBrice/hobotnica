@@ -1,9 +1,4 @@
-import type {
-  WireClaudeVilleFocusStatus,
-  WireOrchestrationV2ThreadShell,
-  WireSubagentTelemetryEntry,
-  WireSubagentTokenUsage,
-} from "@hobotnica/contracts/cockpitWireTypes";
+import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -27,7 +22,11 @@ import {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
-import { formatCompactTokens, formatRelativeAge } from "../state/cockpitHelpers.ts";
+import {
+  formatCompactTokens,
+  formatRelativeAge,
+  isEditableElement,
+} from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
 import {
   countFleetAttentionAgents,
@@ -36,23 +35,26 @@ import {
   selectThreadFleet,
   type FleetAgentEntry,
   type FleetFilterMode,
-  type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
-import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import {
   detectWorkingSetCollisions,
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
   type WorkingSetCollision,
 } from "../state/subagentDetails.ts";
-import { deriveAgentPortraitMood, describeAgentStatus } from "../state/subagentFormat.ts";
+import {
+  describeAgentStatus,
+  labelForClaudeVilleStatus,
+  resolveAgentCwd,
+  resolveTotalTokens,
+  resolveWaveCompletedAtMs,
+} from "../state/subagentFormat.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { RIGHT_PANEL_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
-import { AgentPortrait } from "./AgentPortrait.tsx";
+import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { TurnProgress } from "./PausedTaskContinue.tsx";
-import { PlanStepIcon } from "./PlanStepIcon.tsx";
 
 export interface FleetRailProps {
   readonly threadId: string;
@@ -80,84 +82,6 @@ function resolveSubagentRunId(
   const marker = agent.waveId.indexOf(":wave-");
   if (marker > 0) return agent.waveId.slice(0, marker);
   return projectedRunId ?? shellThread?.activeRunId ?? shellThread?.latestRunId ?? null;
-}
-
-function resolveAgentCwd(
-  agent: FleetAgentEntry,
-  telemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>,
-  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
-): string | null {
-  const telemetryCwd =
-    telemetryByKey[agent.key]?.cwd ??
-    (agent.childThreadId !== null ? telemetryByKey[agent.childThreadId]?.cwd : null) ??
-    telemetryByKey[agent.subagentId]?.cwd ??
-    null;
-  if (telemetryCwd && telemetryCwd.trim().length > 0) return telemetryCwd.trim();
-  if (agent.childThreadId !== null) {
-    const childWorktree = threadsById[agent.childThreadId]?.worktreePath;
-    if (childWorktree && childWorktree.trim().length > 0) return childWorktree.trim();
-  }
-  return null;
-}
-
-function resolveTotalTokens(usage: WireSubagentTokenUsage | null | undefined): number | null {
-  if (!usage) return null;
-  if (
-    typeof usage.totalTokens === "number" &&
-    Number.isFinite(usage.totalTokens) &&
-    usage.totalTokens > 0
-  ) {
-    return usage.totalTokens;
-  }
-  const sum = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-  return Number.isFinite(sum) && sum > 0 ? sum : null;
-}
-
-function resolveWaveCompletedAtMs(wave: FleetWaveGroup): number | null {
-  if (
-    wave.activeCount > 0 ||
-    wave.needsYouCount > 0 ||
-    wave.pausedCount > 0 ||
-    wave.agents.length === 0
-  ) {
-    return null;
-  }
-  let maxCompletedAt: number | null = null;
-  for (const agent of wave.agents) {
-    const candidate = agent.completedAtMs ?? (agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
-    if (candidate !== null && (maxCompletedAt === null || candidate > maxCompletedAt)) {
-      maxCompletedAt = candidate;
-    }
-  }
-  return maxCompletedAt ?? (wave.startedAtMs > 0 ? wave.startedAtMs : null);
-}
-
-function labelForClaudeVilleStatus(status: WireClaudeVilleFocusStatus): string {
-  switch (status) {
-    case "focused":
-      return "Focused";
-    case "unreachable":
-      return "Offline";
-    case "rejected":
-      return "Rejected";
-  }
-}
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
-}
-
-function keyPlanSteps<T extends { readonly text: string }>(
-  steps: ReadonlyArray<T>,
-): ReadonlyArray<{ readonly key: string; readonly step: T }> {
-  const counts = new Map<string, number>();
-  return steps.map((step) => {
-    const occurrence = (counts.get(step.text) ?? 0) + 1;
-    counts.set(step.text, occurrence);
-    return { key: `${step.text}:${occurrence}`, step };
-  });
 }
 
 const FleetAgentRow = memo(function FleetAgentRow({
@@ -197,7 +121,6 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const [cvBusy, setCvBusy] = useState(false);
   const [cvFeedback, setCvFeedback] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [stepsExpanded, setStepsExpanded] = useState(false);
   const cvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -235,20 +158,10 @@ const FleetAgentRow = memo(function FleetAgentRow({
     };
   }, [menuOpen]);
 
-  const provider = agent.providerDriver || agent.providerInstanceId;
-  const providerMeta = resolveProviderVisualMeta(provider);
   const status = describeAgentStatus(agent, childShell);
   const modelEffort = formatCompactModelEffort(agent.model, agent.effort, true);
   const totalTokens = resolveTotalTokens(agent.tokenUsage);
-  const planProgress = agent.planProgress;
-  const planSteps = planProgress?.steps ?? [];
-  const planPercent =
-    planProgress && planProgress.total > 0
-      ? Math.min(100, Math.max(0, Math.round((planProgress.completed / planProgress.total) * 100)))
-      : 0;
-  const effectiveCompletedAtMs =
-    agent.completedAtMs ??
-    ((status.isTerminal || agent.isPaused) && agent.updatedAtMs > 0 ? agent.updatedAtMs : null);
+  const effectiveCompletedAtMs = resolveAgentCompletedAtMs(agent, status);
   const firstOpPending = agent.operatorPendingActions[0] ?? null;
   const awaitingAge =
     firstOpPending !== null ? formatRelativeAge(firstOpPending.awaitingSinceMs) : "";
@@ -325,297 +238,13 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const overlayBgClass = isInspected ? "bg-[var(--surface-elevated)]" : "bg-[var(--surface-panel)]";
 
   return (
-    <div
-      data-fleet-agent-key={agent.key}
-      className={`group/row relative flex items-stretch gap-2 rounded-[var(--radius-card)] px-2 py-1.5 ${
-        isInspected ? "bg-[var(--surface-active)]" : "hover:bg-[var(--surface-hover)]"
-      }`}
-    >
-      <span
-        aria-hidden="true"
-        data-provider-bar={providerMeta.key}
-        className="my-1 w-[2px] shrink-0 rounded-full"
-        style={{ backgroundColor: providerMeta.colorVar }}
-      />
-
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        {/* Tier 1: Icon + full-width title + pin + timer with zero-width-tax overlay actions */}
-        <div className="relative flex min-h-6 min-w-0 items-center gap-2">
-          <button
-            type="button"
-            data-fleet-agent-row-trigger="true"
-            data-agent-key={agent.key}
-            onClick={() => onInspect(agent)}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] text-left"
-          >
-            <AgentPortrait
-              provider={provider}
-              model={agent.model}
-              effort={agent.effort}
-              threadId={agent.childThreadId ?? agent.owningThreadId}
-              nativeSessionId={agent.nativeSessionId}
-              subagentId={agent.subagentId}
-              mood={deriveAgentPortraitMood(status, agent.role)}
-              size={24}
-              fallbackIconSize={15}
-              framed={true}
-              dimmed={status.isTerminal}
-              statusDotColorVar={status.dotColorVar}
-              statusActive={status.isActive && !status.needsOperatorAttention}
-              statusRingClass="ring-[var(--surface-rail)]"
-            />
-            <span className="min-w-0 flex-1 truncate text-ui font-medium text-[var(--ink-primary)]/90">
-              {agent.title}
-            </span>
-            {isPinned ? (
-              <Pin
-                aria-label="Pinned for compare"
-                className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]"
-              />
-            ) : null}
-          </button>
-
-          <ElapsedTimer
-            startedAtMs={agent.startedAtMs}
-            completedAtMs={effectiveCompletedAtMs}
-            format={status.isActive ? "detailed" : "compact"}
-            className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
-          />
-
-          <div
-            data-fleet-row-actions-overlay="true"
-            className={`absolute top-1/2 right-0 flex -translate-y-1/2 items-center gap-0.5 rounded-[var(--radius-control)] pl-1.5 ${overlayBgClass} ${
-              menuOpen
-                ? "pointer-events-auto opacity-100"
-                : "pointer-events-none opacity-0 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100"
-            }`}
-          >
-            {agent.isActive || agent.isPaused ? (
-              <button
-                type="button"
-                disabled={stopping}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleStop();
-                }}
-                aria-label={stopping ? "Stopping agent" : `Stop ${agent.title}`}
-                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
-              >
-                <Square className="h-3 w-3" />
-                <span className="sr-only">{stopping ? "Stopping..." : "Stop"}</span>
-              </button>
-            ) : null}
-
-            <div ref={menuContainerRef} className="relative shrink-0">
-              <button
-                ref={menuTriggerRef}
-                type="button"
-                aria-label={`Card actions for ${agent.title}`}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setMenuOpen((prev) => !prev);
-                }}
-                className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)] ${
-                  menuOpen
-                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                    : "text-[var(--ink-muted)]"
-                }`}
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </button>
-
-              {menuOpen ? (
-                <div
-                  ref={menuListRef}
-                  role="menu"
-                  aria-label={`${agent.title} actions`}
-                  onKeyDown={handleMenuKeyDown}
-                  className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
-                >
-                  {agent.childThreadId !== null ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setMenuOpen(false);
-                        onOpenFullThread(agent.childThreadId!);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
-                    >
-                      <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                      <span>Open as full thread</span>
-                    </button>
-                  ) : null}
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onTogglePin(agent.key);
-                      setMenuOpen(false);
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
-                  >
-                    <Pin className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                    <span>{isPinned ? "Unpin from compare" : "Pin for compare"}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={cvBusy}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setMenuOpen(false);
-                      void handleFocusClaudeVille();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)] disabled:opacity-50"
-                  >
-                    <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                    <span>Open in ClaudeVille</span>
-                  </button>
-
-                  {agent.isActive || agent.isPaused ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={stopping}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setMenuOpen(false);
-                        void handleStop();
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--status-failed)] hover:bg-[var(--status-failed-surface)] focus:bg-[var(--status-failed-surface)] disabled:opacity-50"
-                    >
-                      <Square className="h-3 w-3 shrink-0" />
-                      <span>{stopping ? "Stopping..." : "Stop agent"}</span>
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-
-        {/* Tier 2: Always-visible compact telemetry & terminal status metadata */}
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-8 font-mono text-2xs text-[var(--ink-muted)]">
-          {modelEffort ? <span className="truncate">{modelEffort}</span> : null}
-          {totalTokens !== null ? (
-            <span className="tabular-nums shrink-0">· {formatCompactTokens(totalTokens)} tok</span>
-          ) : null}
-          {agent.toolCount > 0 ? (
-            <span className="tabular-nums shrink-0">
-              · {agent.toolCount} {agent.toolCount === 1 ? "tool" : "tools"}
-            </span>
-          ) : null}
-          {agent.origin === "provider_native" ? (
-            <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 text-[var(--ink-muted)]">
-              Native
-            </span>
-          ) : null}
-          {hasSeparateWorktree ? (
-            <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 text-[var(--ink-secondary)]">
-              WT
-            </span>
-          ) : null}
-          {agent.pause !== null ? (
-            <span
-              data-fleet-paused-badge=""
-              className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1 py-0.5 font-medium text-[var(--status-needs-you)]"
-            >
-              Paused
-            </span>
-          ) : null}
-          <TurnProgress pause={agent.pause} />
-          {status.isTerminal ? (
-            <span
-              className={`shrink-0 font-medium ${
-                status.kind === "failed"
-                  ? "text-[var(--status-failed)]"
-                  : status.kind === "done"
-                    ? "text-[var(--status-success)]"
-                    : "text-[var(--ink-muted)]"
-              }`}
-            >
-              {status.kind === "done" ? "✓" : status.label}
-            </span>
-          ) : null}
-        </div>
-
-        {/* Tier 3: Plan progress bar + clickable W4 checklist preview */}
-        {planProgress ? (
-          <div className="space-y-1 pl-8">
-            <div className="flex min-w-0 items-center gap-2 text-2xs">
-              <div className="h-[2px] w-14 shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]">
-                <div
-                  className="h-full rounded-full bg-[var(--status-working)]"
-                  style={{ width: `${planPercent}%` }}
-                />
-              </div>
-              {planSteps.length > 0 ? (
-                <button
-                  type="button"
-                  aria-expanded={stepsExpanded}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setStepsExpanded((prev) => !prev);
-                  }}
-                  className="tabular-nums inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-[var(--radius-chip)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <span>
-                    {planProgress.completed}/{planProgress.total}
-                  </span>
-                  {stepsExpanded ? (
-                    <ChevronDown className="h-2.5 w-2.5 opacity-70" />
-                  ) : (
-                    <ChevronRight className="h-2.5 w-2.5 opacity-70" />
-                  )}
-                </button>
-              ) : (
-                <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-secondary)]">
-                  {planProgress.completed}/{planProgress.total}
-                </span>
-              )}
-              {planProgress.currentStep ? (
-                <span className="min-w-0 truncate text-[var(--ink-muted)]">
-                  · {planProgress.currentStep}
-                </span>
-              ) : null}
-            </div>
-
-            {stepsExpanded && planSteps.length > 0 ? (
-              <ul
-                data-plan-steps-preview="true"
-                className="space-y-1 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-2xs"
-              >
-                {keyPlanSteps(planSteps).map(({ key, step }) => (
-                  <li key={key} className="flex items-start gap-1.5">
-                    <PlanStepIcon status={step.status} className="mt-0.5" />
-                    <span
-                      className={
-                        step.status === "completed"
-                          ? "text-[var(--ink-muted)] line-through"
-                          : step.status === "running"
-                            ? "font-medium text-[var(--ink-primary)]"
-                            : step.status === "failed"
-                              ? "text-[var(--status-failed)]"
-                              : "text-[var(--ink-secondary)]"
-                      }
-                    >
-                      {step.text}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* Tier 4: Live detail / Operator Needs You / Failure / Completed preview / Collisions */}
+    <AgentRow
+      variant="fleet"
+      agent={agent}
+      isInspected={isInspected}
+      rowAttributes={{ "data-fleet-agent-key": agent.key }}
+      footer={
+        /* Tier 4: Live detail / Operator Needs You / Failure / Completed preview / Collisions */
         <div className="space-y-1 pl-8">
           {status.needsOperatorAttention ? (
             <div
@@ -693,8 +322,200 @@ const FleetAgentRow = memo(function FleetAgentRow({
             </p>
           ) : null}
         </div>
+      }
+    >
+      {/* Tier 1: Icon + full-width title + pin + timer with zero-width-tax overlay actions */}
+      <div className="relative flex min-h-6 min-w-0 items-center gap-2">
+        <button
+          type="button"
+          data-fleet-agent-row-trigger="true"
+          data-agent-key={agent.key}
+          onClick={() => onInspect(agent)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] text-left"
+        >
+          <AgentRowPortrait variant="fleet" agent={agent} status={status} />
+          <span className="min-w-0 flex-1 truncate text-ui font-medium text-[var(--ink-primary)]/90">
+            {agent.title}
+          </span>
+          {isPinned ? (
+            <Pin
+              aria-label="Pinned for compare"
+              className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]"
+            />
+          ) : null}
+        </button>
+
+        <ElapsedTimer
+          startedAtMs={agent.startedAtMs}
+          completedAtMs={effectiveCompletedAtMs}
+          format={status.isActive ? "detailed" : "compact"}
+          className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
+        />
+
+        <div
+          data-fleet-row-actions-overlay="true"
+          className={`absolute top-1/2 right-0 flex -translate-y-1/2 items-center gap-0.5 rounded-[var(--radius-control)] pl-1.5 ${overlayBgClass} ${
+            menuOpen
+              ? "pointer-events-auto opacity-100"
+              : "pointer-events-none opacity-0 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100"
+          }`}
+        >
+          {agent.isActive || agent.isPaused ? (
+            <button
+              type="button"
+              disabled={stopping}
+              onClick={(event) => {
+                event.stopPropagation();
+                void handleStop();
+              }}
+              aria-label={stopping ? "Stopping agent" : `Stop ${agent.title}`}
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
+            >
+              <Square className="h-3 w-3" />
+              <span className="sr-only">{stopping ? "Stopping..." : "Stop"}</span>
+            </button>
+          ) : null}
+
+          <div ref={menuContainerRef} className="relative shrink-0">
+            <button
+              ref={menuTriggerRef}
+              type="button"
+              aria-label={`Card actions for ${agent.title}`}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={(event) => {
+                event.stopPropagation();
+                setMenuOpen((prev) => !prev);
+              }}
+              className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)] ${
+                menuOpen
+                  ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                  : "text-[var(--ink-muted)]"
+              }`}
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
+
+            {menuOpen ? (
+              <div
+                ref={menuListRef}
+                role="menu"
+                aria-label={`${agent.title} actions`}
+                onKeyDown={handleMenuKeyDown}
+                className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
+              >
+                {agent.childThreadId !== null ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setMenuOpen(false);
+                      onOpenFullThread(agent.childThreadId!);
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
+                  >
+                    <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
+                    <span>Open as full thread</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onTogglePin(agent.key);
+                    setMenuOpen(false);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
+                >
+                  <Pin className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
+                  <span>{isPinned ? "Unpin from compare" : "Pin for compare"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={cvBusy}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setMenuOpen(false);
+                    void handleFocusClaudeVille();
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)] disabled:opacity-50"
+                >
+                  <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
+                  <span>Open in ClaudeVille</span>
+                </button>
+
+                {agent.isActive || agent.isPaused ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={stopping}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setMenuOpen(false);
+                      void handleStop();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--status-failed)] hover:bg-[var(--status-failed-surface)] focus:bg-[var(--status-failed-surface)] disabled:opacity-50"
+                  >
+                    <Square className="h-3 w-3 shrink-0" />
+                    <span>{stopping ? "Stopping..." : "Stop agent"}</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
       </div>
-    </div>
+
+      {/* Tier 2: Always-visible compact telemetry & terminal status metadata */}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-8 font-mono text-2xs text-[var(--ink-muted)]">
+        {modelEffort ? <span className="truncate">{modelEffort}</span> : null}
+        {totalTokens !== null ? (
+          <span className="tabular-nums shrink-0">· {formatCompactTokens(totalTokens)} tok</span>
+        ) : null}
+        {agent.toolCount > 0 ? (
+          <span className="tabular-nums shrink-0">
+            · {agent.toolCount} {agent.toolCount === 1 ? "tool" : "tools"}
+          </span>
+        ) : null}
+        {agent.origin === "provider_native" ? (
+          <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 text-[var(--ink-muted)]">
+            Native
+          </span>
+        ) : null}
+        {hasSeparateWorktree ? (
+          <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 text-[var(--ink-secondary)]">
+            WT
+          </span>
+        ) : null}
+        {agent.pause !== null ? (
+          <span
+            data-fleet-paused-badge=""
+            className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1 py-0.5 font-medium text-[var(--status-needs-you)]"
+          >
+            Paused
+          </span>
+        ) : null}
+        <TurnProgress pause={agent.pause} />
+        {status.isTerminal ? (
+          <span
+            className={`shrink-0 font-medium ${
+              status.kind === "failed"
+                ? "text-[var(--status-failed)]"
+                : status.kind === "done"
+                  ? "text-[var(--status-success)]"
+                  : "text-[var(--ink-muted)]"
+            }`}
+          >
+            {status.kind === "done" ? "✓" : status.label}
+          </span>
+        ) : null}
+      </div>
+    </AgentRow>
   );
 });
 
@@ -1161,7 +982,10 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             const hiddenRowCount = waveAgents.length - visibleAgents.length;
             const waveDisplayLabel = deriveWaveDisplayLabel(wave);
             const showTopic = waveDisplayLabel !== wave.label;
-            const waveCompletedAtMs = resolveWaveCompletedAtMs(wave);
+            const waveCompletedAtMs = resolveWaveCompletedAtMs(
+              wave,
+              wave.activeCount > 0 || wave.needsYouCount > 0 || wave.pausedCount > 0,
+            );
             const waveCountsSummary = [
               wave.activeCount > 0 ? `${wave.activeCount} active` : null,
               wave.completedCount > 0 ? `${wave.completedCount} done` : null,

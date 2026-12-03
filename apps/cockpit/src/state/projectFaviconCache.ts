@@ -2,6 +2,7 @@ import type { WireOrchestrationProjectShell } from "@hobotnica/contracts/cockpit
 import { useEffect, useSyncExternalStore } from "react";
 
 import { useCockpitStore } from "./cockpitStore.ts";
+import { createExternalStoreCache } from "./externalStoreCache.ts";
 
 export type ProjectFaviconStatus = "idle" | "loading" | "ready" | "missing";
 
@@ -68,7 +69,7 @@ const targetByKey = new Map<
   { readonly cwd: string; readonly faviconPath: string | null }
 >();
 const renewalTimersByKey = new Map<string, ReturnType<typeof setTimeout>>();
-const listeners = new Set<() => void>();
+const { subscribe, notify: notifyListeners } = createExternalStoreCache();
 const queue: QueueJob[] = [];
 const queuedKeys = new Set<string>();
 const inFlightKeys = new Set<string>();
@@ -250,19 +251,6 @@ function persistToSessionStorage(): void {
   } catch {
     // Ignore storage quota or security errors.
   }
-}
-
-function notifyListeners(): void {
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
 }
 
 function getEntrySnapshot(key: string | null): ProjectFaviconEntry {

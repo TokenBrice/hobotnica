@@ -20,20 +20,36 @@ import {
 import { AppStatusBanner } from "./components/AppStatusBanner.tsx";
 import { AuthGate } from "./components/AuthGate.tsx";
 import type { ComposerSubmitPayload } from "./components/Composer.tsx";
-import { GitHobotnicaDraftBanner } from "./components/GitHobotnicaDraftUI.tsx";
-import { NavRail } from "./components/NavRail.tsx";
 import {
   PanelErrorBoundary,
   PanelErrorReloadContext,
   retryableLazy,
   type PanelErrorBoundaryProps,
 } from "./components/PanelErrorBoundary.tsx";
+import {
+  isEditableElement,
+  matchesLetterShortcut,
+  newClientId,
+  resolveComposerSendIntent,
+  resolvePreferredEditor,
+  type ForwardedShortcutEvent,
+  type LightboxImage,
+} from "./state/cockpitHelpers.ts";
 
 export { PanelErrorBoundary, type PanelErrorBoundaryProps };
-import { resolveCompareCandidateKeys } from "./state/fleetReducer.ts";
+import {
+  resolveCompareCandidateKeys,
+  hasPausedDelegatedTask,
+  selectThreadFleet,
+  type FleetAgentEntry,
+} from "./state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
 import { indexChildNeedsYouCounts } from "./state/shellReducer.ts";
-import { hasPendingOperatorActions, selectVisibleStickyTodoPlan } from "./state/threadSync.ts";
+import {
+  hasPendingOperatorActions,
+  selectVisibleStickyTodoPlan,
+  selectActiveRun,
+} from "./state/threadSync.ts";
 
 export function buildMessageDispatch(
   threadId: string,
@@ -102,6 +118,14 @@ const LiveChildInspector = retryableLazy(() =>
 const NewThreadDraft = retryableLazy(() =>
   import("./components/NewThreadDraft.tsx").then((mod) => ({ default: mod.NewThreadDraft })),
 );
+const NavRail = retryableLazy(() =>
+  import("./components/NavRail.tsx").then((mod) => ({ default: mod.NavRail })),
+);
+const GitHobotnicaDraftBanner = retryableLazy(() =>
+  import("./components/GitHobotnicaDraftUI.tsx").then((mod) => ({
+    default: mod.GitHobotnicaDraftBanner,
+  })),
+);
 const SettingsModal = retryableLazy(() =>
   import("./components/SettingsModal.tsx").then((mod) => ({ default: mod.SettingsModal })),
 );
@@ -116,14 +140,6 @@ import {
   hasBlockingDraftUploads,
   type BoardFeedbackRouting,
 } from "./state/boardFeedbackRouting.ts";
-import {
-  matchesLetterShortcut,
-  newClientId,
-  resolveComposerSendIntent,
-  resolvePreferredEditor,
-  type ForwardedShortcutEvent,
-  type LightboxImage,
-} from "./state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "./state/cockpitStore.ts";
 import {
   closeContextMenu,
@@ -134,12 +150,6 @@ import {
   resolveContextMenuCoords,
   useContextMenuState,
 } from "./state/contextMenu.ts";
-import {
-  hasPausedDelegatedTask,
-  selectThreadFleet,
-  type FleetAgentEntry,
-} from "./state/fleetReducer.ts";
-import { selectActiveRun } from "./state/threadSync.ts";
 import {
   HALF_TILE_BREAKPOINT_PX,
   INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX,
@@ -156,6 +166,13 @@ interface LightboxState {
 }
 
 const PANEL_FOCUS_MAX_FRAMES = 30;
+
+const NAV_RAIL_FALLBACK = (
+  <div
+    aria-hidden="true"
+    className="h-full border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)]"
+  />
+);
 
 const FLEET_RAIL_FALLBACK = (
   <div
@@ -206,12 +223,6 @@ function pickDefaultInspectTarget(
   };
 }
 
-function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
-}
-
 function CockpitWorkspace() {
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const shellThread = useCockpitStore((state) =>
@@ -250,6 +261,9 @@ function CockpitWorkspace() {
   const settingsModalOpen = useCockpitStore((state) => state.settingsModalOpen);
   const settingsModalTab = useCockpitStore((state) => state.settingsModalTab);
   const lastError = useCockpitStore((state) => state.lastError);
+  const hasPendingGitHobotnicaDrafts = useCockpitStore(
+    (state) => state.pendingGitHobotnicaDrafts.length > 0,
+  );
   const setLastError = useCockpitStore((state) => state.setLastError);
   const selectThread = useCockpitStore((state) => state.selectThread);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
@@ -769,7 +783,7 @@ function CockpitWorkspace() {
         currentState.setNavOverlayOpen(false);
         return true;
       }
-      if (isEditableKeyboardTarget(target)) return false;
+      if (isEditableElement(target)) return false;
       if (currentState.compareOpen) {
         currentState.setCompareOpen(false);
         return true;
@@ -1110,7 +1124,11 @@ function CockpitWorkspace() {
   const topBanners = (
     <>
       <AppStatusBanner />
-      <GitHobotnicaDraftBanner />
+      {hasPendingGitHobotnicaDrafts ? (
+        <Suspense fallback={null}>
+          <GitHobotnicaDraftBanner />
+        </Suspense>
+      ) : null}
       {errorBanner}
     </>
   );
@@ -1128,7 +1146,9 @@ function CockpitWorkspace() {
       >
         {layout.showNavInline ? (
           <PanelErrorBoundary panelName="Navigation" placement="left-rail">
-            <NavRail searchInputRef={navSearchRef} onStartDraft={handleStartDraft} />
+            <Suspense fallback={NAV_RAIL_FALLBACK}>
+              <NavRail searchInputRef={navSearchRef} onStartDraft={handleStartDraft} />
+            </Suspense>
           </PanelErrorBoundary>
         ) : null}
 
@@ -1328,12 +1348,14 @@ function CockpitWorkspace() {
             overlay={true}
             onDismiss={() => setNavOverlayOpen(false)}
           >
-            <NavRail
-              searchInputRef={navSearchRef}
-              onStartDraft={handleStartDraft}
-              isOverlay={true}
-              onCloseOverlay={handleCloseNav}
-            />
+            <Suspense fallback={null}>
+              <NavRail
+                searchInputRef={navSearchRef}
+                onStartDraft={handleStartDraft}
+                isOverlay={true}
+                onCloseOverlay={handleCloseNav}
+              />
+            </Suspense>
           </PanelErrorBoundary>
         </div>
       ) : null}
