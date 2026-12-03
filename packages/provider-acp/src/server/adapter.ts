@@ -5,7 +5,6 @@ import {
   type ProviderItemPlacement,
 } from "@hobotnica/provider-core/server/itemEnvelope";
 import { makePendingRuntimeRequests } from "@hobotnica/provider-core/server/PendingRuntimeRequests";
-import { providerThreadRecord } from "@hobotnica/provider-core/server/adapterSession";
 import {
   type ChatAttachment,
   type ModelSelection,
@@ -13,7 +12,6 @@ import {
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2PlanStep,
-  type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderRetry,
   type OrchestrationV2ProviderSession,
@@ -23,15 +21,10 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
-  type OrchestrationV2UserInputQuestion,
   type ProviderApprovalDecision,
-  type ProviderApprovalOption,
-  type ProviderInstanceId,
   type ProviderInteractionMode,
-  type ProviderDriverKind,
   type ProviderThreadId,
   type ProviderUserInputAnswers,
-  type RuntimeMode,
   type RuntimeRequestId,
   type ThreadTokenUsageSnapshot,
   type ThreadId,
@@ -41,7 +34,6 @@ import { AgentScope, AgentScopeThreadId } from "@hobotnica/shared/AgentScope";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@hobotnica/shared/htmlRender";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
-import { type SelfInvocation } from "@hobotnica/shared/nodeRuntime";
 import { MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
 import { resolveHobotnicaMcpToolId } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
 import {
@@ -96,7 +88,6 @@ import {
   withTrackedPermissionToolCall,
   type AcpPlanUpdate,
   type AcpAgentTerminalState,
-  type AcpSessionModeState,
   type AcpToolCallState,
 } from "./runtimeModel.ts";
 import {
@@ -105,7 +96,6 @@ import {
   acpChangedPathsOfToolCall,
   acpPermissionDisposition,
   mergeAcpChangedPaths,
-  type AcpPermissionDisposition,
   makeAcpClientPolicyGrants,
   unknownRecord,
 } from "./clientPolicy.ts";
@@ -124,7 +114,7 @@ import {
   ACP_SESSION_MODE_OPTION_ID,
   flattenSelectChoices,
 } from "./sessionConfig.ts";
-import type { AcpSharedPoolConnection, AcpSidebandPromptUsage } from "./AcpSharedProcessPool.ts";
+import type { AcpSidebandPromptUsage } from "./AcpSharedProcessPool.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
   hobotnicaAcpPromptWithInstructions,
@@ -132,9 +122,7 @@ import {
 } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
-import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import {
-  type BackgroundWork,
   type BackgroundWorkReport,
   backgroundWorkNotification,
 } from "@hobotnica/provider-core/server/notification";
@@ -170,6 +158,72 @@ import {
 import { canSwitchModelInSession, negotiatedCapabilities } from "./acpCapabilities.ts";
 import { addAcpUsage, acpPerTurnPromptUsage } from "./acpUsage.ts";
 import { type AcpMcpContext, writeAcpMcpCallLauncher, acpMcpContext } from "./acpMcpLauncher.ts";
+import {
+  isAgentBusyPromptError,
+  acpSubagentStatusBlocksTurnSettlement,
+  acpProviderItemNativeId,
+  readNegotiatedFlag,
+  appendToolContentText,
+  completedAtForStatus,
+  acpSubagentTranscriptEntryFingerprint,
+  acpSubagentStatusIsTerminal,
+  nativeSubagentModelSelection,
+  makeProviderThread,
+  nodeStatus,
+  acpUnfinishedStopMessage,
+  selectAutoApprovedPermissionOption,
+  acpMcpActivation,
+  acpSupportsImagePrompts,
+  isAcpPlanModeId,
+  isCompactCommand,
+  isCompactionMessage,
+  unsentAcpAppContext,
+  type AcpAppContextEntry,
+  mergeAcpAppContext,
+  nativeThreadId,
+  forkFromTurnMetaFor,
+} from "./acpAdapterHelpers.ts";
+import type {
+  AcpAdapterV2Flavor,
+  AcpSubagentTranscriptEntry,
+  AcpSubagentExecutedModel,
+  AcpAdapterV2Options,
+  AcpAdapterV2RuntimeInput,
+  AcpSubagentTranscript,
+  AcpAdapterV2SubagentUpdate,
+  AcpAdapterV2UserInputRequest,
+} from "./acpAdapter.types.ts";
+import {
+  acpPostSettleMonitorPromptShouldSuppress,
+  acpPostSettleContinuationOfferEvidence,
+  acpPostSettleWakeEvidence,
+  acpPostSettleWakeShouldBuffer,
+  acpIsMonitorChatter,
+  acpRootSessionUpdateIngestsOutput,
+  acpCarryoverTerminalShouldClearContinuation,
+  acpIsProviderContinuationMessage,
+  acpCompletedTurnShouldTerminalizeTool,
+  acpIsAppOwnedWakeTurn,
+  acpTurnStartShouldPreserveContinuation,
+} from "./acpPostSettle.ts";
+export { acpScopedNativeId, nativeSubagentModelSelection } from "./acpAdapterHelpers.ts";
+export type {
+  AcpAdapterV2RuntimeInput,
+  AcpAdapterV2NativeLogging,
+  AcpAdapterV2UserInputRequest,
+  AcpAdapterV2ExtensionContext,
+  AcpAdapterV2Flavor,
+  AcpAdapterV2SubagentUpdate,
+  AcpSubagentExecutedModel,
+  AcpSubagentTranscript,
+  AcpSubagentTranscriptEntry,
+  AcpAdapterV2Options,
+} from "./acpAdapter.types.ts";
+export {
+  acpPostSettleWakeEvidence,
+  acpPostSettleContinuationOfferEvidence,
+} from "./acpPostSettle.ts";
+
 export { acpPerTurnPromptUsage } from "./acpUsage.ts";
 export { AcpProviderCapabilitiesV2 } from "./acpCapabilities.ts";
 export { acpToolCallDiffPatch, acpToolCallSnippetEdit } from "./acpToolProjection.ts";
@@ -185,38 +239,6 @@ const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
 const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
 const ACP_PROMPT_INACTIVITY_SLICE_MILLIS = 60_000;
 const ACP_HOST_SLEEP_TOLERANCE_MILLIS = 10_000;
-
-// pi-agent-core agents (oh-my-pi) end a turn while background work runs and reject
-// prompts until it finishes; the prompt is resent rather than failing the turn.
-function isAgentBusyPromptError(error: EffectAcpErrors.AcpError): boolean {
-  return (
-    error._tag === "AcpRequestError" && error.errorMessage.startsWith("Agent is already processing")
-  );
-}
-
-type AcpAppContextEntry = NonNullable<
-  ProviderAdapter.ProviderAdapterV2TurnInput["appContext"]
->[number];
-
-function unsentAcpAppContext(
-  appContext: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
-  seen: ReadonlyMap<string, string> | undefined,
-  isNativeSlashCommand: boolean,
-): ReadonlyArray<AcpAppContextEntry> {
-  if (isNativeSlashCommand || appContext === undefined || appContext.length === 0) return [];
-  return appContext.filter((entry) => seen?.get(entry.key) !== entry.text);
-}
-
-function mergeAcpAppContext(
-  base: ReadonlyMap<string, string> | undefined,
-  entries: ReadonlyArray<AcpAppContextEntry>,
-): ReadonlyMap<string, string> {
-  const merged = new Map(base);
-  for (const entry of entries) {
-    merged.set(entry.key, entry.text);
-  }
-  return merged;
-}
 
 function sendPromptWhenIdle<A>(
   turn: Pick<ActiveAcpTurn, "interrupted" | "finalized" | "promptDispatched">,
@@ -272,85 +294,6 @@ const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
   "compaction_summary_chunk",
 ]);
 
-export interface AcpAdapterV2RuntimeInput {
-  readonly sharedPool?: AcpSharedPoolConnection;
-  readonly cwd: string;
-  readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
-  readonly extraRoots?: ReadonlyArray<string>;
-  readonly mcpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
-  readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
-  readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
-  readonly processEnvironment?: NodeJS.ProcessEnv;
-  readonly resumeSessionId?: string;
-  readonly interruptPromptOnCancel?: boolean;
-  readonly sessionMeta?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["sessionMeta"]>;
-  readonly clientCapabilities: EffectAcpSchema.InitializeRequest["clientCapabilities"];
-  readonly clientInfo: AcpSessionRuntime.AcpSessionRuntimeOptions["clientInfo"];
-  readonly requestLogger?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["requestLogger"]>;
-  readonly protocolLogging: NonNullable<
-    AcpSessionRuntime.AcpSessionRuntimeOptions["protocolLogging"]
-  >;
-  readonly onTermination: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["onTermination"]>;
-  readonly onOutgoingResponseFailure?: AcpSessionRuntime.AcpSessionRuntimeOptions["onOutgoingResponseFailure"];
-  readonly onOutgoingResponse?: AcpSessionRuntime.AcpSessionRuntimeOptions["onOutgoingResponse"];
-  readonly onIncomingRequest?: AcpSessionRuntime.AcpSessionRuntimeOptions["onIncomingRequest"];
-  readonly onUndecodableNotification?: AcpSessionRuntime.AcpSessionRuntimeOptions["onUndecodableNotification"];
-}
-
-export type AcpAdapterV2NativeLogging = Pick<
-  AcpSessionRuntime.AcpSessionRuntimeOptions,
-  "requestLogger" | "protocolLogging"
->;
-
-export interface AcpAdapterV2UserInputRequest {
-  readonly nativeItemId: string;
-  readonly nativeRequestId: string;
-  readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
-}
-
-export interface AcpAdapterV2ExtensionContext {
-  readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
-  readonly reportProviderRetry: (input: {
-    readonly sessionId: string;
-    readonly failure: OrchestrationV2ProviderFailure;
-  }) => Effect.Effect<void>;
-  readonly finishSubagent: (notice: {
-    readonly sessionId: string;
-    readonly childSessionId: string;
-    readonly status: "completed" | "failed" | "cancelled";
-    readonly result: string | null;
-  }) => Effect.Effect<void>;
-  readonly applyBackgroundTaskMutation: (mutation: {
-    readonly sessionId: string;
-    readonly taskId: string;
-    readonly status: "running" | "completed" | "failed";
-    readonly output?: string;
-    readonly report?: BackgroundWork;
-  }) => Effect.Effect<void>;
-  /** For compactions reported outside ACP `compaction_update`. */
-  readonly markSessionCompacted: (sessionId: string) => Effect.Effect<void>;
-  /**
-   * For agents that hold `session/prompt` past their foreground work on ACP v1. An idle settles
-   * the run only after a `running` report during it, so an earlier prompt's idle cannot.
-   */
-  readonly reportForegroundWork: (notice: {
-    readonly sessionId: string;
-    readonly state: "running" | "idle";
-  }) => Effect.Effect<void>;
-  readonly requestUserInput: (
-    input: AcpAdapterV2UserInputRequest,
-    requestContext: EffectAcpProtocol.AcpRequestContext,
-  ) => Effect.Effect<
-    {
-      readonly acknowledgeNativeResponse: Effect.Effect<void, EffectAcpErrors.AcpError>;
-      readonly answers: ProviderUserInputAnswers | null;
-    },
-    EffectAcpErrors.AcpError
-  >;
-  readonly captureProposedPlan: (input: { readonly planMarkdown: string }) => Effect.Effect<void>;
-  readonly lastProposedPlanMarkdown: Effect.Effect<string | undefined>;
-}
-
 /**
  * Raised when an agent does not accept the session's model selection: the
  * session's model option does not offer it, or the agent answers the write
@@ -382,547 +325,7 @@ const isProviderCompactionUnsupportedError = Schema.is(
 const refusedWithSessionIntact = (cause: unknown) =>
   isAcpModelSelectionError(cause) || isProviderCompactionUnsupportedError(cause);
 
-interface AcpPromptOutcomeFailure {
-  readonly failure: OrchestrationV2ProviderFailure;
-  readonly threadDisposition: "reusable" | "broken";
-  /** The native session can carry on: the turn resends this prompt once before failing. */
-  readonly resumeWith?: string;
-}
-
-export interface AcpAdapterV2Flavor {
-  readonly buildAttachmentPrompt?: (input: {
-    readonly text: string;
-    readonly attachments: ReadonlyArray<ChatAttachment>;
-    readonly resolveAttachmentPath: (attachment: ChatAttachment) => string | null;
-    readonly promptCapabilities: EffectAcpSchema.AgentCapabilities["promptCapabilities"];
-  }) => Effect.Effect<ReadonlyArray<EffectAcpSchema.ContentBlock>, EffectAcpErrors.AcpError>;
-  readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure;
-  /** The flavor's runtime refuses a version the policy rates broken when it starts. */
-  readonly checksVersionAtHandshake?: boolean;
-  /**
-   * Runs before `session/prompt`. The check reports a failure hidden by a clean stop, or
-   * by silence when the inactivity watchdog retires the prompt (`retired`). A failure
-   * restarts the runtime; a `broken` thread's next turn starts a fresh session.
-   */
-  readonly watchPromptOutcome?: (
-    sessionId: string,
-  ) => Effect.Effect<
-    (
-      result: EffectAcpSchema.PromptResponse,
-      options?: { readonly retired?: boolean },
-    ) => Effect.Effect<AcpPromptOutcomeFailure | undefined>
-  >;
-  readonly requiresSignIn?: (cause: unknown) => boolean;
-  readonly driver: ProviderDriverKind;
-  readonly capabilities: OrchestrationV2ProviderCapabilities;
-  readonly supportsNativeGoals?: Effect.Effect<boolean>;
-  readonly mcpOverHttp?: boolean;
-  readonly sharedPool?: (
-    policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-  ) => AcpSharedPoolConnection;
-  /** Extract provider-specific context usage while preserving the original session update. */
-  readonly extractContextUsage?: (
-    notification: EffectAcpSchema.SessionNotification,
-  ) => ThreadTokenUsageSnapshot | undefined;
-  readonly onAvailableCommandsUpdate?: (
-    commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
-  ) => Effect.Effect<void>;
-  readonly onSessionConfigurationUpdate?: (
-    configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
-    modeState: AcpSessionModeState | undefined,
-    modelState: EffectAcpSchema.SessionModelState | null | undefined,
-    options?: { readonly lastCatalogKey?: string | null },
-  ) => Effect.Effect<string | null | void>;
-  readonly onUrlElicitation?: (input: {
-    readonly elicitationId: string;
-    readonly url: string;
-    readonly message: string;
-  }) => Effect.Effect<boolean>;
-  /**
-   * The adapter applies the schema's `required` list to the returned form, so `respond` gets no
-   * entry for a single choice the user skipped and leaves that field out of its content.
-   */
-  readonly extractElicitationForm?: (
-    request: EffectAcpSchema.CreateElicitationRequest,
-  ) => ElicitationQuestionForm | undefined;
-  readonly retryWithoutHttpMcpOnStartupError?: (error: EffectAcpErrors.AcpError) => boolean;
-  readonly withRuntimeStartup?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-  readonly makeRuntime: (
-    input: AcpAdapterV2RuntimeInput,
-  ) => Effect.Effect<
-    AcpSessionRuntime.AcpSessionRuntime["Service"],
-    EffectAcpErrors.AcpError,
-    ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
-  >;
-  readonly customModels?: ReadonlyArray<string>;
-  readonly resolveModelId?: (selection: ModelSelection) => string | undefined;
-  readonly getModelContextWindow?: (
-    selection: ModelSelection,
-    session: AcpSessionRuntime.AcpSessionRuntimeStartResult,
-    reportedMaxTokens?: number,
-  ) => number | undefined;
-  readonly applyModelSelection?: (input: {
-    readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
-    readonly startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult;
-    readonly modelSelection: ModelSelection;
-  }) => Effect.Effect<string | undefined, EffectAcpErrors.AcpError>;
-  /**
-   * Model-selection option ids `applyModelSelection` sets itself under a
-   * native id, which the generic option loop then skips (Kiro's
-   * `reasoningEffort` is its `effortLevel`).
-   */
-  readonly ownedModelOptionIds?: ReadonlyArray<string>;
-  readonly sessionModeForPolicy?: (
-    policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-  ) => string | undefined;
-  /**
-   * The runtime mode a native session mode grants, for flavors whose modes are permission levels.
-   * A picked mode this does not place within the thread's runtime mode is not applied.
-   */
-  readonly runtimeModeForSessionMode?: (modeId: string) => RuntimeMode | undefined;
-  readonly clientFileSystem?: {
-    readonly readTextFile: (
-      request: EffectAcpSchema.ReadTextFileRequest,
-      cwd: string | null,
-    ) => Effect.Effect<EffectAcpSchema.ReadTextFileResponse, EffectAcpErrors.AcpError>;
-    readonly writeTextFile?: (
-      request: EffectAcpSchema.WriteTextFileRequest,
-      cwd: string | null,
-    ) => Effect.Effect<EffectAcpSchema.WriteTextFileResponse, EffectAcpErrors.AcpError>;
-  };
-  readonly extractPermissionQuestion?: (request: EffectAcpSchema.RequestPermissionRequest) =>
-    | {
-        readonly question: OrchestrationV2UserInputQuestion;
-        readonly respond: (
-          answers: ProviderUserInputAnswers,
-        ) => EffectAcpSchema.RequestPermissionResponse | undefined;
-      }
-    | undefined;
-  /** Grok Auto asks only about classifier refusals; T3 policy must not auto-approve them. */
-  readonly permissionDisposition?: (
-    policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-    request: EffectAcpSchema.RequestPermissionRequest,
-  ) => AcpPermissionDisposition;
-  readonly approvalOptions?: (
-    request: EffectAcpSchema.RequestPermissionRequest,
-  ) => ReadonlyArray<ProviderApprovalOption>;
-  /** Options T3 may answer with; the rest (e.g. Devin's bypass-permissions plan exit) are never sent. */
-  readonly answerablePermissionOptions?: (
-    request: EffectAcpSchema.RequestPermissionRequest,
-  ) => ReadonlyArray<EffectAcpSchema.PermissionOption>;
-  readonly onSessionEvent?: (
-    event: AcpSessionRuntime.AcpSessionRuntimeEvent,
-    cwd: string,
-  ) => Effect.Effect<void>;
-  readonly subagentsIdleOnTurnCompletion?: boolean;
-  /**
-   * Subagents the agent goes on running after its prompt, with no update when one ends. Asked
-   * when the prompt ends and when a reply the agent started by itself ends; the native task ids
-   * it returns hold the turn open and the rest become idle.
-   */
-  readonly subagentsOutlivingPrompt?: (input: {
-    readonly sessionId: string;
-    readonly nativeTaskIds: ReadonlyArray<string>;
-  }) => Effect.Effect<ReadonlyArray<string>>;
-  /**
-   * Reads projected timeline entries for a subagent whose provider writes child work to a local
-   * transcript instead of streaming child ACP notifications. Called periodically while active and
-   * once more with `finalize: true` before transitioning the subagent to a terminal or idle state.
-   */
-  readonly readSubagentTranscript?: (input: {
-    readonly sessionId: string;
-    readonly nativeTaskId: string;
-    readonly childSessionId: string | null;
-    readonly launch: { readonly title: string | null; readonly prompt: string };
-    readonly siblings: ReadonlyArray<{
-      readonly nativeTaskId: string;
-      readonly title: string | null;
-      readonly prompt: string;
-    }>;
-    readonly finalize: boolean;
-    /** The root session's options, for mapping a reported model onto an offered one. */
-    readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
-    /** What the previous read returned as `executedModels`. */
-    readonly executedModels: ReadonlyMap<string, AcpSubagentExecutedModel>;
-  }) => Effect.Effect<AcpSubagentTranscript>;
-  readonly supportsCompaction?: boolean;
-  /** Sends `/compact` as a prompt, only to sessions whose advertised commands include `compact`. */
-  readonly compactViaAdvertisedCommand?: boolean;
-  /**
-   * Native steering: `send` queues a message into the running turn and returns the
-   * agent's id for it, which `injectedSteerId` reads from the update that delivers it.
-   * No id means the running turn reads the message once the agent accepts it.
-   */
-  readonly steering?: {
-    readonly send: (
-      runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
-      sessionId: string,
-      text: string,
-      images: ReadonlyArray<EffectAcpSchema.ContentBlock>,
-    ) => Effect.Effect<string | undefined, EffectAcpErrors.AcpError>;
-    readonly injectedSteerId?: (
-      notification: EffectAcpSchema.SessionNotification,
-    ) => string | undefined;
-  };
-  /**
-   * Steers with another `session/prompt` while one runs: the agent answers the running prompt
-   * `end_turn` and carries the turn on under the new one, leaving its tools and subagents alone.
-   */
-  readonly steersWithPrompt?: (
-    initializeResult: AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"],
-  ) => boolean;
-  readonly runtimeHarness?: string;
-  readonly registerExtensions?: (
-    context: AcpAdapterV2ExtensionContext,
-  ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
-  readonly extractSubagentUpdate?: (
-    toolCall: AcpToolCallState,
-  ) => AcpAdapterV2SubagentUpdate | undefined;
-  readonly normalizeToolCall?: (toolCall: AcpToolCallState) => AcpToolCallState;
-  readonly extractProposedPlanMarkdown?: (toolCall: AcpToolCallState) => string | undefined;
-  readonly extractBackgroundTaskId?: (toolCall: AcpToolCallState) => string | undefined;
-  /** Distinguishes commands from monitors when lifecycle notifications omit their kind. */
-  readonly isBackgroundCommandTool?: (toolCall: AcpToolCallState) => boolean;
-  readonly extractBackgroundToolMutation?: (text: string) => ReadonlyArray<{
-    readonly taskId: string;
-    readonly status: "running" | "completed" | "failed";
-    readonly appendOutput: string;
-  }>;
-  readonly extractSubagentEndNotice?: (text: string) =>
-    | {
-        readonly childSessionId: string;
-        readonly status: "completed" | "failed";
-      }
-    | undefined;
-  readonly extractBackgroundTaskCompletion?: (toolCall: AcpToolCallState) => ReadonlyArray<{
-    readonly taskId: string;
-    readonly status: "running" | "completed" | "failed";
-    readonly appendOutput: string;
-  }>;
-  readonly isPersistentBackgroundTool?: (toolCall: AcpToolCallState) => boolean;
-  /**
-   * A tool the agent goes on running after its prompt ends, and reports on by itself when the
-   * tool ends. With `deferFinalizeForBackgroundWork`, the turn stays open until then.
-   */
-  readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
-  /**
-   * Finalize a settled turn held only by running commands once the session has been silent for
-   * `timeout`, so a command that never reports back cannot leave the thread in Working forever.
-   * Other holds (questions, schedules, subagents) keep the turn open as before.
-   */
-  readonly postSettleCommandHold?: {
-    readonly timeout: Duration.Input;
-    readonly isCommand: (toolCall: AcpToolCallState) => boolean;
-  };
-  readonly isProviderWakeNotification?: (
-    notification: EffectAcpSchema.SessionNotification,
-  ) => boolean;
-  readonly deferFinalizeForBackgroundWork?: AcpNegotiatedFlag;
-  /**
-   * Every model reply ends with `usage_update`, also the ones the agent starts with no prompt
-   * open. A turn that ends on the deferred finalize waits for it instead of the short debounce.
-   */
-  readonly replyEndsWithUsageUpdate?: boolean;
-  /**
-   * True when the agent has a queued wake or in-flight reply that has not streamed yet (for
-   * example, a second background task finished while the first wake's reply was running).
-   * Checked before finalizing a settled prompt or its deferred debounce, so the turn waits
-   * through `ACP_OPEN_REPLY_QUIET_LIMIT` instead of closing early.
-   */
-  readonly hasPendingReply?: (sessionId: string) => Effect.Effect<boolean>;
-  readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
-  /** Interrupt the local prompt fiber before `session/cancel` (Grok wedged prompts). */
-  readonly interruptPromptOnCancel?: boolean;
-  /**
-   * The agent's PromptResponse.usage counters read per-turn. The ACP spec
-   * leaves usage semantics open, so this stays unset until proven live.
-   */
-  readonly reportsPerTurnPromptUsage?: boolean;
-  /** Antigravity 1.5+ usage: inputTokens leaves out cachedReadTokens, while outputTokens already includes thoughtTokens. */
-  readonly geminiPromptUsage?: boolean;
-  /**
-   * Fails a dispatched prompt after this long with no update for its session while no
-   * agent request, tool or subagent is open, and replaces the agent before the next turn.
-   */
-  readonly promptInactivityTimeout?: Duration.Input;
-  /** Grok can retain task_already_running until process exit. */
-  readonly restartRuntimeAfterInterrupt?: boolean;
-  readonly terminateRuntimeProcessGroupOnInterrupt?: boolean;
-  readonly preserveRuntimeOnSettledInterrupt?: boolean;
-  readonly enablePostSettleContinuation?: AcpNegotiatedFlag;
-  /** A native request after prompt settlement starts a continuation before it is handled. */
-  readonly wakeOnDetachedRequest?: boolean;
-  /**
-   * Grok CLI currently accepts and vision-processes image blocks while still
-   * reporting the capability as false; without this override, screenshot turns
-   * fail before `session/prompt`.
-   */
-  readonly supportsImagePrompts?: boolean;
-  readonly sessionInstructions?: {
-    readonly text: string;
-    readonly appendsSystemPrompt: (initializeResult: EffectAcpSchema.InitializeResponse) => boolean;
-  };
-}
-
-/**
- * A flavor flag that is either fixed, or read from the agent's `initialize` result for
- * agents identified only there, such as one launched through a wrapper command.
- */
-type AcpNegotiatedFlag =
-  | boolean
-  | ((initializeResult: EffectAcpSchema.InitializeResponse) => boolean);
-
-const readNegotiatedFlag = (
-  flag: AcpNegotiatedFlag | undefined,
-  initializeResult: EffectAcpSchema.InitializeResponse,
-) => (typeof flag === "function" ? flag(initializeResult) : flag === true);
-
-function acpSupportsImagePrompts(input: {
-  readonly flavorSupportsImagePrompts?: boolean | undefined;
-  readonly negotiatedImage?: boolean | undefined;
-}): boolean {
-  return input.flavorSupportsImagePrompts === true || input.negotiatedImage === true;
-}
-
-export function acpScopedNativeId(instanceId: ProviderInstanceId, nativeId: string): string {
-  return `provider-instance:${encodeURIComponent(instanceId)}:${nativeId}`;
-}
-
-function acpProviderItemNativeId(input: {
-  readonly instanceId: ProviderInstanceId;
-  readonly itemIdentityVersion: 2 | undefined;
-  readonly nativeId: string;
-}): string {
-  return input.itemIdentityVersion === 2
-    ? acpScopedNativeId(input.instanceId, input.nativeId)
-    : input.nativeId;
-}
-
-export interface AcpAdapterV2SubagentUpdate {
-  readonly nativeTaskId: string;
-  readonly prompt: string;
-  readonly title: string | null;
-  readonly model: string | null;
-  readonly status:
-    | "pending"
-    | "running"
-    | "idle"
-    | "completed"
-    | "failed"
-    | "interrupted"
-    | "cancelled";
-  readonly childSessionId: string | null;
-  readonly result: string | null;
-  readonly suppressNormalTool?: boolean;
-}
-
-/** The model and options the agent reported a subagent step ran on. */
-export interface AcpSubagentExecutedModel {
-  readonly model: string;
-  readonly options?: ModelSelection["options"];
-}
-
-export interface AcpSubagentTranscript {
-  readonly entries: ReadonlyArray<AcpSubagentTranscriptEntry>;
-  /** What each child last ran on, by child key; a later read sees it even once its steps scroll out. */
-  readonly executedModels?: ReadonlyMap<string, AcpSubagentExecutedModel> | undefined;
-  /**
-   * What the whole subagent ran on, when the flavor can name one model for all its children;
-   * null once its children are known to disagree, which returns it to its launch selection.
-   */
-  readonly executedModel?: AcpSubagentExecutedModel | null | undefined;
-}
-
-export type AcpSubagentTranscriptEntry = (
-  | {
-      readonly kind: "reasoning";
-      readonly itemId: string;
-      readonly text: string;
-      readonly status: "running" | "completed";
-      readonly title?: string | null | undefined;
-      readonly createdAt?: DateTime.Utc | undefined;
-    }
-  | {
-      readonly kind: "tool";
-      readonly itemId: string;
-      readonly toolCall: AcpToolCallState;
-      readonly projectedStatus?: "interrupted" | undefined;
-      readonly createdAt?: DateTime.Utc | undefined;
-    }
-  | {
-      readonly kind: "assistant_message";
-      readonly itemId: string;
-      readonly text: string;
-      readonly createdAt?: DateTime.Utc | undefined;
-    }
-  | {
-      readonly kind: "user_message";
-      readonly itemId: string;
-      readonly text: string;
-      readonly createdAt?: DateTime.Utc | undefined;
-    }
-  | {
-      readonly kind: "error";
-      readonly itemId: string;
-      readonly message: string;
-      readonly createdAt?: DateTime.Utc | undefined;
-    }
-) & {
-  /** Names the transcript an entry came from when one subagent call runs several children. */
-  readonly childKey?: string | undefined;
-};
-
-export interface AcpAdapterV2Options {
-  readonly instanceId: ProviderInstanceId;
-  readonly flavor: AcpAdapterV2Flavor;
-  readonly selfInvocation: SelfInvocation;
-  readonly clientTerminals?: {
-    readonly environment?: NodeJS.ProcessEnv;
-    readonly shellCommands?: boolean;
-  };
-  readonly nativeLogging?: (threadId: ThreadId) => AcpAdapterV2NativeLogging;
-  readonly continuationRequests?: {
-    readonly offer: (
-      request: ProviderContinuationRequests.ProviderContinuationRequest,
-    ) => Effect.Effect<void>;
-  };
-  readonly testHooks?: {
-    readonly onDeferredFinalizeScheduled?: (debounce: Duration.Input) => Effect.Effect<void>;
-    readonly afterPromptWireSettled?: () => Effect.Effect<void>;
-    readonly afterPromptSettledWithBackgroundWork?: () => Effect.Effect<void>;
-    readonly onNativeResponseLifecycle?: (event: {
-      readonly generation?: number;
-      readonly requestId?: string;
-      readonly type:
-        | "admission_rejected"
-        | "failed"
-        | "late_noop"
-        | "registered"
-        | "removed"
-        | "timer_exited"
-        | "timer_started"
-        | "watcher_exited"
-        | "watcher_started";
-    }) => Effect.Effect<void>;
-  };
-}
-
 const STEER_DELIVERY_BOUND = "2 seconds";
-
-/**
- * `session/fork` `_meta` for a fork from `providerTurnId`: none for the session head,
- * or `null` when the agent can't fork there.
- */
-function forkFromTurnMetaFor(
-  forkInput: ProviderAdapter.ProviderAdapterV2ForkThreadInput,
-): undefined | null {
-  if (forkInput.providerTurnId === undefined) return undefined;
-  const turns = (forkInput.sourceProviderTurns ?? []).filter(
-    (turn) => turn.providerThreadId === forkInput.sourceProviderThread.id,
-  );
-  const target = turns.find((turn) => turn.id === forkInput.providerTurnId);
-  if (target === undefined) return null;
-  return turns.every((turn) => turn.ordinal <= target.ordinal) ? undefined : null;
-}
-
-function isCompactionMessage(message: ProviderAdapter.ProviderAdapterV2TurnMessage): boolean {
-  return message.text.trim() === "/compact" && message.attachments.length === 0;
-}
-
-/** `/compact`, optionally followed by preservation instructions that some agents accept. */
-function isCompactCommand(message: ProviderAdapter.ProviderAdapterV2TurnMessage): boolean {
-  return /^\/compact(?:\s|$)/.test(message.text.trim()) && message.attachments.length === 0;
-}
-
-function acpMcpActivation(context: AcpMcpContext) {
-  return {
-    mcpServers: context.servers,
-    acpMcpServers: context.acpServers,
-    httpMcpServers: context.httpServers,
-  };
-}
-
-function nativeThreadId(
-  driver: ProviderDriverKind,
-  thread: OrchestrationV2ProviderThread,
-): Effect.Effect<string, ProviderAdapter.ProviderAdapterProtocolError> {
-  const id = thread.nativeThreadRef?.nativeId;
-  if (id === null || id === undefined || id.trim().length === 0) {
-    return Effect.fail(
-      new ProviderAdapter.ProviderAdapterProtocolError({
-        driver,
-        detail: `Provider thread ${thread.id} is missing its ACP session id`,
-      }),
-    );
-  }
-  return Effect.succeed(id);
-}
-
-function makeProviderThread(input: {
-  readonly driver: ProviderDriverKind;
-  readonly providerInstanceId: ProviderInstanceId;
-  readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
-  readonly appThreadId: OrchestrationV2ProviderThread["appThreadId"];
-  readonly providerSessionId: OrchestrationV2ProviderThread["providerSessionId"];
-  readonly nativeThreadId: string;
-  readonly ownerNodeId?: OrchestrationV2ProviderThread["ownerNodeId"];
-  readonly forkedFrom?: OrchestrationV2ProviderThread["forkedFrom"];
-  readonly itemIdentityVersion?: 2;
-  readonly now: DateTime.Utc;
-}): OrchestrationV2ProviderThread {
-  return {
-    ...providerThreadRecord({
-      ...input,
-      id: input.idAllocator.derive.providerThread({
-        driver: input.driver,
-        providerInstanceId: input.providerInstanceId,
-        nativeThreadId: input.nativeThreadId,
-      }),
-      createdAt: input.now,
-      updatedAt: input.now,
-    }),
-    contextUsage: null,
-    nativeMetadata:
-      input.itemIdentityVersion === undefined
-        ? null
-        : { itemIdentityVersion: input.itemIdentityVersion },
-  };
-}
-
-/** Stop reasons where the agent ended without finishing. ACP asks clients to show refusals. */
-function acpUnfinishedStopMessage(
-  stopReason: EffectAcpSchema.StopReason | null | undefined,
-): string | undefined {
-  switch (stopReason) {
-    case "refusal":
-      return "The agent refused this request. The agent's next turn won't include this message or its reply.";
-    case "max_tokens":
-      return "The agent stopped because its reply reached the output token limit.";
-    case "max_turn_requests":
-      return "The agent stopped because it reached its request limit for this turn.";
-    default:
-      return undefined;
-  }
-}
-
-function appendToolContentText(content: unknown, text: string): unknown[] {
-  const next: unknown[] = Array.isArray(content) ? [...content] : [];
-  const last = unknownRecord(next.at(-1));
-  const lastContent = unknownRecord(last?.content);
-  if (
-    last?.type === "content" &&
-    lastContent?.type === "text" &&
-    typeof lastContent.text === "string"
-  ) {
-    next[next.length - 1] = {
-      ...last,
-      content: { ...lastContent, text: `${lastContent.text}${text}` },
-    };
-  } else {
-    next.push({ type: "content", content: { type: "text", text } });
-  }
-  return next;
-}
 
 function pathFromToolCall(toolCall: AcpToolCallState): string | undefined {
   return resolvedPathInfo(toolCall)?.path;
@@ -938,30 +341,6 @@ function stoppedToolStatus(
   tool: AcpToolCallState,
 ): "interrupted" | undefined {
   return turn.interrupted && tool.status === "failed" ? "interrupted" : undefined;
-}
-
-function nodeStatus(status: ProjectedToolStatus): OrchestrationV2ExecutionNode["status"] {
-  return status === "pending" ? "running" : status;
-}
-
-function completedAtForStatus(status: ProjectedToolStatus, now: DateTime.Utc): DateTime.Utc | null {
-  return status === "completed" || status === "failed" || status === "interrupted" ? now : null;
-}
-
-// Copilot advertises URL ids such as `https://agentclientprotocol.com/protocol/session-modes#plan`.
-function isAcpPlanModeId(id: string): boolean {
-  const name = id.slice(id.lastIndexOf("#") + 1);
-  return name === "plan" || name === "architect";
-}
-
-// Prefer allow-once; allow-always can persist beyond the session.
-function selectAutoApprovedPermissionOption(
-  request: EffectAcpSchema.RequestPermissionRequest,
-): string | undefined {
-  return (
-    selectPermissionOptionId(request, "accept") ??
-    selectPermissionOptionId(request, "acceptForSession")
-  );
 }
 
 interface ActiveTextSegment {
@@ -1109,149 +488,6 @@ type AcpRuntimeTeardownState =
     }
   | { readonly _tag: "Failed"; readonly error: ProviderAdapter.ProviderAdapterProtocolError };
 
-function acpRootSessionUpdateIngestsOutput(
-  notification: EffectAcpSchema.SessionNotification,
-): boolean {
-  const update = notification.update;
-  switch (update.sessionUpdate) {
-    case "agent_message_chunk":
-    case "agent_thought_chunk":
-      return (acpContentBlockDisplayText(update.content)?.length ?? 0) > 0;
-    case "agent_message":
-    case "agent_thought":
-      return (update.content ?? []).some(
-        (content) => (acpContentBlockDisplayText(content)?.length ?? 0) > 0,
-      );
-    case "tool_call":
-    case "tool_call_update":
-    case "plan":
-    case "plan_update":
-    case "plan_removed":
-    case "compaction_update":
-    case "compaction_summary_chunk":
-      return parseSessionUpdateEvent(notification).events.some(
-        (event) => event._tag === "ToolCallUpdated" || event._tag === "PlanUpdated",
-      );
-    default:
-      return false;
-  }
-}
-
-/** Monitor wakes arrive as their own chunk led by a tagged `<monitor-event task_id=…>`; bare mentions are content. */
-const acpIsMonitorChatter = (text: string) =>
-  /^\s*(?:<monitor-event\s|Monitor\s+["']?[0-9a-f-]{8,}["']?\s+ended)/i.test(text);
-
-export function acpPostSettleWakeEvidence(
-  notification: EffectAcpSchema.SessionNotification,
-  flavor: Pick<AcpAdapterV2Flavor, "extractBackgroundToolMutation"> = {},
-): boolean {
-  if (!acpRootSessionUpdateIngestsOutput(notification)) return false;
-  const update = notification.update;
-  if (
-    (update.sessionUpdate === "user_message_chunk" ||
-      update.sessionUpdate === "agent_message_chunk") &&
-    update.content.type === "text"
-  ) {
-    const text = update.content.text;
-    if ((flavor.extractBackgroundToolMutation?.(text) ?? []).length > 0) return false;
-    if (update.sessionUpdate === "agent_message_chunk" && text.trim().length === 0) return false;
-    if (acpIsMonitorChatter(text)) return false;
-  }
-  return true;
-}
-
-/** Still-running tool updates can outlast the quiet window; they must not offer completion wakes. */
-export function acpPostSettleContinuationOfferEvidence(
-  notification: EffectAcpSchema.SessionNotification,
-  flavor: Pick<AcpAdapterV2Flavor, "extractBackgroundToolMutation" | "normalizeToolCall"> = {},
-): boolean {
-  if (!acpPostSettleWakeEvidence(notification, flavor)) {
-    return false;
-  }
-  const update = notification.update;
-  if (update.sessionUpdate === "agent_message_chunk") {
-    return (acpContentBlockDisplayText(update.content)?.trim().length ?? 0) > 0;
-  }
-  if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-    return parseSessionUpdateEvent(notification).events.some((event) => {
-      if (event._tag !== "ToolCallUpdated") return false;
-      // Grok monitor start ACKs say completed while the task is still running.
-      const toolCall = flavor.normalizeToolCall?.(event.toolCall) ?? event.toolCall;
-      return toolCall.status === "completed" || toolCall.status === "failed";
-    });
-  }
-  return false;
-}
-
-function acpPostSettleWakeShouldBuffer(
-  notification: EffectAcpSchema.SessionNotification,
-  backgroundWorkRunning: boolean,
-): boolean {
-  if (!backgroundWorkRunning) return true;
-  const update = notification.update;
-  return (
-    update.sessionUpdate !== "agent_message_chunk" && update.sessionUpdate !== "agent_thought_chunk"
-  );
-}
-
-/**
- * An app-owned wake (a delegated child finishing) is injected by the
- * orchestrator, not typed by the user. It reports on a sibling child and says
- * nothing about this session's own pending wake frames, so it must not discard
- * them the way a real user turn does.
- */
-function acpIsAppOwnedWakeTurn(message: {
-  readonly createdBy: string;
-  readonly creationSource: string;
-}): boolean {
-  return message.createdBy === "agent" && message.creationSource === "server";
-}
-
-function acpIsProviderContinuationMessage(message: {
-  readonly createdBy: string;
-  readonly creationSource: string;
-}): boolean {
-  return message.createdBy === "agent" && message.creationSource === "provider";
-}
-
-function acpCarryoverTerminalShouldClearContinuation(input: {
-  readonly continuationOffered: boolean;
-  readonly wakeBufferLength: number;
-}): boolean {
-  return !input.continuationOffered && input.wakeBufferLength === 0;
-}
-
-function acpTurnStartShouldPreserveContinuation(input: {
-  readonly continuationRequested: boolean;
-  readonly isContinuationTurn: boolean;
-  readonly wakeBufferLength: number;
-}): boolean {
-  return !input.isContinuationTurn && input.continuationRequested && input.wakeBufferLength > 0;
-}
-
-function acpPostSettleMonitorPromptShouldSuppress(
-  mutation:
-    | {
-        readonly taskId: string;
-        readonly status: "running" | "completed" | "failed";
-      }
-    | undefined,
-): boolean {
-  return mutation?.status === "running";
-}
-
-function acpCompletedTurnShouldTerminalizeTool(
-  tool: AcpToolCallState & { readonly backgroundCommandTaskId?: string },
-  flavor: Pick<AcpAdapterV2Flavor, "extractBackgroundTaskId" | "extractSubagentUpdate">,
-): boolean {
-  const status = toolStatus(tool.status);
-  if (status !== "pending" && status !== "running") return false;
-  // Progress output replaces the start ACK, so the registered task id outlives it.
-  if (tool.backgroundCommandTaskId !== undefined) return false;
-  if (flavor.extractBackgroundTaskId?.(tool) !== undefined) return false;
-  return flavor.extractSubagentUpdate?.(tool) === undefined;
-}
-
 interface ActiveAcpSubagent {
   task: OrchestrationV2Subagent;
   readonly rootSessionId: string;
@@ -1286,67 +522,16 @@ interface ActiveAcpSubagent {
   transcriptTrailingDrainStarted: boolean;
 }
 
-function acpSubagentTranscriptEntryFingerprint(entry: AcpSubagentTranscriptEntry): string {
-  switch (entry.kind) {
-    case "reasoning":
-      return JSON.stringify([entry.kind, entry.status, entry.title ?? null, entry.text]);
-    case "assistant_message":
-    case "user_message":
-      return JSON.stringify([entry.kind, entry.text]);
-    case "error":
-      return JSON.stringify([entry.kind, entry.message]);
-    case "tool":
-      return JSON.stringify([
-        entry.kind,
-        entry.projectedStatus ?? null,
-        entry.toolCall.status ?? null,
-        entry.toolCall.kind ?? null,
-        entry.toolCall.title ?? null,
-        entry.toolCall.command ?? null,
-        entry.toolCall.data,
-      ]);
-  }
-}
-
 const ACP_SUBAGENT_TRANSCRIPT_POLL_MS = [1_000, 2_000, 5_000] as const;
 // A subagent can report idle to its parent before its transcript records the closing reply.
 const ACP_SUBAGENT_TRAILING_DRAIN_POLL_MS = [
   500, 1_000, 1_500, 2_000, 2_000, 3_000, 4_000, 5_000, 5_000, 6_000,
 ] as const;
 
-/**
- * When the agent reports what each child step ran on, a child does not claim the parent's options
- * (its effort) before that report. Other agents keep the parent's selection with any named model.
- */
-export function nativeSubagentModelSelection(input: {
-  readonly parent: ModelSelection;
-  readonly requestedModel: string | null;
-  readonly reportsExecutedModel: boolean;
-}): ModelSelection {
-  if (!input.reportsExecutedModel) {
-    return { ...input.parent, model: input.requestedModel ?? input.parent.model };
-  }
-  return { instanceId: input.parent.instanceId, model: input.requestedModel ?? input.parent.model };
-}
-
 // Every child's transcript ends in a reply, so no closing reply is still to come.
 function subagentTranscriptRepliesSettled(subagent: ActiveAcpSubagent): boolean {
   const kinds = [...subagent.lastTranscriptEntryKinds.values()];
   return kinds.length > 0 && kinds.every((kind) => kind === "assistant_message");
-}
-
-function acpSubagentStatusIsTerminal(status: OrchestrationV2Subagent["status"]): boolean {
-  return (
-    status === "completed" ||
-    status === "failed" ||
-    status === "interrupted" ||
-    status === "cancelled" ||
-    status === "idle"
-  );
-}
-
-function acpSubagentStatusBlocksTurnSettlement(status: OrchestrationV2Subagent["status"]): boolean {
-  return status === "running" || status === "pending";
 }
 
 function acpSubagentHasPendingBackgroundWork(subagent: ActiveAcpSubagent): boolean {
