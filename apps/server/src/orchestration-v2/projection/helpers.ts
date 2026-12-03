@@ -930,7 +930,6 @@ export type ShellRunItemCountRow = {
 export type ShellItemCountRow = {
   readonly thread_id: string;
   readonly item_count: number;
-  readonly runless_item_count: number;
 };
 
 export type ShellThreadCountRow = {
@@ -1324,16 +1323,6 @@ export function makeForkMarkerTurnItem(input: {
   };
 }
 
-export function isInheritedTurnItem(input: {
-  readonly historyOrigin: OrchestrationV2ThreadProjection["thread"]["historyOrigin"];
-  readonly itemRunId: OrchestrationV2TurnItem["runId"];
-  readonly inheritedRunIds: ReadonlySet<RunId>;
-}): boolean {
-  return input.itemRunId === null
-    ? input.historyOrigin === "v1_import"
-    : input.inheritedRunIds.has(input.itemRunId);
-}
-
 // Keep later rollbacks from hiding inherited history while retaining evidence of undelivered input.
 export function createInheritedTurnItemVisibility(
   source: Parameters<typeof createOrchestrationV2TurnItemVisibility>[0],
@@ -1390,13 +1379,7 @@ function visibleTurnItemsThroughRun(input: {
     }));
   const localPrefix = inheritedVisibleTurnItemsFromLocalItems(
     input.sourceProjection.turnItems.filter(
-      (item) =>
-        isVisible(item) &&
-        isInheritedTurnItem({
-          historyOrigin: input.sourceProjection.thread.historyOrigin,
-          itemRunId: item.runId,
-          inheritedRunIds,
-        }),
+      (item) => isVisible(item) && item.runId !== null && inheritedRunIds.has(item.runId),
     ),
   );
 
@@ -1619,7 +1602,6 @@ export type ShellThreadState = {
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
   readonly itemCount: number;
-  readonly runlessItemCount: number;
   readonly updatedAt: OrchestrationV2ThreadProjection["updatedAt"];
   readonly runsById: ReadonlyMap<RunId, ShellRun>;
   readonly inheritedRunIds: ReadonlySet<RunId> | null;
@@ -1659,7 +1641,7 @@ function itemCountThroughRun(input: {
     return 0;
   }
 
-  let count = input.state.thread.historyOrigin === "v1_import" ? input.state.runlessItemCount : 0;
+  let count = 0;
   for (const [runId, itemCount] of input.state.itemCountByRunId) {
     const itemRun = input.state.runsById.get(runId);
     if (

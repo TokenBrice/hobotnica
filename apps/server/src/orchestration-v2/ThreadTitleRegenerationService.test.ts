@@ -780,30 +780,17 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
-  it.effect("does not inherit imported history when the fork point is missing", () =>
+  it.effect("does not inherit history when the fork point is missing", () =>
     Effect.gen(function* () {
       const harness = makeHarness();
       yield* Effect.gen(function* () {
         const threads = yield* ThreadManagement.ThreadManagementService;
         const titleRegeneration = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
         const { sourceThreadId, forkThreadId } = yield* forkSeededSource("thread:title:invalid");
-        yield* dispatchUserMessage({
-          command: "imported:message",
-          threadId: sourceThreadId,
-          text: "Imported history",
-        });
-        const source = yield* threads.getThreadRecords(sourceThreadId, []);
         const fork = yield* threads.getThreadRecords(forkThreadId, []);
         const eventSink = yield* EventSink.EventSinkV2;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make("source:imported"),
-              type: "thread.metadata-updated",
-              threadId: sourceThreadId,
-              occurredAt: yield* DateTime.now,
-              payload: { ...source.thread, historyOrigin: "v1_import" },
-            },
             {
               id: EventId.make("fork:missing-run"),
               type: "thread.metadata-updated",

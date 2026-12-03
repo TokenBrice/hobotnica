@@ -17,8 +17,9 @@ high-level flow (commands, events, projections, outbox) is in
   whole thread histories, so large parents stay cheap to command. Enforced by
   [`Orchestrator.control-reads.test.ts`](../../apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts)
   (for example "starts, finishes and follows up a task without reading the parent's history").
-- **Stored payloads outlive releases.** Replays must decode events written by earlier builds
-  ([`Orchestrator.migration.test.ts`](../../apps/server/src/orchestration-v2/Orchestrator.migration.test.ts)).
+- **Stored payloads outlive releases.** Replays must decode events written by earlier builds.
+  Older thread events and projections may carry `historyOrigin: "v1_import"` as metadata
+  ([`ProjectionStore.test.ts`](../../apps/server/src/orchestration-v2/ProjectionStore.test.ts)).
 
 ## SQLite readers and the writer
 
@@ -122,6 +123,8 @@ Enforced by [`QuotaRoutingService.test.ts`](../../apps/server/src/orchestration-
   transcript ([`loadNativeThread.ts`](../../apps/server/src/orchestration-v2/turnStart/loadNativeThread.ts)).
 - **Their history still decodes.** `run.checkpoint.updated` and
   `thread.checkpoint-operation.updated` events in the retained log decode and replay as no-ops.
+  [`Orchestrator.migration.test.ts`](../../apps/server/src/orchestration-v2/Orchestrator.migration.test.ts)
+  pins that replay behavior.
   Any `checkpoint.apply` or `checkpoint.cleanup` effect left behind fails at claim because this
   build no longer decodes it.
 

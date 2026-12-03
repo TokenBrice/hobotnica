@@ -66,7 +66,6 @@ function makeParentThread(): OrchestrationV2AppThread {
     activeProviderThreadId: ProviderThreadId.make("provider-thread:subagent-parent"),
     createdAt: parentCreatedAt,
     updatedAt: parentUpdatedAt,
-    historyOrigin: "v1_import",
   });
 }
 

@@ -294,7 +294,7 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
             Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
           );
 
-  const readHandoffItems = (threadId: ThreadId, runIds?: ReadonlyArray<RunId | null>) =>
+  const readHandoffItems = (threadId: ThreadId, runIds?: ReadonlyArray<RunId>) =>
     projectionStore
       .getThreadRecords(
         threadId,
@@ -317,7 +317,6 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       readonly coveredRuns: ReadonlyArray<OrchestrationV2Run>;
       readonly needsFullContext: boolean;
       readonly contextBoundary: number;
-      readonly legacyItems: ReadonlyArray<OrchestrationV2TurnItem>;
     },
   ) {
     return [
@@ -326,7 +325,6 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       pendingDelegatedFork(projection) === undefined
         ? yield* readInheritedItems(projection.thread)
         : []),
-      ...(input.needsFullContext ? input.legacyItems : []),
       ...(yield* readHandoffItems(
         projection.thread.id,
         input.coveredRuns.map((run) => run.id),

@@ -76,15 +76,6 @@ export const makeWindowReads = (ctx: Deps) => {
                     )
                     AND (
                       ${window.requiredRunId ?? null} IS NULL
-                      OR (
-                        item.run_id IS NULL
-                        AND EXISTS (
-                          SELECT 1
-                          FROM orchestration_v2_projection_threads AS source_thread
-                          WHERE source_thread.thread_id = item.thread_id
-                            AND ${displayJsonField("source_thread.payload_json", "$.historyOrigin")} = 'v1_import'
-                        )
-                      )
                       OR run.run_id IN (SELECT value FROM json_each(${window.forkRunIdsJson ?? "[]"}))
                     )
                     AND NOT (

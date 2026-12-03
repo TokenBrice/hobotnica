@@ -88,6 +88,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         delegatedFrom: _delegatedFrom,
         contextForkSource: _contextForkSource,
         workflowRun: _workflowRun,
+        historyOrigin: _historyOrigin,
         // A fork is a person's own thread, never bound as a delegate.
         workspaceAccess: _workspaceAccess,
         delegatedAdmissionLimit: _delegatedAdmissionLimit,

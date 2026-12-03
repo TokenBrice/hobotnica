@@ -429,9 +429,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
 
     if (projection.thread.lastVisitedAt === null && !isNativeMaintenanceCommand(command)) {
       const now = yield* DateTime.now;
-      // Null keeps imported history read. The first fresh dispatch establishes
-      // a read watermark so its completion can be unread on every client.
-      // Offset it so a completion in the same millisecond is still unread.
+      // Start the read watermark before dispatch so a same-millisecond completion is unread.
       const event = yield* emit(
         events,
         command,

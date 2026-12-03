@@ -413,12 +413,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
               ON counts.thread_id = r.thread_id AND counts.run_key = r.run_id
             WHERE r.thread_id = totals.thread_id
               AND r.status IN ('rolled_back', 'queued', 'cancelled')
-          ), 0) AS item_count,
-          COALESCE((
-            SELECT runless.item_count
-            FROM orchestration_v2_projection_turn_item_counts runless
-            WHERE runless.thread_id = totals.thread_id AND runless.run_key = ''
-          ), 0) AS runless_item_count
+          ), 0) AS item_count
         FROM orchestration_v2_projection_thread_item_counts totals
         WHERE totals.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
       `;
@@ -616,15 +611,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
   });
 
   const shellItemCountMap = (rows: ReadonlyArray<ShellItemCountRow>) =>
-    new Map(
-      rows.map(
-        (row) =>
-          [
-            ThreadId.make(row.thread_id),
-            { itemCount: row.item_count, runlessItemCount: row.runless_item_count },
-          ] as const,
-      ),
-    );
+    new Map(rows.map((row) => [ThreadId.make(row.thread_id), row.item_count] as const));
 
   const pendingBackgroundDataByThreadId = Effect.fn(
     "ProjectionStore.pendingBackgroundDataByThreadId",
@@ -908,10 +895,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
       readonly row: ShellThreadRow;
       readonly runsByThreadId: ReadonlyMap<ThreadId, Map<RunId, ShellRun>>;
       readonly itemCountsByThreadId: ReadonlyMap<ThreadId, Map<RunId, number>>;
-      readonly shellItemCountsByThreadId: ReadonlyMap<
-        ThreadId,
-        { readonly itemCount: number; readonly runlessItemCount: number }
-      >;
+      readonly shellItemCountsByThreadId: ReadonlyMap<ThreadId, number>;
       readonly providerThreadsByThreadId: ReadonlyMap<
         ThreadId,
         ReadonlyArray<OrchestrationV2ThreadProjection["providerThreads"][number]>
@@ -1074,8 +1058,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
           providerThreadsByThreadId.get(thread.id) ?? [],
           thread.activeProviderThreadId,
         ),
-        itemCount: shellItemCountsByThreadId.get(thread.id)?.itemCount ?? 0,
-        runlessItemCount: shellItemCountsByThreadId.get(thread.id)?.runlessItemCount ?? 0,
+        itemCount: shellItemCountsByThreadId.get(thread.id) ?? 0,
         updatedAt: thread.updatedAt,
         runsById: runsByThreadId.get(ThreadId.make(row.thread_id)) ?? new Map(),
         inheritedRunIds:

@@ -22,7 +22,7 @@ import { turnItemFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const layerTest = ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer));
 
-function importedItem(
+function runlessMessageItem(
   input:
     | {
         readonly role: "user";
@@ -40,7 +40,7 @@ function importedItem(
   const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
   const base = {
     id: TurnItemId.make(`turn-item:${input.id}`),
-    threadId: ThreadId.make("thread:legacy-context"),
+    threadId: ThreadId.make("thread:handoff-fixture"),
     runId: null,
     nodeId: null,
     providerThreadId: null,
@@ -72,102 +72,12 @@ function importedItem(
       };
 }
 
-it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
-  it.effect("prepares imported history for the first native v2 turn", () =>
-    Effect.gen(function* () {
-      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
-      const handoff = yield* service.prepareLegacyImport({
-        threadId: ThreadId.make("thread:legacy-context"),
-        targetRunId: RunId.make("run:first-v2"),
-        toProviderThreadId: ProviderThreadId.make("provider-thread:first-v2"),
-        toProviderInstanceId: ProviderInstanceId.make("codex"),
-        items: [
-          importedItem({ role: "user", id: "one", text: "What did we decide?", ordinal: 1 }),
-          importedItem({
-            role: "assistant",
-            id: "two",
-            text: "We decided to keep the migration lightweight.",
-            ordinal: 2,
-          }),
-        ],
-        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
-      });
-
-      assert.equal(handoff.strategy, "manual_context");
-      assert.deepStrictEqual(handoff.fromProviderThreadIds, []);
-      assert.include(handoff.summaryText, "What did we decide?");
-      assert.include(handoff.summaryText, "keep the migration lightweight");
-    }),
-  );
-
-  it.effect("preserves role attribution when truncating imported history", () =>
-    Effect.gen(function* () {
-      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
-      const handoff = yield* service.prepareLegacyImport({
-        threadId: ThreadId.make("thread:legacy-context"),
-        targetRunId: RunId.make("run:first-v2"),
-        toProviderThreadId: ProviderThreadId.make("provider-thread:first-v2"),
-        toProviderInstanceId: ProviderInstanceId.make("codex"),
-        items: [
-          importedItem({
-            role: "user",
-            id: "long",
-            text: `${"x".repeat(35_000)} retained final words`,
-            ordinal: 1,
-          }),
-        ],
-        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
-      });
-
-      assert.isAtMost(handoff.summaryText.length, 32_000);
-      assert.include(handoff.summaryText, "User:\n... retained final words");
-      assert.notMatch(handoff.summaryText, /\n+x+ retained final words/);
-    }),
-  );
-
-  it.effect("retains the newest oversized import even when it has no whitespace", () =>
-    Effect.gen(function* () {
-      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
-      const handoff = yield* service.prepareLegacyImport({
-        threadId: ThreadId.make("thread:legacy-context"),
-        targetRunId: RunId.make("run:first-v2"),
-        toProviderThreadId: ProviderThreadId.make("provider-thread:first-v2"),
-        toProviderInstanceId: ProviderInstanceId.make("codex"),
-        items: [
-          importedItem({
-            role: "assistant",
-            id: "older",
-            text: "older message",
-            ordinal: 1,
-          }),
-          importedItem({
-            role: "user",
-            id: "long-single-token",
-            text: `${"🧪".repeat(20_000)}LATEST_SINGLE_TOKEN`,
-            ordinal: 2,
-          }),
-        ],
-        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
-      });
-
-      assert.include(
-        handoff.history?.omittedItemIds ?? [],
-        TurnItemId.make("turn-item:long-single-token"),
-      );
-      assert.isAtMost(handoff.summaryText.length, 32_000);
-      assert.include(handoff.summaryText, "User:\n... ");
-      assert.include(handoff.summaryText, "LATEST_SINGLE_TOKEN");
-      assert.notInclude(handoff.summaryText, "\ufffd");
-    }),
-  );
-});
-
 it.effect("caps the side chat context block without summarizing discarded parent history", () =>
   Effect.gen(function* () {
     const parentThreadId = ThreadId.make("thread:side-chat-parent");
     let summarizedItems = 0;
     const parentItems = Array.from({ length: 60 }, (_, index) => ({
-      ...importedItem({
+      ...runlessMessageItem({
         role: index % 2 === 0 ? "user" : "assistant",
         id: `parent-${index}`,
         text: `item-${index} ${"x".repeat(228)}😀${"x".repeat(70)}`,
@@ -321,7 +231,7 @@ function clearUserItem(
   scheduledTaskId?: string,
 ) {
   return {
-    ...importedItem({ role: "user", id, text, ordinal }),
+    ...runlessMessageItem({ role: "user", id, text, ordinal }),
     threadId,
     runId,
     ...(scheduledTaskId === undefined ? {} : { scheduledTaskId }),

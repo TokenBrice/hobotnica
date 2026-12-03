@@ -114,11 +114,12 @@ const make = Effect.gen(function* () {
       const ordinals = forkInheritedRunOrdinals(source.runs, forkCreatedAt);
       const forkOrdinal = ordinals.get(runId);
       if (forkOrdinal === undefined) return undefined;
-      const messages = source.messages.filter((message) => {
-        if (message.streaming) return false;
-        if (message.runId === null) return source.thread.historyOrigin === "v1_import";
-        return (ordinals.get(message.runId) ?? Infinity) <= forkOrdinal;
-      });
+      const messages = source.messages.filter(
+        (message) =>
+          !message.streaming &&
+          message.runId !== null &&
+          (ordinals.get(message.runId) ?? Infinity) <= forkOrdinal,
+      );
       return { thread: source.thread, messages };
     },
   );

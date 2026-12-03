@@ -108,6 +108,46 @@ const driver = ProviderDriverKind.make("codex");
 const providerInstanceId = modelSelection.instanceId;
 const encodeUnknownJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
+it.effect("decodes and replays persisted v1_import thread history metadata", () =>
+  Effect.gen(function* () {
+    const events = yield* EventStore.EventStoreV2;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:legacy-import-replay");
+    const created = testEvents.threadCreated({
+      id: "event:legacy-import-replay",
+      occurredAt: now,
+      payload: threadFixture({
+        id: threadId,
+        projectId: ProjectId.make("project:legacy-import-replay"),
+        title: "Imported thread",
+        providerInstanceId,
+        modelSelection,
+        createdAt: now,
+      }),
+    });
+    yield* events.append({ events: [created] });
+    yield* store.apply(created);
+
+    yield* sql`UPDATE orchestration_events
+      SET payload_json = json_set(payload_json, '$.historyOrigin', 'v1_import')
+      WHERE event_id = ${created.id}`;
+    yield* sql`UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, '$.historyOrigin', 'v1_import')
+      WHERE thread_id = ${threadId}`;
+    const { thread } = yield* store.getThreadRecords(threadId, []);
+    assert.deepEqual(thread, { ...created.payload, historyOrigin: "v1_import" });
+
+    const [recorded] = yield* events.read({ threadId }).pipe(Stream.runCollect);
+    assert.isDefined(recorded);
+    assert.deepEqual(recorded.event, { ...created, payload: thread });
+    yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
+    yield* store.apply(recorded.event);
+    assert.deepEqual((yield* store.getThreadRecords(threadId, [])).thread, thread);
+  }).pipe(Effect.provide(EventStore.layer.pipe(Layer.provideMerge(layerTest)))),
+);
+
 it.effect("A10 SQL task reads follow lifecycle, parent status, and window membership", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -10267,7 +10307,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
-  it.effect("counts history inherited by fork shells, but not by side chats", () =>
+  it.effect("counts only run-backed history inherited by fork shells and excludes side chats", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const now = yield* DateTime.now;
@@ -10382,8 +10422,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       assert.isDefined(targetShell);
       assert.equal(targetShell.itemCount, 0);
-      assert.equal(targetShell.visibleItemCount, 4);
-      assert.equal(targetProjection.visibleTurnItems.length, 4);
+      assert.equal(targetShell.visibleItemCount, 2);
+      assert.deepEqual(
+        targetProjection.visibleTurnItems.map(({ item }) =>
+          item.type === "assistant_message" ? item.text : item.type,
+        ),
+        ["native-run", "fork"],
+      );
+      const snapshot = yield* projectionStore.getThreadSnapshotWindow(targetThreadId, {
+        rowLimit: 2,
+      });
+      assert.deepEqual(snapshot.projection.visibleTurnItems, targetProjection.visibleTurnItems);
 
       const sideChatShell = shell.threads.find((thread) => thread.id === sideChatThreadId);
       assert.equal(sideChatShell?.visibleItemCount, 0);
@@ -11608,63 +11657,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         DELETE FROM orchestration_v2_projection_turn_items
         WHERE run_id IN (${sourceRun1Id}, ${sourceRun2Id})
       `;
-      const importedItemId = "turn-item:projection-fork-source-rollback:legacy-import";
-      yield* sql`
-        INSERT INTO orchestration_v2_projection_turn_items (
-          turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
-          parent_item_id, ordinal, type, status, updated_at, payload_json
-        ) VALUES (
-          ${importedItemId}, ${sourceThreadId}, NULL, NULL, NULL, NULL, NULL, 50,
-          'assistant_message', 'completed', ${nowIso}, ${encodeUnknownJsonString({
-            id: importedItemId,
-            threadId: sourceThreadId,
-            runId: null,
-            nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 50,
-            status: "completed",
-            title: null,
-            startedAt: nowIso,
-            completedAt: nowIso,
-            updatedAt: nowIso,
-            type: "assistant_message",
-            messageId: MessageId.make("message:projection-fork-source-rollback:legacy-import"),
-            text: "legacy import before empty fork",
-            streaming: false,
-            historyOrigin: "v1_import",
-          })}
-        )
-      `;
-      yield* sql`
-        UPDATE orchestration_v2_projection_threads
-        SET payload_json = json_set(payload_json, '$.historyOrigin', 'v1_import')
-        WHERE thread_id = ${sourceThreadId}
-      `;
-      yield* sql`
-        UPDATE orchestration_v2_projection_threads
-        SET payload_json = json_set(payload_json, '$.forkedFrom.runId', ${emptyBoundaryRunId})
-        WHERE thread_id = ${targetThreadId}
-      `;
-      const importedEmptyBoundary = yield* projectionStore.getThreadSnapshotWindow(targetThreadId, {
-        rowLimit: 2,
-      });
-      assert.deepEqual(
-        importedEmptyBoundary.projection.visibleTurnItems.map((row) => [
-          row.visibility,
-          row.sourceThreadId,
-          row.item.type === "assistant_message" ? row.item.text : row.item.type,
-        ]),
-        [
-          ["inherited", sourceThreadId, "legacy import before empty fork"],
-          ["synthetic", sourceThreadId, "fork"],
-          ["local", targetThreadId, "command_execution"],
-          ["local", targetThreadId, "command_execution"],
-        ],
-      );
-
       const sentMessage = { sentMessage: "Milestone status" };
       const htmlRender = {
         htmlRender: { attachmentId: "render", title: "Render title", height: 360 },

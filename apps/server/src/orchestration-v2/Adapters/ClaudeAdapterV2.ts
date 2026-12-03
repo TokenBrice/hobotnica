@@ -265,7 +265,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           resumeThread: Effect.fn("ClaudeAdapterV2.resumeThread")(
             function* (threadInput: {
               readonly providerThread: OrchestrationV2ProviderThread;
-              readonly importedNativeSession?: boolean;
               readonly requireExistingNativeThread?: boolean;
             }) {
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
@@ -291,20 +290,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 const transcript = yield* ctx.ops
                   .claudeTranscriptState(nativeThreadId)
                   .pipe(Effect.orElseSucceed(() => "missing" as const));
-                // Opening a missing imported session would start an empty one under its id.
                 if (
                   transcript === "empty" ||
-                  (transcript === "missing" &&
-                    (threadInput.importedNativeSession === true ||
-                      threadInput.requireExistingNativeThread === true))
+                  (transcript === "missing" && threadInput.requireExistingNativeThread === true)
                 ) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,
                     detail: `Claude session ${nativeThreadId} has no conversation to resume.`,
                   });
                 }
-                // A session imported from the terminal has history but no T3
-                // provider turns; opening it with sessionId fails "already in use".
+                // A transcript can predate this process, so resume instead of opening its ID again.
                 if (transcript === "conversation") {
                   yield* Ref.update(openedNativeThreads, (current) =>
                     current.has(nativeThreadId) ? current : new Set(current).add(nativeThreadId),

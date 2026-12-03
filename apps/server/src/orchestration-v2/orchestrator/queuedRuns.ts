@@ -75,7 +75,6 @@ type QueuedRunsDeps = OrchestratorServices &
 export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
   const {
     commandPolicy,
-    contextHandoffService,
     dispatchWithReceiptEffect,
     effectOutbox,
     emitQueuedRunCancellation,
@@ -91,7 +90,6 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     providerSwitchService,
     quotaProviders,
     readCommandProjection,
-    readHandoffItems,
     readSwitchHandoffItems,
     prepareSwitchHandoff,
     runtimePolicy,
@@ -778,7 +776,6 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
           }
         : queuedProviderThread;
       const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(mapQueuedStartError);
-      const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
       const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
       const targetLastCompletedRun = lastDeliveredRunForProviderThread(
         projection,
@@ -798,10 +795,6 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                 run.ordinal <= latestHandoffRun.ordinal,
             );
       const needsFullContext = deliveryProviderThread.nativeThreadRef === null;
-      const legacyImportItems =
-        projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
-          ? yield* readHandoffItems(threadId, [null])
-          : [];
       const transferId =
         coveredRuns.length === 0
           ? null
@@ -838,24 +831,9 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                 coveredRuns,
                 needsFullContext,
                 contextBoundary,
-                legacyItems: latestCompletedRun === undefined ? [] : legacyImportItems,
               }),
               now,
             }).pipe(mapQueuedStartError);
-      const legacyImportRecoveryHandoff =
-        latestCompletedRun === undefined && needsFullContext && legacyImportItems.length > 0
-          ? yield* contextHandoffService
-              .prepareLegacyImport({
-                threadId,
-                targetRunId: queuedRun.id,
-                toProviderThreadId: queuedProviderThread.id,
-                toProviderInstanceId: queuedRun.providerInstanceId,
-                items: legacyImportItems,
-                createdAt: now,
-              })
-              .pipe(mapQueuedStartError)
-          : null;
-      const activeHandoff = handoff ?? legacyImportRecoveryHandoff;
       const executionCwd =
         storedCheckpointScope !== undefined &&
         storedCheckpointScope.cwd === projection.thread.worktreePath
@@ -905,10 +883,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         status: deliveryProviderThread.status === "error" ? "error" : "not_loaded",
         firstRunOrdinal: queuedProviderThread.firstRunOrdinal ?? ordinal,
         lastRunOrdinal: ordinal,
-        handoffIds: appendContextHandoffId(
-          appendContextHandoffId(queuedProviderThread.handoffIds, handoff?.id ?? null),
-          legacyImportRecoveryHandoff?.id ?? null,
-        ),
+        handoffIds: appendContextHandoffId(queuedProviderThread.handoffIds, handoff?.id ?? null),
         updatedAt: now,
       };
       // Resume can clear the hold before the stopped run ends; its Stop marker still makes the drain explicit.
@@ -933,7 +908,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         status: "starting",
         queuePosition: null,
         startedAt: null,
-        contextHandoffId: activeHandoff?.id ?? null,
+        contextHandoffId: handoff?.id ?? null,
         ...wakeWorkStartedAt(
           projection,
           {
@@ -990,15 +965,15 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         startedAt: now,
         completedAt: now,
         updatedAt: now,
-        ...(activeHandoff === null ? modelSwitchSince(projection, queuedRun.modelSelection) : {}),
+        ...(handoff === null ? modelSwitchSince(projection, queuedRun.modelSelection) : {}),
       };
       const handoffTurnItem: OrchestrationV2TurnItem | null =
-        activeHandoff === null
+        handoff === null
           ? null
           : {
               id: idAllocator.derive.runSignalTurnItem({
                 runId: queuedRun.id,
-                signal: `context-handoff:${activeHandoff.id}`,
+                signal: `context-handoff:${handoff.id}`,
               }),
               threadId,
               runId: queuedRun.id,
@@ -1014,9 +989,9 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
               completedAt: now,
               updatedAt: now,
               type: "handoff",
-              contextHandoffId: activeHandoff.id,
-              fromProviderThreadIds: activeHandoff.fromProviderThreadIds,
-              toProviderThreadId: activeHandoff.toProviderThreadId,
+              contextHandoffId: handoff.id,
+              fromProviderThreadIds: handoff.fromProviderThreadIds,
+              toProviderThreadId: handoff.toProviderThreadId,
               fromProviderInstanceIds: Array.from(
                 new Set(coveredRuns.map((run) => run.providerInstanceId)),
               ),
@@ -1030,8 +1005,8 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                 ).values(),
               ),
               toModel: queuedRun.modelSelection.model,
-              strategy: activeHandoff.strategy,
-              summary: activeHandoff.summaryText,
+              strategy: handoff.strategy,
+              summary: handoff.summaryText,
             };
       const executionIdentityEvents: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> =
         reusableCheckpointScope === undefined ||
@@ -1134,18 +1109,6 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                   providerInstanceId: queuedRun.providerInstanceId,
                   occurredAt: now,
                   payload: handoff,
-                },
-              ]),
-          ...(legacyImportRecoveryHandoff === null
-            ? []
-            : [
-                {
-                  type: "context-handoff.updated" as const,
-                  threadId,
-                  runId: queuedRun.id,
-                  providerInstanceId: queuedRun.providerInstanceId,
-                  occurredAt: now,
-                  payload: legacyImportRecoveryHandoff,
                 },
               ]),
           ...(supersededForkTransfer === undefined

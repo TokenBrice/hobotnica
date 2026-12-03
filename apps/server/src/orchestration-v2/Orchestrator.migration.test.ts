@@ -13,47 +13,6 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { applyToProjection } from "./ProjectionStore.ts";
 
-import { shouldPrepareLegacyImportHandoff } from "./orchestrator/helpers.ts";
-
-it("reissues imported context until a V2 run completes", () => {
-  assert.isTrue(
-    shouldPrepareLegacyImportHandoff({
-      historyOrigin: "v1_import",
-      hasCompletedRun: false,
-      legacyImportItemCount: 2,
-    }),
-  );
-  assert.isFalse(
-    shouldPrepareLegacyImportHandoff({
-      historyOrigin: "v1_import",
-      hasCompletedRun: false,
-      legacyImportItemCount: 2,
-      hasNativeHistory: true,
-    }),
-  );
-  assert.isFalse(
-    shouldPrepareLegacyImportHandoff({
-      historyOrigin: "v1_import",
-      hasCompletedRun: true,
-      legacyImportItemCount: 2,
-    }),
-  );
-  assert.isFalse(
-    shouldPrepareLegacyImportHandoff({
-      historyOrigin: undefined,
-      hasCompletedRun: false,
-      legacyImportItemCount: 2,
-    }),
-  );
-  assert.isFalse(
-    shouldPrepareLegacyImportHandoff({
-      historyOrigin: "v1_import",
-      hasCompletedRun: false,
-      legacyImportItemCount: 0,
-    }),
-  );
-});
-
 it("replays historical turn checkpoint events as no-ops", () => {
   const threadId = ThreadId.make("thread");
   const runId = RunId.make("run");

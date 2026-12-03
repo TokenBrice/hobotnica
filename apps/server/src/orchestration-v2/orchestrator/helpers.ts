@@ -947,20 +947,6 @@ export function pendingMergeBackTransfersForThread(
   );
 }
 
-export function shouldPrepareLegacyImportHandoff(input: {
-  readonly hasNativeHistory?: boolean;
-  readonly hasCompletedRun: boolean;
-  readonly historyOrigin: OrchestrationV2AppThread["historyOrigin"];
-  readonly legacyImportItemCount: number;
-}): boolean {
-  return (
-    input.historyOrigin === "v1_import" &&
-    !input.hasNativeHistory &&
-    !input.hasCompletedRun &&
-    input.legacyImportItemCount > 0
-  );
-}
-
 export function appendContextHandoffId(
   handoffIds: OrchestrationV2ProviderThread["handoffIds"],
   handoffId: OrchestrationV2ContextHandoff["id"] | null,

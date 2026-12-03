@@ -254,14 +254,13 @@ describe("ClaudeAdapterV2 resumeThread", () => {
         });
         assert.equal(missing.nativeThreadRef?.nativeId, "native-thread-missing");
 
-        // An imported session's history lives only in its transcript.
-        const missingImport = yield* Effect.flip(
+        const missingRequiredThread = yield* Effect.flip(
           runtime.resumeThread({
             providerThread: { ...missing, id: providerThread.id },
-            importedNativeSession: true,
+            requireExistingNativeThread: true,
           }),
         );
-        assert.equal(missingImport._tag, "ProviderAdapterResumeThreadError");
+        assert.equal(missingRequiredThread._tag, "ProviderAdapterResumeThreadError");
       }),
     ).pipe(
       Effect.provide(

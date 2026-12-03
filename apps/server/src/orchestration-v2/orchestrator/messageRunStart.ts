@@ -42,7 +42,6 @@ import {
   FRESH_CONTEXT_DETACH_REASON,
   type OrchestratorDispatchCommand,
   WORKSPACE_PREPARATION_INPUT,
-  appendContextHandoffId,
   consumedProviderHandoffTransfer,
   contextSourcePointForRun,
   forkTransferSupersededEvent,
@@ -53,7 +52,6 @@ import {
   providerThreadForRun,
   rootProviderThreadsForProvider,
   sessionsReleasedByFreshContext,
-  shouldPrepareLegacyImportHandoff,
   uniqueSessions,
   wakeWorkStartedAt,
 } from "./helpers.ts";
@@ -189,12 +187,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     const ordinal = nextRunOrdinal(projection);
     const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
-    const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
     const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
-    const legacyImportItems =
-      projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
-        ? yield* readHandoffItems(command.threadId, [null])
-        : [];
     const isProviderSwitch =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
@@ -284,24 +277,6 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
           driver: adapter.driver,
           nativeThreadId: `pending:${runId}`,
         });
-      const legacyImportHandoff = shouldPrepareLegacyImportHandoff({
-        hasNativeHistory:
-          activeProviderThread !== undefined && activeProviderThread.nativeThreadRef !== null,
-        historyOrigin: projection.thread.historyOrigin,
-        hasCompletedRun: latestCompletedRun !== undefined,
-        legacyImportItemCount: legacyImportItems.length,
-      })
-        ? yield* contextHandoffService
-            .prepareLegacyImport({
-              threadId: command.threadId,
-              targetRunId: runId,
-              toProviderThreadId: providerThreadId,
-              toProviderInstanceId: modelSelection.instanceId,
-              items: legacyImportItems,
-              createdAt: now,
-            })
-            .pipe(mapDispatchError(command))
-        : null;
       const providerThread: OrchestrationV2ProviderThread =
         reusableProviderThread === undefined
           ? {
@@ -316,7 +291,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
               status: "not_loaded",
               firstRunOrdinal: ordinal,
               lastRunOrdinal: ordinal,
-              handoffIds: legacyImportHandoff === null ? [] : [legacyImportHandoff.id],
+              handoffIds: [],
               forkedFrom: null,
               createdAt: now,
               updatedAt: now,
@@ -325,10 +300,6 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
               ...reusableProviderThread,
               providerSessionId,
               lastRunOrdinal: ordinal,
-              handoffIds: appendContextHandoffId(
-                reusableProviderThread.handoffIds,
-                legacyImportHandoff?.id ?? null,
-              ),
               updatedAt: now,
             };
       const attemptId = idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
@@ -372,7 +343,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
         requestedAt: now,
         startedAt: null,
         completedAt: null,
-        contextHandoffId: legacyImportHandoff?.id ?? null,
+        contextHandoffId: null,
         ...runContinuationFields(command),
         ...(dispatchMode.type === "defer_start" && dispatchMode.workspaceStrategy !== undefined
           ? { workspacePreparation: dispatchMode.workspaceStrategy }
@@ -418,7 +389,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
         updatedAt: now,
         ...userTurnItemFields({ command, text: dispatchText }),
         ...(freshContext ? { freshContext: true } : {}),
-        ...(run.contextHandoffId === null ? modelSwitchSince(projection, modelSelection) : {}),
+        ...modelSwitchSince(projection, modelSelection),
       };
       const preparationTurnItem: OrchestrationV2TurnItem | null =
         dispatchMode.type === "defer_start"
@@ -453,16 +424,6 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
         occurredAt: now,
         payload: providerThread,
       });
-      if (legacyImportHandoff !== null) {
-        yield* emitEvent({
-          type: "context-handoff.updated",
-          threadId: command.threadId,
-          runId,
-          providerInstanceId: modelSelection.instanceId,
-          occurredAt: now,
-          payload: legacyImportHandoff,
-        });
-      }
       yield* emitEvent({
         type: "run.created",
         threadId: command.threadId,
@@ -775,15 +736,10 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
               createdAt: now,
             })
             .pipe(mapDispatchError(command));
-    // Without a source run the digest covers the parent's whole history: inherited fork rows
-    // first, so the cap truncates them first, then imported and run items.
-    const sideChatParentRunIds = [
-      // Queued messages have not reached the main thread yet.
-      ...sourceRunsAfterFork.filter((run) => run.status !== "queued").map((run) => run.id),
-      ...(sourceRun === null && sourceProjection?.thread.historyOrigin === "v1_import"
-        ? [null]
-        : []),
-    ];
+    // Queued messages have not reached the main thread yet.
+    const sideChatParentRunIds = sourceRunsAfterFork
+      .filter((run) => run.status !== "queued")
+      .map((run) => run.id);
     const sideChatParentItems =
       !sideChatFork || sourceProjection === null
         ? []
@@ -838,7 +794,6 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
             coveredRuns: providerSwitchCoveredRuns,
             needsFullContext: providerSwitchNeedsFullContext,
             contextBoundary,
-            legacyItems: latestCompletedRun === undefined ? [] : legacyImportItems,
           });
     const providerSwitchTransferId =
       providerSwitchCoveredRuns.length === 0 || latestHandoffRun === undefined
@@ -877,23 +832,6 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
             items: providerSwitchItems,
             now,
           }).pipe(mapDispatchError(command));
-    const legacyImportRecoveryHandoff =
-      isProviderSwitch &&
-      !canResumeAcrossInstances &&
-      ensuredProviderThread.nativeThreadRef === null &&
-      latestCompletedRun === undefined &&
-      legacyImportItems.length > 0
-        ? yield* contextHandoffService
-            .prepareLegacyImport({
-              threadId: command.threadId,
-              targetRunId: runId,
-              toProviderThreadId: ensuredProviderThread.id,
-              toProviderInstanceId: modelSelection.instanceId,
-              items: legacyImportItems,
-              createdAt: now,
-            })
-            .pipe(mapDispatchError(command))
-        : null;
     const providerThread: OrchestrationV2ProviderThread = {
       ...ensuredProviderThread,
       status: ensuredProviderThread.status === "error" ? "error" : "active",
@@ -901,12 +839,9 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
       lastRunOrdinal: ordinal,
       handoffIds: [
         ...ensuredProviderThread.handoffIds,
-        ...[
-          portableForkHandoff,
-          sideChatContextHandoff,
-          providerSwitchHandoff,
-          legacyImportRecoveryHandoff,
-        ].flatMap((handoff) => (handoff === null ? [] : [handoff.id])),
+        ...[portableForkHandoff, sideChatContextHandoff, providerSwitchHandoff].flatMap((handoff) =>
+          handoff === null ? [] : [handoff.id],
+        ),
       ],
       updatedAt: now,
     };
@@ -947,11 +882,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
       requestedAt: now,
       startedAt: null,
       completedAt: null,
-      contextHandoffId:
-        portableForkHandoff?.id ??
-        providerSwitchHandoff?.id ??
-        legacyImportRecoveryHandoff?.id ??
-        null,
+      contextHandoffId: portableForkHandoff?.id ?? providerSwitchHandoff?.id ?? null,
       ...runContinuationFields(command),
       ...(dispatchMode.type === "defer_start" && dispatchMode.workspaceStrategy !== undefined
         ? { workspacePreparation: dispatchMode.workspaceStrategy }
@@ -1134,16 +1065,6 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
         providerInstanceId: modelSelection.instanceId,
         occurredAt: now,
         payload: sideChatContextHandoff,
-      });
-    }
-    if (legacyImportRecoveryHandoff !== null) {
-      yield* emitEvent({
-        type: "context-handoff.updated",
-        threadId: command.threadId,
-        runId,
-        providerInstanceId: modelSelection.instanceId,
-        occurredAt: now,
-        payload: legacyImportRecoveryHandoff,
       });
     }
     if (

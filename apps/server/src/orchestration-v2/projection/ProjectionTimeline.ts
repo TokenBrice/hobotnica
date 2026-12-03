@@ -61,7 +61,6 @@ import {
   encodeIdList,
   encodeTimelineSources,
   inheritedRunFork,
-  isInheritedTurnItem,
   isMessageId,
   makeForkMarkerTurnItem,
 } from "./helpers.ts";
@@ -390,11 +389,8 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
           ...source.local.filter(
             (row) =>
               isInheritedVisible(row.item) &&
-              isInheritedTurnItem({
-                historyOrigin: source.records.thread.historyOrigin,
-                itemRunId: row.item.runId,
-                inheritedRunIds,
-              }),
+              row.item.runId !== null &&
+              inheritedRunIds.has(row.item.runId),
           ),
         ].map((row) => ({ ...row, visibility: "inherited" }));
       }

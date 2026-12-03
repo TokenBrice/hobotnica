@@ -135,7 +135,7 @@ it.effect("resets a fork's order, settle and delegation state but keeps its orig
     assert.isNull(result.targetThread.activeOrderKey);
     assert.isNull(result.targetThread.autoSettleDisabledAt);
     assert.isUndefined(result.targetThread.delegatedFrom);
-    assert.equal(result.targetThread.historyOrigin, "v1_import");
+    assert.isUndefined(result.targetThread.historyOrigin);
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
     assert.deepEqual(result.targetThread.tags, ["private"]);
     assert.equal(result.targetThread.projectId, sourceThread.projectId);
