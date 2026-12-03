@@ -420,7 +420,6 @@ export function summarizeFleet(
   let total = 0;
 
   for (const agent of agents) {
-    if (agent.isSynthesis) continue;
     total++;
     const childShell =
       agent.childThreadId !== null ? (threadsById?.[agent.childThreadId] ?? null) : null;

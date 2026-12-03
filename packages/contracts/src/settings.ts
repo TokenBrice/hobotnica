@@ -1256,10 +1256,11 @@ const UsageHistoryRetentionDays = Schema.Union([
   Schema.Literal("unlimited"),
 ]);
 
+/** Replay-only: decodes waves admitted with a synthesis seat before that seat was removed. */
 export const WaveSynthesisStartPolicy = Schema.Literals(["all_succeeded", "all_settled"]);
 export const WaveWakePolicy = Schema.Literals(["all_settled", "first_failure_or_all", "each"]);
 
-/** Primary seats in one wave or team roster; a wave stores one more member for its synthesis seat. */
+/** Seats in one wave or team roster; waves recorded with a legacy synthesis seat hold one more. */
 export const MAX_WAVE_SEATS = 100;
 export const MAX_WAVE_MEMBERS = MAX_WAVE_SEATS + 1;
 /** `wakePolicy: "each"` queues one parent wake per seat, so larger waves must batch. */

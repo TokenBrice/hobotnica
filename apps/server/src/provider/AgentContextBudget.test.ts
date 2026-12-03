@@ -205,7 +205,7 @@ it.effect("agent context stays within the committed budget", () =>
     const wave = advertisedTools.find((tool) => tool.name === "delegate_wave");
     expect(wave).toBeDefined();
     expect(
-      JSON.stringify(wave?.inputSchema.properties?.synthesis).match(/WaveTaskTarget/g),
+      JSON.stringify(wave?.inputSchema.properties?.tasks).match(/WaveTaskTarget/g),
     ).toHaveLength(1);
     expect(toolListBytes(advertisedTools)).toBeLessThanOrEqual(budget.mcpToolListJsonBytes);
   }).pipe(Effect.provide(layerAdvertisedTools)),

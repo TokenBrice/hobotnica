@@ -184,7 +184,7 @@ interface DelegatedWakeResult {
 
 const MAX_SUMMARY_EXCERPT_UNITS = 1_500;
 // Below this even share per seat, excerpts stop being useful and a wave wake lists pointers only.
-export const MIN_USEFUL_EXCERPT_BYTES = 256;
+const MIN_USEFUL_EXCERPT_BYTES = 256;
 export const WAVE_PAGE_HINT = "Page full outcomes with task_status({ waveId, cursor }).";
 
 /** The longest prefix of `text`, at most `maxUnits` UTF-16 units and never splitting a pair, that `fits`. */
@@ -210,7 +210,7 @@ export function longestExcerpt(
   return best;
 }
 
-export function shareBytesEvenly<T>(
+function shareBytesEvenly<T>(
   items: ReadonlyArray<T>,
   budget: number,
   fullCost: (item: T) => number,
@@ -226,7 +226,7 @@ export function shareBytesEvenly<T>(
   return remaining;
 }
 
-export const statusCounts = (statuses: ReadonlyArray<string>) => {
+const statusCounts = (statuses: ReadonlyArray<string>) => {
   const counts: Record<string, number> = { total: statuses.length };
   for (const status of statuses) counts[status] = (counts[status] ?? 0) + 1;
   return counts;

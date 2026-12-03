@@ -1,7 +1,6 @@
 import type {
   WireOrchestrationV2AssistantMessageTurnItem,
   WireOrchestrationV2DynamicToolTurnItem,
-  WireOrchestrationV2DomainEvent,
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2SubagentTurnItem,
   WireOrchestrationV2ThreadProjection,
@@ -19,7 +18,6 @@ import { applyThreadStreamItem, createInitialActiveThreadState } from "../state/
 import { CommandRow } from "./CommandRow.tsx";
 import { Timeline } from "./Timeline.tsx";
 import { FleetRail } from "./FleetRail.tsx";
-import { resolveCompareCandidateKeys, selectThreadFleet } from "../state/fleetReducer.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:01:00.000Z";
@@ -2008,7 +2006,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(groupEl?.textContent).toContain("Plan · ✓ Audit → ◉ Implement");
   });
 
-  it("shows launched synthesis in Fleet with live settlement and primary-only comparison", () => {
+  it("replays a legacy synthesis event as a no-op and lists that seat as an ordinary member", () => {
     const threadId = "parent";
     const waveId = "wave:test";
     const parentRunId = "run-1";
@@ -2024,10 +2022,10 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       providerThreadId: null,
       childThreadId: id,
       nativeTaskRef: null,
-      title: id === "synthesis" ? "Combine findings" : id,
+      title: id === "legacy" ? "Combine findings" : id,
       model: "gpt-5.4",
       modelSelection: { instanceId: "codex", model: "gpt-5.4" },
-      status: id === "synthesis" ? ("running" as const) : ("completed" as const),
+      status: id === "legacy" ? ("running" as const) : ("completed" as const),
       prompt: "Review",
       result: null,
       startedAt: T0,
@@ -2038,136 +2036,37 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     });
     const projection = {
       ...makeProjection(threadId, []),
-      subagents: ["primary-a", "primary-b", "synthesis"].map(makeTask),
-      waveSynthesis: {
-        [waveId]: { parentRunId, seatIndex: 2, createdAt: T0, status: "waiting" as const },
-      },
+      subagents: ["primary-a", "primary-b", "legacy"].map(makeTask),
     };
     const openCompareWithKeys = vi.fn();
     const state = { ...createInitialActiveThreadState(), threadId, projection };
-    const apply = (sequence: number, event: WireOrchestrationV2DomainEvent) =>
-      applyThreadStreamItem(state, threadId, { kind: "event", sequence, event });
-    const scheduled = apply(1, {
-      id: "release",
-      type: "wave.synthesis.updated",
-      threadId,
-      runId: parentRunId,
-      occurredAt: T0,
-      payload: { waveId, seatIndex: 2, status: "scheduled" },
-    });
-    expect(scheduled.projection?.waveSynthesis?.[waveId]?.status).toBe("scheduled");
-    const launched = applyThreadStreamItem(scheduled, threadId, {
+    const replayed = applyThreadStreamItem(state, threadId, {
       kind: "event",
-      sequence: 2,
+      sequence: 1,
       event: {
-        id: "launch",
-        type: "wave.member.launched",
+        id: "release",
+        type: "wave.synthesis.updated",
         threadId,
         runId: parentRunId,
         occurredAt: T0,
-        payload: { waveId, seatIndex: 2, taskId: "synthesis", childThreadId: "synthesis" },
+        payload: { waveId, seatIndex: 2, status: "scheduled" },
       },
     });
-    expect(launched.projection?.waveSynthesis?.[waveId]).toMatchObject({
-      status: "running",
-      taskId: "synthesis",
-    });
+    expect(replayed.projection?.subagents).toBe(projection.subagents);
     useCockpitStore.setState({
       activeThreadId: threadId,
-      activeThread: launched,
+      activeThread: replayed,
       openCompareWithKeys,
     });
     act(() => root.render(<FleetRail threadId={threadId} />));
-    expect(container.textContent).toContain("Synthesis · Combine findings");
+    expect(container.textContent).toContain("Combine findings");
+    expect(container.textContent).not.toContain("Synthesis");
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="Compare Wave 1"]')!.click());
-    expect(openCompareWithKeys).toHaveBeenCalledWith(threadId, ["primary-a", "primary-b"]);
-    expect(
-      resolveCompareCandidateKeys(selectThreadFleet(useCockpitStore.getState(), threadId), []),
-    ).toEqual(["primary-a", "primary-b"]);
-    const settled = applyThreadStreamItem(launched, threadId, {
-      kind: "event",
-      sequence: 3,
-      event: {
-        id: "settle",
-        type: "wave.member.settled",
-        threadId,
-        runId: parentRunId,
-        occurredAt: T1,
-        payload: { waveId, seatIndex: 2, status: "completed" },
-      },
-    });
-    expect(settled.projection?.waveSynthesis?.[waveId]?.status).toBe("completed");
-  });
-
-  it("anchors an unlaunched synthesis wave to its run and preserves scroll on a non-top insertion", async () => {
-    const threadId = "thread-synthesis-anchor";
-    const waveId = "wave:synthesis";
-    const first = makeUserRow(threadId, "u-1", 1, "Delegate work");
-    const second = makeUserRow(threadId, "u-2", 2, "Later visible item");
-    const rows = [first, { ...second, item: { ...second.item, runId: "run-2" } }];
-    const projection = makeProjection(threadId, rows);
-    useCockpitStore.setState({
-      activeThreadId: threadId,
-      activeThread: { ...createInitialActiveThreadState(), threadId, projection },
-    });
-    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
-    const scroller = container.querySelector<HTMLDivElement>(".overflow-y-auto")!;
-    let growth = 0;
-    Object.defineProperty(scroller, "scrollHeight", { get: () => 1200 + growth });
-    Object.defineProperty(scroller, "clientHeight", { value: 400 });
-    const firstAnchor = container.querySelector<HTMLElement>(
-      `[data-scroll-anchor="${threadId}:u-1"]`,
-    )!;
-    const secondAnchor = container.querySelector<HTMLElement>(
-      `[data-scroll-anchor="${threadId}:u-2"]`,
-    )!;
-    vi.spyOn(firstAnchor, "getBoundingClientRect").mockImplementation(
-      () => new DOMRect(0, -scroller.scrollTop, 400, 150),
-    );
-    vi.spyOn(secondAnchor, "getBoundingClientRect").mockImplementation(
-      () => new DOMRect(0, 220 + growth - scroller.scrollTop, 400, 200),
-    );
-    act(() => {
-      scroller.scrollTop = 200;
-      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
-    });
-    growth = 60;
-    const seat = {
-      brief: "Review",
-      modelSelection: projection.thread.modelSelection,
-      runtimeMode: "full-access" as const,
-      interactionMode: "default" as const,
-    };
-    await act(async () => {
-      useCockpitStore.setState((state) => ({
-        activeThread: applyThreadStreamItem(state.activeThread, threadId, {
-          kind: "event",
-          sequence: 1,
-          event: {
-            type: "wave.created",
-            id: "event:create-wave",
-            threadId,
-            runId: "run-1",
-            occurredAt: T1,
-            payload: {
-              waveId,
-              parentNodeId: "root",
-              clientRequestId: "request",
-              fingerprint: "hash",
-              maxParallel: 1,
-              wakePolicy: "all_settled",
-              synthesisStartPolicy: "all_succeeded",
-              members: [0, 1, 2].map((index) => ({ ...seat, seatId: `${waveId}:${index}` })),
-            },
-          },
-        }),
-      }));
-    });
-    expect(scroller.scrollTop).toBe(260);
-    expect(firstAnchor.nextElementSibling?.getAttribute("data-scroll-anchor")).toBe(
-      `wave:${waveId}`,
-    );
-    expect(firstAnchor.nextElementSibling?.textContent).toContain("Waiting for primary seats");
+    expect(openCompareWithKeys).toHaveBeenCalledWith(threadId, [
+      "primary-a",
+      "primary-b",
+      "legacy",
+    ]);
   });
 
   it("preserves scroll anchor inside useLayoutEffect after loadOlderHistory commits prepended rows", async () => {

@@ -2351,21 +2351,8 @@ export const OrchestrationV2WaveSeat = Schema.Struct({
 export type OrchestrationV2WaveSeat = typeof OrchestrationV2WaveSeat.Type;
 
 const WaveMemberOutcome = Schema.Literals(["completed", "failed", "cancelled", "interrupted"]);
-const WaveSynthesisSkipReason = Schema.Literals(["primary_unsuccessful", "parent_stopped"]);
-
-export const OrchestrationV2WaveSynthesis = Schema.Struct({
-  parentRunId: RunId,
-  seatIndex: NonNegativeInt,
-  createdAt: IsoDateTime,
-  title: Schema.optionalKey(Schema.String),
-  status: Schema.Union([
-    Schema.Literals(["waiting", "scheduled", "running", "skipped"]),
-    WaveMemberOutcome,
-  ]),
-  reason: Schema.optionalKey(WaveSynthesisSkipReason),
-  taskId: Schema.optionalKey(NodeId),
-});
-export type OrchestrationV2WaveSynthesis = typeof OrchestrationV2WaveSynthesis.Type;
+/** Synthesis seats were removed; these literals only decode waves and events recorded before. */
+const LegacyWaveSynthesisSkipReason = Schema.Literals(["primary_unsuccessful", "parent_stopped"]);
 
 const WaveCreatedPayload = Schema.Struct({
   waveId: Schema.String,
@@ -2377,6 +2364,7 @@ const WaveCreatedPayload = Schema.Struct({
   maxParallel: PositiveInt,
   wakePolicy: WaveWakePolicy,
   parentNodeId: NodeId,
+  /** Set only on waves admitted with a synthesis seat before that seat was removed. */
   synthesisStartPolicy: Schema.optionalKey(WaveSynthesisStartPolicy),
   contextForkPin: Schema.optionalKey(Schema.NullOr(DelegatedContextPin)),
   members: Schema.Array(
@@ -2387,6 +2375,7 @@ export type OrchestrationV2WaveCreated = typeof WaveCreatedPayload.Type;
 
 const waveEventPayloads = {
   "wave.created": WaveCreatedPayload,
+  // Replay-only: the server no longer emits this event.
   "wave.synthesis.updated": Schema.Union([
     Schema.Struct({
       waveId: Schema.String,
@@ -2397,7 +2386,7 @@ const waveEventPayloads = {
       waveId: Schema.String,
       seatIndex: NonNegativeInt,
       status: Schema.Literal("skipped"),
-      reason: WaveSynthesisSkipReason,
+      reason: LegacyWaveSynthesisSkipReason,
     }),
   ]),
   "wave.member.launched": Schema.Struct({
@@ -2651,7 +2640,6 @@ export type RunLedgerRollup = typeof RunLedgerRollup.Type;
 export const OrchestrationV2ThreadProjection = Schema.Struct({
   runLedger: Schema.optionalKey(RunLedgerRollup),
   waveRunLedgers: Schema.optionalKey(Schema.Record(Schema.String, RunLedgerRollup)),
-  waveSynthesis: Schema.optionalKey(Schema.Record(Schema.String, OrchestrationV2WaveSynthesis)),
   thread: OrchestrationV2AppThread,
   runs: Schema.Array(OrchestrationV2Run),
   attempts: Schema.Array(OrchestrationV2RunAttempt),
@@ -4311,15 +4299,6 @@ export const OrchestrationV2Command = Schema.Union([
   RuntimeRequestRespondCommand,
   ThreadUserInputDismissCommand,
   Schema.Struct({
-    type: Schema.Literal("thread.merge_back"),
-    ...OrchestrationV2CreationFields,
-    commandId: CommandId,
-    sourceThreadId: ThreadId,
-    targetThreadId: ThreadId,
-    sourcePoint: OrchestrationV2ThreadForkSourcePoint,
-    createdAt: Schema.optional(Schema.DateTimeUtc),
-  }),
-  Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
     forkLatestStable: Schema.optionalKey(Schema.Literal(true)),
     wakeGroup: Schema.optionalKey(DelegatedWakeGroup),
@@ -4419,13 +4398,6 @@ const OrchestrationV2InternalCommand = Schema.Union([
         title: Schema.optional(TrimmedNonEmptyString),
         maxParallel: PositiveInt,
         wakePolicy: WaveWakePolicy,
-        synthesis: Schema.optionalKey(
-          Schema.Struct({
-            ...OrchestrationV2WaveSeat.fields,
-            startPolicy: WaveSynthesisStartPolicy,
-            quotaPoolRouting: Schema.optionalKey(DelegatedQuotaPoolRouting),
-          }),
-        ),
         seats: Schema.Array(
           Schema.Struct({
             ...OrchestrationV2WaveSeat.fields,
@@ -4435,10 +4407,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
       }).check(
         Schema.makeFilter(
           (manifest) =>
-            waveBriefBytes([
-              ...manifest.seats,
-              ...(manifest.synthesis ? [manifest.synthesis] : []),
-            ]) <= MAX_WAVE_TOTAL_BRIEF_BYTES ||
+            waveBriefBytes(manifest.seats) <= MAX_WAVE_TOTAL_BRIEF_BYTES ||
             `A wave's seat briefs can total at most ${MAX_WAVE_TOTAL_BRIEF_BYTES} UTF-8 bytes.`,
         ),
       ),

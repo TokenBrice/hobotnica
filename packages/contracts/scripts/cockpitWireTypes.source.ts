@@ -234,7 +234,6 @@ import type {
   OrchestrationV2TurnItemStatus,
   OrchestrationV2UserInputQuestion,
   OrchestrationV2UserMessageInputIntent,
-  OrchestrationV2WaveSynthesis,
   OrchestrationV2WebSearchResult,
   OrchestrationV2WorkflowAgent,
   OrchestrationV2WorkflowOrigin,
@@ -1075,7 +1074,6 @@ export type WireOrchestrationV2ProjectedTurnItem = JsonEmitted<
   typeof OrchestrationV2ProjectedTurnItem
 >;
 export type WireRunLedgerRollup = JsonEmitted<typeof RunLedgerRollup>;
-export type WireOrchestrationV2WaveSynthesis = JsonEmitted<typeof OrchestrationV2WaveSynthesis>;
 export type WireOrchestrationV2ThreadProjection = JsonEmitted<
   typeof OrchestrationV2ThreadProjection
 >;

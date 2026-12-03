@@ -365,9 +365,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
               statusRingClass="ring-[var(--surface-rail)]"
             />
             <span className="min-w-0 flex-1 truncate text-ui font-medium text-[var(--ink-primary)]/90">
-              {agent.isSynthesis === true && agent.title !== "Synthesis"
-                ? `Synthesis · ${agent.title}`
-                : agent.title}
+              {agent.title}
             </span>
             {isPinned ? (
               <Pin
@@ -452,21 +450,19 @@ const FleetAgentRow = memo(function FleetAgentRow({
                     </button>
                   ) : null}
 
-                  {!agent.isSynthesis ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onTogglePin(agent.key);
-                        setMenuOpen(false);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
-                    >
-                      <Pin className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                      <span>{isPinned ? "Unpin from compare" : "Pin for compare"}</span>
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onTogglePin(agent.key);
+                      setMenuOpen(false);
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
+                  >
+                    <Pin className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
+                    <span>{isPinned ? "Unpin from compare" : "Pin for compare"}</span>
+                  </button>
 
                   <button
                     type="button"
@@ -719,11 +715,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const subagentsCache = useCockpitStore(
     (state) => state.threadSubagentsByThreadId[threadId] ?? null,
   );
-  const waveSynthesis = useCockpitStore((state) =>
-    state.activeThread.threadId === threadId
-      ? state.activeThread.projection?.waveSynthesis
-      : undefined,
-  );
   const projectedThread = useCockpitStore((state) =>
     state.activeThread.threadId === threadId
       ? (state.activeThread.projection?.thread ?? null)
@@ -792,15 +783,15 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
 
   const [lastRevealedHighlightId, setLastRevealedHighlightId] = useState<string | null>(null);
   const allWaves = useMemo(
-    () => groupFleetAgentsByWave(allAgents, "all", shellThreadsById, waveSynthesis),
-    [allAgents, shellThreadsById, waveSynthesis],
+    () => groupFleetAgentsByWave(allAgents, "all", shellThreadsById),
+    [allAgents, shellThreadsById],
   );
   const rawWaves = useMemo(
     () =>
       filterSelection.mode === "all"
         ? allWaves
-        : groupFleetAgentsByWave(allAgents, filterSelection.mode, shellThreadsById, waveSynthesis),
-    [allAgents, allWaves, filterSelection.mode, shellThreadsById, waveSynthesis],
+        : groupFleetAgentsByWave(allAgents, filterSelection.mode, shellThreadsById),
+    [allAgents, allWaves, filterSelection.mode, shellThreadsById],
   );
   const highlightedExistsInAll =
     highlightedWaveId !== null && allWaves.some((wave) => wave.waveId === highlightedWaveId);
@@ -837,7 +828,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     const defaultExpanded =
       filter !== "all" ||
       index === 0 ||
-      wave.synthesis?.agent?.isActive === true ||
       wave.activeCount > 0 ||
       wave.needsYouCount > 0 ||
       wave.pausedCount > 0;
@@ -850,9 +840,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
   const validPinnedCount = useMemo(() => {
-    const validKeys = new Set(
-      allAgents.filter((agent) => !agent.isSynthesis).map((agent) => agent.key),
-    );
+    const validKeys = new Set(allAgents.map((agent) => agent.key));
     let count = 0;
     for (const key of pinnedSet) {
       if (validKeys.has(key)) count += 1;
@@ -912,9 +900,9 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     const activeIds = allAgents
       .filter((agent) => agent.waveId === waveId && (agent.isActive || agent.isPaused))
       .map((agent) => agent.subagentId);
-    const durable =
-      waves.some((wave) => wave.waveId === waveId && wave.synthesis !== undefined) ||
-      allAgents.some((agent) => agent.waveId === waveId && agent.seatIndex !== undefined);
+    const durable = allAgents.some(
+      (agent) => agent.waveId === waveId && agent.seatIndex !== undefined,
+    );
     if (activeIds.length === 0 && !durable) return;
 
     setStoppingWaveIds((prev) => ({ ...prev, [waveId]: true }));
@@ -1161,9 +1149,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
               allWaves
                 .find((group) => group.waveId === wave.waveId)
                 ?.agents.map((agent) => agent.key) ?? [];
-            const synthesisAgent = wave.synthesis?.agent;
-            const waveAgents =
-              synthesisAgent === undefined ? wave.agents : [...wave.agents, synthesisAgent];
+            const waveAgents = wave.agents;
             const showsEveryRow =
               unwindowedWaveIds[wave.waveId] === true || waveAgents.length <= FLEET_WAVE_ROW_WINDOW;
             // Each row mounts a portrait fetch, so large waves render a window until asked.
@@ -1186,13 +1172,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
               .filter((part) => part !== null)
               .join(" · ");
             const showCompare = waveAllAgentKeys.length >= 2;
-            const showStopWave =
-              wave.activeCount > 0 ||
-              wave.pausedCount > 0 ||
-              synthesisAgent?.isActive === true ||
-              synthesisAgent?.isPaused === true ||
-              wave.synthesis?.status === "waiting" ||
-              wave.synthesis?.status === "scheduled";
+            const showStopWave = wave.activeCount > 0 || wave.pausedCount > 0;
 
             return (
               <section
@@ -1361,7 +1341,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                           hasSeparateWorktree={hasSeparateWorktree}
                           collisions={collisionsByAgentKey.get(agent.key) ?? EMPTY_COLLISIONS}
                           isInspected={inspectedKey === agent.key}
-                          isPinned={!agent.isSynthesis && pinnedSet.has(agent.key)}
+                          isPinned={pinnedSet.has(agent.key)}
                           resolvedRunId={resolveSubagentRunId(agent, projectedRunId, shellThread)}
                           pendingRequestId={resolveFirstOperatorPendingRequestId(
                             agent,

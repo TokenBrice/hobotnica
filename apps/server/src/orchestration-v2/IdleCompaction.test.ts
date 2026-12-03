@@ -163,7 +163,6 @@ function records(
     ],
     runtimeRequests: [],
     turnItems: [],
-    contextTransfers: [],
   };
 }
 
@@ -309,6 +308,7 @@ describe("IdleCompactionService", () => {
           plans: [],
           checkpointScopes: [],
           contextHandoffs: [],
+          contextTransfers: [],
           visibleTurnItems: [],
           updatedAt: at(),
         };
@@ -433,6 +433,7 @@ describe("IdleCompactionService", () => {
         plans: [],
         checkpointScopes: [],
         contextHandoffs: [],
+        contextTransfers: [],
         visibleTurnItems: [],
         updatedAt: at(),
       };

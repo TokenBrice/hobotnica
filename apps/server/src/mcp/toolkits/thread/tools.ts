@@ -184,13 +184,12 @@ const ThreadConfigureTool = Tool.make("hobotnica_thread_configure", {
 const ThreadTransferTool = Tool.make("hobotnica_thread_transfer", {
   ...commandTool,
   description:
-    "Fork ONLY when the user explicitly asks to fork or branch this conversation. Default sourcePoint: latest stable run. For parallel work use `delegate_task`, never `fork`. merge_back sends context to a related thread in the same project. status lists transfers.",
+    "Fork ONLY when the user explicitly asks to fork or branch this conversation. Default sourcePoint: latest stable run. For parallel work use `delegate_task`, never `fork`. status lists transfers.",
   parameters: Schema.Struct({
-    action: Schema.Literals(["fork", "merge_back", "status"]),
+    action: Schema.Literals(["fork", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     sourcePoint: Schema.optional(OrchestrationV2ThreadForkSourcePoint),
-    targetThreadId: Schema.optional(ThreadId),
     title: Schema.optional(TrimmedNonEmptyString),
   }),
   success: Schema.Union([

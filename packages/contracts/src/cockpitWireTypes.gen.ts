@@ -3646,24 +3646,6 @@ export interface WireRunLedgerRollup {
   readonly ackRuns: number;
 }
 
-export interface WireOrchestrationV2WaveSynthesis {
-  readonly createdAt: string;
-  readonly status:
-    | "cancelled"
-    | "completed"
-    | "failed"
-    | "interrupted"
-    | "running"
-    | "scheduled"
-    | "skipped"
-    | "waiting";
-  readonly parentRunId: string;
-  readonly seatIndex: number;
-  readonly taskId?: string;
-  readonly reason?: "parent_stopped" | "primary_unsuccessful";
-  readonly title?: string;
-}
-
 export interface WireOrchestrationV2ThreadProjection {
   readonly updatedAt: string;
   readonly thread: WireOrchestrationV2AppThread;
@@ -3685,9 +3667,6 @@ export interface WireOrchestrationV2ThreadProjection {
   readonly runLedger?: WireRunLedgerRollup;
   readonly waveRunLedgers?: {
     readonly [key: string]: WireRunLedgerRollup;
-  };
-  readonly waveSynthesis?: {
-    readonly [key: string]: WireOrchestrationV2WaveSynthesis;
   };
 }
 
@@ -4447,9 +4426,6 @@ export interface WireOrchestrationV2RawThreadSnapshotStreamItem {
     readonly runs: ReadonlyArray<WireOrchestrationV2Run>;
     readonly waveRunLedgers?: {
       readonly [key: string]: WireRunLedgerRollup;
-    };
-    readonly waveSynthesis?: {
-      readonly [key: string]: WireOrchestrationV2WaveSynthesis;
     };
     readonly attempts: ReadonlyArray<WireOrchestrationV2RunAttempt>;
     readonly nodes: ReadonlyArray<WireOrchestrationV2ExecutionNode>;

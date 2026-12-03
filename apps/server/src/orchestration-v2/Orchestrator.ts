@@ -104,11 +104,7 @@ import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import { expandAssistantCitationsForProvider } from "@hobotnica/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
-import {
-  contextBoundaryOrdinal,
-  isScheduledFreshRun,
-  turnItemsSinceContextBoundary,
-} from "./contextBoundary.ts";
+import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import {
@@ -844,7 +840,6 @@ function commandThreadId(
     case "feedback_request.record":
       return command.threadId;
     case "thread.fork":
-    case "thread.merge_back":
       return command.targetThreadId;
   }
 }
@@ -1454,10 +1449,7 @@ function latestStableRun(
 
 function runForSourcePoint(
   projection: Pick<OrchestrationV2ThreadProjection, "runs">,
-  sourcePoint: Extract<
-    OrchestrationV2Command,
-    { readonly type: "thread.fork" | "thread.merge_back" }
-  >["sourcePoint"],
+  sourcePoint: Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>["sourcePoint"],
 ): OrchestrationV2Run | null {
   switch (sourcePoint.type) {
     case "latest_stable":
@@ -1585,6 +1577,7 @@ function forkTransferSupersededEvent(
   };
 }
 
+/** Merge-back was removed; a transfer recorded before the upgrade is superseded, never applied. */
 function pendingMergeBackTransfersForThread(
   projection: Pick<OrchestrationV2ThreadProjection, "contextTransfers" | "thread">,
 ): ReadonlyArray<OrchestrationV2ContextTransfer> {
@@ -1594,19 +1587,6 @@ function pendingMergeBackTransfersForThread(
       transfer.targetThreadId === projection.thread.id &&
       transfer.status === "pending",
   );
-}
-
-function latestContextTransfer(
-  transfers: ReadonlyArray<OrchestrationV2ContextTransfer>,
-): OrchestrationV2ContextTransfer | undefined {
-  return transfers.reduce<OrchestrationV2ContextTransfer | undefined>((latest, transfer) => {
-    if (latest === undefined) {
-      return transfer;
-    }
-    return DateTime.toEpochMillis(transfer.updatedAt) >= DateTime.toEpochMillis(latest.updatedAt)
-      ? transfer
-      : latest;
-  }, undefined);
 }
 
 export function shouldPrepareLegacyImportHandoff(input: {
@@ -2023,7 +2003,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           omitSettledSubagents: true,
           // No command reads a settled task's node or its child's provider thread.
           omitSettledSubagentRecords: true,
-          // Commands act on pending forks and merge-backs only; consumed ones stay unread.
+          // Commands act on pending transfers only; consumed ones stay unread.
           contextTransferStatuses: ["pending"],
           ...(recent === undefined ? {} : { sinceLastCompaction: recent }),
         },
@@ -6475,188 +6455,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  const dispatchThreadMergeBack = Effect.fn("orchestrationV2.dispatch.threadMergeBack")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "thread.merge_back" }>,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-  ) {
-    yield* Effect.annotateCurrentSpan({
-      "orchestration_v2.command_id": command.commandId,
-      "orchestration_v2.command_type": command.type,
-      "orchestration_v2.source_thread_id": command.sourceThreadId,
-      "orchestration_v2.target_thread_id": command.targetThreadId,
-      "orchestration_v2.source_point_type": command.sourcePoint.type,
-    });
-
-    const sourceProjection = yield* projectionStore
-      .getThreadRecords(command.sourceThreadId, [
-        "runs",
-        "providerThreads",
-        "providerTurns",
-        "attempts",
-        "contextTransfers",
-      ])
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorProjectionError({
-              threadId: command.sourceThreadId,
-              cause,
-            }),
-        ),
-      );
-    // The source is unlocked; validate the modes copied here, not an earlier read.
-    yield* refuseAboveDispatchModeLimit(command, command.sourceThreadId, sourceProjection.thread);
-    const targetProjection = yield* projectionStore
-      .getThreadRecords(command.targetThreadId, ["runs", "contextTransfers"])
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorProjectionError({
-              threadId: command.targetThreadId,
-              cause,
-            }),
-        ),
-      );
-
-    if (
-      sourceProjection.thread.lineage.relationshipToParent !== "fork" ||
-      sourceProjection.thread.lineage.parentThreadId !== command.targetThreadId
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.sourceThreadId} is not a fork of ${command.targetThreadId}.`,
-      });
-    }
-    if (sourceProjection.thread.deletedAt !== null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.sourceThreadId} was deleted.`,
-      });
-    }
-    if (targetProjection.thread.deletedAt !== null || targetProjection.thread.archivedAt !== null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.targetThreadId} is archived or deleted.`,
-      });
-    }
-    // Queued runs cannot consume merge-back context. Refuse under the target's
-    // command lock before a pending transfer can block its ordinary messages.
-    if (targetProjection.runs.some((run) => isActiveRun(run) || run.status === "queued")) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause:
-          "Finish or stop the target thread's active work and clear its queue before merging back.",
-      });
-    }
-    const otherPendingMergeBack = targetProjection.contextTransfers.some(
-      (transfer) =>
-        transfer.type === "merge_back" &&
-        transfer.status === "pending" &&
-        transfer.targetThreadId === command.targetThreadId &&
-        transfer.sourceThreadId !== command.sourceThreadId,
-    );
-    if (otherPendingMergeBack) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.targetThreadId} already has pending context from another side chat or fork. Send a message there first.`,
-      });
-    }
-
-    const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
-    if (sourceRun === null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `No stable source run was found for merge-back source ${command.sourcePoint.type}.`,
-      });
-    }
-    if (sourceRun.status !== "completed" && sourceRun.status !== "waiting") {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Merge-back source run ${sourceRun.id} is ${sourceRun.status}; only provider-finished runs are supported.`,
-      });
-    }
-
-    const forkTransfer = sourceProjection.contextTransfers.findLast(
-      (transfer) =>
-        transfer.type === "fork" &&
-        transfer.sourceThreadId === command.targetThreadId &&
-        transfer.targetThreadId === command.sourceThreadId,
-    );
-    if (forkTransfer === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `No fork transfer exists between ${command.targetThreadId} and ${command.sourceThreadId}.`,
-      });
-    }
-
-    const sourceProviderThread = providerThreadForRun(sourceProjection, sourceRun);
-    const now = command.createdAt ?? (yield* DateTime.now);
-    const emitEvent = emit(events, command);
-    const transferId = yield* mapDispatchError(command)(
-      idAllocator.allocate.contextTransfer({
-        sourceThreadId: command.sourceThreadId,
-        targetThreadId: command.targetThreadId,
-        type: "merge_back",
-      }),
-    );
-    const pendingMergeBackTransfersForPair = targetProjection.contextTransfers.filter(
-      (transfer) =>
-        transfer.type === "merge_back" &&
-        transfer.status === "pending" &&
-        transfer.sourceThreadId === command.sourceThreadId &&
-        transfer.targetThreadId === command.targetThreadId,
-    );
-    const transfer: OrchestrationV2ContextTransfer = {
-      id: transferId,
-      type: "merge_back",
-      sourceThreadId: command.sourceThreadId,
-      targetThreadId: command.targetThreadId,
-      sourcePoint: contextSourcePointForRun(sourceProjection, sourceRun),
-      basePoint: forkTransfer.sourcePoint,
-      sourceProviderInstanceId: sourceRun.providerInstanceId,
-      targetProviderInstanceId: targetProjection.thread.modelSelection.instanceId,
-      targetRunId: null,
-      status: "pending",
-      resolution: null,
-      createdBy: command.createdBy,
-      error:
-        sourceProviderThread === undefined ? "Source merge-back run has no provider thread." : null,
-      createdAt: now,
-      updatedAt: now,
-      consumedAt: null,
-    };
-
-    for (const pendingTransfer of pendingMergeBackTransfersForPair) {
-      yield* emitEvent({
-        type: "context-transfer.updated",
-        threadId: command.targetThreadId,
-        providerInstanceId: sourceRun.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          ...pendingTransfer,
-          status: "superseded",
-          error: `Superseded by merge-back transfer ${transferId}.`,
-          updatedAt: now,
-        },
-      });
-    }
-    yield* emitEvent({
-      type: "context-transfer.created",
-      threadId: command.targetThreadId,
-      providerInstanceId: sourceRun.providerInstanceId,
-      occurredAt: now,
-      payload: transfer,
-    });
-  });
-
   const ensureSteeringMessage = Effect.fn("Orchestrator.ensureSteeringMessage")(function* (
     command: Extract<
       OrchestrationV2Command,
@@ -8844,14 +8642,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...held, queueHeld: false, ...(held.drainHeld ? { drainHeld: false } : {}) },
       });
     }
+    for (const transfer of pendingMergeBackTransfers) {
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "context-transfer.updated",
+        threadId: command.threadId,
+        providerInstanceId: projection.thread.providerInstanceId,
+        occurredAt: releasedAt,
+        payload: {
+          ...transfer,
+          status: "superseded",
+          error: "Merge-back was removed; this context was not applied.",
+          updatedAt: releasedAt,
+        },
+      });
+    }
     if (shouldQueue) {
-      if (pendingMergeBackTransfers.length > 0) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} has a pending merge-back transfer; queued merge-back consumption is not implemented yet.`,
-        });
-      }
       const queueProviderThread =
         activeProviderThread ??
         projection.providerThreads.find(
@@ -9232,20 +9040,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Delegated context is prepared at provider start so worktree prep and retries revalidate it.
     const pendingForkTransfer =
       forkTransfer?.mode === "delegated_portable" ? undefined : forkTransfer;
-    const pendingMergeBackSourceThreadIds = new Set(
-      pendingMergeBackTransfers.map((transfer) => transfer.sourceThreadId),
-    );
-    if (pendingMergeBackSourceThreadIds.size > 1) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} has pending merge-back transfers from multiple forks.`,
-      });
-    }
-    const pendingMergeBackTransfer = latestContextTransfer(pendingMergeBackTransfers);
-    const supersededMergeBackTransfers = pendingMergeBackTransfers.filter(
-      (transfer) => transfer.id !== pendingMergeBackTransfer?.id,
-    );
     const now = yield* DateTime.now;
     if (
       !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
@@ -9271,17 +9065,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
-    if (
-      freshContext &&
-      (pendingForkTransfer !== undefined || pendingMergeBackTransfer !== undefined)
-    ) {
+    if (freshContext && pendingForkTransfer !== undefined) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause:
-          pendingMergeBackTransfer !== undefined
-            ? "Send a message without /clear to apply the merged context first."
-            : "A fresh session can't start while a fork or merge is still being applied.",
+        cause: "A fresh session can't start while a fork is still being applied.",
       });
     }
     const ordinal = nextRunOrdinal(projection);
@@ -9355,11 +9143,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       sessionsToDetach.push(detaching);
     }
 
-    if (
-      pendingForkTransfer === undefined &&
-      pendingMergeBackTransfer === undefined &&
-      (!isProviderSwitch || freshContext)
-    ) {
+    if (pendingForkTransfer === undefined && (!isProviderSwitch || freshContext)) {
       const reusableProviderThread = freshContext ? undefined : activeProviderThread;
       const adapter = yield* providerAdapters.get(modelSelection.instanceId).pipe(
         Effect.mapError(
@@ -10027,8 +9811,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               createdAt: now,
             })
             .pipe(mapDispatchError(command));
-    const requiresFullProviderSwitchContext =
-      isProviderSwitch && pendingMergeBackTransfer !== undefined;
     const targetLastCompletedRun =
       targetProviderThread === undefined
         ? undefined
@@ -10040,14 +9822,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (run) =>
               isHandoffSourceRun(run) &&
               run.ordinal >= contextBoundary &&
-              run.ordinal >
-                (requiresFullProviderSwitchContext ? 0 : (targetLastCompletedRun?.ordinal ?? 0)) &&
+              run.ordinal > (targetLastCompletedRun?.ordinal ?? 0) &&
               run.ordinal <= latestHandoffRun.ordinal,
           );
     const providerSwitchNeedsFullContext =
-      targetProviderThread === undefined ||
-      targetProviderThread.nativeThreadRef === null ||
-      requiresFullProviderSwitchContext;
+      targetProviderThread === undefined || targetProviderThread.nativeThreadRef === null;
     const providerSwitchItems =
       providerSwitchCoveredRuns.length === 0
         ? []
@@ -10162,111 +9941,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const attemptId = idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
     const rootNodeId = idAllocator.derive.rootNode({ runId });
     const emitEvent = emit(events, command);
-    const mergeBackSourceProjection =
-      pendingMergeBackTransfer === undefined
-        ? null
-        : yield* projectionStore
-            .getThreadRecords(pendingMergeBackTransfer.sourceThreadId, [
-              "runs",
-              "attempts",
-              "providerThreads",
-              "providerTurns",
-            ])
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorProjectionError({
-                    threadId: pendingMergeBackTransfer.sourceThreadId,
-                    cause,
-                  }),
-              ),
-            );
-    const mergeBackSourceRun =
-      pendingMergeBackTransfer?.sourcePoint.runId === undefined ||
-      mergeBackSourceProjection === null
-        ? null
-        : (mergeBackSourceProjection.runs.find(
-            (candidate) => candidate.id === pendingMergeBackTransfer.sourcePoint.runId,
-          ) ?? null);
-    if (pendingMergeBackTransfer !== undefined && mergeBackSourceRun === null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Pending merge-back transfer ${pendingMergeBackTransfer.id} has no resolvable source run.`,
-      });
-    }
-    const mergeBackSourceProviderThread =
-      mergeBackSourceProjection === null || mergeBackSourceRun === null
-        ? undefined
-        : providerThreadForRun(mergeBackSourceProjection, mergeBackSourceRun);
-    if (pendingMergeBackTransfer !== undefined && mergeBackSourceProviderThread === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Pending merge-back transfer ${pendingMergeBackTransfer.id} has no resolvable source provider thread.`,
-      });
-    }
-    if (pendingMergeBackTransfer !== undefined) {
-      yield* mapDispatchError(command)(
-        commandPolicy.ensureContextHandoff({
-          commandId: command.commandId,
-          threadId: command.threadId,
-          providerInstanceId: modelSelection.instanceId,
-          capabilities,
-          strategy: "fork_delta_context",
-        }),
-      );
-    }
-    const mergeBackDeltaItems =
-      mergeBackSourceProjection === null || mergeBackSourceRun === null
-        ? []
-        : yield* Effect.gen(function* () {
-            const sourceRuns = mergeBackSourceProjection.runs.filter(
-              (run) => run.ordinal <= mergeBackSourceRun.ordinal,
-            );
-            const rawItems = yield* readHandoffItems(
-              mergeBackSourceProjection.thread.id,
-              sourceRuns.map((run) => run.id),
-            );
-            const { turnItems } = turnItemsSinceContextBoundary({
-              runs: sourceRuns,
-              turnItems: rawItems,
-            });
-            return visibleConversationItems(mergeBackSourceProjection, turnItems);
-          });
-    const mergeBackHandoff =
-      pendingMergeBackTransfer === undefined ||
-      mergeBackSourceProjection === null ||
-      mergeBackSourceRun === null ||
-      mergeBackSourceProviderThread === undefined
-        ? null
-        : yield* contextHandoffService
-            .prepareForkDelta({
-              sourceThreadId: pendingMergeBackTransfer.sourceThreadId,
-              targetThreadId: command.threadId,
-              targetRunId: runId,
-              transferId: pendingMergeBackTransfer.id,
-              fromProviderThreadIds: [mergeBackSourceProviderThread.id],
-              toProviderThreadId: providerThread.id,
-              fromProviderInstanceId: mergeBackSourceRun.providerInstanceId,
-              toProviderInstanceId: modelSelection.instanceId,
-              coveredRunOrdinals: visibleDeltaRunOrdinals(
-                mergeBackSourceProjection,
-                mergeBackDeltaItems,
-              ),
-              deltaItems: mergeBackDeltaItems,
-              createdAt: now,
-            })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause,
-                  }),
-              ),
-            );
     // A deferred start matches the direct start path: `prepared-run.release` creates the
     // checkpoint scope and starts the turn once the workspace is ready.
     const deferStart = dispatchMode.type === "defer_start";
@@ -10312,7 +9986,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       contextHandoffId:
         portableForkHandoff?.id ??
         providerSwitchHandoff?.id ??
-        mergeBackHandoff?.id ??
         legacyImportRecoveryHandoff?.id ??
         null,
       ...(command.sourcePlanRef === undefined ? {} : { sourcePlanRef: command.sourcePlanRef }),
@@ -10432,17 +10105,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : {}),
     };
     // A side chat's "Context from" divider already marks its copied context.
-    const activeHandoff =
-      (sideChatFork ? null : portableForkHandoff) ?? mergeBackHandoff ?? providerSwitchHandoff;
+    const activeHandoff = (sideChatFork ? null : portableForkHandoff) ?? providerSwitchHandoff;
     const handoffSourceRuns =
       portableForkHandoff !== null
         ? sourceRun === null
           ? []
           : [sourceRun]
         : providerSwitchHandoff === null
-          ? mergeBackSourceRun === null
-            ? []
-            : [mergeBackSourceRun]
+          ? []
           : providerSwitchCoveredRuns;
     const handoffFromModelSelections = Array.from(
       new Map(
@@ -10469,12 +10139,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             parentItemId: null,
             ordinal: ordinal * 100 - 1,
             status: "completed",
-            title:
-              portableForkHandoff !== null
-                ? "Fork context"
-                : providerSwitchHandoff !== null
-                  ? "Provider handoff"
-                  : "Merge-back context",
+            title: portableForkHandoff !== null ? "Fork context" : "Provider handoff",
             startedAt: now,
             completedAt: now,
             updatedAt: now,
@@ -10506,13 +10171,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : {
             strategy: "portable_context",
             contextHandoffId: portableForkContext.id,
-          };
-    const mergeBackResolution: OrchestrationV2ContextTransferResolution | null =
-      pendingMergeBackTransfer === undefined || mergeBackHandoff === null
-        ? null
-        : {
-            strategy: "fork_delta_context",
-            contextHandoffId: mergeBackHandoff.id,
           };
 
     if (pendingForkTransfer !== undefined && canResolveForkNatively) {
@@ -10600,7 +10258,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         targetThreadId: command.threadId,
         sourcePoint: contextSourcePointForRun(projection, latestHandoffRun),
         basePoint:
-          requiresFullProviderSwitchContext || targetLastCompletedRun === undefined
+          targetLastCompletedRun === undefined
             ? null
             : contextSourcePointForRun(projection, targetLastCompletedRun),
         sourceProviderInstanceId: latestHandoffRun.providerInstanceId,
@@ -10635,53 +10293,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: modelSelection.instanceId,
         occurredAt: now,
         payload: providerSwitchHandoff,
-      });
-    }
-    if (mergeBackHandoff !== null) {
-      yield* emitEvent({
-        type: "context-handoff.updated",
-        threadId: command.threadId,
-        runId,
-        providerInstanceId: modelSelection.instanceId,
-        occurredAt: now,
-        payload: mergeBackHandoff,
-      });
-    }
-    for (const supersededTransfer of supersededMergeBackTransfers) {
-      yield* emitEvent({
-        type: "context-transfer.updated",
-        threadId: command.threadId,
-        runId,
-        providerInstanceId: modelSelection.instanceId,
-        occurredAt: now,
-        payload: {
-          ...supersededTransfer,
-          status: "superseded",
-          error:
-            pendingMergeBackTransfer === undefined
-              ? "Superseded while consuming merge-back transfer."
-              : `Superseded by merge-back transfer ${pendingMergeBackTransfer.id}.`,
-          updatedAt: now,
-        },
-      });
-    }
-    if (pendingMergeBackTransfer !== undefined && mergeBackResolution !== null) {
-      yield* emitEvent({
-        type: "context-transfer.updated",
-        threadId: command.threadId,
-        runId,
-        providerInstanceId: modelSelection.instanceId,
-        occurredAt: now,
-        payload: {
-          ...pendingMergeBackTransfer,
-          targetProviderInstanceId: modelSelection.instanceId,
-          targetRunId: runId,
-          status: "consumed",
-          resolution: mergeBackResolution,
-          error: null,
-          updatedAt: now,
-          consumedAt: now,
-        },
       });
     }
     yield* emitEvent({
@@ -11563,7 +11174,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (
-      [...manifest.seats, ...(manifest.synthesis === undefined ? [] : [manifest.synthesis])].some(
+      manifest.seats.some(
         (seat) =>
           isRuntimeModeAbove(seat.runtimeMode, parent.thread.runtimeMode) ||
           (parent.thread.interactionMode === "plan" && seat.interactionMode !== "plan"),
@@ -11578,27 +11189,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // `wave.created` stores every resolved brief, so one oversized roster cannot bloat the log.
     if (
       manifest.seats.length > MAX_WAVE_SEATS ||
-      waveBriefBytes([...manifest.seats, ...(manifest.synthesis ? [manifest.synthesis] : [])]) >
-        MAX_WAVE_TOTAL_BRIEF_BYTES
+      waveBriefBytes(manifest.seats) > MAX_WAVE_TOTAL_BRIEF_BYTES
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
         cause: `A wave can hold at most ${MAX_WAVE_SEATS} seats whose briefs total at most ${MAX_WAVE_TOTAL_BRIEF_BYTES} UTF-8 bytes.`,
-      });
-    }
-    if (
-      manifest.synthesis !== undefined &&
-      !WaveCoordinator.synthesisBriefFits(
-        manifest.synthesis.brief,
-        manifest.seats.length,
-        WaveCoordinator.waveIdFor(command.commandId),
-      )
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "The synthesis brief and primary seat outcomes must fit within 48,000 UTF-8 bytes.",
       });
     }
     const quota = yield* CurrentDelegationQuota;
@@ -11609,22 +11205,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "The parent workspace or mode changed while resolving wave quota.",
       });
     }
-    const seatsAndSynthesis =
+    const seats =
       quota?.type === "wave"
-        ? [...quota.seats]
-        : yield* WaveCoordinator.balanceSeats(
-            manifest.synthesis === undefined
-              ? manifest.seats
-              : [...manifest.seats, manifest.synthesis],
-            () => Effect.undefined,
-          );
-    const synthesis =
-      manifest.synthesis === undefined
-        ? undefined
-        : {
-            ...seatsAndSynthesis.pop()!,
-            startPolicy: manifest.synthesis.startPolicy,
-          };
+        ? quota.seats
+        : yield* WaveCoordinator.balanceSeats(manifest.seats, () => Effect.undefined);
     const { forkLatestStable, ...resolvedManifest } = manifest;
     const contextForkPin =
       forkLatestStable === true
@@ -11637,8 +11221,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       {
         ...resolvedManifest,
         ...(contextForkPin === undefined ? {} : { contextForkPin }),
-        seats: seatsAndSynthesis,
-        ...(synthesis === undefined ? {} : { synthesis }),
+        seats,
       },
       yield* DateTime.now,
     );
@@ -11674,10 +11257,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const statuses = [{ seatIndex: input.seatIndex, status: input.status }];
     if (stopping) {
       for (const member of members) {
-        if (
-          !WaveCoordinator.isSynthesisSeat(wave, member.seat_index) &&
-          (member.status === "scheduled" || member.status === "queued")
-        ) {
+        if (member.status === "scheduled" || member.status === "queued") {
           statuses.push({ seatIndex: member.seat_index, status: "cancelled" });
         }
       }
@@ -11746,8 +11326,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       run === undefined ||
       (run.delegatedCompletion !== undefined && run.delegatedCompletion.disposition !== "open") ||
       (yield* stopReachedRun(command, command.parentThreadId, run.id));
+    // A synthesis seat scheduled before the upgrade settles instead of launching.
+    const legacySynthesis = WaveCoordinator.isLegacySynthesisSeat(wave, command.seatIndex);
     const selection =
-      stopping || seat === undefined
+      stopping || seat === undefined || legacySynthesis
         ? undefined
         : yield* Effect.gen(function* () {
             const parent = yield* projectionStore
@@ -11816,21 +11398,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         quotaPoolAllowCrossPoolFailover: _allowCrossPoolFailover,
         ...target
       } = seat.target;
-      const isSynthesis = WaveCoordinator.isSynthesisSeat(wave, command.seatIndex);
-      const title = label ?? (isSynthesis ? "Synthesis" : undefined);
-      const task = isSynthesis
-        ? yield* mapDispatchError(command)(
-            Effect.gen(function* () {
-              const primaries = (yield* waves.members(command.waveId)).slice(0, -1);
-              const { subagents } = yield* projectionStore.getThreadRecords(
-                command.parentThreadId,
-                ["subagents"],
-                { subagentIds: primaries.flatMap((primary) => primary.task_id ?? []) },
-              );
-              return WaveCoordinator.synthesisBrief(brief, primaries, subagents, command.waveId);
-            }),
-          )
-        : brief;
       const result = yield* Effect.exit(
         dispatchDelegatedTaskRequest(
           {
@@ -11843,8 +11410,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             parentNodeId: wave.parent_node_id,
             createdBy: "agent",
             creationSource: "mcp",
-            task,
-            ...(title === undefined ? {} : { title }),
+            task: brief,
+            ...(label === undefined ? {} : { title: label }),
           },
           seatEvents,
           seatEffects,
@@ -11876,7 +11443,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.parentThreadId,
         waveId: command.waveId,
         seatIndex: command.seatIndex,
-        status: stopping ? "cancelled" : "failed",
+        status: stopping || legacySynthesis ? "cancelled" : "failed",
         now: yield* DateTime.now,
         parentRun: run,
       }),
@@ -12007,8 +11574,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* discardWaveNotices(command, events, wave.parent_run_id, now);
       }
       const queued = members.flatMap((member) =>
-        !WaveCoordinator.isSynthesisSeat(wave, member.seat_index) &&
-        (member.status === "queued" || member.status === "scheduled")
+        member.status === "queued" || member.status === "scheduled"
           ? [{ seatIndex: member.seat_index, status: "cancelled" as const }]
           : [],
       );
@@ -18696,9 +18262,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.fork":
         yield* dispatchThreadFork(command, events);
         break;
-      case "thread.merge_back":
-        yield* dispatchThreadMergeBack(command, events);
-        break;
       case "wave.stop":
         yield* cancelQueuedWaveSeats(command, events, effects);
         break;
@@ -18964,7 +18527,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {
-      // Fork and merge-back sources are unlocked; validate the modes copied by their dispatch.
+      // Fork sources are unlocked; validate the modes copied by their dispatch.
       const threadId = commandThreadId(command);
       const shell = yield* projectionStore
         .getThreadShell(threadId)
@@ -19351,8 +18914,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "wave.request" &&
       (command.manifest === undefined ||
-        (command.manifest.synthesis?.quotaPoolRouting === undefined &&
-          command.manifest.seats.every((seat) => seat.quotaPoolRouting === undefined)))
+        command.manifest.seats.every((seat) => seat.quotaPoolRouting === undefined))
     )
       return undefined;
     if (command.type === "wave.member.launch" && command.launchFailed === true) return undefined;
@@ -19379,9 +18941,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(mapDispatchError(command));
     const context = yield* waveQuotaContext(thread).pipe(mapDispatchError(command));
     if (command.type === "wave.request" && command.manifest !== undefined) {
-      const { seats, synthesis } = command.manifest;
       const balanced = yield* WaveCoordinator.balanceSeats(
-        synthesis === undefined ? seats : [...seats, synthesis],
+        command.manifest.seats,
         (target, routing) =>
           selectWavePoolCandidates({
             ...context(target),

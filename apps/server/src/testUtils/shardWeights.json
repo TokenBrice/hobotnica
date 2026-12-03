@@ -196,7 +196,6 @@
   "src/orchestration-v2/testkit/ProviderReplayHarness.test.ts": 0.011,
   "src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts": 30.317,
   "src/orchestration-v2/testkit/ThreadFork.integration.test.ts": 0.926,
-  "src/orchestration-v2/testkit/ThreadMergeBack.integration.test.ts": 3.082,
   "src/orchestration-v2/threadHistoryPaging.test.ts": 0.133,
   "src/orchestration-v2/threadSnapshotBody.test.ts": 2.098,
   "src/orchestration-v2/toolOutputImageBytes.test.ts": 0.035,

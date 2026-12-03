@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { DelegatedTaskPause, SubagentTelemetryEntry } from "./subagentTelemetry.ts";
-import { WaveSynthesisStartPolicy, WaveWakePolicy } from "./settings.ts";
+import { WaveWakePolicy } from "./settings.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
@@ -313,16 +313,6 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   brief: Schema.optional(OrchestratorMcpPrompt),
   seatBriefs: Schema.optional(Schema.Array(OrchestratorMcpPrompt).check(Schema.isMinLength(1))),
   tasks: Schema.optional(Schema.Array(WaveTask).check(Schema.isMinLength(1))),
-  synthesis: Schema.optionalKey(
-    Schema.Struct({
-      task: OrchestratorMcpPrompt,
-      title: Schema.optional(OrchestratorMcpTitle),
-      target: Schema.optional(WaveTaskTarget),
-      startPolicy: WaveSynthesisStartPolicy,
-      executionTimeoutMs: ExecutionTimeout,
-      outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
-    }).annotate({ description: "One synthesis task after the primary seats settle." }),
-  ),
   maxParallel: Schema.optional(PositiveInt),
   wakePolicy: Schema.optional(WaveWakePolicy),
 }).check(
@@ -484,7 +474,6 @@ export const OrchestratorMcpWaveStatusResult = Schema.Struct({
     Schema.Struct({
       seatIndex: NonNegativeInt,
       label: Schema.NullOr(Schema.String),
-      synthesis: Schema.Boolean,
       status: Schema.Literals([
         "queued",
         "scheduled",

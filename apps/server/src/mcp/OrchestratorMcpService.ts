@@ -42,7 +42,6 @@ import {
   OrchestratorMcpTaskStatusInput,
   type OrchestratorMcpTaskStatusResult,
   type OrchestratorMcpWaveStatusResult,
-  isTerminalDelegatedTaskStatus,
   type OrchestratorMcpTaskCancelResult,
   type ProjectId,
   type OrchestratorMcpThreadDetail,
@@ -114,11 +113,6 @@ import {
 
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import {
-  isSynthesisSeat,
-  synthesisBriefFits,
-  waveIdFor,
-} from "../orchestration-v2/WaveCoordinator.ts";
 import { SubagentActivityHub } from "../orchestration-v2/SubagentActivityHub.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -2531,50 +2525,6 @@ const make = Effect.gen(function* () {
   const waveNotFound = (waveId: string) =>
     failure("task_not_found", `No accessible wave with id ${waveId}.`);
 
-  const synthesisWave = Effect.fn("OrchestratorMcpService.synthesisWave")(function* (
-    scope: McpThreadInvocationScope,
-    requestedWaveId?: string,
-  ) {
-    const child = yield* loadThreadRecords(scope.thread.threadId, []);
-    const { lineage } = child.thread;
-    if (lineage?.relationshipToParent !== "subagent" || lineage.parentThreadId === null)
-      return undefined;
-    const parentId = lineage.parentThreadId;
-    const { subagents } = yield* loadThreadRecords(parentId, ["subagents"], {
-      subagentChildThreadIds: [scope.thread.threadId],
-    });
-    for (const task of subagents) {
-      if (
-        !isTaskOn(task, parentId) ||
-        task.childThreadId !== scope.thread.threadId ||
-        task.waveId === undefined ||
-        (requestedWaveId !== undefined && task.waveId !== requestedWaveId)
-      )
-        continue;
-      const recorded = yield* getWave(parentId, task.waveId);
-      if (recorded === undefined) continue;
-      const { wave, members } = recorded;
-      if (
-        members.some(
-          (member) =>
-            isSynthesisSeat(wave, member.seat_index) &&
-            member.task_id === task.id &&
-            member.thread_id === scope.thread.threadId,
-        )
-      ) {
-        return {
-          wave,
-          members: members.filter(
-            (member) =>
-              !isSynthesisSeat(wave, member.seat_index) &&
-              isTerminalDelegatedTaskStatus(member.status),
-          ),
-        };
-      }
-    }
-    return undefined;
-  });
-
   const withTelemetry = Effect.fn("OrchestratorMcpService.withTelemetry")(function* (
     result: OrchestratorMcpDelegateTaskResult,
     parentId: ThreadId,
@@ -2629,50 +2579,11 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const settledSiblingResult = (
-    scope: McpThreadInvocationScope,
-    task: OrchestrationV2Subagent,
-  ): OrchestratorMcpDelegateTaskResult | null => {
-    if (task.childThreadId === null || !isTerminalDelegatedTaskStatus(task.status)) return null;
-    // The parent's recorded result is shared with synthesis, never later turns in the sibling thread.
-    return {
-      taskId: task.id,
-      childThreadId: task.childThreadId,
-      link: formatThreadLink(
-        { environmentId: scope.environmentId, threadId: task.childThreadId },
-        task.title ?? undefined,
-      ),
-      childRunId: null,
-      childNodeId: task.id,
-      status: task.status,
-      ...(task.cancellationReason === undefined
-        ? {}
-        : { cancellationReason: task.cancellationReason }),
-      workState: "result_available",
-      hasPendingChildRuns: false,
-      providerInstanceId: task.providerInstanceId,
-      model: task.model,
-      executedModel: task.executedModel ?? null,
-      summary: task.result,
-      ...(task.workspace === undefined ? {} : { workspace: task.workspace }),
-      structuredResult: task.structuredResult ?? { status: "not_requested", sourceRunId: null },
-      resultContextTransferId: null,
-      latestTerminalRunId: null,
-      latestTerminalStatus: task.status,
-      latestTerminalSummary: null,
-      latestTerminalResultContextTransferId: null,
-      hasPendingQuestion: false,
-      pendingApproval: null,
-      waitTimedOut: false,
-    };
-  };
-
   const inspectTask = Effect.fn("OrchestratorMcpService.inspectTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
     own: ReadonlyArray<OrchestrationV2Subagent>,
     acknowledge: boolean,
-    siblings?: Effect.Success<ReturnType<typeof synthesisWave>>,
   ) {
     const owner = scope.thread.threadId;
     const ownTask = own.find((task) => task.id === taskId && isTaskOn(task, owner));
@@ -2680,19 +2591,6 @@ const make = Effect.gen(function* () {
       const prepared = yield* prepareTaskResult(scope, ownTask);
       if (acknowledge) yield* prepared.acknowledge();
       return yield* withTelemetry(taskResponse(prepared, true), owner);
-    }
-    const member = siblings?.members.find((member) => member.task_id === taskId);
-    if (siblings !== undefined && member !== undefined) {
-      const parentId = siblings.wave.thread_id;
-      const sibling = (yield* loadTasks(parentId, [taskId])).find(
-        (task) =>
-          task.id === taskId &&
-          isTaskOn(task, parentId) &&
-          task.waveId === siblings.wave.wave_id &&
-          task.childThreadId === member.thread_id,
-      );
-      const result = sibling === undefined ? null : settledSiblingResult(scope, sibling);
-      if (result !== null) return result;
     }
     return yield* taskNotFound(scope, taskId);
   });
@@ -2702,8 +2600,7 @@ const make = Effect.gen(function* () {
     waveId: string,
     cursor: string | undefined,
   ) {
-    const owned = yield* getWave(scope.thread.threadId, waveId);
-    const recorded = owned ?? (yield* synthesisWave(scope, waveId));
+    const recorded = yield* getWave(scope.thread.threadId, waveId);
     if (recorded === undefined) return yield* waveNotFound(waveId);
     const { wave } = recorded;
     const start = cursor === undefined ? 0 : decodeWaveCursor(cursor, waveId);
@@ -2749,17 +2646,14 @@ const make = Effect.gen(function* () {
         {
           seatIndex: member.seat_index,
           label: member.label,
-          synthesis: isSynthesisSeat(wave, member.seat_index),
           status: member.status,
           task:
             task === undefined
               ? null
-              : owned === undefined
-                ? settledSiblingResult(scope, task)
-                : yield* withTelemetry(
-                    (yield* prepareTaskResult(scope, task)).result,
-                    wave.thread_id,
-                  ),
+              : yield* withTelemetry(
+                  (yield* prepareTaskResult(scope, task)).result,
+                  wave.thread_id,
+                ),
         },
         // Later members join only whole; one that needs cutting starts the next page.
         entries.length === 0 ? budget : Number.POSITIVE_INFINITY,
@@ -2794,15 +2688,8 @@ const make = Effect.gen(function* () {
     taskIds: ReadonlyArray<NodeId>,
     acknowledge: boolean,
   ) {
-    const owner = scope.thread.threadId;
-    const tasks = yield* loadTasks(owner, taskIds);
-    const missing = taskIds.some(
-      (id) => !tasks.some((task) => task.id === id && isTaskOn(task, owner)),
-    );
-    const siblings = missing ? yield* synthesisWave(scope) : undefined;
-    return yield* Effect.forEach(taskIds, (id) =>
-      inspectTask(scope, id, tasks, acknowledge, siblings),
-    );
+    const tasks = yield* loadTasks(scope.thread.threadId, taskIds);
+    return yield* Effect.forEach(taskIds, (id) => inspectTask(scope, id, tasks, acknowledge));
   });
 
   function taskStatus(
@@ -3658,15 +3545,6 @@ const make = Effect.gen(function* () {
           `wakePolicy "each" allows at most ${MAX_EACH_WAKE_SEATS} seats. Use "all_settled" or "first_failure_or_all", then page results with task_status({ waveId, cursor }).`,
         );
       }
-      if (
-        input.synthesis !== undefined &&
-        !synthesisBriefFits(input.synthesis.task, seatCount, waveIdFor(commandId))
-      ) {
-        return yield* failure(
-          "invalid_request",
-          "The synthesis brief and primary seat outcomes must fit within 48,000 UTF-8 bytes.",
-        );
-      }
       const maxParallel = input.maxParallel ?? roster?.maxParallel ?? seatCount;
       if (!Number.isSafeInteger(maxParallel) || maxParallel < 1) {
         return yield* failure("invalid_request", "maxParallel must be a positive integer.");
@@ -3745,12 +3623,12 @@ const make = Effect.gen(function* () {
         NonNullable<OrchestratorMcpDelegateWaveInput["tasks"]>[number] & {
           readonly inheritParentOptions?: boolean;
         }
-      > = input.synthesis === undefined ? primaryTasks : [...primaryTasks, input.synthesis];
+      > = primaryTasks;
       const seatFailure = (seatIndex: number, error: OrchestratorMcpFailure) => {
         const title = tasks[seatIndex]?.title;
         return failure(
           error.code,
-          `${seatIndex === seatCount ? "Synthesis" : `Seat ${seatIndex + 1}`}${title === undefined ? "" : ` (${title})`}: ${error.message}`,
+          `Seat ${seatIndex + 1}${title === undefined ? "" : ` (${title})`}: ${error.message}`,
         );
       };
       const context = [
@@ -3852,7 +3730,6 @@ const make = Effect.gen(function* () {
           };
         }).pipe(Effect.mapError((error) => seatFailure(seatIndex, error))),
       );
-      const synthesisSeat = input.synthesis === undefined ? undefined : resolvedSeats.pop();
       const seats = resolvedSeats;
       const readOnlyWave = tasks.every(({ role }) => readOnlyRole(role));
       const sharedSeats = seats.flatMap((seat, index) =>
@@ -3861,7 +3738,7 @@ const make = Effect.gen(function* () {
           : [],
       );
       const warnings =
-        readOnlyWave || (sharedSeats.length === 0 && synthesisSeat === undefined)
+        readOnlyWave || sharedSeats.length === 0
           ? []
           : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
       if (!readOnlyWave && maxParallel > 1 && sharedSeats.length > 1) {
@@ -3874,9 +3751,6 @@ const make = Effect.gen(function* () {
         parentNodeId: parentRun.rootNodeId,
         ...(input.contextMode === "fork_latest_stable" ? { forkLatestStable: true } : {}),
         seats,
-        ...(synthesisSeat === undefined || input.synthesis === undefined
-          ? {}
-          : { synthesis: { ...synthesisSeat, startPolicy: input.synthesis.startPolicy } }),
         ...(roster === undefined ? {} : { rosterId: roster.id, rosterName: roster.name }),
         ...(input.title === undefined ? {} : { title: input.title }),
         maxParallel,

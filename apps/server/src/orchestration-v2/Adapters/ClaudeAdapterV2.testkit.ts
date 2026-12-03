@@ -2603,7 +2603,6 @@ export async function recordClaudeAgentSdkReplayTranscript(input: {
     | "resume_at_cursor"
     | "fork_session"
     | "fork_session_prior_turn"
-    | "fork_session_merge_back_siblings"
     | "active_steering"
     | "interrupt"
     | "interrupt_restart";
@@ -2717,11 +2716,7 @@ export async function recordClaudeAgentSdkReplayTranscript(input: {
         ? {}
         : { allowDangerouslySkipPermissions: input.allowDangerouslySkipPermissions }),
     });
-  } else if (
-    queryMode === "fork_session" ||
-    queryMode === "fork_session_prior_turn" ||
-    queryMode === "fork_session_merge_back_siblings"
-  ) {
+  } else if (queryMode === "fork_session" || queryMode === "fork_session_prior_turn") {
     await recordClaudeForkSessionQuery({
       scenario: input.scenario,
       prompts: input.prompts,
@@ -2731,13 +2726,6 @@ export async function recordClaudeAgentSdkReplayTranscript(input: {
       entries,
       metadata: recordingMetadata,
       ...(queryMode === "fork_session_prior_turn" ? { forkFromPromptIndex: 1 as const } : {}),
-      ...(queryMode === "fork_session_merge_back_siblings"
-        ? {
-            sourcePromptCount: 1,
-            forkPromptGroups: [[input.prompts[1]!], [input.prompts[2]!]],
-            sourceContinuationPromptCount: 3,
-          }
-        : {}),
       ...(input.enableTools === undefined ? {} : { enableTools: input.enableTools }),
       ...(input.tools === undefined ? {} : { tools: input.tools }),
       ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),

@@ -396,7 +396,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         kind: "action",
         id: "action:toggle-compare",
         label: "Toggle Council Compare",
-        keywords: "compare synthesis subagents diff",
+        keywords: "compare subagents diff",
         shortcut: "Alt+C",
         disabled: !canCompare,
         disabledReason: hasActiveThread ? "Needs 2+ agents" : "No active thread",

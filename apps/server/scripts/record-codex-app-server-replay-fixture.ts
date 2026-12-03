@@ -41,12 +41,6 @@ import {
   THREAD_ROLLBACK_AFTER_PROMPT,
   THREAD_ROLLBACK_FIRST_PROMPT,
   THREAD_ROLLBACK_SECOND_PROMPT,
-  THREAD_MERGE_BACK_SIBLINGS_FIRST_FORK_PROMPT,
-  THREAD_MERGE_BACK_SIBLINGS_FIRST_HANDOFF_PROMPT,
-  THREAD_MERGE_BACK_SIBLINGS_RECALL_PROMPT,
-  THREAD_MERGE_BACK_SIBLINGS_SECOND_FORK_PROMPT,
-  THREAD_MERGE_BACK_SIBLINGS_SECOND_HANDOFF_PROMPT,
-  THREAD_MERGE_BACK_SIBLINGS_SOURCE_PROMPT,
   TODO_LIST_PROMPT,
   TOOL_CALL_WRITE_PROMPT,
   TURN_INTERRUPT_MID_TOOL_PROMPT,
@@ -94,7 +88,6 @@ const SCENARIO_NAMES = [
   "thread_rollback",
   "thread_rollback_after_restart",
   "thread_rollback_to_stopped_turn",
-  "thread_merge_back_siblings",
 ] as const;
 
 type ScenarioName = (typeof SCENARIO_NAMES)[number];
@@ -885,71 +878,6 @@ function scenarios(): ReadonlyArray<ReplayScenario> {
               type: "turn",
               label: "post-rollback",
               prompt: THREAD_ROLLBACK_AFTER_PROMPT,
-            },
-          ],
-        },
-      ],
-    },
-    {
-      name: "thread_merge_back_siblings",
-      fileName: "thread_merge_back_siblings.ndjson",
-      description:
-        "Two sibling fork deltas are merged sequentially into one source provider thread and recalled together.",
-      // gpt-6-luna often recalls acknowledgements; gpt-6-sol recalls the markers.
-      model: "gpt-6-sol",
-      runs: [
-        {
-          name: "merge-native-sibling-forks",
-          description:
-            "Proves repeated merge-back handoffs accumulate on the source while native sibling forks remain independent.",
-          steps: [
-            {
-              type: "turn",
-              label: "source",
-              prompt: THREAD_MERGE_BACK_SIBLINGS_SOURCE_PROMPT,
-              thread: "source",
-            },
-            {
-              type: "fork",
-              label: "fork-first",
-              from: "source",
-              as: "first",
-            },
-            {
-              type: "turn",
-              label: "first-fork-delta",
-              prompt: THREAD_MERGE_BACK_SIBLINGS_FIRST_FORK_PROMPT,
-              thread: "first",
-            },
-            {
-              type: "fork",
-              label: "fork-second",
-              from: "source",
-              as: "second",
-            },
-            {
-              type: "turn",
-              label: "second-fork-delta",
-              prompt: THREAD_MERGE_BACK_SIBLINGS_SECOND_FORK_PROMPT,
-              thread: "second",
-            },
-            {
-              type: "turn",
-              label: "merge-first",
-              prompt: THREAD_MERGE_BACK_SIBLINGS_FIRST_HANDOFF_PROMPT,
-              thread: "source",
-            },
-            {
-              type: "turn",
-              label: "merge-second",
-              prompt: THREAD_MERGE_BACK_SIBLINGS_SECOND_HANDOFF_PROMPT,
-              thread: "source",
-            },
-            {
-              type: "turn",
-              label: "source-recall",
-              prompt: THREAD_MERGE_BACK_SIBLINGS_RECALL_PROMPT,
-              thread: "source",
             },
           ],
         },

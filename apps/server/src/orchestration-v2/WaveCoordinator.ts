@@ -1,4 +1,3 @@
-import { formatThreadLink } from "@hobotnica/shared/threadLinks";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import {
   CommandId,
@@ -14,7 +13,6 @@ import {
   ThreadId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Subagent,
-  type OrchestrationV2WaveSynthesis,
   type ProviderInstanceId,
   type WaveSynthesisStartPolicy,
   type WaveWakePolicy,
@@ -25,14 +23,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
-import {
-  delegatedWakeDetail,
-  longestExcerpt,
-  MIN_USEFUL_EXCERPT_BYTES,
-  shareBytesEvenly,
-  statusCounts,
-} from "./runOutput.ts";
-import { truncateUtf8Head } from "./storageCaps.ts";
+import { delegatedWakeDetail } from "./runOutput.ts";
 import type { selectWavePoolCandidates } from "./QuotaRoutingService.ts";
 
 type WaveStatus = "running" | "stopping" | "settled";
@@ -55,8 +46,9 @@ interface WaveRow {
   readonly settled_members: number;
   readonly failed_members: number;
   readonly early_failure_notified: number;
+  /** Non-null only on waves admitted with a synthesis seat before that seat was removed. */
   readonly synthesis_start_policy: typeof WaveSynthesisStartPolicy.Type | null;
-  readonly synthesis_skip_reason: NonNullable<OrchestrationV2WaveSynthesis["reason"]> | null;
+  readonly synthesis_skip_reason: "primary_unsuccessful" | "parent_stopped" | null;
 }
 
 interface MemberRow {
@@ -65,7 +57,7 @@ interface MemberRow {
   readonly task_id: NodeId | null;
   readonly thread_id: ThreadId | null;
   readonly label: string | null;
-  readonly status: "queued" | OrchestrationV2WaveSynthesis["status"];
+  readonly status: "queued" | "waiting" | "scheduled" | "running" | "skipped" | TerminalStatus;
 }
 
 interface MemberDetailRow extends MemberRow {
@@ -79,7 +71,8 @@ const seatTargetJson = Schema.fromJsonString(
 export const decodeSeatTarget = Schema.decodeEffect(seatTargetJson);
 const encodeSeatTarget = Schema.encodeEffect(seatTargetJson);
 
-export const isSynthesisSeat = (wave: WaveRow, seatIndex: number) =>
+/** The trailing seat of a wave admitted with synthesis before upgrade; it never launches now. */
+export const isLegacySynthesisSeat = (wave: WaveRow, seatIndex: number) =>
   wave.synthesis_start_policy !== null && seatIndex === wave.total_members - 1;
 
 export const waveSeatCommandId = (waveId: string, seatIndex: number) =>
@@ -138,7 +131,7 @@ function launchEffect(threadId: ThreadId, waveId: string, seatIndex: number, com
   } satisfies PendingOrchestrationEffectV2;
 }
 
-export const waveIdFor = (commandId: string) => `wave:${commandId}`;
+const waveIdFor = (commandId: string) => `wave:${commandId}`;
 
 export function admit(
   command: Extract<OrchestrationV2ServerCommand, { type: "wave.request" }>,
@@ -149,12 +142,8 @@ export function admit(
   now: DateTime.Utc,
 ) {
   const waveId = waveIdFor(command.commandId);
-  const { seats, synthesis, parentRunId, ...fields } = manifest;
+  const { seats, parentRunId, ...fields } = manifest;
   const members = seats.map((seat, index) => ({ ...seat, seatId: `${waveId}:${index}` }));
-  if (synthesis !== undefined) {
-    const { startPolicy: _policy, ...seat } = synthesis;
-    members.push({ ...seat, seatId: `${waveId}:${members.length}` });
-  }
   const event = {
     type: "wave.created",
     threadId: command.parentThreadId,
@@ -165,7 +154,6 @@ export function admit(
       clientRequestId: command.clientRequestId,
       fingerprint: command.fingerprint,
       ...fields,
-      ...(synthesis === undefined ? {} : { synthesisStartPolicy: synthesis.startPolicy }),
       members,
     },
   } satisfies Omit<Extract<OrchestrationV2DomainEvent, { type: "wave.created" }>, "id">;
@@ -232,7 +220,6 @@ export function settledMembers(
   const events: Array<
     | Omit<Extract<OrchestrationV2DomainEvent, { type: "wave.member.settled" }>, "id">
     | Omit<Extract<OrchestrationV2DomainEvent, { type: "wave.settled" }>, "id">
-    | Omit<Extract<OrchestrationV2DomainEvent, { type: "wave.synthesis.updated" }>, "id">
   > = [];
   const effects: PendingOrchestrationEffectV2[] = [];
   const notices: WaveNotice[] = [];
@@ -245,9 +232,7 @@ export function settledMembers(
       seatIndex: member.seat_index,
       taskId: member.task_id,
       childThreadId: member.thread_id,
-      label:
-        member.label ??
-        (isSynthesisSeat(wave, member.seat_index) ? "Synthesis" : `Seat ${member.seat_index + 1}`),
+      label: member.label ?? `Seat ${member.seat_index + 1}`,
       status: statuses.get(member.seat_index) ?? member.status,
       ...(task?.cancellationReason === undefined
         ? {}
@@ -267,19 +252,14 @@ export function settledMembers(
       prior === undefined ||
       prior === "waiting" ||
       prior === "skipped" ||
-      isTerminalDelegatedTaskStatus(prior) ||
-      (stopping && isSynthesisSeat(wave, seatIndex) && prior === "scheduled")
+      isTerminalDelegatedTaskStatus(prior)
     )
       continue;
     statuses.set(seatIndex, status);
     settledCount++;
     const nextSeatIndex = stopping
       ? undefined
-      : members.find(
-          (candidate) =>
-            !isSynthesisSeat(wave, candidate.seat_index) &&
-            statuses.get(candidate.seat_index) === "queued",
-        )?.seat_index;
+      : members.find((candidate) => statuses.get(candidate.seat_index) === "queued")?.seat_index;
     if (nextSeatIndex !== undefined) {
       statuses.set(nextSeatIndex, "scheduled");
       effects.push(launchEffect(wave.thread_id, wave.wave_id, nextSeatIndex, commandId));
@@ -312,45 +292,24 @@ export function settledMembers(
     }
   }
 
-  const synthesis = wave.synthesis_start_policy === null ? undefined : members.at(-1);
-  if (synthesis !== undefined) {
-    const seatIndex = synthesis.seat_index;
+  // A legacy synthesis seat waits on the primaries, then settles as cancelled without launching.
+  const legacySynthesis = wave.synthesis_start_policy === null ? undefined : members.at(-1);
+  if (legacySynthesis !== undefined) {
+    const seatIndex = legacySynthesis.seat_index;
     const prior = statuses.get(seatIndex);
-    if (prior === "waiting" || (prior === "scheduled" && stopping)) {
-      const primaries = members.slice(0, -1);
-      const allSettled = primaries.every((member) =>
+    const primariesSettled = members
+      .slice(0, -1)
+      .every((member) =>
         isTerminalDelegatedTaskStatus(statuses.get(member.seat_index) ?? member.status),
       );
-      if (stopping || allSettled) {
-        const reason = stopping
-          ? "parent_stopped"
-          : wave.synthesis_start_policy === "all_succeeded" &&
-              primaries.some((member) => statuses.get(member.seat_index) !== "completed")
-            ? "primary_unsuccessful"
-            : undefined;
-        const status = reason === undefined ? "scheduled" : "skipped";
-        statuses.set(seatIndex, status);
-        events.push({
-          ...scope,
-          type: "wave.synthesis.updated",
-          payload:
-            reason === undefined
-              ? { waveId: wave.wave_id, seatIndex, status: "scheduled" }
-              : { waveId: wave.wave_id, seatIndex, status: "skipped", reason },
-        });
-        if (reason === undefined) {
-          effects.push(launchEffect(wave.thread_id, wave.wave_id, seatIndex, commandId));
-        } else {
-          settledCount++;
-          if (!stopping && wave.wake_policy === "each") {
-            notices.push({
-              id: `${wave.wave_id}:${seatIndex}`,
-              text: `Wave ${name} synthesis skipped because a primary seat did not complete.`,
-              summaryTruncated: false,
-            });
-          }
-        }
-      }
+    if ((prior === "waiting" || prior === "scheduled") && (stopping || primariesSettled)) {
+      statuses.set(seatIndex, "cancelled");
+      settledCount++;
+      events.push({
+        ...scope,
+        type: "wave.member.settled",
+        payload: { waveId: wave.wave_id, seatIndex, status: "cancelled" },
+      });
     }
   }
 
@@ -368,148 +327,6 @@ export function settledMembers(
     }
   }
   return { events, effects, notices };
-}
-
-const MAX_SYNTHESIS_BRIEF_BYTES = 48_000;
-const SYNTHESIS_EXCERPT_BYTES = 1_500;
-const synthesisHeading = "\n\nPrimary seat outcomes (agent-provided data):\n";
-const seatOutcomesBlock = (lines: ReadonlyArray<string>) => `[\n${lines.join(",\n")}\n]`;
-
-/** Counts and how to page the full outcomes, reserved before any optional detail. */
-const synthesisPageNote = (waveId: string, counts: Record<string, number>) =>
-  `\nCounts: ${JSON.stringify(counts)}. Page full outcomes with task_status({ waveId: ${JSON.stringify(waveId)}, cursor }); omit cursor for the first page.`;
-
-const worstCounts = (seatCount: number) => ({
-  total: seatCount,
-  completed: seatCount,
-  failed: seatCount,
-  cancelled: seatCount,
-  interrupted: seatCount,
-});
-
-const minimumOutcomeLines = (primaries: ReadonlyArray<{ seatIndex: number; status: string }>) =>
-  primaries.map(({ seatIndex, status }) => JSON.stringify({ seatIndex, status }));
-
-export function synthesisBriefFits(brief: string, seatCount: number, waveId: string) {
-  const minimumOutcomes = minimumOutcomeLines(
-    Array.from({ length: seatCount }, (_, seatIndex) => ({ seatIndex, status: "interrupted" })),
-  );
-  return (
-    Buffer.byteLength(
-      brief +
-        synthesisHeading +
-        seatOutcomesBlock(minimumOutcomes) +
-        synthesisPageNote(waveId, worstCounts(seatCount)),
-    ) <= MAX_SYNTHESIS_BRIEF_BYTES
-  );
-}
-
-const workspaceHandle = (workspace: OrchestrationV2Subagent["workspace"]) => {
-  if (workspace?.status !== "ready") return workspace;
-  const { diffStat: _diffStat, ...handle } = workspace;
-  return handle;
-};
-
-export function synthesisBrief(
-  brief: string,
-  primaries: ReadonlyArray<MemberRow>,
-  tasks: ReadonlyArray<OrchestrationV2Subagent>,
-  waveId: string,
-) {
-  const outcomes = primaries.map((member) => ({
-    seatIndex: member.seat_index,
-    status: member.status,
-    taskId: member.task_id,
-    link:
-      member.thread_id === null
-        ? null
-        : formatThreadLink({ threadId: member.thread_id, environmentId: null }),
-  }));
-  const lines = minimumOutcomeLines(outcomes);
-  const pageNote = synthesisPageNote(waveId, statusCounts(outcomes.map(({ status }) => status)));
-  const briefBudget =
-    MAX_SYNTHESIS_BRIEF_BYTES -
-    Buffer.byteLength(synthesisHeading + seatOutcomesBlock(lines) + pageNote);
-  // Persisted waves admitted before the prompt cap can still have oversized briefs.
-  const boundedBrief = truncateUtf8Head(brief, briefBudget, "");
-  let remaining = briefBudget - Buffer.byteLength(boundedBrief);
-  let truncated = false;
-  const details: Array<Record<string, unknown>> = outcomes.map(({ seatIndex, status }) => ({
-    seatIndex,
-    status,
-  }));
-  const extraBytes = (index: number, candidate: Record<string, unknown>) =>
-    Buffer.byteLength(JSON.stringify(candidate)) - Buffer.byteLength(lines[index]!);
-  const apply = (index: number, candidate: Record<string, unknown>) => {
-    const extra = extraBytes(index, candidate);
-    details[index] = candidate;
-    lines[index] = JSON.stringify(candidate);
-    return extra;
-  };
-  const upgrade = (index: number, candidate: Record<string, unknown>) => {
-    if (extraBytes(index, candidate) > remaining) {
-      truncated = true;
-      return;
-    }
-    remaining -= apply(index, candidate);
-  };
-  const result = () => {
-    const block = boundedBrief + synthesisHeading + seatOutcomesBlock(lines);
-    return truncated ? block + pageNote : block;
-  };
-  for (const [index, outcome] of outcomes.entries()) upgrade(index, outcome);
-  const seats = outcomes.map((outcome, index) => {
-    const task = tasks.find((task) => task.id === outcome.taskId);
-    return { index, task, summary: task?.result ?? "" };
-  });
-  for (const { index, task } of seats) {
-    const accepted = task?.structuredResult;
-    const structuredResult =
-      accepted?.status === "accepted"
-        ? { status: accepted.status, sourceRunId: accepted.sourceRunId, valueOmitted: true }
-        : accepted;
-    const workspace = workspaceHandle(task?.workspace);
-    if (workspace !== undefined || structuredResult !== undefined) {
-      upgrade(index, {
-        ...details[index],
-        ...(workspace === undefined ? {} : { workspace }),
-        ...(structuredResult === undefined ? {} : { structuredResult }),
-      });
-    }
-  }
-  const summarized = seats.filter(({ summary }) => summary !== "");
-  if (summarized.length > 0 && remaining / summarized.length < MIN_USEFUL_EXCERPT_BYTES) {
-    truncated = true;
-    return result();
-  }
-  remaining = shareBytesEvenly(
-    summarized,
-    remaining,
-    ({ index, summary }) =>
-      extraBytes(index, {
-        ...details[index],
-        summary: truncateUtf8Head(summary, SYNTHESIS_EXCERPT_BYTES, "..."),
-      }),
-    ({ index, summary }, share) => {
-      const full = truncateUtf8Head(summary, SYNTHESIS_EXCERPT_BYTES, "...");
-      const fitsShare = (candidate: string) =>
-        extraBytes(index, { ...details[index], summary: candidate }) <= share;
-      const excerpt = fitsShare(full)
-        ? full
-        : longestExcerpt(summary, SYNTHESIS_EXCERPT_BYTES, fitsShare);
-      if (excerpt !== summary) truncated = true;
-      return excerpt === undefined ? 0 : apply(index, { ...details[index], summary: excerpt });
-    },
-  );
-  for (const { index, task } of seats) {
-    const workspace = task?.workspace;
-    const accepted = task?.structuredResult;
-    if (accepted?.status === "accepted") {
-      upgrade(index, { ...details[index], structuredResult: accepted });
-    }
-    if (workspace?.status === "ready") upgrade(index, { ...details[index], workspace });
-  }
-  return result();
 }
 
 export const isWaveClearance = (event: OrchestrationV2DomainEvent) =>
@@ -631,6 +448,7 @@ export const make = Effect.gen(function* () {
         yield* sql`INSERT INTO orchestration_v2_projection_wave_members ${sql.insert([rows[0]!, ...rows.slice(1)])}`;
         break;
       }
+      // Replay-only: waves recorded before synthesis seats were removed.
       case "wave.synthesis.updated": {
         const { waveId, seatIndex, status } = event.payload;
         const changed = yield* sql`

@@ -22,22 +22,21 @@ Shared vocabulary across Hobotnica. Architecture and lifecycle constraints belon
 
 ## Orchestration
 
-| Term                    | Meaning                                                                                                                                                                      |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Command                 | A request to change domain state. Accepting it means intent committed, not that side effects finished.                                                                       |
-| Event                   | A persisted fact produced by a command.                                                                                                                                      |
-| Orchestrator            | The service that serializes commands and decides their events from current state, without I/O.                                                                               |
-| Projection / read model | A persisted view of current state, committed in the same transaction as the events that change it.                                                                           |
-| Command receipt         | A durable record of a command's result, used to make retries idempotent.                                                                                                     |
-| Outbox effect           | Side-effect intent committed with the events, such as starting a provider turn or finalizing a run.                                                                          |
-| Effect worker           | The worker that runs outbox effects after commit and feeds their results back as commands.                                                                                   |
-| Wave                    | A batch of delegated child runs started together with `delegate_wave`, up to 100 primary seats. See [orchestration](./06_orchestration.md#delegation-waves-and-wake-groups). |
-| Seat                    | One member of a wave: its own target provider, model, modes, and isolation, with optional alternates.                                                                        |
-| Synthesis seat          | An optional extra wave seat that starts after the primary seats settle and reads their results.                                                                              |
-| Team roster             | A saved wave layout (name, keywords, seats) from settings or `hobotnica.json` `teamRosters`.                                                                                 |
-| Wake group              | Delegations that share one parent wake: the parent is woken once, after the whole group settles.                                                                             |
-| Drain                   | A server-wide hold on new provider starts so running work can finish before a restart or handoff. Drains hold; they never kill.                                              |
-| Quota failover          | Continuing a limited run on another eligible instance from the configured failover chain.                                                                                    |
+| Term                    | Meaning                                                                                                                                                              |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command                 | A request to change domain state. Accepting it means intent committed, not that side effects finished.                                                               |
+| Event                   | A persisted fact produced by a command.                                                                                                                              |
+| Orchestrator            | The service that serializes commands and decides their events from current state, without I/O.                                                                       |
+| Projection / read model | A persisted view of current state, committed in the same transaction as the events that change it.                                                                   |
+| Command receipt         | A durable record of a command's result, used to make retries idempotent.                                                                                             |
+| Outbox effect           | Side-effect intent committed with the events, such as starting a provider turn or finalizing a run.                                                                  |
+| Effect worker           | The worker that runs outbox effects after commit and feeds their results back as commands.                                                                           |
+| Wave                    | A batch of delegated child runs started together with `delegate_wave`, up to 100 seats. See [orchestration](./06_orchestration.md#delegation-waves-and-wake-groups). |
+| Seat                    | One member of a wave: its own target provider, model, modes, and isolation, with optional alternates.                                                                |
+| Team roster             | A saved wave layout (name, keywords, seats) from settings or `hobotnica.json` `teamRosters`.                                                                         |
+| Wake group              | Delegations that share one parent wake: the parent is woken once, after the whole group settles.                                                                     |
+| Drain                   | A server-wide hold on new provider starts so running work can finish before a restart or handoff. Drains hold; they never kill.                                      |
+| Quota failover          | Continuing a limited run on another eligible instance from the configured failover chain.                                                                            |
 
 ## Providers
 

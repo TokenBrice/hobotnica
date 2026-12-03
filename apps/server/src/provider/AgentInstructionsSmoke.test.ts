@@ -47,7 +47,7 @@ const FORBIDDEN_LEGACY_TOKENS = [
 ] as const;
 
 describe("AgentInstructionsSmoke", () => {
-  it("advertises optional output schemas for direct tasks, wave seats, and synthesis", () => {
+  it("advertises optional output schemas for direct tasks and wave seats", () => {
     const direct = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_task);
     const wave = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_wave);
     const field = { outputSchema: { type: "object", description: "JSON Schema for the result." } };
@@ -55,13 +55,8 @@ describe("AgentInstructionsSmoke", () => {
     expect(direct.required).not.toContain("outputSchema");
     expect(wave.properties).toMatchObject({
       tasks: { items: { properties: field } },
-      synthesis: {
-        description: "One synthesis task after the primary seats settle.",
-        properties: { outputSchema: { type: "object" } },
-        required: ["task", "startPolicy"],
-      },
     });
-    expect(wave.required).not.toContain("synthesis");
+    expect(wave.properties).not.toHaveProperty("synthesis");
     expect(wave.required).toContain("clientRequestId");
     expect(advertisedJsonSchema(OrchestratorToolkit.tools.task_resume).required).toContain(
       "clientRequestId",

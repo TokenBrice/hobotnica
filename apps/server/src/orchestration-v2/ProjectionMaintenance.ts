@@ -673,9 +673,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return compacted;
     });
 
-    // A run fork shows its source's history without copying it, through any chain of forks, and a
-    // pending merge-back still reads its source. Such a deleted thread keeps its content until
-    // every live thread that shows it is deleted too.
+    // A run fork shows its source's history without copying it, through any chain of forks. Such
+    // a deleted thread keeps its content until every live thread that shows it is deleted too.
     const purgeableThreads = (
       deletedThreadId: ThreadId | undefined,
       contentTables:
@@ -687,13 +686,6 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       }>`
       WITH RECURSIVE shown(thread_id) AS (
         SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
-        UNION
-        SELECT transfer.source_thread_id
-        FROM orchestration_v2_projection_context_transfers AS transfer
-        JOIN orchestration_v2_projection_threads AS target
-          ON target.thread_id = transfer.target_thread_id
-        WHERE transfer.type = 'merge_back' AND transfer.status = 'pending'
-          AND target.deleted_at IS NULL
         UNION
         SELECT json_extract(fork.payload_json, '$.forkedFrom.threadId')
         FROM shown

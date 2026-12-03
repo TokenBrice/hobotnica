@@ -100,13 +100,13 @@ An agent can stop its own wave only after the server checks the caller's runtime
 modes against the affected descendants and the resolved modes of unlaunched seats. Deferred stop
 effects retain that authority limit and recheck a paused child's modes under its lock before
 committing cancellation. Mode-limited wave stops refuse linked-environment descendants because
-the local server cannot establish authority over their modes. A recorded synthesis seat can read its own wave's settled
-primary results. Batch, wave, and synthesis sibling inspection preserve completion delivery.
+the local server cannot establish authority over their modes. A seat cannot read its sibling seats' results. Batch and wave
+inspection preserve completion delivery.
 
 ## Delegated history
 
 With `contextMode: "fork_latest_stable"`, delegation pins completed history before the
-requesting run. Waves use the same pin for delayed seats and synthesis. The server
+requesting run. Waves use the same pin for delayed seats. The server
 revalidates every ancestor segment against rollback and started `/clear` boundaries
 before submitting a handoff. If the history changes during a Codex capacity retry, the
 server replaces the native session before resubmitting the brief. A child without eligible

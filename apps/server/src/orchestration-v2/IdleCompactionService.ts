@@ -56,15 +56,7 @@ export const make = Effect.gen(function* () {
           thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId];
         const records = yield* projections.getThreadRecords(
           threadId,
-          [
-            "runs",
-            "messages",
-            "providerThreads",
-            "providerTurns",
-            "runtimeRequests",
-            "turnItems",
-            "contextTransfers",
-          ],
+          ["runs", "messages", "providerThreads", "providerTurns", "runtimeRequests", "turnItems"],
           {
             messageRunIds: runId === undefined ? [] : [runId],
             turnItemStatuses: ["pending", "running", "waiting"],
@@ -77,7 +69,6 @@ export const make = Effect.gen(function* () {
             providerTurnThreadIds: activeProviderThreadIds,
             latestProviderTurnUsageOnly: true,
             runtimeRequestStatuses: ["pending"],
-            contextTransferStatuses: ["pending"],
           },
         );
         if (

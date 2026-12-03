@@ -1112,8 +1112,8 @@ export const Timeline = memo(function Timeline({
   }, [projection?.runs]);
 
   const fleetWaves = useMemo(
-    () => groupFleetAgentsByWave(fleetAgents, "all", threadsById, projection?.waveSynthesis),
-    [fleetAgents, projection?.waveSynthesis, threadsById],
+    () => groupFleetAgentsByWave(fleetAgents, "all", threadsById),
+    [fleetAgents, threadsById],
   );
   const shouldMountRunControlBar = useMemo(
     () => selectStickyTodoPlan(projection) !== null,
@@ -1153,43 +1153,7 @@ export const Timeline = memo(function Timeline({
     const rawEntries: RawDisplayEntry[] = [];
     const waveEntryById = new Map<string, Extract<RawDisplayEntry, { kind: "wave" }>>();
 
-    const synthesisWavesByRun = new Map<string, FleetWaveGroup[]>();
-    for (const wave of fleetWaves) {
-      if (wave.synthesis === undefined) continue;
-      const runId = wave.synthesis.parentRunId;
-      const waves = synthesisWavesByRun.get(runId);
-      if (waves === undefined) synthesisWavesByRun.set(runId, [wave]);
-      else waves.push(wave);
-    }
-
     for (const row of visibleRows) {
-      const runId = row.item.runId;
-      const synthesisWaves = runId === null ? undefined : synthesisWavesByRun.get(runId);
-      if (runId !== null && synthesisWaves !== undefined && row.sourceThreadId === threadId) {
-        synthesisWavesByRun.delete(runId);
-        if (row.item.type === "user_message") {
-          rawEntries.push({
-            kind: "row",
-            key: `${row.sourceThreadId}:${row.sourceItemId}`,
-            row,
-            isNarration: false,
-            planDeltaLabel: undefined,
-          });
-        }
-        for (const wave of synthesisWaves) {
-          const waveEntry: Extract<RawDisplayEntry, { kind: "wave" }> = {
-            kind: "wave",
-            key: `wave:${wave.waveId}`,
-            row,
-            wave,
-            deferredRows: [],
-            foldedDelegationTools: [],
-          };
-          waveEntryById.set(wave.waveId, waveEntry);
-          rawEntries.push(waveEntry);
-        }
-        if (row.item.type === "user_message") continue;
-      }
       if (row.item.type === "subagent") {
         const wave =
           waveByTurnItemId.get(row.item.id) ??
@@ -1317,11 +1281,9 @@ export const Timeline = memo(function Timeline({
     return grouped;
   }, [
     delegationWaveLookups,
-    fleetWaves,
     narrationKeys,
     planDeltaByKey,
     showRawDelegationTools,
-    threadId,
     toolGroups,
     visibleRows,
     waveByTurnItemId,

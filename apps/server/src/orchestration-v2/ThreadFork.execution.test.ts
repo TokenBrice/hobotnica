@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  ContextTransferId,
   EventId,
   MessageId,
   NodeId,
@@ -1331,18 +1332,6 @@ it.effect("a side chat opened during the parent's first turn starts from a diges
       })
       .pipe(Effect.flip);
     assert.equal(plainOntoExisting._tag, "OrchestratorThreadAlreadyExistsError");
-    const busyMergeBack = yield* orchestrator
-      .dispatch({
-        type: "thread.merge_back",
-        commandId: CommandId.make("side-chat-busy-merge-back"),
-        sourceThreadId: sideChatId,
-        targetThreadId: parentId,
-        sourcePoint: { type: "latest_stable" },
-        createdBy: "user",
-        creationSource: "web",
-      })
-      .pipe(Effect.flip);
-    assert.include(String(busyMergeBack.cause), "active work");
 
     yield* orchestrator.dispatch({
       type: "message.dispatch",
@@ -1388,11 +1377,12 @@ it.effect("a side chat opened during the parent's first turn starts from a diges
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 
-it.effect("merge-back rejects a second fork's context until the first is consumed", () =>
+it.effect("merge-back transfers recorded before the upgrade are superseded, never applied", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const parentId = ThreadId.make("merge-back-guard-parent");
-    const parentRunId = RunId.make("merge-back-guard-parent-run");
+    const eventSink = yield* EventSink.EventSinkV2;
+    const parentId = ThreadId.make("legacy-merge-back-parent");
+    const parentRunId = RunId.make("legacy-merge-back-parent-run");
     yield* createParent(parentId);
     yield* writeParentRun({
       threadId: parentId,
@@ -1403,11 +1393,11 @@ it.effect("merge-back rejects a second fork's context until the first is consume
     });
     const forkAndRun = (name: string) =>
       Effect.gen(function* () {
-        const threadId = ThreadId.make(`merge-back-guard-${name}`);
-        const runId = RunId.make(`merge-back-guard-${name}-run`);
+        const threadId = ThreadId.make(`legacy-merge-back-${name}`);
+        const runId = RunId.make(`legacy-merge-back-${name}-run`);
         yield* orchestrator.dispatch({
           type: "thread.fork",
-          commandId: CommandId.make(`merge-back-guard-fork-${name}`),
+          commandId: CommandId.make(`legacy-merge-back-fork-${name}`),
           sourceThreadId: parentId,
           targetThreadId: threadId,
           sourcePoint: { type: "run", runId: parentRunId },
@@ -1418,66 +1408,47 @@ it.effect("merge-back rejects a second fork's context until the first is consume
         yield* writeParentRun({ threadId, runId, ordinal: 1, status: "completed", text: name });
         return { threadId, runId };
       });
-    const mergeBack = (commandId: string, fork: { threadId: ThreadId; runId: RunId }) =>
-      orchestrator.dispatch({
-        type: "thread.merge_back",
-        commandId: CommandId.make(commandId),
-        sourceThreadId: fork.threadId,
-        targetThreadId: parentId,
-        sourcePoint: { type: "run", runId: fork.runId },
-        createdBy: "user",
-        creationSource: "web",
-      });
     const first = yield* forkAndRun("first");
     const second = yield* forkAndRun("second");
-
-    yield* mergeBack("merge-back-guard-first", first);
-    const refusedFresh = yield* orchestrator
-      .dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("merge-back-guard-fresh-send"),
+    const now = yield* DateTime.now;
+    // Two pending transfers from different forks used to refuse every send to the parent.
+    yield* eventSink.write({
+      events: [first, second].map((fork) => ({
+        id: EventId.make(`legacy-merge-back-transfer:${fork.threadId}`),
+        type: "context-transfer.created" as const,
         threadId: parentId,
-        messageId: MessageId.make("merge-back-guard-fresh-send"),
-        text: "Start over",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        freshContext: true,
-        createdBy: "user",
-        creationSource: "web",
-      })
-      .pipe(Effect.flip);
-    assert.include(
-      String(refusedFresh.cause),
-      "Send a message without /clear to apply the merged context first.",
-    );
-    const rejected = yield* mergeBack("merge-back-guard-second", second).pipe(Effect.flip);
-    assert.include(String(rejected.cause), "pending context from another side chat or fork");
-    yield* mergeBack("merge-back-guard-first-again", first);
-    // That pending merge-back targets the parent, so it does not block one into `first`.
-    const nested = { threadId: ThreadId.make("merge-back-guard-nested") };
-    const nestedRunId = RunId.make("merge-back-guard-nested-run");
-    yield* orchestrator.dispatch({
-      type: "thread.fork",
-      commandId: CommandId.make("merge-back-guard-fork-nested"),
-      sourceThreadId: first.threadId,
-      targetThreadId: nested.threadId,
-      sourcePoint: { type: "run", runId: first.runId },
-      createdBy: "user",
-      creationSource: "web",
+        providerInstanceId: forkCases[0]!.instanceId,
+        occurredAt: now,
+        payload: {
+          id: ContextTransferId.make(`legacy-merge-back-transfer:${fork.threadId}`),
+          type: "merge_back" as const,
+          sourceThreadId: fork.threadId,
+          targetThreadId: parentId,
+          sourcePoint: { threadId: fork.threadId, runId: fork.runId },
+          basePoint: { threadId: parentId, runId: parentRunId },
+          sourceProviderInstanceId: forkCases[0]!.instanceId,
+          targetProviderInstanceId: forkCases[0]!.instanceId,
+          targetRunId: null,
+          status: "pending" as const,
+          resolution: null,
+          createdBy: "user" as const,
+          error: null,
+          createdAt: now,
+          updatedAt: now,
+          consumedAt: null,
+        },
+      })),
     });
-    yield* writeParentRun({
-      threadId: nested.threadId,
-      runId: nestedRunId,
-      ordinal: 1,
-      status: "completed",
-      text: "nested",
-    });
+
     yield* orchestrator.dispatch({
-      type: "thread.merge_back",
-      commandId: CommandId.make("merge-back-guard-nested"),
-      sourceThreadId: nested.threadId,
-      targetThreadId: first.threadId,
-      sourcePoint: { type: "run", runId: nestedRunId },
+      type: "message.dispatch",
+      commandId: CommandId.make("legacy-merge-back-fresh-send"),
+      threadId: parentId,
+      messageId: MessageId.make("legacy-merge-back-fresh-send"),
+      text: "Start over",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      freshContext: true,
       createdBy: "user",
       creationSource: "web",
     });
@@ -1486,33 +1457,17 @@ it.effect("merge-back rejects a second fork's context until the first is consume
     assert.deepEqual(
       parent.contextTransfers
         .filter((transfer) => transfer.type === "merge_back")
-        .map((transfer) => [transfer.sourceThreadId, transfer.status]),
-      [
-        [first.threadId, "superseded"],
-        [first.threadId, "pending"],
-      ],
+        .map((transfer) => [transfer.sourceThreadId, transfer.status, transfer.error]),
+      [first, second].map((fork) => [
+        fork.threadId,
+        "superseded",
+        "Merge-back was removed; this context was not applied.",
+      ]),
     );
-
-    // Deleting a parent cascades only to side chats, so the full fork can still merge back.
-    const mergeNestedInto = (commandId: string) =>
-      orchestrator
-        .dispatch({
-          type: "thread.merge_back",
-          commandId: CommandId.make(commandId),
-          sourceThreadId: nested.threadId,
-          targetThreadId: first.threadId,
-          sourcePoint: { type: "run", runId: nestedRunId },
-          createdBy: "user",
-          creationSource: "web",
-        })
-        .pipe(Effect.flip);
-    yield* orchestrator.dispatch({
-      type: "thread.delete",
-      commandId: CommandId.make("merge-back-guard-delete-first"),
-      threadId: first.threadId,
-    });
-    const intoDeleted = yield* mergeNestedInto("merge-back-guard-into-deleted");
-    assert.equal(intoDeleted._tag, "OrchestratorDispatchError");
+    assert.isFalse(
+      parent.contextHandoffs.some((handoff) => handoff.strategy === "fork_delta_summary"),
+    );
+    assert.equal(parent.runs.at(-1)?.userMessageId, "legacy-merge-back-fresh-send");
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 

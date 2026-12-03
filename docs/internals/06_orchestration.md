@@ -43,12 +43,11 @@ high-level flow (commands, events, projections, outbox) is in
   new driver cannot enforce. Outbox claim rules are in
   [01_architecture.md](./01_architecture.md#durable-intent-and-side-effects).
 - **Waves are bounded and replay-safe.** A wave admits up to `MAX_WAVE_SEATS` (100, in
-  [`settings.ts`](../../packages/contracts/src/settings.ts)) primary seats plus an optional
-  synthesis seat, each with at most `MAX_WAVE_SEAT_ALTERNATES` (15) alternates. Seat command IDs are
-  derived from the wave ID and seat index (`waveSeatCommandId` in
+  [`settings.ts`](../../packages/contracts/src/settings.ts)) seats, each with at most
+  `MAX_WAVE_SEAT_ALTERNATES` (15) alternates. Seat command IDs are derived from the wave ID and seat
+  index (`waveSeatCommandId` in
   [`WaveCoordinator.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.ts)), so a replayed
-  launch deduplicates. Synthesis briefs must fit their budget or fall back to paging
-  ([`WaveCoordinator.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.test.ts)).
+  launch deduplicates ([`WaveCoordinator.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.test.ts)).
 - **Wake groups share the seat cap.** [`WakeGroups.ts`](../../apps/server/src/orchestration-v2/WakeGroups.ts)
   caps members at `MAX_WAVE_SEATS` and refuses admission to a closed group. A group moves from `open`
   to `settled_notice_owed` and then `settled_delivered` or `disposed`, so its settled notice is owed
@@ -56,8 +55,8 @@ high-level flow (commands, events, projections, outbox) is in
 - **`fork_latest_stable` pins history once.** The `contextMode` literal
   ([`orchestratorMcp.ts`](../../packages/contracts/src/orchestratorMcp.ts)) makes the orchestrator
   pin completed history before the requesting run at dispatch. A wave pins once and reuses that pin
-  for delayed and synthesis seats ("pins filtered context once for delayed and synthesis seats" in
-  [`OrchestratorMcpToolkit.integration.test.ts`](../../apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts)).
+  for delayed seats ("pins filtered context once for delayed seats" in
+  [`WaveCoordinator.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.test.ts)).
   Revalidation rules: [Delegated history](../../SECURITY.md#delegated-history).
 
 ## Quota routing
@@ -87,6 +86,19 @@ Enforced by [`QuotaRoutingService.test.ts`](../../apps/server/src/orchestration-
   `thread.checkpoint-operation.updated` events in the retained log decode and replay as no-ops.
   Any `checkpoint.apply` or `checkpoint.cleanup` effect left behind fails at claim because this
   build no longer decodes it.
+
+## Retired wave synthesis and merge-back
+
+- **A legacy synthesis seat never holds the parent.** Waves admitted with a synthesis seat keep it
+  as their last member (migrations `004` and `007` are unchanged). It never launches: once the
+  primary seats settle or the wave stops, it settles as `cancelled`, and a launch queued before the
+  upgrade settles it the same way, so the wave settles and wakes the parent
+  ([`WaveCoordinator.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.test.ts)).
+  `wave.synthesis.updated` events still decode and replay.
+- **A pending merge-back is superseded, never applied.** A `merge_back` context transfer recorded
+  before the upgrade no longer blocks idle compaction, queued messages, or `/clear`; the target's
+  next message marks it `superseded` without building a handoff
+  ([`ThreadFork.execution.test.ts`](../../apps/server/src/orchestration-v2/ThreadFork.execution.test.ts)).
 
 ## Drains and idle compaction
 

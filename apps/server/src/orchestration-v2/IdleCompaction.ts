@@ -26,7 +26,6 @@ export type IdleCompactionRecords = Pick<
   | "providerTurns"
   | "runtimeRequests"
   | "turnItems"
-  | "contextTransfers"
 >;
 
 export interface IdleCompactionWindow {
@@ -50,7 +49,6 @@ export function idleCompactionWindow(
     providerTurns,
     runtimeRequests,
     turnItems,
-    contextTransfers,
   }: IdleCompactionRecords,
   nowMs: number,
 ): IdleCompactionWindow | null {
@@ -72,13 +70,6 @@ export function idleCompactionWindow(
   if (message === undefined || message.text.trim().toLowerCase() === "/compact") return null;
   if (
     runtimeRequests.some((request) => request.status === "pending") ||
-    // A pending merge-back belongs to the user's next message.
-    contextTransfers.some(
-      (transfer) =>
-        transfer.type === "merge_back" &&
-        transfer.targetThreadId === thread.id &&
-        transfer.status === "pending",
-    ) ||
     // Background work reports into the next turn; compaction would swallow it. A delegated
     // child's result arrives later as its own message, so it does not count.
     derivePendingBackgroundWork({

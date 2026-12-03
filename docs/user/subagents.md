@@ -15,7 +15,7 @@ Hobotnica is built for parallel multi-agent orchestration—both subagents deleg
 
 ## Waves and team rosters
 
-An agent can delegate several tasks at once as a **wave** with `delegate_wave`. Each **seat** in a wave is one child run with its own provider, model, effort, permission mode, and isolation (shared checkout or its own worktree). A wave holds up to 100 seats plus an optional **synthesis seat** that starts once the other seats finish and combines their results. The wave's wake policy decides when the parent hears back: once every seat settles, at the first failure, or after each seat.
+An agent can delegate several tasks at once as a **wave** with `delegate_wave`. Each **seat** in a wave is one child run with its own provider, model, effort, permission mode, and isolation (shared checkout or its own worktree). A wave holds up to 100 seats. The wave's wake policy decides when the parent hears back: once every seat settles, at the first failure, or after each seat.
 
 ### Team rosters
 
