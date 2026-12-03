@@ -1536,97 +1536,38 @@
               "sessions": {
                 "supportsMultipleProviderThreadsPerSession": true,
                 "supportsModelSwitchInSession": true,
-                "supportsProviderSwitchingViaHandoff": true,
-                "supportsRuntimeModeSwitchInSession": true,
-                "pendingRequestsSurviveRestart": false
+                "supportsRuntimeModeSwitchInSession": true
               },
               "threads": {
-                "canCreateEmptyThread": true,
-                "canReadThreadSnapshot": true,
-                "canRollbackThread": true,
                 "canForkThread": true,
                 "canForkFromTurn": true,
-                "canForkWhileSourceRunning": true,
-                "canForkFromSubagentThread": false,
-                "exposesNativeThreadId": true
+                "canForkWhileSourceRunning": true
               },
               "turns": {
                 "supportsNativeGoals": true,
                 "exposesNativeTurnId": true,
-                "emitsTurnStarted": true,
-                "emitsTurnCompleted": true,
                 "supportsInterrupt": true,
                 "supportsNativeResume": true,
                 "supportsActiveSteering": true,
                 "activeSteeringInterruptsTools": false,
                 "activeSteeringAcceptsAttachments": true,
-                "activeSteeringDuringCompaction": false,
                 "supportsSteeringByInterruptRestart": true,
-                "supportsQueuedMessages": true,
-                "terminalStatusQuality": "strong"
-              },
-              "streaming": {
-                "streamsAssistantText": true,
-                "streamsReasoning": true,
-                "streamsToolOutput": true,
-                "streamsPlanText": true,
-                "emitsMessageCompleted": true
+                "supportsQueuedMessages": true
               },
               "tools": {
-                "exposesToolItemIds": true,
-                "emitsToolStarted": true,
-                "emitsToolCompleted": true,
-                "emitsToolOutput": true,
-                "supportsMcpTools": true,
-                "supportsDynamicToolCallbacks": true,
                 "supportsBackgroundWait": true
               },
-              "approvals": {
-                "supportsCommandApproval": true,
-                "supportsFileReadApproval": true,
-                "supportsFileChangeApproval": true,
-                "supportsApplyPatchApproval": true,
-                "approvalsHaveNativeRequestIds": true,
-                "approvalCallbacksAreLiveOnly": true,
-                "approvalsCanOriginateFromSubagents": true
-              },
-              "planning": {
-                "emitsPlanUpdated": true,
-                "emitsTodoList": true,
-                "emitsProposedPlan": true,
-                "supportsStructuredQuestions": true,
-                "planDeltasHaveItemIds": true
-              },
-              "subagents": {
-                "supportsSubagents": true,
-                "exposesSubagentThreadIds": true,
-                "emitsSubagentLifecycle": true,
-                "canWaitForSubagents": true,
-                "canCloseSubagents": true,
-                "canForkSubagentThread": false
-              },
               "context": {
-                "acceptsSystemContext": true,
-                "acceptsDeveloperContext": true,
                 "acceptsSyntheticUserContext": true,
-                "canGenerateSummaries": true,
                 "canConsumeHandoffSummaries": true,
                 "supportsDeltaHandoff": true,
-                "supportsFullThreadHandoff": true,
-                "maxRecommendedHandoffChars": 64000
+                "supportsFullThreadHandoff": true
               },
               "checkpointing": {
-                "appCanCheckpointFilesystem": true,
-                "supportsNestedCheckpointScopes": true,
-                "providerCanRollbackConversation": true,
-                "providerRollbackReturnsSnapshot": false,
-                "providerCanReadConversationSnapshot": false
+                "providerCanRollbackConversation": true
               },
               "identity": {
-                "nativeThreadIds": "strong",
-                "nativeTurnIds": "strong",
-                "nativeItemIds": "strong",
-                "nativeRequestIds": "strong"
+                "nativeThreadIds": "strong"
               },
               "runtimePolicy": {
                 "enforcement": "native"
@@ -2187,97 +2128,38 @@
               "sessions": {
                 "supportsMultipleProviderThreadsPerSession": true,
                 "supportsModelSwitchInSession": true,
-                "supportsProviderSwitchingViaHandoff": true,
-                "supportsRuntimeModeSwitchInSession": true,
-                "pendingRequestsSurviveRestart": false
+                "supportsRuntimeModeSwitchInSession": true
               },
               "threads": {
-                "canCreateEmptyThread": true,
-                "canReadThreadSnapshot": true,
-                "canRollbackThread": true,
                 "canForkThread": true,
                 "canForkFromTurn": true,
-                "canForkWhileSourceRunning": true,
-                "canForkFromSubagentThread": false,
-                "exposesNativeThreadId": true
+                "canForkWhileSourceRunning": true
               },
               "turns": {
                 "supportsNativeGoals": true,
                 "exposesNativeTurnId": true,
-                "emitsTurnStarted": true,
-                "emitsTurnCompleted": true,
                 "supportsInterrupt": true,
                 "supportsNativeResume": true,
                 "supportsActiveSteering": true,
                 "activeSteeringInterruptsTools": false,
                 "activeSteeringAcceptsAttachments": true,
-                "activeSteeringDuringCompaction": false,
                 "supportsSteeringByInterruptRestart": true,
-                "supportsQueuedMessages": true,
-                "terminalStatusQuality": "strong"
-              },
-              "streaming": {
-                "streamsAssistantText": true,
-                "streamsReasoning": true,
-                "streamsToolOutput": true,
-                "streamsPlanText": true,
-                "emitsMessageCompleted": true
+                "supportsQueuedMessages": true
               },
               "tools": {
-                "exposesToolItemIds": true,
-                "emitsToolStarted": true,
-                "emitsToolCompleted": true,
-                "emitsToolOutput": true,
-                "supportsMcpTools": true,
-                "supportsDynamicToolCallbacks": true,
                 "supportsBackgroundWait": true
               },
-              "approvals": {
-                "supportsCommandApproval": true,
-                "supportsFileReadApproval": true,
-                "supportsFileChangeApproval": true,
-                "supportsApplyPatchApproval": true,
-                "approvalsHaveNativeRequestIds": true,
-                "approvalCallbacksAreLiveOnly": true,
-                "approvalsCanOriginateFromSubagents": true
-              },
-              "planning": {
-                "emitsPlanUpdated": true,
-                "emitsTodoList": true,
-                "emitsProposedPlan": true,
-                "supportsStructuredQuestions": true,
-                "planDeltasHaveItemIds": true
-              },
-              "subagents": {
-                "supportsSubagents": true,
-                "exposesSubagentThreadIds": true,
-                "emitsSubagentLifecycle": true,
-                "canWaitForSubagents": true,
-                "canCloseSubagents": true,
-                "canForkSubagentThread": false
-              },
               "context": {
-                "acceptsSystemContext": true,
-                "acceptsDeveloperContext": true,
                 "acceptsSyntheticUserContext": true,
-                "canGenerateSummaries": true,
                 "canConsumeHandoffSummaries": true,
                 "supportsDeltaHandoff": true,
-                "supportsFullThreadHandoff": true,
-                "maxRecommendedHandoffChars": 64000
+                "supportsFullThreadHandoff": true
               },
               "checkpointing": {
-                "appCanCheckpointFilesystem": true,
-                "supportsNestedCheckpointScopes": true,
-                "providerCanRollbackConversation": true,
-                "providerRollbackReturnsSnapshot": false,
-                "providerCanReadConversationSnapshot": false
+                "providerCanRollbackConversation": true
               },
               "identity": {
-                "nativeThreadIds": "strong",
-                "nativeTurnIds": "strong",
-                "nativeItemIds": "strong",
-                "nativeRequestIds": "strong"
+                "nativeThreadIds": "strong"
               },
               "runtimePolicy": {
                 "enforcement": "native"
@@ -2774,97 +2656,38 @@
               "sessions": {
                 "supportsMultipleProviderThreadsPerSession": true,
                 "supportsModelSwitchInSession": true,
-                "supportsProviderSwitchingViaHandoff": true,
-                "supportsRuntimeModeSwitchInSession": true,
-                "pendingRequestsSurviveRestart": false
+                "supportsRuntimeModeSwitchInSession": true
               },
               "threads": {
-                "canCreateEmptyThread": true,
-                "canReadThreadSnapshot": true,
-                "canRollbackThread": true,
                 "canForkThread": true,
                 "canForkFromTurn": true,
-                "canForkWhileSourceRunning": true,
-                "canForkFromSubagentThread": false,
-                "exposesNativeThreadId": true
+                "canForkWhileSourceRunning": true
               },
               "turns": {
                 "supportsNativeGoals": true,
                 "exposesNativeTurnId": true,
-                "emitsTurnStarted": true,
-                "emitsTurnCompleted": true,
                 "supportsInterrupt": true,
                 "supportsNativeResume": true,
                 "supportsActiveSteering": true,
                 "activeSteeringInterruptsTools": false,
                 "activeSteeringAcceptsAttachments": true,
-                "activeSteeringDuringCompaction": false,
                 "supportsSteeringByInterruptRestart": true,
-                "supportsQueuedMessages": true,
-                "terminalStatusQuality": "strong"
-              },
-              "streaming": {
-                "streamsAssistantText": true,
-                "streamsReasoning": true,
-                "streamsToolOutput": true,
-                "streamsPlanText": true,
-                "emitsMessageCompleted": true
+                "supportsQueuedMessages": true
               },
               "tools": {
-                "exposesToolItemIds": true,
-                "emitsToolStarted": true,
-                "emitsToolCompleted": true,
-                "emitsToolOutput": true,
-                "supportsMcpTools": true,
-                "supportsDynamicToolCallbacks": true,
                 "supportsBackgroundWait": true
               },
-              "approvals": {
-                "supportsCommandApproval": true,
-                "supportsFileReadApproval": true,
-                "supportsFileChangeApproval": true,
-                "supportsApplyPatchApproval": true,
-                "approvalsHaveNativeRequestIds": true,
-                "approvalCallbacksAreLiveOnly": true,
-                "approvalsCanOriginateFromSubagents": true
-              },
-              "planning": {
-                "emitsPlanUpdated": true,
-                "emitsTodoList": true,
-                "emitsProposedPlan": true,
-                "supportsStructuredQuestions": true,
-                "planDeltasHaveItemIds": true
-              },
-              "subagents": {
-                "supportsSubagents": true,
-                "exposesSubagentThreadIds": true,
-                "emitsSubagentLifecycle": true,
-                "canWaitForSubagents": true,
-                "canCloseSubagents": true,
-                "canForkSubagentThread": false
-              },
               "context": {
-                "acceptsSystemContext": true,
-                "acceptsDeveloperContext": true,
                 "acceptsSyntheticUserContext": true,
-                "canGenerateSummaries": true,
                 "canConsumeHandoffSummaries": true,
                 "supportsDeltaHandoff": true,
-                "supportsFullThreadHandoff": true,
-                "maxRecommendedHandoffChars": 64000
+                "supportsFullThreadHandoff": true
               },
               "checkpointing": {
-                "appCanCheckpointFilesystem": true,
-                "supportsNestedCheckpointScopes": true,
-                "providerCanRollbackConversation": true,
-                "providerRollbackReturnsSnapshot": false,
-                "providerCanReadConversationSnapshot": false
+                "providerCanRollbackConversation": true
               },
               "identity": {
-                "nativeThreadIds": "strong",
-                "nativeTurnIds": "strong",
-                "nativeItemIds": "strong",
-                "nativeRequestIds": "strong"
+                "nativeThreadIds": "strong"
               },
               "runtimePolicy": {
                 "enforcement": "native"
@@ -5482,97 +5305,38 @@
                 "sessions": {
                   "supportsMultipleProviderThreadsPerSession": true,
                   "supportsModelSwitchInSession": true,
-                  "supportsProviderSwitchingViaHandoff": true,
-                  "supportsRuntimeModeSwitchInSession": true,
-                  "pendingRequestsSurviveRestart": false
+                  "supportsRuntimeModeSwitchInSession": true
                 },
                 "threads": {
-                  "canCreateEmptyThread": true,
-                  "canReadThreadSnapshot": true,
-                  "canRollbackThread": true,
                   "canForkThread": true,
                   "canForkFromTurn": true,
-                  "canForkWhileSourceRunning": true,
-                  "canForkFromSubagentThread": false,
-                  "exposesNativeThreadId": true
+                  "canForkWhileSourceRunning": true
                 },
                 "turns": {
                   "supportsNativeGoals": true,
                   "exposesNativeTurnId": true,
-                  "emitsTurnStarted": true,
-                  "emitsTurnCompleted": true,
                   "supportsInterrupt": true,
                   "supportsNativeResume": true,
                   "supportsActiveSteering": true,
                   "activeSteeringInterruptsTools": false,
                   "activeSteeringAcceptsAttachments": true,
-                  "activeSteeringDuringCompaction": false,
                   "supportsSteeringByInterruptRestart": true,
-                  "supportsQueuedMessages": true,
-                  "terminalStatusQuality": "strong"
-                },
-                "streaming": {
-                  "streamsAssistantText": true,
-                  "streamsReasoning": true,
-                  "streamsToolOutput": true,
-                  "streamsPlanText": true,
-                  "emitsMessageCompleted": true
+                  "supportsQueuedMessages": true
                 },
                 "tools": {
-                  "exposesToolItemIds": true,
-                  "emitsToolStarted": true,
-                  "emitsToolCompleted": true,
-                  "emitsToolOutput": true,
-                  "supportsMcpTools": true,
-                  "supportsDynamicToolCallbacks": true,
                   "supportsBackgroundWait": true
                 },
-                "approvals": {
-                  "supportsCommandApproval": true,
-                  "supportsFileReadApproval": true,
-                  "supportsFileChangeApproval": true,
-                  "supportsApplyPatchApproval": true,
-                  "approvalsHaveNativeRequestIds": true,
-                  "approvalCallbacksAreLiveOnly": true,
-                  "approvalsCanOriginateFromSubagents": true
-                },
-                "planning": {
-                  "emitsPlanUpdated": true,
-                  "emitsTodoList": true,
-                  "emitsProposedPlan": true,
-                  "supportsStructuredQuestions": true,
-                  "planDeltasHaveItemIds": true
-                },
-                "subagents": {
-                  "supportsSubagents": true,
-                  "exposesSubagentThreadIds": true,
-                  "emitsSubagentLifecycle": true,
-                  "canWaitForSubagents": true,
-                  "canCloseSubagents": true,
-                  "canForkSubagentThread": false
-                },
                 "context": {
-                  "acceptsSystemContext": true,
-                  "acceptsDeveloperContext": true,
                   "acceptsSyntheticUserContext": true,
-                  "canGenerateSummaries": true,
                   "canConsumeHandoffSummaries": true,
                   "supportsDeltaHandoff": true,
-                  "supportsFullThreadHandoff": true,
-                  "maxRecommendedHandoffChars": 64000
+                  "supportsFullThreadHandoff": true
                 },
                 "checkpointing": {
-                  "appCanCheckpointFilesystem": true,
-                  "supportsNestedCheckpointScopes": true,
-                  "providerCanRollbackConversation": true,
-                  "providerRollbackReturnsSnapshot": false,
-                  "providerCanReadConversationSnapshot": false
+                  "providerCanRollbackConversation": true
                 },
                 "identity": {
-                  "nativeThreadIds": "strong",
-                  "nativeTurnIds": "strong",
-                  "nativeItemIds": "strong",
-                  "nativeRequestIds": "strong"
+                  "nativeThreadIds": "strong"
                 },
                 "runtimePolicy": {
                   "enforcement": "native"

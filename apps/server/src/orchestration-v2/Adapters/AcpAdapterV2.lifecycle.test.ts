@@ -1999,7 +1999,6 @@ describe("AcpAdapterV2", () => {
       });
 
       assert.isTrue(runtime.providerSession.capabilities.threads.canForkThread);
-      assert.isTrue(runtime.providerSession.capabilities.threads.canReadThreadSnapshot);
       assert.isTrue(runtime.providerSession.capabilities.sessions.supportsModelSwitchInSession);
       assert.isFalse(
         runtime.providerSession.capabilities.sessions.supportsRuntimeModeSwitchInSession,
@@ -2182,7 +2181,6 @@ describe("AcpAdapterV2", () => {
         modelSelection,
         runtimePolicy,
       });
-      assert.isTrue(runtime.providerSession.capabilities.threads.canRollbackThread);
       const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
       yield* runtime.events.pipe(
         Stream.runForEach((event) => Queue.offer(events, event)),

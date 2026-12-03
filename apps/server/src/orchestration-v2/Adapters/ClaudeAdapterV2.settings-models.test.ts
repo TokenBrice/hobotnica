@@ -62,11 +62,7 @@ import {
   claudeRuntimeQueryPolicyForRuntimePolicy,
   resolveClaudeModeAvailability,
 } from "./claudeRuntimePolicy.ts";
-import {
-  CLAUDE_DEFAULT_INSTANCE_ID,
-  CLAUDE_PROVIDER,
-  ClaudeProviderCapabilitiesV2,
-} from "./claudeIdentity.ts";
+import { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts";
 import {
   ClaudeAgentSdkQueryRunnerError,
   ClaudeBackgroundWorkBlocksQueryReplacementError,
@@ -406,7 +402,6 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       "Which approach?": "Simple, Safe",
       "Deploy now?": "Yes",
     });
-    assert.isTrue(ClaudeProviderCapabilitiesV2.planning.supportsStructuredQuestions);
   });
 
   it("maps canonical read-only never policy to Claude dontAsk with read-only tools", () => {

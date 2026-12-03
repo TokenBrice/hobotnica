@@ -75,14 +75,6 @@ const AntigravityProviderCapabilitiesV2 = {
     supportsModelSwitchInSession: true,
     supportsRuntimeModeSwitchInSession: true,
   },
-  tools: {
-    ...AcpProviderCapabilitiesV2.tools,
-    supportsMcpTools: true,
-  },
-  subagents: {
-    ...AcpProviderCapabilitiesV2.subagents,
-    supportsSubagents: true,
-  },
 } satisfies OrchestrationV2ProviderCapabilities;
 
 /** Thread variables reach the driver here; `makeAntigravityAcpRuntime` never reads them. */

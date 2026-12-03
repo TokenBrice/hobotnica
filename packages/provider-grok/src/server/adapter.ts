@@ -96,23 +96,8 @@ const GrokProviderCapabilitiesV2 = {
   },
   threads: {
     ...AcpProviderCapabilitiesV2.threads,
-    canReadThreadSnapshot: true,
     canForkThread: false,
     canForkFromTurn: false,
-  },
-  subagents: {
-    ...AcpProviderCapabilitiesV2.subagents,
-    supportsSubagents: true,
-    exposesSubagentThreadIds: true,
-    emitsSubagentLifecycle: true,
-  },
-  tools: {
-    ...AcpProviderCapabilitiesV2.tools,
-    supportsMcpTools: true,
-  },
-  checkpointing: {
-    ...AcpProviderCapabilitiesV2.checkpointing,
-    providerCanReadConversationSnapshot: true,
   },
   turns: {
     ...AcpProviderCapabilitiesV2.turns,

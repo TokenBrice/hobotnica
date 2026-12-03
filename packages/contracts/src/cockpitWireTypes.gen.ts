@@ -2103,45 +2103,18 @@ export interface WireOrchestrationV2CheckpointScope {
 
 export interface WireOrchestrationV2ProviderCapabilities {
   readonly context: {
-    readonly acceptsSystemContext: boolean;
-    readonly acceptsDeveloperContext: boolean;
     readonly acceptsSyntheticUserContext: boolean;
-    readonly canGenerateSummaries: boolean;
     readonly canConsumeHandoffSummaries: boolean;
     readonly supportsDeltaHandoff: boolean;
     readonly supportsFullThreadHandoff: boolean;
-    readonly maxRecommendedHandoffChars: number | null;
-  };
-  readonly subagents: {
-    readonly supportsSubagents: boolean;
-    readonly exposesSubagentThreadIds: boolean;
-    readonly emitsSubagentLifecycle: boolean;
-    readonly canWaitForSubagents: boolean;
-    readonly canCloseSubagents: boolean;
-    readonly canForkSubagentThread: boolean;
   };
   readonly threads: {
-    readonly canCreateEmptyThread: boolean;
-    readonly canReadThreadSnapshot: boolean;
-    readonly canRollbackThread: boolean;
     readonly canForkThread: boolean;
     readonly canForkFromTurn: boolean;
-    readonly canForkFromSubagentThread: boolean;
-    readonly exposesNativeThreadId: boolean;
     readonly canForkWhileSourceRunning?: boolean;
   };
-  readonly streaming: {
-    readonly streamsAssistantText: boolean;
-    readonly streamsReasoning: boolean;
-    readonly streamsToolOutput: boolean;
-    readonly streamsPlanText: boolean;
-    readonly emitsMessageCompleted: boolean;
-  };
   readonly turns: {
-    readonly terminalStatusQuality: WireOrchestrationV2NativeRefStrength;
     readonly exposesNativeTurnId: boolean;
-    readonly emitsTurnStarted: boolean;
-    readonly emitsTurnCompleted: boolean;
     readonly supportsInterrupt: boolean;
     readonly supportsActiveSteering: boolean;
     readonly supportsSteeringByInterruptRestart: boolean;
@@ -2150,53 +2123,21 @@ export interface WireOrchestrationV2ProviderCapabilities {
     readonly supportsNativeResume?: boolean;
     readonly activeSteeringInterruptsTools?: boolean;
     readonly activeSteeringAcceptsAttachments?: boolean;
-    readonly activeSteeringDuringCompaction?: boolean;
   };
   readonly sessions: {
     readonly supportsMultipleProviderThreadsPerSession: boolean;
     readonly supportsModelSwitchInSession: boolean;
-    readonly supportsProviderSwitchingViaHandoff: boolean;
     readonly supportsRuntimeModeSwitchInSession: boolean;
-    readonly pendingRequestsSurviveRestart: boolean;
     readonly canResumeSessionAfterRestart?: boolean;
   };
   readonly tools: {
-    readonly exposesToolItemIds: boolean;
-    readonly emitsToolStarted: boolean;
-    readonly emitsToolCompleted: boolean;
-    readonly emitsToolOutput: boolean;
-    readonly supportsMcpTools: boolean;
-    readonly supportsDynamicToolCallbacks: boolean;
     readonly supportsBackgroundWait?: boolean;
   };
-  readonly approvals: {
-    readonly supportsCommandApproval: boolean;
-    readonly supportsFileReadApproval: boolean;
-    readonly supportsFileChangeApproval: boolean;
-    readonly supportsApplyPatchApproval: boolean;
-    readonly approvalsHaveNativeRequestIds: boolean;
-    readonly approvalCallbacksAreLiveOnly: boolean;
-    readonly approvalsCanOriginateFromSubagents: boolean;
-  };
-  readonly planning: {
-    readonly emitsPlanUpdated: boolean;
-    readonly emitsTodoList: boolean;
-    readonly emitsProposedPlan: boolean;
-    readonly supportsStructuredQuestions: boolean;
-    readonly planDeltasHaveItemIds: boolean;
-  };
   readonly checkpointing: {
-    readonly appCanCheckpointFilesystem: boolean;
-    readonly supportsNestedCheckpointScopes: boolean;
     readonly providerCanRollbackConversation: boolean;
-    readonly providerRollbackReturnsSnapshot: boolean;
-    readonly providerCanReadConversationSnapshot: boolean;
   };
   readonly identity: {
     readonly nativeThreadIds: WireOrchestrationV2NativeRefStrength;
-    readonly nativeTurnIds: WireOrchestrationV2NativeRefStrength;
-    readonly nativeItemIds: WireOrchestrationV2NativeRefStrength;
-    readonly nativeRequestIds: WireOrchestrationV2NativeRefStrength;
   };
   readonly runtimePolicy: {
     readonly enforcement: "client-boundary" | "native";

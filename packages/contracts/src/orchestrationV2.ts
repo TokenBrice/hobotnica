@@ -309,31 +309,22 @@ export type OrchestrationV2ContextTransfer = typeof OrchestrationV2ContextTransf
 export const OrchestrationV2SessionCapabilities = Schema.Struct({
   supportsMultipleProviderThreadsPerSession: Schema.Boolean,
   supportsModelSwitchInSession: Schema.Boolean,
-  supportsProviderSwitchingViaHandoff: Schema.Boolean,
   supportsRuntimeModeSwitchInSession: Schema.Boolean,
-  pendingRequestsSurviveRestart: Schema.Boolean,
   canResumeSessionAfterRestart: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2SessionCapabilities = typeof OrchestrationV2SessionCapabilities.Type;
 
 export const OrchestrationV2ThreadCapabilities = Schema.Struct({
-  canCreateEmptyThread: Schema.Boolean,
-  canReadThreadSnapshot: Schema.Boolean,
-  canRollbackThread: Schema.Boolean,
   canForkThread: Schema.Boolean,
   canForkFromTurn: Schema.Boolean,
   // Fork from a completed turn while a later turn in the source is still running.
   canForkWhileSourceRunning: Schema.optional(Schema.Boolean),
-  canForkFromSubagentThread: Schema.Boolean,
-  exposesNativeThreadId: Schema.Boolean,
 });
 export type OrchestrationV2ThreadCapabilities = typeof OrchestrationV2ThreadCapabilities.Type;
 
 export const OrchestrationV2TurnCapabilities = Schema.Struct({
   supportsNativeGoals: Schema.optional(Schema.Boolean),
   exposesNativeTurnId: Schema.Boolean,
-  emitsTurnStarted: Schema.Boolean,
-  emitsTurnCompleted: Schema.Boolean,
   supportsInterrupt: Schema.Boolean,
   // Continues an interrupted turn without a new message; absent on sessions recorded before it existed.
   supportsNativeResume: Schema.optional(Schema.Boolean),
@@ -342,83 +333,27 @@ export const OrchestrationV2TurnCapabilities = Schema.Struct({
   activeSteeringInterruptsTools: Schema.optional(Schema.Boolean),
   // Some take text only, so a steer with attachments restarts the turn instead.
   activeSteeringAcceptsAttachments: Schema.optional(Schema.Boolean),
-  // Only where a steer leaves a running automatic compaction intact; otherwise clients queue.
-  activeSteeringDuringCompaction: Schema.optional(Schema.Boolean),
   supportsSteeringByInterruptRestart: Schema.Boolean,
   supportsQueuedMessages: Schema.Boolean,
-  terminalStatusQuality: Schema.Literals(["strong", "weak", "none"]),
 });
 export type OrchestrationV2TurnCapabilities = typeof OrchestrationV2TurnCapabilities.Type;
 
-export const OrchestrationV2StreamingCapabilities = Schema.Struct({
-  streamsAssistantText: Schema.Boolean,
-  streamsReasoning: Schema.Boolean,
-  streamsToolOutput: Schema.Boolean,
-  streamsPlanText: Schema.Boolean,
-  emitsMessageCompleted: Schema.Boolean,
-});
-export type OrchestrationV2StreamingCapabilities = typeof OrchestrationV2StreamingCapabilities.Type;
-
 export const OrchestrationV2ToolCapabilities = Schema.Struct({
-  exposesToolItemIds: Schema.Boolean,
-  emitsToolStarted: Schema.Boolean,
-  emitsToolCompleted: Schema.Boolean,
-  emitsToolOutput: Schema.Boolean,
-  supportsMcpTools: Schema.Boolean,
-  supportsDynamicToolCallbacks: Schema.Boolean,
   /** The agent can mark background work it resumes from, so the thread holds as waiting. */
   supportsBackgroundWait: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ToolCapabilities = typeof OrchestrationV2ToolCapabilities.Type;
 
-export const OrchestrationV2ApprovalCapabilities = Schema.Struct({
-  supportsCommandApproval: Schema.Boolean,
-  supportsFileReadApproval: Schema.Boolean,
-  supportsFileChangeApproval: Schema.Boolean,
-  supportsApplyPatchApproval: Schema.Boolean,
-  approvalsHaveNativeRequestIds: Schema.Boolean,
-  approvalCallbacksAreLiveOnly: Schema.Boolean,
-  approvalsCanOriginateFromSubagents: Schema.Boolean,
-});
-export type OrchestrationV2ApprovalCapabilities = typeof OrchestrationV2ApprovalCapabilities.Type;
-
-export const OrchestrationV2PlanningCapabilities = Schema.Struct({
-  emitsPlanUpdated: Schema.Boolean,
-  emitsTodoList: Schema.Boolean,
-  emitsProposedPlan: Schema.Boolean,
-  supportsStructuredQuestions: Schema.Boolean,
-  planDeltasHaveItemIds: Schema.Boolean,
-});
-export type OrchestrationV2PlanningCapabilities = typeof OrchestrationV2PlanningCapabilities.Type;
-
-export const OrchestrationV2SubagentCapabilities = Schema.Struct({
-  supportsSubagents: Schema.Boolean,
-  exposesSubagentThreadIds: Schema.Boolean,
-  emitsSubagentLifecycle: Schema.Boolean,
-  canWaitForSubagents: Schema.Boolean,
-  canCloseSubagents: Schema.Boolean,
-  canForkSubagentThread: Schema.Boolean,
-});
-export type OrchestrationV2SubagentCapabilities = typeof OrchestrationV2SubagentCapabilities.Type;
-
 export const OrchestrationV2ContextCapabilities = Schema.Struct({
-  acceptsSystemContext: Schema.Boolean,
-  acceptsDeveloperContext: Schema.Boolean,
   acceptsSyntheticUserContext: Schema.Boolean,
-  canGenerateSummaries: Schema.Boolean,
   canConsumeHandoffSummaries: Schema.Boolean,
   supportsDeltaHandoff: Schema.Boolean,
   supportsFullThreadHandoff: Schema.Boolean,
-  maxRecommendedHandoffChars: Schema.NullOr(PositiveInt),
 });
 export type OrchestrationV2ContextCapabilities = typeof OrchestrationV2ContextCapabilities.Type;
 
 export const OrchestrationV2CheckpointCapabilities = Schema.Struct({
-  appCanCheckpointFilesystem: Schema.Boolean,
-  supportsNestedCheckpointScopes: Schema.Boolean,
   providerCanRollbackConversation: Schema.Boolean,
-  providerRollbackReturnsSnapshot: Schema.Boolean,
-  providerCanReadConversationSnapshot: Schema.Boolean,
 });
 export type OrchestrationV2CheckpointCapabilities =
   typeof OrchestrationV2CheckpointCapabilities.Type;
@@ -431,9 +366,6 @@ export type OrchestrationV2RuntimePolicyCapabilities =
 
 export const OrchestrationV2IdentityCapabilities = Schema.Struct({
   nativeThreadIds: OrchestrationV2NativeRefStrength,
-  nativeTurnIds: OrchestrationV2NativeRefStrength,
-  nativeItemIds: OrchestrationV2NativeRefStrength,
-  nativeRequestIds: OrchestrationV2NativeRefStrength,
 });
 export type OrchestrationV2IdentityCapabilities = typeof OrchestrationV2IdentityCapabilities.Type;
 
@@ -441,11 +373,7 @@ export const OrchestrationV2ProviderCapabilities = Schema.Struct({
   sessions: OrchestrationV2SessionCapabilities,
   threads: OrchestrationV2ThreadCapabilities,
   turns: OrchestrationV2TurnCapabilities,
-  streaming: OrchestrationV2StreamingCapabilities,
   tools: OrchestrationV2ToolCapabilities,
-  approvals: OrchestrationV2ApprovalCapabilities,
-  planning: OrchestrationV2PlanningCapabilities,
-  subagents: OrchestrationV2SubagentCapabilities,
   context: OrchestrationV2ContextCapabilities,
   checkpointing: OrchestrationV2CheckpointCapabilities,
   identity: OrchestrationV2IdentityCapabilities,

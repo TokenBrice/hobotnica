@@ -45,16 +45,10 @@ const driver = deepseekClient.driverKind;
 const DeepSeekProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
   sessions: { ...AcpProviderCapabilitiesV2.sessions, supportsModelSwitchInSession: true },
-  threads: { ...AcpProviderCapabilitiesV2.threads, canRollbackThread: false },
   turns: {
     ...AcpProviderCapabilitiesV2.turns,
     supportsNativeResume: true,
     supportsSteeringByInterruptRestart: false,
-  },
-  tools: { ...AcpProviderCapabilitiesV2.tools, supportsMcpTools: true },
-  checkpointing: {
-    ...AcpProviderCapabilitiesV2.checkpointing,
-    providerRollbackReturnsSnapshot: false,
   },
   runtimePolicy: { enforcement: "native" },
 } satisfies OrchestrationV2ProviderCapabilities;
