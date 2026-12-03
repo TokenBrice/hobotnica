@@ -34,6 +34,13 @@ import * as EventStore from "./EventStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import {
+  events as testEvents,
+  messageFixture,
+  subagentFixture,
+  threadFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const database = SqlitePersistence.layerMemory;
 const eventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(database));
@@ -51,29 +58,15 @@ const providerDriver = ProviderDriverKind.make("codex");
 const modelSelection = { instanceId: providerInstanceId, model: "gpt-5.4" };
 
 function makeThread(threadId: ThreadId, now: DateTime.Utc): OrchestrationV2AppThread {
-  return {
+  return threadFixture({
     id: threadId,
     projectId: ProjectId.make(`project:${threadId}`),
     title: "Turn item compaction",
     providerInstanceId,
     modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
     lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
-    forkedFrom: null,
-    createdBy: "user",
-    creationSource: "web",
     createdAt: now,
-    updatedAt: now,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 function threadCreated(thread: OrchestrationV2AppThread, now: DateTime.Utc) {
@@ -143,13 +136,7 @@ function itemEvent(
       };
       break;
   }
-  return {
-    id: EventId.make(eventId),
-    type: "turn-item.updated",
-    threadId,
-    occurredAt: now,
-    payload,
-  };
+  return testEvents.turnItemUpdated({ id: eventId, threadId, occurredAt: now, payload });
 }
 
 function subagentEvents(
@@ -162,12 +149,10 @@ function subagentEvents(
   const prompt = revision === 0 ? "Review prompt A. ".repeat(40) : "Review prompt B. ".repeat(40);
   const progress = `Review progress ${revision}`;
   return [
-    {
-      id: EventId.make(`event:turn-item-compaction:subagent:${eventSuffix}`),
-      type: "subagent.updated",
-      threadId,
+    testEvents.subagentUpdated({
+      id: `event:turn-item-compaction:subagent:${eventSuffix}`,
       occurredAt: now,
-      payload: {
+      payload: subagentFixture({
         id,
         threadId,
         runId: null,
@@ -176,8 +161,6 @@ function subagentEvents(
         createdBy: "agent",
         driver: providerDriver,
         providerInstanceId,
-        providerThreadId: null,
-        childThreadId: null,
         nativeTaskRef: {
           driver: providerDriver,
           nativeId: "compaction-review",
@@ -186,28 +169,19 @@ function subagentEvents(
         prompt,
         progress,
         title: "Review",
-        model: null,
         status: "running",
-        result: null,
         startedAt: now,
-        completedAt: null,
         updatedAt: now,
-      },
-    },
-    {
-      id: EventId.make(`event:turn-item-compaction:subagent-item:${eventSuffix}`),
-      type: "turn-item.updated",
-      threadId,
+      }),
+    }),
+    testEvents.turnItemUpdated({
+      id: `event:turn-item-compaction:subagent-item:${eventSuffix}`,
       occurredAt: now,
-      payload: {
+      payload: turnItemFixture({
         id: TurnItemId.make("turn-item:compaction:subagent"),
         threadId,
         runId: null,
         nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 50,
         status: "running",
         title: "Review",
@@ -223,8 +197,8 @@ function subagentEvents(
         prompt,
         progress,
         result: null,
-      },
-    },
+      }),
+    }),
   ] satisfies ReadonlyArray<OrchestrationV2DomainEvent>;
 }
 
@@ -418,20 +392,12 @@ function messageUpdated(threadId: ThreadId, now: DateTime.Utc, text: string) {
     type: "message.updated",
     threadId,
     occurredAt: now,
-    payload: {
-      createdBy: "user",
-      creationSource: "web",
+    payload: messageFixture({
       id: MessageId.make(`message:${threadId}`),
       threadId,
-      runId: null,
-      nodeId: null,
-      role: "user",
       text,
-      attachments: [],
-      streaming: false,
       createdAt: now,
-      updatedAt: now,
-    },
+    }),
   } satisfies OrchestrationV2DomainEvent;
 }
 
@@ -924,28 +890,21 @@ it.effect(
       ): ReadonlyArray<OrchestrationV2DomainEvent> => {
         const msgId = MessageId.make(`msg:${prefix}:answer`);
         return [
-          {
-            id: EventId.make(`event:${prefix}:created`),
-            type: "thread.created",
+          testEvents.threadCreated({
+            id: `event:${prefix}:created`,
             threadId: thread.id,
             providerInstanceId,
             occurredAt: thread.createdAt,
             payload: thread,
-          },
-          {
-            id: EventId.make(`event:${prefix}:cmd`),
-            type: "turn-item.updated",
-            threadId: thread.id,
+          }),
+          testEvents.turnItemUpdated({
+            id: `event:${prefix}:cmd`,
             occurredAt: thread.createdAt,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`item:${prefix}:cmd`),
               threadId: thread.id,
               runId: null,
               nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 1,
               status: "completed",
               title: "cmd",
@@ -955,22 +914,16 @@ it.effect(
               type: "command_execution",
               input: "npm test",
               output: bigCmdOutput,
-            },
-          },
-          {
-            id: EventId.make(`event:${prefix}:tool`),
-            type: "turn-item.updated",
-            threadId: thread.id,
+            }),
+          }),
+          testEvents.turnItemUpdated({
+            id: `event:${prefix}:tool`,
             occurredAt: thread.createdAt,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`item:${prefix}:tool`),
               threadId: thread.id,
               runId: null,
               nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 2,
               status: "completed",
               title: "html_render",
@@ -994,70 +947,49 @@ it.effect(
                 ],
                 bigBlob: "B".repeat(24 * 1024),
               },
-            },
-          },
-          {
-            id: EventId.make(`event:${prefix}:reasoning`),
-            type: "turn-item.updated",
-            threadId: thread.id,
+            }),
+          }),
+          testEvents.turnItemUpdated({
+            id: `event:${prefix}:reasoning`,
             occurredAt: thread.createdAt,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`item:${prefix}:reasoning`),
               threadId: thread.id,
               runId: null,
               nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 3,
               status: "completed",
-              title: null,
               startedAt: thread.createdAt,
               completedAt: thread.createdAt,
               updatedAt: thread.createdAt,
               type: "reasoning",
               text: bigReasoning,
               streaming: false,
-            },
-          },
-          {
-            id: EventId.make(`event:${prefix}:assistant-msg`),
-            type: "message.updated",
-            threadId: thread.id,
+            }),
+          }),
+          testEvents.messageUpdated({
+            id: `event:${prefix}:assistant-msg`,
             occurredAt: thread.createdAt,
-            payload: {
+            payload: messageFixture({
               createdBy: "agent",
               creationSource: "provider",
               id: msgId,
               threadId: thread.id,
-              runId: null,
-              nodeId: null,
               role: "assistant",
               text: bigFinalAnswer,
-              attachments: [],
-              streaming: false,
               createdAt: thread.createdAt,
-              updatedAt: thread.createdAt,
-            },
-          },
-          {
-            id: EventId.make(`event:${prefix}:assistant-item`),
-            type: "turn-item.updated",
-            threadId: thread.id,
+            }),
+          }),
+          testEvents.turnItemUpdated({
+            id: `event:${prefix}:assistant-item`,
             occurredAt: thread.createdAt,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`item:${prefix}:assistant`),
               threadId: thread.id,
               runId: null,
               nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 4,
               status: "completed",
-              title: null,
               startedAt: thread.createdAt,
               completedAt: thread.createdAt,
               updatedAt: thread.createdAt,
@@ -1065,8 +997,8 @@ it.effect(
               messageId: msgId,
               text: bigFinalAnswer,
               streaming: false,
-            },
-          },
+            }),
+          }),
         ];
       };
 
@@ -1075,12 +1007,10 @@ it.effect(
           ...makeChildEvents(parentThread, "parent"),
           ...makeChildEvents(oldChildThread, "old"),
           ...makeChildEvents(recentChildThread, "recent"),
-          {
-            id: EventId.make("event:compact:subagent-old"),
-            type: "subagent.updated",
-            threadId: parentId,
+          testEvents.subagentUpdated({
+            id: "event:compact:subagent-old",
             occurredAt: oldSettledAt,
-            payload: {
+            payload: subagentFixture({
               id: NodeId.make("subagent:old"),
               threadId: parentId,
               runId: null,
@@ -1089,9 +1019,7 @@ it.effect(
               createdBy: "agent",
               driver: providerDriver,
               providerInstanceId,
-              providerThreadId: null,
               childThreadId: oldChildId,
-              nativeTaskRef: null,
               prompt: bigSubagentPrompt,
               title: "Old worker",
               model: "gpt-5.4",
@@ -1100,14 +1028,12 @@ it.effect(
               startedAt: oldSettledAt,
               completedAt: oldSettledAt,
               updatedAt: oldSettledAt,
-            },
-          },
-          {
-            id: EventId.make("event:compact:subagent-recent"),
-            type: "subagent.updated",
-            threadId: parentId,
+            }),
+          }),
+          testEvents.subagentUpdated({
+            id: "event:compact:subagent-recent",
             occurredAt: recentSettledAt,
-            payload: {
+            payload: subagentFixture({
               id: NodeId.make("subagent:recent"),
               threadId: parentId,
               runId: null,
@@ -1116,9 +1042,7 @@ it.effect(
               createdBy: "agent",
               driver: providerDriver,
               providerInstanceId,
-              providerThreadId: null,
               childThreadId: recentChildId,
-              nativeTaskRef: null,
               prompt: bigSubagentPrompt,
               title: "Recent worker",
               model: "gpt-5.4",
@@ -1127,8 +1051,8 @@ it.effect(
               startedAt: recentSettledAt,
               completedAt: recentSettledAt,
               updatedAt: recentSettledAt,
-            },
-          },
+            }),
+          }),
         ],
       });
 
@@ -1304,44 +1228,35 @@ it.effect(
 
         yield* sink.write({
           events: [
-            {
-              id: EventId.make("event:cas:parent"),
-              type: "thread.created",
+            testEvents.threadCreated({
+              id: "event:cas:parent",
               threadId: parentId,
               providerInstanceId,
               occurredAt: oldSettledAt,
               payload: makeThread(parentId, oldSettledAt),
-            },
-            {
-              id: EventId.make("event:cas:child1"),
-              type: "thread.created",
+            }),
+            testEvents.threadCreated({
+              id: "event:cas:child1",
               threadId: casChildId,
               providerInstanceId,
               occurredAt: oldSettledAt,
               payload: casChild,
-            },
-            {
-              id: EventId.make("event:cas:child2"),
-              type: "thread.created",
+            }),
+            testEvents.threadCreated({
+              id: "event:cas:child2",
               threadId: reopenChildId,
               providerInstanceId,
               occurredAt: oldSettledAt,
               payload: reopenChild,
-            },
-            {
-              id: EventId.make("event:cas:item1"),
-              type: "turn-item.updated",
-              threadId: casChildId,
+            }),
+            testEvents.turnItemUpdated({
+              id: "event:cas:item1",
               occurredAt: oldSettledAt,
-              payload: {
+              payload: turnItemFixture({
                 id: casItemId,
                 threadId: casChildId,
                 runId: null,
                 nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 1,
                 status: "completed",
                 title: "cmd",
@@ -1351,22 +1266,16 @@ it.effect(
                 type: "command_execution",
                 input: "vp test",
                 output: bigOutput,
-              },
-            },
-            {
-              id: EventId.make("event:cas:item2"),
-              type: "turn-item.updated",
-              threadId: reopenChildId,
+              }),
+            }),
+            testEvents.turnItemUpdated({
+              id: "event:cas:item2",
               occurredAt: oldSettledAt,
-              payload: {
+              payload: turnItemFixture({
                 id: reopenItemId,
                 threadId: reopenChildId,
                 runId: null,
                 nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 1,
                 status: "completed",
                 title: "cmd",
@@ -1376,14 +1285,12 @@ it.effect(
                 type: "command_execution",
                 input: "vp test",
                 output: bigOutput,
-              },
-            },
-            {
-              id: EventId.make("event:cas:sub-reopen"),
-              type: "subagent.updated",
-              threadId: parentId,
+              }),
+            }),
+            testEvents.subagentUpdated({
+              id: "event:cas:sub-reopen",
               occurredAt: oldSettledAt,
-              payload: {
+              payload: subagentFixture({
                 id: NodeId.make("subagent:cas-reopen"),
                 threadId: parentId,
                 runId: null,
@@ -1392,9 +1299,7 @@ it.effect(
                 createdBy: "agent",
                 driver: providerDriver,
                 providerInstanceId,
-                providerThreadId: null,
                 childThreadId: reopenChildId,
-                nativeTaskRef: null,
                 prompt: bigPrompt,
                 title: "Reopened worker",
                 model: "gpt-5.4",
@@ -1403,8 +1308,8 @@ it.effect(
                 startedAt: oldSettledAt,
                 completedAt: oldSettledAt,
                 updatedAt: oldSettledAt,
-              },
-            },
+              }),
+            }),
           ],
         });
 
@@ -1434,20 +1339,14 @@ it.effect(
               if (!pausedCas) return;
               yield* sink.write({
                 events: [
-                  {
-                    id: EventId.make("event:cas:concurrent-item1"),
-                    type: "turn-item.updated",
-                    threadId: casChildId,
+                  testEvents.turnItemUpdated({
+                    id: "event:cas:concurrent-item1",
                     occurredAt: now,
-                    payload: {
+                    payload: turnItemFixture({
                       id: casItemId,
                       threadId: casChildId,
                       runId: null,
                       nodeId: null,
-                      providerThreadId: null,
-                      providerTurnId: null,
-                      nativeItemRef: null,
-                      parentItemId: null,
                       ordinal: 1,
                       status: "completed",
                       title: "cmd",
@@ -1457,8 +1356,8 @@ it.effect(
                       type: "command_execution",
                       input: "vp test",
                       output: concurrentOutput,
-                    },
-                  },
+                    }),
+                  }),
                 ],
               });
               yield* Deferred.succeed(releaseCasTx, undefined);

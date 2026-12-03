@@ -44,6 +44,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import { commands } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 // A linked environment's session drives this one's real orchestrator through
 // its real T3 tools. What the link starts carries its origin, and the link
@@ -261,21 +262,16 @@ const launch = (
 const usersOwnThread = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const threadId = ThreadId.make("thread:users-own");
-  yield* orchestrator.dispatch({
-    type: "thread.create",
-    commandId: CommandId.make("create:users-own"),
-    threadId,
-    projectId,
-    title: "The user's own",
-    modelSelection: { instanceId, model: "gpt-5" },
-    // Within an `auto` link's modes, so only the fence decides.
-    runtimeMode: "auto",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    createdBy: "user",
-    creationSource: "web",
-  });
+  yield* orchestrator.dispatch(
+    commands.threadCreate({
+      commandId: CommandId.make("create:users-own"),
+      threadId,
+      projectId,
+      title: "The user's own",
+      modelSelection: { instanceId, model: "gpt-5" }, // Within an `auto` link's modes, so only the fence decides.
+      runtimeMode: "auto",
+    }),
+  );
   return threadId;
 });
 

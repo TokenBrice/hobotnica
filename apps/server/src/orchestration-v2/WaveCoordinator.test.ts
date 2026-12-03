@@ -93,6 +93,13 @@ import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as SubagentActivityHub from "./SubagentActivityHub.ts";
 import * as WaveCoordinator from "./WaveCoordinator.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import {
+  commands,
+  events,
+  messageFixture,
+  subagentFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const encodeCapabilities = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -170,31 +177,23 @@ const layerTest = ProviderRuntimeRecoveryService.layer.pipe(
 const seed = Effect.fn("WaveTest.seed")(function* (name: string) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const threadId = ThreadId.make(`thread:${name}`);
-  yield* orchestrator.dispatch({
-    type: "thread.create",
-    commandId: CommandId.make(`command:${name}:create`),
-    threadId,
-    projectId: ProjectId.make("project:durable-wave"),
-    createdBy: "user",
-    creationSource: "web",
-    title: "Wave parent",
-    modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-  });
-  yield* orchestrator.dispatch({
-    type: "message.dispatch",
-    commandId: CommandId.make(`command:${name}:message`),
-    messageId: MessageId.make(`message:${name}:prompt`),
-    threadId,
-    createdBy: "user",
-    creationSource: "web",
-    text: "Start a wave",
-    attachments: [],
-    dispatchMode: { type: "start_immediately" },
-  });
+  yield* orchestrator.dispatch(
+    commands.threadCreate({
+      commandId: CommandId.make(`command:${name}:create`),
+      threadId,
+      projectId: ProjectId.make("project:durable-wave"),
+      title: "Wave parent",
+      modelSelection,
+    }),
+  );
+  yield* orchestrator.dispatch(
+    commands.messageDispatch({
+      commandId: CommandId.make(`command:${name}:message`),
+      messageId: MessageId.make(`message:${name}:prompt`),
+      threadId,
+      text: "Start a wave",
+    }),
+  );
   const projection = yield* orchestrator.getThreadProjection(threadId);
   const run = projection.runs[0]!;
   assert.isNotNull(run.rootNodeId);
@@ -258,14 +257,13 @@ const finish = Effect.fn("WaveTest.finish")(function* (
   const now = yield* DateTime.now;
   yield* sink.write({
     events: [
-      {
-        id: EventId.make(`event:${run.id}:${status}`),
-        type: "run.updated",
+      events.runUpdated({
+        id: `event:${run.id}:${status}`,
         threadId,
         runId: run.id,
         occurredAt: now,
         payload: { ...run, status, completedAt: now },
-      },
+      }),
     ],
   });
   if (recorded !== undefined) yield* Deferred.succeed(recorded, undefined);
@@ -324,27 +322,22 @@ const finishWithOutput = Effect.fn("WaveTest.finishWithOutput")(function* (
   const now = yield* DateTime.now;
   yield* sink.write({
     events: [
-      {
-        id: EventId.make(`event:${run.id}:output`),
-        type: "message.updated",
-        threadId,
+      events.messageUpdated({
+        id: `event:${run.id}:output`,
         runId: run.id,
         occurredAt: now,
-        payload: {
+        payload: messageFixture({
           id: MessageId.make(`message:${run.id}:output`),
           threadId,
           runId: run.id,
           nodeId: run.rootNodeId,
           role: "assistant",
           text,
-          attachments: [],
           createdBy: "agent",
           creationSource: "provider",
-          streaming: false,
           createdAt: now,
-          updatedAt: now,
-        },
-      },
+        }),
+      }),
     ],
   });
   yield* finish(threadId);
@@ -507,14 +500,13 @@ it.effect.each(
         if (outcome === "queued cancellation") {
           yield* sink.write({
             events: [
-              {
-                id: EventId.make(`event:${run.id}:test-queue`),
-                type: "run.updated",
+              events.runUpdated({
+                id: `event:${run.id}:test-queue`,
                 threadId: child,
                 runId: run.id,
                 occurredAt: now,
                 payload: { ...run, status: "queued", queueHeld: true },
-              },
+              }),
             ],
           });
         }
@@ -528,14 +520,13 @@ it.effect.each(
       } else {
         yield* sink.writeWithEffects({
           events: [
-            {
-              id: EventId.make(`event:${run.id}:test-terminal`),
-              type: "run.updated",
+            events.runUpdated({
+              id: `event:${run.id}:test-terminal`,
               threadId: child,
               runId: run.id,
               occurredAt: now,
               payload: { ...run, status: "completed", completedAt: now },
-            },
+            }),
           ],
           effects: [
             {
@@ -684,34 +675,28 @@ const capRun = Effect.fn("WaveTest.capRun")(function* (
         ...event,
         id: EventId.make(`event:${run.id}:capped-text`),
         type: "message.updated",
-        payload: {
+        payload: messageFixture({
           id: MessageId.make(`message:${run.id}:partial`),
           threadId,
           runId: run.id,
           nodeId: run.rootNodeId,
           role: "assistant",
           text,
-          attachments: [],
           createdBy: "agent",
           creationSource: "provider",
-          streaming: false,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       },
       {
         ...event,
         id: EventId.make(`event:${run.id}:cap`),
         type: "turn-item.updated",
-        payload: {
+        payload: turnItemFixture({
           id: TurnItemId.make(`item:${run.id}:cap`),
           threadId,
           runId: run.id,
           nodeId: run.rootNodeId,
           providerThreadId: run.providerThreadId,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 2,
           status: "failed",
           title: "Request limit reached",
@@ -729,7 +714,7 @@ const capRun = Effect.fn("WaveTest.capRun")(function* (
               ...(options?.evidence ?? { turnCount: 9, turnLimit: 9 }),
             },
           },
-        },
+        }),
       },
       {
         ...event,
@@ -799,18 +784,18 @@ const childId = (result: Orchestrator.OrchestratorV2DispatchResult) => {
 const deliver = Effect.fn("WaveTest.deliver")(function* (run: OrchestrationV2Run, accept = true) {
   const { generation, messageId, taskIds } = run.delegatedCompletion!.delivery!;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
-  yield* orchestrator.dispatch({
-    type: "message.dispatch",
-    commandId: CommandId.make(`command:wake:${messageId}`),
-    threadId: run.threadId,
-    messageId,
-    text: "Completion notification",
-    attachments: [],
-    dispatchMode: { type: "queue_after_active" },
-    createdBy: "agent",
-    creationSource: "server",
-    delegatedCompletion: { parentRunId: run.id, generation, taskIds },
-  });
+  yield* orchestrator.dispatch(
+    commands.messageDispatch({
+      commandId: CommandId.make(`command:wake:${messageId}`),
+      threadId: run.threadId,
+      messageId,
+      text: "Completion notification",
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+      delegatedCompletion: { parentRunId: run.id, generation, taskIds },
+    }),
+  );
   if (accept) {
     yield* orchestrator.dispatch({
       type: "notification.delivery.accept",
@@ -1681,14 +1666,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         yield* sink.write({
           commandId: CommandId.make("command:runtime-reconcile:test:queued-pause-wake"),
           events: [
-            {
-              id: EventId.make("event:manual-turn-cap:old-pause-wake"),
-              type: "run.updated",
+            events.runUpdated({
+              id: "event:manual-turn-cap:old-pause-wake",
               threadId: parent.threadId,
               runId: pauseRun.id,
               occurredAt: yield* DateTime.now,
               payload: pauseRun,
-            },
+            }),
           ],
         });
         yield* orchestrator.recoverDelegatedTasks;
@@ -1705,14 +1689,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         yield* sink.write({
           commandId: CommandId.make("command:runtime-reconcile:test:server-restart"),
           events: [
-            {
-              type: "run.updated",
-              id: EventId.make(`event:${successor!.id}:server-restart`),
+            events.runUpdated({
+              id: `event:${successor!.id}:server-restart`,
               threadId: child,
               runId: successor!.id,
               occurredAt: crashedAt,
               payload: { ...successor!, status: "cancelled", completedAt: crashedAt },
-            },
+            }),
           ],
         });
         yield* continueRestartedRun({ threadId: child, sourceRunId: successor!.id }).pipe(
@@ -1739,14 +1722,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         yield* sink.write({
           commandId: CommandId.make("command:runtime-reconcile:test:startup-failed"),
           events: [
-            {
-              type: "run.updated",
-              id: EventId.make(`event:${restarted.id}:restart-startup-failed`),
+            events.runUpdated({
+              id: `event:${restarted.id}:restart-startup-failed`,
               threadId: child,
               runId: restarted.id,
               occurredAt: crashedAt,
               payload: { ...restarted, status: "failed", completedAt: crashedAt },
-            },
+            }),
           ],
         });
         const pendingStartupFailure = yield* status(yield* getTask);
@@ -1832,9 +1814,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         const providerTurnId = ProviderTurnId.make("turn:late-capped-seat-accounting");
         yield* sink.write({
           events: [
-            {
-              type: "provider-turn.updated",
-              id: EventId.make("event:late-capped-seat-accounting"),
+            events.providerTurnUpdated({
+              id: "event:late-capped-seat-accounting",
               threadId: child,
               runId: source.id,
               occurredAt: now,
@@ -1855,7 +1836,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                   outputTokens: 42,
                 },
               },
-            },
+            }),
           ],
         });
         const update = Option.getOrThrow(yield* Fiber.join(lateLedger));
@@ -2035,17 +2016,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const task = (yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]))
         .subagents[0]!;
       assert.equal(task.remainingAutoContinuations, 1);
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("command:followup-cap:child-followup"),
-        threadId: child,
-        messageId: MessageId.make("message:followup-cap:child-followup"),
-        text: "Review the next section.",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("command:followup-cap:child-followup"),
+          threadId: child,
+          messageId: MessageId.make("message:followup-cap:child-followup"),
+          text: "Review the next section.",
+        }),
+      );
       const followup = (yield* orchestrator.getThreadRecords(parent.threadId, [
         "subagents",
       ])).subagents.find((candidate) => candidate.id !== task.id);
@@ -2370,6 +2348,40 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           assert.include(unavailable.message, "Seat 2 (Unavailable)");
           assert.isUndefined(
             yield* sink.waves!.find(parent.threadId, { clientRequestId: "unavailable" }),
+          );
+          // An otherwise valid request naming another environment records no wave, task, or thread.
+          const foreign = { environmentId: EnvironmentId.make("environment:foreign") };
+          const shellBeforeForeign = yield* orchestrator.getShellSnapshot();
+          const recordsBeforeForeign = yield* orchestrator.getThreadRecords(parent.threadId, [
+            "subagents",
+          ]);
+          const foreignWave = yield* mcp
+            .delegateWave(scope, {
+              clientRequestId: "foreign-wave",
+              tasks: [{ task: "Review" }, { task: "Review", target: foreign }],
+            })
+            .pipe(Effect.flip);
+          assert.equal(foreignWave.code, "invalid_request");
+          assert.include(foreignWave.message, "parent project and environment");
+          assert.isUndefined(
+            yield* sink.waves!.find(parent.threadId, { clientRequestId: "foreign-wave" }),
+          );
+          const foreignTask = yield* mcp
+            .delegateTask(scope, {
+              task: "Review",
+              clientRequestId: "foreign-task",
+              target: foreign,
+            })
+            .pipe(Effect.flip);
+          assert.equal(foreignTask.code, "invalid_request");
+          assert.include(foreignTask.message, "Omit target.environmentId");
+          assert.deepEqual(
+            (yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"])).subagents,
+            recordsBeforeForeign.subagents,
+          );
+          assert.equal(
+            (yield* orchestrator.getShellSnapshot()).snapshotSequence,
+            shellBeforeForeign.snapshotSequence,
           );
 
           const shared = yield* mcp.delegateWave(scope, {
@@ -2824,17 +2836,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       assert.deepEqual((yield* orchestrator.dispatch(emptyCommand)).wave, fallback);
 
       yield* finish(first.threadId);
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("command:wave-context-pin:requester"),
-        messageId: MessageId.make("message:wave-context-pin:requester"),
-        threadId: first.threadId,
-        createdBy: "user",
-        creationSource: "web",
-        text: "Active parent prompt",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("command:wave-context-pin:requester"),
+          messageId: MessageId.make("message:wave-context-pin:requester"),
+          threadId: first.threadId,
+          text: "Active parent prompt",
+        }),
+      );
       const parent = (yield* orchestrator.getThreadRecords(first.threadId, ["runs"])).runs.at(-1)!;
       const parentScope = { ...first, runId: parent.id, rootNodeId: parent.rootNodeId! };
       const wave = request(parentScope, "delayed", "each", 3, 1);
@@ -2957,9 +2966,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       ])).turnItems.find((item) => item.runId === first.runId)!;
       yield* sink.write({
         events: [
-          {
-            id: EventId.make("event:wave-context-pin:pinned-item"),
-            type: "turn-item.updated",
+          events.turnItemUpdated({
+            id: "event:wave-context-pin:pinned-item",
             threadId: first.threadId,
             runId: first.runId,
             occurredAt: DateTime.add(yield* DateTime.now, { seconds: 1 }),
@@ -2967,7 +2975,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               ...pinnedItem,
               updatedAt: DateTime.add(yield* DateTime.now, { seconds: 1 }),
             },
-          },
+          }),
         ],
       });
       const refreshed = yield* store.getDelegatedForkHistory(worktreeThread);
@@ -2980,14 +2988,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const now = yield* DateTime.now;
       yield* sink.write({
         events: [
-          {
-            id: EventId.make("event:wave-context-pin:rollback"),
-            type: "run.updated",
+          events.runUpdated({
+            id: "event:wave-context-pin:rollback",
             threadId: first.threadId,
             runId: stable.id,
             occurredAt: now,
             payload: { ...stable, status: "rolled_back", rolledBackAt: now },
-          },
+          }),
         ],
       });
       yield* finish(primary);
@@ -3025,17 +3032,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       );
       const parent = yield* seed("delegated-child-lineage");
       yield* finish(parent.threadId);
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("command:delegated-child-lineage:request"),
-        messageId: MessageId.make("message:delegated-child-lineage:request"),
-        threadId: parent.threadId,
-        createdBy: "user",
-        creationSource: "web",
-        text: "Delegate a task",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("command:delegated-child-lineage:request"),
+          messageId: MessageId.make("message:delegated-child-lineage:request"),
+          threadId: parent.threadId,
+          text: "Delegate a task",
+        }),
+      );
       const { childThreadId: child } = yield* mcp.delegateTask(mcpScope(parent.threadId), {
         clientRequestId: "child-lineage",
         task: "Child conversation",
@@ -3349,7 +3353,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               ...at,
               id: EventId.make(`event:wave-stop-worker:${scenario}:remote-task`),
               type: "subagent.updated",
-              payload: {
+              payload: subagentFixture({
                 id: remoteTaskId,
                 threadId: child,
                 runId: childRun!.id,
@@ -3358,24 +3362,18 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 createdBy: "agent",
                 driver: ProviderDriverKind.make("codex"),
                 providerInstanceId: modelSelection.instanceId,
-                providerThreadId: null,
-                childThreadId: null,
                 remoteChild: {
                   environmentId: EnvironmentId.make("environment:wave-stop-worker"),
                   threadId: ThreadId.make("thread:wave-stop-worker:remote"),
                   label: "Linked environment",
                 },
-                nativeTaskRef: null,
                 prompt: "Work on a linked environment",
-                title: null,
                 model: modelSelection.model,
                 modelSelection,
                 status: "running",
-                result: null,
                 startedAt: now,
-                completedAt: null,
                 updatedAt: now,
-              },
+              }),
             },
           ],
         });
@@ -3414,17 +3412,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         nested = subagents[0]!.childThreadId!;
         yield* settleSeat;
         assert.equal((yield* readWave)?.members[0]?.status, "completed");
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("command:wave-stop-worker:follow-up"),
-          messageId: MessageId.make("message:wave-stop-worker:follow-up"),
-          threadId: child,
-          text: "Unrelated follow-up",
-          attachments: [],
-          createdBy: "user",
-          creationSource: "web",
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:wave-stop-worker:follow-up"),
+            messageId: MessageId.make("message:wave-stop-worker:follow-up"),
+            threadId: child,
+            text: "Unrelated follow-up",
+          }),
+        );
       }
 
       if (scenario.endsWith("preflight remote")) {
@@ -3464,17 +3459,15 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }
       if (scenario === "queued turn") {
         for (const label of ["delegated", "unrelated"]) {
-          const queued = yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`command:wave-stop-worker:${scenario}:${label}`),
-            messageId: MessageId.make(`message:wave-stop-worker:${label}`),
-            threadId: child,
-            text: label,
-            attachments: [],
-            createdBy: "user",
-            creationSource: "web",
-            dispatchMode: { type: "queue_after_active" },
-          });
+          const queued = yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`command:wave-stop-worker:${scenario}:${label}`),
+              messageId: MessageId.make(`message:wave-stop-worker:${label}`),
+              threadId: child,
+              text: label,
+              dispatchMode: { type: "queue_after_active" },
+            }),
+          );
           const recorded = queued.storedEvents.find(({ event }) => event.type === "run.created");
           assert.equal(
             recorded?.event.type === "run.created" && recorded.event.payload.status,
@@ -4267,17 +4260,17 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
 
         // An agent follow-up queued on the read-only delegate, then moved to Codex:
         // the follow-up starts on Codex, so it is writable and takes Codex's admission limit.
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("command:read-only:follow-up"),
-          messageId: MessageId.make("message:read-only:follow-up"),
-          threadId: pooledChild,
-          createdBy: "agent",
-          creationSource: "mcp",
-          text: "Also review the migration",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:read-only:follow-up"),
+            messageId: MessageId.make("message:read-only:follow-up"),
+            threadId: pooledChild,
+            createdBy: "agent",
+            creationSource: "mcp",
+            text: "Also review the migration",
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const queued = (yield* orchestrator.getThreadRecords(pooledChild, ["runs"])).runs[1]!;
         assert.deepInclude(queued, { status: "queued", workspaceAccess: "read_only" });
         yield* orchestrator.dispatch({
@@ -4292,14 +4285,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         const finishedAt = yield* DateTime.now;
         yield* sink.write({
           events: [
-            {
-              id: EventId.make("event:read-only:first-finished"),
-              type: "run.updated",
+            events.runUpdated({
+              id: "event:read-only:first-finished",
               threadId: pooledChild,
               runId: pooledRun.id,
               occurredAt: finishedAt,
               payload: { ...pooledRun, status: "completed", completedAt: finishedAt },
-            },
+            }),
           ],
         });
         yield* orchestrator.resumeQueuedRun(pooledChild);
@@ -4310,17 +4302,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         assert.equal(switched.delegatedAdmissionLimit, DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS);
 
         yield* finish(pooledChild);
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("command:read-only:takeover"),
-          messageId: MessageId.make("message:read-only:takeover"),
-          threadId: pooledChild,
-          createdBy: "user",
-          creationSource: "web",
-          text: "Now fix it yourself",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:read-only:takeover"),
+            messageId: MessageId.make("message:read-only:takeover"),
+            threadId: pooledChild,
+            text: "Now fix it yourself",
+          }),
+        );
         const released = yield* orchestrator.getThreadRecords(pooledChild, ["runs"]);
         assert.isUndefined(released.thread.workspaceAccess);
         assert.isUndefined(released.thread.delegatedAdmissionLimit);
@@ -4391,17 +4380,15 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           assert.deepEqual(row, { remaining_ms: 600_000, timeout_at: null });
 
         // A person replying to the next queued seat does not let its delegated start skip ahead.
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("command:admission:takeover"),
-          messageId: MessageId.make("message:admission:takeover"),
-          threadId: children[limit]!,
-          createdBy: "user",
-          creationSource: "web",
-          text: "Also check the edge cases",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:admission:takeover"),
+            messageId: MessageId.make("message:admission:takeover"),
+            threadId: children[limit]!,
+            text: "Also check the edge cases",
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const takenOver = yield* orchestrator.getThreadRecords(children[limit]!, ["runs"]);
         assert.isUndefined(takenOver.thread.delegatedAdmissionLimit);
         assert.equal(takenOver.runs[0]!.delegatedAdmissionLimit, limit);
@@ -4782,21 +4769,18 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       assert.isTrue(yield* orchestrator.delegatedTaskResultPending(child));
       yield* sink.write({
         events: [
-          {
-            id: EventId.make("event:inner-wave-report-start"),
-            type: "run.updated",
+          events.runUpdated({
+            id: "event:inner-wave-report-start",
             threadId: child,
             runId: wake.id,
             occurredAt: yield* DateTime.now,
             payload: { ...wake, status: "running", startedAt: yield* DateTime.now },
-          },
-          {
-            id: EventId.make("event:inner-wave-report-response"),
-            type: "message.updated",
-            threadId: child,
+          }),
+          events.messageUpdated({
+            id: "event:inner-wave-report-response",
             runId: wake.id,
             occurredAt: yield* DateTime.now,
-            payload: {
+            payload: messageFixture({
               id: MessageId.make("message:inner-wave-report-response"),
               threadId: child,
               runId: wake.id,
@@ -4805,12 +4789,9 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               createdBy: "agent",
               creationSource: "provider",
               text: "The inner wave found two issues.",
-              attachments: [],
-              streaming: false,
               createdAt: yield* DateTime.now,
-              updatedAt: yield* DateTime.now,
-            },
-          },
+            }),
+          }),
         ],
       });
       const verdict = { verdict: "approve", summary: "Two minor issues", minorsCount: 2 } as const;
@@ -5038,19 +5019,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               ...scope,
               id: EventId.make(`event:${id}:item`),
               type: "turn-item.updated",
-              payload: {
+              payload: turnItemFixture({
                 id: TurnItemId.make(`item:${id}`),
                 type: "user_input_request",
                 threadId: child,
                 runId: source.id,
                 nodeId,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 0,
                 status: "waiting",
-                title: null,
                 startedAt: now,
                 completedAt: null,
                 updatedAt: now,
@@ -5058,7 +5034,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 questions: [
                   { id: "color", header: "Color", question: "Which color?", options: [] },
                 ],
-              },
+              }),
             },
           ],
         });

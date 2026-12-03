@@ -27,6 +27,7 @@ import {
   truncateUtf8Tail,
   utf8ByteLength,
 } from "./storageCaps.ts";
+import { subagentFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const now = DateTime.makeUnsafe("2026-11-27T00:00:00.000Z");
 const threadId = ThreadId.make("thread:caps");
@@ -357,7 +358,7 @@ describe("capTurnItemForStorage", () => {
 
 describe("capSubagentForStorage", () => {
   it("caps OrchestrationV2Subagent prompt (32 KiB), progress (8 KiB), and result (64 KiB)", () => {
-    const subagent: OrchestrationV2Subagent = {
+    const subagent: OrchestrationV2Subagent = subagentFixture({
       id: NodeId.make("subagent:record"),
       threadId,
       runId: null,
@@ -366,19 +367,16 @@ describe("capSubagentForStorage", () => {
       createdBy: "agent",
       driver,
       providerInstanceId,
-      providerThreadId: null,
       childThreadId: ThreadId.make("thread:child"),
-      nativeTaskRef: null,
       prompt: "Prompt ".repeat(10_000),
       progress: "Progress ".repeat(4_000),
       title: "Worker",
-      model: null,
       status: "completed",
       result: "Result ".repeat(20_000),
       startedAt: now,
       completedAt: now,
       updatedAt: now,
-    };
+    });
 
     const capped = capSubagentForStorage(subagent);
     expect(utf8ByteLength(capped.prompt)).toBeLessThanOrEqual(STORAGE_CAP_SUBAGENT_PROMPT_BYTES);

@@ -19,6 +19,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import * as ThreadForkService from "./ThreadForkService.ts";
+import { runFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const sourceThreadId = ThreadId.make("thread:fork-source");
 const targetThreadId = ThreadId.make("thread:fork-awake-target");
@@ -33,53 +34,35 @@ const sourceAt = DateTime.makeUnsafe("2026-07-24T09:05:00.000Z");
 const forkCreatedAt = DateTime.makeUnsafe("2026-07-24T09:10:00.000Z");
 
 function makeSourceThread(): OrchestrationV2AppThread {
-  return {
-    createdBy: "user",
-    creationSource: "web",
+  return threadFixture({
     id: sourceThreadId,
     projectId: ProjectId.make("project:fork"),
     title: "Source",
     providerInstanceId,
     modelSelection,
-    runtimeMode: "full-access",
     interactionMode: "plan",
     branch: "feature/source",
     worktreePath: "/tmp/source-worktree",
     activeProviderThreadId: ProviderThreadId.make("provider-thread:fork-source"),
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: sourceThreadId,
-    },
-    forkedFrom: null,
     createdAt: sourceCreatedAt,
     updatedAt: sourceAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 function makeSourceRun(status: OrchestrationV2Run["status"]): OrchestrationV2Run {
-  return {
+  return runFixture({
     id: sourceRunId,
     threadId: sourceThreadId,
-    ordinal: 1,
     providerInstanceId,
     modelSelection,
     providerThreadId: ProviderThreadId.make("provider-thread:fork-source"),
     userMessageId: MessageId.make("message:fork-source"),
-    rootNodeId: null,
-    activeAttemptId: null,
     status,
     queuePosition: null,
     requestedAt: sourceCreatedAt,
     startedAt: sourceCreatedAt,
     completedAt: sourceAt,
-    contextHandoffId: null,
-  };
+  });
 }
 
 function makeSourceProjection(sourceRun: OrchestrationV2Run): OrchestrationV2ThreadProjection {

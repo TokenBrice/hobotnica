@@ -26,6 +26,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { commands, providerThreadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const driver = ProviderDriverKind.make("claudeAgent");
 const instanceId = ProviderInstanceId.make("claudeAgent");
@@ -91,23 +92,22 @@ const runDelegation = (input: {
                       cause: new Error(childError),
                     }),
                   )
-                : Effect.succeed({
-                    id: ProviderThreadId.make(`provider-thread:${threadId}`),
-                    driver,
-                    providerInstanceId: instanceId,
-                    providerSessionId: session.providerSessionId,
-                    appThreadId: threadId,
-                    ownerNodeId: null,
-                    nativeThreadRef: { driver, nativeId: `native:${threadId}`, strength: "strong" },
-                    nativeConversationHeadRef: null,
-                    status: "idle",
-                    firstRunOrdinal: null,
-                    lastRunOrdinal: null,
-                    handoffIds: [],
-                    forkedFrom: null,
-                    createdAt: now,
-                    updatedAt: now,
-                  }),
+                : Effect.succeed(
+                    providerThreadFixture({
+                      id: ProviderThreadId.make(`provider-thread:${threadId}`),
+                      driver,
+                      providerInstanceId: instanceId,
+                      providerSessionId: session.providerSessionId,
+                      appThreadId: threadId,
+                      nativeThreadRef: {
+                        driver,
+                        nativeId: `native:${threadId}`,
+                        strength: "strong",
+                      },
+                      status: "idle",
+                      createdAt: now,
+                    }),
+                  ),
             resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
             startTurn: (turn) =>
               Effect.gen(function* () {
@@ -182,34 +182,27 @@ const runDelegation = (input: {
           Stream.runDrain,
           Effect.forkScoped,
         );
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create-parent"),
-        threadId: parentThreadId,
-        projectId: ProjectId.make("project:delegated-terminal-retry"),
-        title: "Parent",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create-parent"),
+          threadId: parentThreadId,
+          projectId: ProjectId.make("project:delegated-terminal-retry"),
+          title: "Parent",
+          modelSelection,
+          worktreePath: cwd,
+        }),
+      );
       const parentRunning = yield* watch(
         (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
       );
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("start-parent"),
-        threadId: parentThreadId,
-        messageId: MessageId.make("message:start-parent"),
-        text: "Delegate a review",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("start-parent"),
+          threadId: parentThreadId,
+          messageId: MessageId.make("message:start-parent"),
+          text: "Delegate a review",
+        }),
+      );
       yield* worker.drain();
       yield* Fiber.join(parentRunning);
       const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
@@ -392,23 +385,18 @@ it.effect("stopping a delegated child with a queued message does not report the 
             },
             events: Stream.fromQueue(events),
             ensureThread: ({ threadId }) =>
-              Effect.succeed({
-                id: ProviderThreadId.make(`provider-thread:${threadId}`),
-                driver,
-                providerInstanceId: instanceId,
-                providerSessionId: session.providerSessionId,
-                appThreadId: threadId,
-                ownerNodeId: null,
-                nativeThreadRef: { driver, nativeId: `native:${threadId}`, strength: "strong" },
-                nativeConversationHeadRef: null,
-                status: "idle",
-                firstRunOrdinal: null,
-                lastRunOrdinal: null,
-                handoffIds: [],
-                forkedFrom: null,
-                createdAt: now,
-                updatedAt: now,
-              }),
+              Effect.succeed(
+                providerThreadFixture({
+                  id: ProviderThreadId.make(`provider-thread:${threadId}`),
+                  driver,
+                  providerInstanceId: instanceId,
+                  providerSessionId: session.providerSessionId,
+                  appThreadId: threadId,
+                  nativeThreadRef: { driver, nativeId: `native:${threadId}`, strength: "strong" },
+                  status: "idle",
+                  createdAt: now,
+                }),
+              ),
             resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
             startTurn: (turn) =>
               Effect.gen(function* () {
@@ -468,34 +456,27 @@ it.effect("stopping a delegated child with a queued message does not report the 
           yield* TestClock.adjust("1 second");
         }
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create-parent"),
-        threadId: stopRaceParentId,
-        projectId: ProjectId.make("project:delegated-stop-race"),
-        title: "Parent",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create-parent"),
+          threadId: stopRaceParentId,
+          projectId: ProjectId.make("project:delegated-stop-race"),
+          title: "Parent",
+          modelSelection,
+          worktreePath: cwd,
+        }),
+      );
       const parentRunning = yield* watch(
         (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
       );
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("start-parent"),
-        threadId: stopRaceParentId,
-        messageId: MessageId.make("message:start-parent"),
-        text: "Delegate the work",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("start-parent"),
+          threadId: stopRaceParentId,
+          messageId: MessageId.make("message:start-parent"),
+          text: "Delegate the work",
+        }),
+      );
       yield* worker.drain();
       yield* Fiber.join(parentRunning);
       const parentRun = (yield* orchestrator.getThreadProjection(stopRaceParentId)).runs[0]!;
@@ -527,17 +508,15 @@ it.effect("stopping a delegated child with a queued message does not report the 
       assert.equal(childRun.status, "running");
 
       // The user types a message in the child pane, then presses Stop there.
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("child-follow-up"),
-        threadId: childThreadId,
-        messageId: MessageId.make("message:child-follow-up"),
-        text: "Actually, do it this way",
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("child-follow-up"),
+          threadId: childThreadId,
+          messageId: MessageId.make("message:child-follow-up"),
+          text: "Actually, do it this way",
+          dispatchMode: { type: "queue_after_active" },
+        }),
+      );
       yield* orchestrator.dispatch({
         type: "run.interrupt",
         commandId: CommandId.make("child-stop"),

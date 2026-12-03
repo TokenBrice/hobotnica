@@ -48,6 +48,7 @@ import { resolveProviderCompatibility } from "../providerCompatibility.ts";
 import { AntigravityDriver } from "./AntigravityDriver.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
 import * as ServerSecretStore from "../../security/ServerSecretStore.ts";
+import { threadFixture } from "../../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const hostPlatform = HostProcess.Platform.defaultValue();
 const windowsHost = hostPlatform === "win32";
@@ -851,33 +852,16 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             });
             const now = yield* DateTime.now;
             yield* session.startTurn({
-              appThread: {
-                createdBy: "user",
-                creationSource: "web",
+              appThread: threadFixture({
                 id: threadId,
                 projectId: ProjectId.make("project-antigravity-thought-level"),
                 title: "Antigravity thought level",
                 providerInstanceId: h.instance.instanceId,
                 modelSelection: xhighSelection,
                 runtimeMode: "approval-required",
-                interactionMode: "default",
-                branch: null,
-                worktreePath: null,
                 activeProviderThreadId: providerThread.id,
-                lineage: {
-                  parentThreadId: null,
-                  relationshipToParent: null,
-                  rootThreadId: threadId,
-                },
-                forkedFrom: null,
                 createdAt: now,
-                updatedAt: now,
-                archivedAt: null,
-                settledOverride: null,
-                settledAt: null,
-                lastVisitedAt: null,
-                deletedAt: null,
-              },
+              }),
               threadId,
               runId: RunId.make("run-antigravity-thought-level"),
               runOrdinal: 1,

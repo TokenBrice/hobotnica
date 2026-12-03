@@ -44,10 +44,10 @@ import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
 } from "../workspace/restoreMissingWorktree.ts";
+import { commands, providerThreadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 it("stamps authoritative provenance on commands that create threads or messages", () => {
-  const command: OrchestrationV2Command = {
-    type: "thread.create",
+  const command: OrchestrationV2Command = commands.threadCreate({
     createdBy: "agent",
     creationSource: "mcp",
     commandId: CommandId.make("command:thread-management:create"),
@@ -57,32 +57,25 @@ it("stamps authoritative provenance on commands that create threads or messages"
     modelSelection: {
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-5-codex",
-    },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    // A client cannot claim a linked environment's origin, or a parent there.
+    }, // A client cannot claim a linked environment's origin, or a parent there.
     linkOrigin: { sessionId: "forged", label: "Somewhere else" },
     delegatedFrom: {
       environmentId: EnvironmentId.make("environment:elsewhere"),
       threadId: ThreadId.make("thread:elsewhere"),
       title: "Somewhere else",
-    },
-    // A client's message goes through intake; only the server folds one into the creation.
+    }, // A client's message goes through intake; only the server folds one into the creation.
     initialMessage: {
       messageId: MessageId.make("message:thread-management:forged"),
       text: "Forged",
       attachments: [],
-    },
-    // Nor a workflow run it is a step of.
+    }, // Nor a workflow run it is a step of.
     workflowRun: {
       environmentId: EnvironmentId.make("environment:elsewhere"),
       runId: "run-1",
       workflow: "fix",
       step: "write",
     },
-  };
+  });
 
   const stamped = ThreadManagementService.withCreationProvenance(command, {
     createdBy: "user",
@@ -151,17 +144,17 @@ it.effect(
     return Effect.gen(function* () {
       const threads = yield* ThreadManagementService.ThreadManagementService;
       const error = yield* Effect.flip(
-        threads.dispatch({
-          type: "message.dispatch",
-          commandId,
-          threadId,
-          messageId: MessageId.make("message:thread-management:chokepoint-disabled"),
-          text: "Background task completed.",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "agent",
-          creationSource: "server",
-        }),
+        threads.dispatch(
+          commands.messageDispatch({
+            commandId,
+            threadId,
+            messageId: MessageId.make("message:thread-management:chokepoint-disabled"),
+            text: "Background task completed.",
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+          }),
+        ),
       );
 
       expect(error).toBeInstanceOf(
@@ -203,17 +196,17 @@ it.effect(
       });
 
       const threads = yield* ThreadManagementService.ThreadManagementService;
-      yield* threads.dispatch({
-        type: "message.dispatch",
-        commandId,
-        threadId,
-        messageId: MessageId.make("message:thread-management:chokepoint-replay"),
-        text: "Background task completed.",
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "server",
-      });
+      yield* threads.dispatch(
+        commands.messageDispatch({
+          commandId,
+          threadId,
+          messageId: MessageId.make("message:thread-management:chokepoint-replay"),
+          text: "Background task completed.",
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        }),
+      );
 
       expect(dispatched).toEqual(["message.dispatch"]);
     }).pipe(Effect.provide(layerTest));
@@ -845,26 +838,21 @@ it.effect.each([
       const providerSessionId = ProviderSessionId.make("provider-session:background-wait");
       const driver = ProviderDriverKind.make("claudeAgent");
       const now = yield* DateTime.now;
-      const providerThread: OrchestrationV2ProviderThread = {
+      const providerThread: OrchestrationV2ProviderThread = providerThreadFixture({
         id: providerThreadId,
         driver,
         providerInstanceId: ProviderInstanceId.make("claudeAgent"),
         providerSessionId,
         appThreadId: threadId,
-        ownerNodeId: null,
         nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         pendingBackgroundTasks: [{ taskId: "tests", kind: "command" }],
         contextUsage: null,
         nativeMetadata: null,
         createdAt: now,
-        updatedAt: now,
-      };
+      });
       const calls: Array<{ providerThreadId: ProviderThreadId; awaited: boolean }> = [];
       const runtime = {
         driver,

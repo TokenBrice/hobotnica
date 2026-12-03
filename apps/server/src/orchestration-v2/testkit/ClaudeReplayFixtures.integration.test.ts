@@ -30,6 +30,7 @@ import {
   type ReplayFixtureCase,
 } from "./ProviderReplayFixtures.ts";
 import { readProviderReplayTranscript } from "@hobotnica/provider-testing/replayTranscript";
+import { commands } from "./OrchestrationBuilders.ts";
 
 const readTranscript = Effect.fn("readClaudeReplayFixture")(function* (file: URL) {
   return yield* readProviderReplayTranscript(file);
@@ -78,17 +79,14 @@ describe("Claude Agent SDK replay fixtures", () => {
         const before = yield* orchestrator.getThreadEventSequence(child.thread.id);
 
         const refused = yield* orchestrator
-          .dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("command:subagent:message-native-child"),
-            threadId: child.thread.id,
-            messageId: MessageId.make("message:subagent:message-native-child"),
-            text: "Also check the tests.",
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-          })
+          .dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("command:subagent:message-native-child"),
+              threadId: child.thread.id,
+              messageId: MessageId.make("message:subagent:message-native-child"),
+              text: "Also check the tests.",
+            }),
+          )
           .pipe(Effect.flip);
         assert.equal(refused._tag, "OrchestratorSubagentThreadReadOnlyError");
         assert.equal(

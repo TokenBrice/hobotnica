@@ -31,6 +31,7 @@ import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
+import { threadFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const layerEventPersistence = EventSink.layer.pipe(
   Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
@@ -87,29 +88,14 @@ const seedProject = Effect.fn("ProjectDeletionTest.seedProject")(function* (
 function nativeThreadCreated(projectId: ProjectId, threadId: ThreadId) {
   const createdAt = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
   const providerInstanceId = ProviderInstanceId.make("codex");
-  const payload: OrchestrationV2AppThread = {
-    createdBy: "user",
-    creationSource: "web",
+  const payload: OrchestrationV2AppThread = threadFixture({
     id: threadId,
     projectId,
     title: threadId,
     providerInstanceId,
     modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-    forkedFrom: null,
     createdAt,
-    updatedAt: createdAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
   return {
     id: EventId.make(`created:${threadId}`),
     type: "thread.created" as const,

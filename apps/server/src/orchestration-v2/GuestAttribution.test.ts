@@ -23,6 +23,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { commands } from "./testkit/OrchestrationBuilders.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const adapter = {
@@ -49,20 +50,15 @@ const guestMessageId = GuestMessageId.make("guest-message:one");
 
 const setup = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
-  yield* orchestrator.dispatch({
-    type: "thread.create",
-    commandId: CommandId.make("create-guest-attribution"),
-    threadId,
-    projectId: ProjectId.make("project:guest-attribution"),
-    title: "Review me",
-    modelSelection: { instanceId, model: "gpt-5.1-codex" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    createdBy: "user",
-    creationSource: "web",
-  });
+  yield* orchestrator.dispatch(
+    commands.threadCreate({
+      commandId: CommandId.make("create-guest-attribution"),
+      threadId,
+      projectId: ProjectId.make("project:guest-attribution"),
+      title: "Review me",
+      modelSelection: { instanceId, model: "gpt-5.1-codex" },
+    }),
+  );
   return orchestrator;
 });
 
@@ -70,18 +66,16 @@ it.effect("drops guest attribution that a client sends on its own message", () =
   Effect.gen(function* () {
     const orchestrator = yield* setup;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("owner-message"),
-      threadId,
-      messageId: MessageId.make("owner-message"),
-      text: "Mine",
-      context: { version: 1, records: [], guest: { guestMessageId, name: "Sam", text: "Mine" } },
-      attachments: [],
-      dispatchMode: { type: "defer_start" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("owner-message"),
+        threadId,
+        messageId: MessageId.make("owner-message"),
+        text: "Mine",
+        context: { version: 1, records: [], guest: { guestMessageId, name: "Sam", text: "Mine" } },
+        dispatchMode: { type: "defer_start" },
+      }),
+    );
     const projection = yield* projections.getThreadProjection(threadId);
     const sent = projection.messages.find(
       (message) => message.id === MessageId.make("owner-message"),

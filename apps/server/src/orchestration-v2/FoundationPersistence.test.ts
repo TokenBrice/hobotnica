@@ -71,6 +71,15 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import {
+  events as testEvents,
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+  subagentFixture,
+  threadFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const workerStatements = vi.hoisted(
   (): Array<{ readonly readOnly: boolean; readonly sql: string }> => [],
@@ -136,33 +145,14 @@ const modelSelection = {
 } satisfies ModelSelection;
 
 function makeThread(threadId: ThreadId, now: DateTime.Utc): OrchestrationV2AppThread {
-  return {
-    createdBy: "user",
-    creationSource: "web",
+  return threadFixture({
     id: threadId,
     projectId: ProjectId.make(`project:${threadId}`),
     title: `Thread ${threadId}`,
     providerInstanceId,
     modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: threadId,
-    },
-    forkedFrom: null,
     createdAt: now,
-    updatedAt: now,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 function threadCreatedEvent(input: {
@@ -170,14 +160,13 @@ function threadCreatedEvent(input: {
   readonly thread: OrchestrationV2AppThread;
   readonly now: DateTime.Utc;
 }): OrchestrationV2DomainEvent {
-  return {
-    id: EventId.make(input.id),
-    type: "thread.created",
+  return testEvents.threadCreated({
+    id: input.id,
     threadId: input.thread.id,
     providerInstanceId,
     occurredAt: input.now,
     payload: input.thread,
-  };
+  });
 }
 
 const seedCompaction = Effect.fnUntraced(function* () {
@@ -324,26 +313,21 @@ it.effect(
       const now = yield* DateTime.now;
       const thread = makeThread(ThreadId.make("thread:single-stream-batch"), now);
       yield* sink.write({ events: [threadCreatedEvent({ id: "batch-created", thread, now })] });
-      const message = (id: string): OrchestrationV2DomainEvent => ({
-        id: EventId.make(id),
-        type: "message.updated",
-        threadId: thread.id,
-        occurredAt: now,
-        payload: {
-          id: MessageId.make("batch-message"),
-          threadId: thread.id,
-          runId: null,
-          nodeId: null,
-          createdBy: "agent",
-          creationSource: "provider",
-          role: "assistant",
-          text: id,
-          streaming: true,
-          attachments: [],
-          createdAt: now,
-          updatedAt: now,
-        },
-      });
+      const message = (id: string): OrchestrationV2DomainEvent =>
+        testEvents.messageUpdated({
+          id: id,
+          occurredAt: now,
+          payload: messageFixture({
+            id: MessageId.make("batch-message"),
+            threadId: thread.id,
+            createdBy: "agent",
+            creationSource: "provider",
+            role: "assistant",
+            text: id,
+            streaming: true,
+            createdAt: now,
+          }),
+        });
       const highWater = yield* sink.latestSequence();
       const callerError = { _tag: "CallerError" } as const;
       assert.strictEqual(
@@ -498,23 +482,16 @@ it.effect("commits other threads' writes ahead of a thread's queued provider sna
         driver: providerDriver,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: providerThreadFixture({
           id: ProviderThreadId.make("provider-thread:busy-child"),
           driver: providerDriver,
           providerInstanceId,
-          providerSessionId: null,
           appThreadId: busy!.id,
-          ownerNodeId: null,
-          nativeThreadRef: null,
-          nativeConversationHeadRef: null,
           status: "idle",
           firstRunOrdinal: 1,
           lastRunOrdinal: 1,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       },
       "busy-child",
     );
@@ -678,17 +655,15 @@ it.effect.each(
                     }
                     yield* sink.write({
                       events: [
-                        {
-                          id: EventId.make(
+                        testEvents.messageUpdated({
+                          id:
                             failure === "duplicate" && index === failedIndex
                               ? "created:0"
                               : `shared-event:${index}`,
-                          ),
                           threadId: raw.message.threadId,
                           occurredAt: DateTime.add(now, { minutes: index + 1 }),
-                          type: "message.updated",
                           payload: raw.message,
-                        },
+                        }),
                         ...(failure === "after-write" && index === failedIndex
                           ? [
                               {
@@ -718,20 +693,16 @@ it.effect.each(
         yield* Queue.offer(inputs[index]!, {
           type: "message.updated",
           driver: ProviderDriverKind.make("codex"),
-          message: {
+          message: messageFixture({
             id: MessageId.make(`message:${index}`),
             threadId: threads[index]!.id,
-            runId: null,
-            nodeId: null,
             createdBy: "agent",
             creationSource: "provider",
             role: "assistant",
             text: `stream:${index}`,
             streaming: true,
-            attachments: [],
             createdAt: now,
-            updatedAt: now,
-          },
+          }),
         });
       }
       yield* Deferred.await(pulled);
@@ -831,29 +802,20 @@ it.effect.each([false, true])("groups shutdown commits with rollback=%s", (fail)
               },
             ]
           : []),
-        {
-          id: EventId.make(`shutdown-provider:${i}`),
-          type: "provider-thread.updated",
+        testEvents.providerThreadUpdated({
+          id: `shutdown-provider:${i}`,
           threadId,
           occurredAt: now,
-          payload: {
+          payload: providerThreadFixture({
             id: ProviderThreadId.make(`shutdown-provider:${i}`),
             driver: providerDriver,
             providerInstanceId,
             providerSessionId: i < 2 ? sharedSession.id : null,
             appThreadId: threadId,
-            ownerNodeId: null,
-            nativeThreadRef: null,
-            nativeConversationHeadRef: null,
             status: i === 1 || i === 32 ? "idle" : "active",
-            firstRunOrdinal: null,
-            lastRunOrdinal: null,
-            handoffIds: [],
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-          },
-        },
+          }),
+        }),
       ]),
     });
     yield* outbox.enqueue(
@@ -947,16 +909,12 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       const output = {
         content: [{ type: "text", text: "first line\n" + "x".repeat(9 * 1024 * 1024) }],
       };
-      const tool: OrchestrationV2TurnItem = {
+      const tool: OrchestrationV2TurnItem = turnItemFixture({
         id: TurnItemId.make("tool:large-stream-body"),
         type: "dynamic_tool",
         threadId: thread.id,
         runId: null,
         nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 1,
         status: "running",
         title: "Large tool",
@@ -966,17 +924,16 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         startedAt: now,
         completedAt: null,
         updatedAt: now,
-      };
+      });
       const [created] = yield* sink.write({
         events: [
           threadCreatedEvent({ id: "event:large-stream-body:created", thread, now }),
-          {
-            id: EventId.make("event:large-stream-body:replay"),
-            type: "turn-item.updated",
+          testEvents.turnItemUpdated({
+            id: "event:large-stream-body:replay",
             threadId: thread.id,
             occurredAt: now,
             payload: tool,
-          },
+          }),
         ],
       });
       const subscribe = () =>
@@ -1000,13 +957,12 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       );
       const [completed] = yield* sink.write({
         events: [
-          {
-            id: EventId.make("event:large-stream-body:live"),
-            type: "turn-item.updated",
+          testEvents.turnItemUpdated({
+            id: "event:large-stream-body:live",
             threadId: thread.id,
             occurredAt: now,
             payload: { ...tool, status: "completed", completedAt: now },
-          },
+          }),
         ],
       });
       const live = yield* pull;
@@ -1153,31 +1109,26 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       const now = yield* DateTime.now;
       const thread = makeThread(ThreadId.make("thread:filtered-worker"), now);
       const other = makeThread(ThreadId.make("thread:filtered-worker-other"), now);
-      const run: OrchestrationV2Run = {
+      const run: OrchestrationV2Run = runFixture({
         id: RunId.make("run:filtered-worker"),
         threadId: thread.id,
-        ordinal: 1,
         providerInstanceId,
         modelSelection,
-        providerThreadId: null,
         userMessageId: MessageId.make("message:filtered-worker"),
-        rootNodeId: null,
-        activeAttemptId: null,
         status: "completed",
         queuePosition: null,
         requestedAt: now,
         startedAt: now,
         completedAt: now,
-        contextHandoffId: null,
-      };
-      const runEvent = (id: string, payload: OrchestrationV2Run): OrchestrationV2DomainEvent => ({
-        id: EventId.make(id),
-        type: "run.updated",
-        threadId: payload.threadId,
-        runId: payload.id,
-        occurredAt: now,
-        payload,
       });
+      const runEvent = (id: string, payload: OrchestrationV2Run): OrchestrationV2DomainEvent =>
+        testEvents.runUpdated({
+          id: id,
+          threadId: payload.threadId,
+          runId: payload.id,
+          occurredAt: now,
+          payload,
+        });
       const history = yield* sink.write({
         events: [
           threadCreatedEvent({ id: "event:filtered-worker:created", thread, now }),
@@ -1394,79 +1345,58 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         occurredAt: now,
         payload: { ...thread, lastVisitedAt: now },
       });
-      const messageEvent = (suffix: string, text: string): OrchestrationV2DomainEvent => ({
-        id: EventId.make(`event:foundation-compact:${suffix}`),
-        type: "message.updated",
-        threadId,
-        occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
-          id: messageId,
-          threadId,
-          runId: null,
-          nodeId: null,
-          role: "user",
-          text,
-          attachments: [],
-          streaming: false,
-          createdAt: now,
-          updatedAt: now,
-        },
-      });
+      const messageEvent = (suffix: string, text: string): OrchestrationV2DomainEvent =>
+        testEvents.messageUpdated({
+          id: `event:foundation-compact:${suffix}`,
+          occurredAt: now,
+          payload: messageFixture({ id: messageId, threadId, text, createdAt: now }),
+        });
       const nodeId = NodeId.make("node:foundation-compact");
       const nodeEvent = (
         suffix: string,
         status: "running" | "completed",
-      ): OrchestrationV2DomainEvent => ({
-        id: EventId.make(`event:foundation-compact:${suffix}`),
-        type: "node.updated",
-        threadId,
-        occurredAt: now,
-        payload: {
-          id: nodeId,
-          threadId,
-          runId: null,
-          parentNodeId: null,
-          rootNodeId: nodeId,
-          kind: "assistant_message",
-          status,
-          countsForRun: false,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          runtimeRequestId: null,
-          checkpointScopeId: null,
-          startedAt: now,
-          completedAt: status === "completed" ? now : null,
-        },
-      });
-      const itemEvent = (suffix: string, text: string): OrchestrationV2DomainEvent => ({
-        id: EventId.make(`event:foundation-compact:${suffix}`),
-        type: "turn-item.updated",
-        threadId,
-        occurredAt: now,
-        payload: {
-          id: TurnItemId.make("turn-item:foundation-compact"),
-          threadId,
-          runId: null,
-          nodeId: null,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: 1,
-          status: "completed",
-          title: null,
-          startedAt: now,
-          completedAt: now,
-          updatedAt: now,
-          type: "assistant_message",
-          messageId,
-          text,
-          streaming: false,
-        },
-      });
+      ): OrchestrationV2DomainEvent =>
+        testEvents.nodeUpdated({
+          id: `event:foundation-compact:${suffix}`,
+          occurredAt: now,
+          payload: {
+            id: nodeId,
+            threadId,
+            runId: null,
+            parentNodeId: null,
+            rootNodeId: nodeId,
+            kind: "assistant_message",
+            status,
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: null,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: status === "completed" ? now : null,
+          },
+        });
+      const itemEvent = (suffix: string, text: string): OrchestrationV2DomainEvent =>
+        testEvents.turnItemUpdated({
+          id: `event:foundation-compact:${suffix}`,
+          occurredAt: now,
+          payload: turnItemFixture({
+            id: TurnItemId.make("turn-item:foundation-compact"),
+            threadId,
+            runId: null,
+            nodeId: null,
+            ordinal: 1,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "assistant_message",
+            messageId,
+            text,
+            streaming: false,
+          }),
+        });
 
       yield* eventSink.write({
         events: [
@@ -1554,14 +1484,12 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
             thread: childThread,
             now,
           }),
-          {
-            id: EventId.make("event:foundation-cross-thread:subagent"),
-            type: "subagent.updated",
-            threadId: parentThreadId,
+          testEvents.subagentUpdated({
+            id: "event:foundation-cross-thread:subagent",
             nodeId: subagentId,
             providerInstanceId,
             occurredAt: now,
-            payload: {
+            payload: subagentFixture({
               id: subagentId,
               threadId: parentThreadId,
               runId: null,
@@ -1572,7 +1500,6 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               providerInstanceId,
               providerThreadId: childProviderThreadId,
               childThreadId,
-              nativeTaskRef: null,
               prompt: "Inspect the child flow",
               title: "Cross-thread child",
               model: modelSelection.model,
@@ -1581,8 +1508,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               startedAt: now,
               completedAt: now,
               updatedAt: now,
-            },
-          },
+            }),
+          }),
           {
             id: EventId.make("event:foundation-cross-thread:spawn-transfer"),
             type: "context-transfer.created",
@@ -1608,31 +1535,23 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               consumedAt: now,
             },
           },
-          {
-            id: EventId.make("event:foundation-cross-thread:provider-thread"),
-            type: "provider-thread.updated",
+          testEvents.providerThreadUpdated({
+            id: "event:foundation-cross-thread:provider-thread",
             threadId: parentThreadId,
             driver: providerDriver,
             providerInstanceId,
             occurredAt: now,
-            payload: {
+            payload: providerThreadFixture({
               id: childProviderThreadId,
               driver: providerDriver,
               providerInstanceId,
-              providerSessionId: null,
               appThreadId: childThreadId,
-              ownerNodeId: null,
-              nativeThreadRef: null,
-              nativeConversationHeadRef: null,
               status: "idle",
               firstRunOrdinal: 1,
               lastRunOrdinal: 1,
-              handoffIds: [],
-              forkedFrom: null,
               createdAt: now,
-              updatedAt: now,
-            },
-          },
+            }),
+          }),
           {
             id: EventId.make("event:foundation-cross-thread:result-transfer"),
             type: "context-transfer.created",
@@ -1707,22 +1626,16 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         const now = yield* DateTime.now;
         const commandId = CommandId.make("command:foundation-atomic-failure");
         const threadId = ThreadId.make("thread:foundation-atomic-failure");
-        const run = (index: number) => ({
-          id: RunId.make(`run:foundation-atomic-failure:${index}`),
-          threadId,
-          ordinal: 1,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-          providerThreadId: null,
-          userMessageId: MessageId.make(`message:foundation-atomic-failure:${index}`),
-          rootNodeId: null,
-          activeAttemptId: null,
-          status: "queued" as const,
-          requestedAt: now,
-          startedAt: null,
-          completedAt: null,
-          contextHandoffId: null,
-        });
+        const run = (index: number) =>
+          runFixture({
+            id: RunId.make(`run:foundation-atomic-failure:${index}`),
+            threadId,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            userMessageId: MessageId.make(`message:foundation-atomic-failure:${index}`),
+            status: "queued" as const,
+            requestedAt: now,
+          });
         const events = [1, 2].map(
           (index) =>
             ({
@@ -2014,23 +1927,17 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       const runId = RunId.make("run:foundation-stale-provider-start");
       const attemptId = RunAttemptId.make("run-attempt:foundation-stale-provider-start");
       const thread = makeThread(threadId, now);
-      const startingRun: OrchestrationV2Run = {
+      const startingRun: OrchestrationV2Run = runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId,
         modelSelection,
-        providerThreadId: null,
         userMessageId: MessageId.make("message:foundation-stale-provider-start"),
-        rootNodeId: null,
         activeAttemptId: attemptId,
         status: "starting",
         queuePosition: null,
         requestedAt: now,
-        startedAt: null,
-        completedAt: null,
-        contextHandoffId: null,
-      };
+      });
       yield* eventSink.write({
         events: [
           threadCreatedEvent({
@@ -2038,15 +1945,14 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
             thread,
             now,
           }),
-          {
-            id: EventId.make("event:foundation-stale-provider-start:run"),
-            type: "run.created",
+          testEvents.runCreated({
+            id: "event:foundation-stale-provider-start:run",
             threadId,
             runId,
             providerInstanceId,
             occurredAt: now,
             payload: startingRun,
-          },
+          }),
         ],
       });
 
@@ -2087,15 +1993,14 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           expectedStatus: "starting",
           effects: [staleCaptureEffect],
           events: [
-            {
-              id: EventId.make("event:foundation-stale-provider-start:running"),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: "event:foundation-stale-provider-start:running",
               threadId,
               runId,
               providerInstanceId,
               occurredAt: now,
               payload: { ...startingRun, status: "running", startedAt: now },
-            },
+            }),
           ],
         });
         if (result.committed) {
@@ -2108,9 +2013,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       const interruptedAt = yield* DateTime.now;
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make("event:foundation-stale-provider-start:cancelled"),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: "event:foundation-stale-provider-start:cancelled",
             threadId,
             runId,
             providerInstanceId,
@@ -2120,7 +2024,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               status: "cancelled",
               completedAt: interruptedAt,
             },
-          },
+          }),
         ],
       });
       yield* Deferred.succeed(releaseStaleStart, undefined);
@@ -2144,23 +2048,18 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       const attemptId = RunAttemptId.make("run-attempt:foundation-interrupt-guard");
       const requestId = TurnItemId.make("turn-item:foundation-interrupt-guard:request");
       const resultId = TurnItemId.make("turn-item:foundation-interrupt-guard:result");
-      const run: OrchestrationV2Run = {
+      const run: OrchestrationV2Run = runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId,
         modelSelection,
-        providerThreadId: null,
         userMessageId: MessageId.make("message:foundation-interrupt-guard"),
-        rootNodeId: null,
         activeAttemptId: attemptId,
         status: "running",
         queuePosition: null,
         requestedAt: now,
         startedAt: now,
-        completedAt: null,
-        contextHandoffId: null,
-      };
+      });
       yield* eventSink.write({
         events: [
           threadCreatedEvent({
@@ -2168,15 +2067,14 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
             thread: makeThread(threadId, now),
             now,
           }),
-          {
-            id: EventId.make("event:foundation-interrupt-guard:run"),
-            type: "run.created",
+          testEvents.runCreated({
+            id: "event:foundation-interrupt-guard:run",
             threadId,
             runId,
             providerInstanceId,
             occurredAt: now,
             payload: run,
-          },
+          }),
         ],
       });
       const signalItem = (id: TurnItemId, type: "run_interrupt_request" | "run_interrupt_result") =>
@@ -2213,15 +2111,14 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           expectedStatus: "running",
           unlessInterruptRequested: { requestId, resultId },
           events: [
-            {
-              id: EventId.make(`event:foundation-interrupt-guard:waiting:${suffix}`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `event:foundation-interrupt-guard:waiting:${suffix}`,
               threadId,
               runId,
               providerInstanceId,
               occurredAt: now,
               payload: { ...run, status: "waiting" },
-            },
+            }),
           ],
         });
 
@@ -2251,10 +2148,9 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         "provider-thread:foundation-provider-thread-owner",
       );
       const thread = makeThread(threadId, now);
-      const run: OrchestrationV2Run = {
+      const run: OrchestrationV2Run = runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId,
         modelSelection,
         providerThreadId,
@@ -2266,28 +2162,21 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         requestedAt: now,
         startedAt: now,
         completedAt: now,
-        contextHandoffId: null,
-      };
-      const baseProviderThread = {
+      });
+      const baseProviderThread = providerThreadFixture({
         id: providerThreadId,
         driver: providerDriver,
         providerInstanceId,
-        providerSessionId: null,
         appThreadId: threadId,
-        ownerNodeId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
         status: "idle" as const,
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
         handoffIds: [] as const,
-        forkedFrom: null,
         pendingBackgroundTasks: [
           { taskId: "bg-owner", description: "sleep 20", kind: "command" as const },
         ],
         createdAt: now,
-        updatedAt: now,
-      };
+      });
 
       yield* eventSink.write({
         events: [
@@ -2296,25 +2185,23 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
             thread,
             now,
           }),
-          {
-            id: EventId.make("event:foundation-provider-thread-owner:run"),
-            type: "run.created",
+          testEvents.runCreated({
+            id: "event:foundation-provider-thread-owner:run",
             threadId,
             runId,
             nodeId: rootNodeId,
             providerInstanceId,
             occurredAt: now,
             payload: run,
-          },
-          {
-            id: EventId.make("event:foundation-provider-thread-owner:provider-thread"),
-            type: "provider-thread.updated",
+          }),
+          testEvents.providerThreadUpdated({
+            id: "event:foundation-provider-thread-owner:provider-thread",
             threadId,
             driver: providerDriver,
             providerInstanceId,
             occurredAt: now,
             payload: baseProviderThread,
-          },
+          }),
         ],
       });
 
@@ -2324,9 +2211,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         activeAttemptId: attemptId,
         expectedLastRunOrdinal: 1,
         events: [
-          {
-            id: EventId.make("event:foundation-provider-thread-owner:clear"),
-            type: "provider-thread.updated",
+          testEvents.providerThreadUpdated({
+            id: "event:foundation-provider-thread-owner:clear",
             threadId,
             driver: providerDriver,
             providerInstanceId,
@@ -2336,7 +2222,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               pendingBackgroundTasks: [],
               updatedAt: now,
             },
-          },
+          }),
         ],
       });
       assert.isTrue(ownedClear.committed);
@@ -2345,9 +2231,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       const afterReplacement = yield* DateTime.now;
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make("event:foundation-provider-thread-owner:replacement-attempt"),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: "event:foundation-provider-thread-owner:replacement-attempt",
             threadId,
             runId,
             nodeId: rootNodeId,
@@ -2358,7 +2243,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               activeAttemptId: replacementAttemptId,
               status: "running",
             },
-          },
+          }),
         ],
       });
 
@@ -2368,9 +2253,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         activeAttemptId: attemptId,
         expectedLastRunOrdinal: 1,
         events: [
-          {
-            id: EventId.make("event:foundation-provider-thread-owner:superseded-attempt"),
-            type: "provider-thread.updated",
+          testEvents.providerThreadUpdated({
+            id: "event:foundation-provider-thread-owner:superseded-attempt",
             threadId,
             driver: providerDriver,
             providerInstanceId,
@@ -2387,7 +2271,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               ],
               updatedAt: afterReplacement,
             },
-          },
+          }),
         ],
       });
       assert.isFalse(supersededAttemptWrite.committed);
@@ -2395,9 +2279,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
 
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make("event:foundation-provider-thread-owner:replacement-completed"),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: "event:foundation-provider-thread-owner:replacement-completed",
             threadId,
             runId,
             nodeId: rootNodeId,
@@ -2407,10 +2290,9 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               ...run,
               activeAttemptId: replacementAttemptId,
             },
-          },
-          {
-            id: EventId.make("event:foundation-provider-thread-owner:newer-run"),
-            type: "provider-thread.updated",
+          }),
+          testEvents.providerThreadUpdated({
+            id: "event:foundation-provider-thread-owner:newer-run",
             threadId,
             driver: providerDriver,
             providerInstanceId,
@@ -2422,7 +2304,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               pendingBackgroundTasks: [],
               updatedAt: afterReplacement,
             },
-          },
+          }),
         ],
       });
 
@@ -2432,15 +2314,14 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         activeAttemptId: replacementAttemptId,
         expectedLastRunOrdinal: 1,
         events: [
-          {
-            id: EventId.make("event:foundation-provider-thread-owner:stale-ordinal"),
-            type: "provider-thread.updated",
+          testEvents.providerThreadUpdated({
+            id: "event:foundation-provider-thread-owner:stale-ordinal",
             threadId,
             driver: providerDriver,
             providerInstanceId,
             occurredAt: afterReplacement,
             payload: baseProviderThread,
-          },
+          }),
         ],
       });
       assert.isFalse(staleOrdinalWrite.committed);
@@ -3777,31 +3658,22 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         acceptedAt: now,
         events: [
           threadCreatedEvent({ id: "event:foundation-process-loss:thread", thread, now }),
-          {
-            id: EventId.make("event:foundation-process-loss:run"),
-            type: "run.created",
-            threadId,
+          testEvents.runCreated({
+            id: "event:foundation-process-loss:run",
             runId,
             providerInstanceId,
             occurredAt: now,
-            payload: {
+            payload: runFixture({
               id: runId,
               threadId,
-              ordinal: 1,
               providerInstanceId,
               modelSelection,
-              providerThreadId: null,
               userMessageId: MessageId.make("message:foundation-process-loss"),
-              rootNodeId: null,
-              activeAttemptId: null,
               status: "starting",
               queuePosition: null,
               requestedAt: now,
-              startedAt: null,
-              completedAt: null,
-              contextHandoffId: null,
-            },
-          },
+            }),
+          }),
         ],
         effects: [
           {
@@ -3895,63 +3767,48 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
             now,
           }),
           threadCreatedEvent({ id: "event:foundation-native-subagent:child", thread: child, now }),
-          {
-            id: EventId.make("event:foundation-native-subagent:run"),
-            type: "run.created",
-            threadId: parentId,
+          testEvents.runCreated({
+            id: "event:foundation-native-subagent:run",
             runId,
             providerInstanceId,
             occurredAt: now,
-            payload: {
+            payload: runFixture({
               id: runId,
               threadId: parentId,
-              ordinal: 1,
               providerInstanceId,
               modelSelection,
-              providerThreadId: null,
               userMessageId: MessageId.make("message:foundation-native-subagent"),
-              rootNodeId: null,
-              activeAttemptId: null,
               status: "completed",
               queuePosition: null,
               requestedAt: now,
               startedAt: now,
               completedAt: now,
-              contextHandoffId: null,
-            },
-          },
-          {
-            id: EventId.make("event:foundation-native-subagent:subagent-node"),
-            type: "node.updated",
+            }),
+          }),
+          testEvents.nodeUpdated({
+            id: "event:foundation-native-subagent:subagent-node",
             threadId: parentId,
             runId,
             nodeId: subagentId,
             occurredAt: now,
             payload: node({ id: subagentId, threadId: parentId, runId, kind: "subagent" }),
-          },
-          {
-            id: EventId.make("event:foundation-native-subagent:child-root"),
-            type: "node.updated",
+          }),
+          testEvents.nodeUpdated({
+            id: "event:foundation-native-subagent:child-root",
             threadId: childId,
             nodeId: childRootId,
             occurredAt: now,
             payload: node({ id: childRootId, threadId: childId, runId: null, kind: "root_turn" }),
-          },
-          {
-            id: EventId.make("event:foundation-native-subagent:child-progress"),
-            type: "turn-item.updated",
-            threadId: childId,
+          }),
+          testEvents.turnItemUpdated({
+            id: "event:foundation-native-subagent:child-progress",
             nodeId: childRootId,
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make("item:foundation-native-subagent:progress"),
               threadId: childId,
               runId: null,
               nodeId: childRootId,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 101,
               type: "reasoning",
               status: "running",
@@ -3961,18 +3818,16 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               updatedAt: now,
               text: "Checking the diff.",
               streaming: true,
-            },
-          },
-          {
-            id: EventId.make("event:foundation-native-subagent:subagent"),
-            type: "subagent.updated",
-            threadId: parentId,
+            }),
+          }),
+          testEvents.subagentUpdated({
+            id: "event:foundation-native-subagent:subagent",
             runId,
             nodeId: subagentId,
             driver: providerDriver,
             providerInstanceId,
             occurredAt: now,
-            payload: {
+            payload: subagentFixture({
               id: subagentId,
               threadId: parentId,
               runId,
@@ -3981,39 +3836,26 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               createdBy: "agent",
               driver: providerDriver,
               providerInstanceId,
-              providerThreadId: null,
               childThreadId: childId,
-              nativeTaskRef: null,
               prompt: "Audit the adapters",
-              title: null,
-              model: null,
               status: "running",
-              result: null,
               startedAt: now,
-              completedAt: null,
               updatedAt: now,
-            },
-          },
-          {
-            id: EventId.make("event:foundation-native-subagent:item"),
-            type: "turn-item.updated",
-            threadId: parentId,
+            }),
+          }),
+          testEvents.turnItemUpdated({
+            id: "event:foundation-native-subagent:item",
             runId,
             nodeId: subagentId,
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make("item:foundation-native-subagent"),
               threadId: parentId,
               runId,
               nodeId: subagentId,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 1,
               type: "subagent",
               status: "interrupted",
-              title: null,
               startedAt: now,
               completedAt: null,
               updatedAt: now,
@@ -4024,8 +3866,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               childThreadId: childId,
               prompt: "Audit the adapters",
               result: null,
-            },
-          },
+            }),
+          }),
         ],
         effects: [],
       });
@@ -4081,23 +3923,16 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         threadId,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: providerThreadFixture({
           id: providerThreadId,
           driver: providerDriver,
           providerInstanceId,
-          providerSessionId: null,
           appThreadId: threadId,
-          ownerNodeId: null,
-          nativeThreadRef: null,
-          nativeConversationHeadRef: null,
           status: "active" as const,
           firstRunOrdinal: 1,
           lastRunOrdinal: 1,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       } satisfies OrchestrationV2DomainEvent;
       const runEvent = {
         id: EventId.make("event:foundation-many-items:run"),
@@ -4106,44 +3941,36 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         runId,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: MessageId.make("message:foundation-many-items"),
-          rootNodeId: null,
-          activeAttemptId: null,
           status: "completed" as const,
           queuePosition: null,
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       } satisfies OrchestrationV2DomainEvent;
-      const items = Array.from({ length: 151 }, (_, index) => ({
-        id: TurnItemId.make(`turn-item:foundation-many-items:${index}`),
-        threadId,
-        runId,
-        nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: index % 3,
-        status: "completed" as const,
-        title: null,
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-        type: "dynamic_tool" as const,
-        toolName: `tool-${index}`,
-        input: { index },
-        output: { completed: true },
-      }));
+      const items = Array.from({ length: 151 }, (_, index) =>
+        turnItemFixture({
+          id: TurnItemId.make(`turn-item:foundation-many-items:${index}`),
+          threadId,
+          runId,
+          nodeId: null,
+          ordinal: index % 3,
+          status: "completed" as const,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "dynamic_tool" as const,
+          toolName: `tool-${index}`,
+          input: { index },
+          output: { completed: true },
+        }),
+      );
       const itemEvents = items.map(
         (item, index) =>
           ({
@@ -4177,15 +4004,14 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
 
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make("event:foundation-many-items:update"),
-            type: "turn-item.updated",
+          testEvents.turnItemUpdated({
+            id: "event:foundation-many-items:update",
             threadId,
             runId,
             providerInstanceId,
             occurredAt: now,
             payload: { ...items[0]!, ordinal: 99_999_999, title: "Updated" },
-          },
+          }),
         ],
       });
       const afterUpdate = yield* projectionStore.getThreadProjection(threadId);

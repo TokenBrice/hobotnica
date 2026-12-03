@@ -38,6 +38,7 @@ import {
   resolveFirstOperatorPendingRequestId,
 } from "./subagentDetails.ts";
 import { describeAgentStatus, summarizeFleet } from "./subagentFormat.ts";
+import { makeProjection as baseMakeProjection } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);
@@ -114,53 +115,25 @@ function makeProjection(
   subagents: ReadonlyArray<WireOrchestrationV2Subagent>,
   turnItems: ReadonlyArray<WireOrchestrationV2SubagentTurnItem> = [],
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-1",
-      title: `Thread ${threadId}`,
+  return baseMakeProjection(
+    threadId,
+    {
+      subagents,
+      turnItems,
+      visibleTurnItems: turnItems.map((item, position) => ({
+        position,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: item.id,
+        item,
+      })),
+    },
+    {
       providerInstanceId: "codex",
       modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
       branch: "main",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
     },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents,
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems,
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: turnItems.map((item, position) => ({
-      position,
-      visibility: "local",
-      sourceThreadId: threadId,
-      sourceItemId: item.id,
-      item,
-    })),
-    updatedAt: T0,
-  };
+  );
 }
 
 describe("fleetReducer", () => {

@@ -41,6 +41,7 @@ import {
   resolveNotificationIcon,
   sendAttentionNotification,
 } from "./WaylandPresenceService.ts";
+import { runFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 it.effect("suppresses focused alerts, escapes external text, and tolerates a missing daemon", () =>
   Effect.gen(function* () {
@@ -479,22 +480,19 @@ it.effect("summarizes queued runs and waves while suppressing delegated run toas
         occurredAt: now,
         driver: ProviderDriverKind.make("codex"),
         providerInstanceId,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
           ordinal: index + 1,
           providerInstanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: MessageId.make(`message-${index}`),
           rootNodeId: NodeId.make(`node-${index}`),
-          activeAttemptId: null,
           status: "completed" as const,
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       };
     };
     yield* emit(wave(0));

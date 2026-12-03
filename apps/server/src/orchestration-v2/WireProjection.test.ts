@@ -31,6 +31,7 @@ import {
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import { MAX_TOOL_OUTPUT_IMAGES, toolOutputImages } from "@hobotnica/shared/toolOutput";
+import { events, messageFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const decodeTurnItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
 const encodeTurnItemJson = Schema.encodeSync(OrchestrationV2TurnItemJson);
@@ -392,13 +393,12 @@ describe("orchestration V2 wire projection", () => {
     const tool: OrchestrationV2StoredEvent = {
       sequence: 1,
       commandId: null,
-      event: {
-        id: EventId.make("shared-tool-event"),
-        type: "turn-item.updated",
+      event: events.turnItemUpdated({
+        id: "shared-tool-event",
         threadId: base.threadId,
         occurredAt: base.updatedAt,
         payload: { ...base, output: { content: [{ type: "text", text: "PRIVATE_BODY" }] } },
-      },
+      }),
     };
     const projected = projectStoredEventForWire(tool);
     expect(projected).toEqual({ ...tool, event: projectDomainEventForWire(tool.event) });
@@ -440,20 +440,16 @@ describe("live body deduper", () => {
   const message = (sequence: number, text: string) =>
     event(sequence, {
       type: "message.updated",
-      payload: {
+      payload: messageFixture({
         id: messageId,
         threadId: base.threadId,
-        runId: null,
-        nodeId: null,
         role: "assistant",
         text,
-        attachments: [],
         streaming: true,
         createdBy: "agent",
         creationSource: "provider",
         createdAt: at,
-        updatedAt: at,
-      },
+      }),
     });
   const reply = (sequence: number, text: string) =>
     event(sequence, {

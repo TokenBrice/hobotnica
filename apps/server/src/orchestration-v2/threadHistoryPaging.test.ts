@@ -26,6 +26,7 @@ import {
   THREAD_HISTORY_PAGE_POLICY,
 } from "./threadHistoryPaging.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
+import { messageFixture, turnItemFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const NOW = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
 const THREAD = ThreadId.make("thread-1");
@@ -44,16 +45,12 @@ function makeRow(
     visibility: "local",
     sourceThreadId: THREAD,
     sourceItemId: id,
-    item: {
+    item: turnItemFixture({
       id,
       type: "command_execution",
       threadId: THREAD,
       runId: null,
       nodeId: null,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
       ordinal: index + 1,
       status: "completed",
       title: `Command ${index}`,
@@ -63,7 +60,7 @@ function makeRow(
       startedAt: NOW,
       completedAt: NOW,
       updatedAt: NOW,
-    },
+    }),
   };
 }
 
@@ -736,20 +733,18 @@ describe("threadHistoryPaging", () => {
     const projection = makeProjection(Array.from({ length: 120 }, (_, index) => makeRow(index)));
     const full = {
       ...projection,
-      messages: Array.from({ length: 2_000 }, (_, index) => ({
-        id: MessageId.make(`message-${index}`),
-        threadId: THREAD,
-        runId: RunId.make(`old-run-${index}`),
-        nodeId: null,
-        role: "assistant" as const,
-        text: "x".repeat(1_000),
-        attachments: [],
-        streaming: false,
-        createdBy: "agent" as const,
-        creationSource: "provider" as const,
-        createdAt: NOW,
-        updatedAt: NOW,
-      })),
+      messages: Array.from({ length: 2_000 }, (_, index) =>
+        messageFixture({
+          id: MessageId.make(`message-${index}`),
+          threadId: THREAD,
+          runId: RunId.make(`old-run-${index}`),
+          role: "assistant" as const,
+          text: "x".repeat(1_000),
+          createdBy: "agent" as const,
+          creationSource: "provider" as const,
+          createdAt: NOW,
+        }),
+      ),
     } as typeof projection;
 
     const bounded = buildBoundedThreadProjection({
@@ -844,19 +839,14 @@ describe("threadHistoryPaging", () => {
         makeRow(index + 1, { outputBytes: 1_500 }),
       );
       const requestId = RuntimeRequestId.make("pending-question");
-      const card: OrchestrationV2TurnItem = {
+      const card: OrchestrationV2TurnItem = turnItemFixture({
         id: TurnItemId.make("pending-question-card"),
         type: "user_input_request",
         threadId: THREAD,
         runId: null,
         nodeId: NODE,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 1,
         status: "completed",
-        title: null,
         requestId,
         responseMode: "message",
         questions: [
@@ -865,7 +855,7 @@ describe("threadHistoryPaging", () => {
         startedAt: NOW,
         completedAt: NOW,
         updatedAt: NOW,
-      };
+      });
       const projection = {
         ...makeProjection(rows),
         turnItems: [card, ...rows.map((row) => row.item)],

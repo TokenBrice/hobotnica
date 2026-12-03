@@ -85,6 +85,11 @@ import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import {
+  providerThreadFixture,
+  subagentFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
 
@@ -617,25 +622,20 @@ function makeLocalCommandHarness(input: {
     completedAt: null,
     contextHandoffId: null,
   };
-  const providerThread: OrchestrationV2ThreadProjection["providerThreads"][number] = {
-    id: providerThreadId,
-    driver: ProviderDriverKind.make(
-      input.nativeGoals === undefined ? "codex" : (input.goalDriver ?? "opencode"),
-    ),
-    providerInstanceId: newInstanceId,
-    providerSessionId: input.missingProviderSession === true ? null : providerSessionId,
-    appThreadId: threadId,
-    ownerNodeId: null,
-    nativeThreadRef: null,
-    nativeConversationHeadRef: null,
-    status: "not_loaded",
-    firstRunOrdinal: 2,
-    lastRunOrdinal: 2,
-    handoffIds: [],
-    forkedFrom: null,
-    createdAt: now,
-    updatedAt: now,
-  };
+  const providerThread: OrchestrationV2ThreadProjection["providerThreads"][number] =
+    providerThreadFixture({
+      id: providerThreadId,
+      driver: ProviderDriverKind.make(
+        input.nativeGoals === undefined ? "codex" : (input.goalDriver ?? "opencode"),
+      ),
+      providerInstanceId: newInstanceId,
+      providerSessionId: input.missingProviderSession === true ? null : providerSessionId,
+      appThreadId: threadId,
+      status: "not_loaded",
+      firstRunOrdinal: 2,
+      lastRunOrdinal: 2,
+      createdAt: now,
+    });
   const message: OrchestrationV2ThreadProjection["messages"][number] = {
     id: messageId,
     threadId,
@@ -2658,19 +2658,15 @@ effectIt.effect.each([
         turnItems: scheduled
           ? [
               ...projection.turnItems,
-              {
+              turnItemFixture({
                 type: "user_message",
                 id: TurnItemId.make("scheduled-fresh-message"),
                 threadId: projection.thread.id,
                 runId: current.id,
                 nodeId: null,
                 providerThreadId: current.providerThreadId,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 0,
                 status: "completed",
-                title: null,
                 startedAt: projection.updatedAt,
                 completedAt: projection.updatedAt,
                 updatedAt: projection.updatedAt,
@@ -2681,7 +2677,7 @@ effectIt.effect.each([
                 inputIntent: "turn_start",
                 attachments: [],
                 scheduledTaskId: ScheduledTaskId.make("fresh-session-task"),
-              },
+              }),
             ]
           : projection.turnItems,
       });
@@ -2895,7 +2891,7 @@ effectIt.effect.each([
           revision: 0,
           coveredRunOrdinals: { from: 1, to: 1 },
           items: [
-            {
+            turnItemFixture({
               id: TurnItemId.make("stable"),
               threadId: planned.sourceThreadId,
               runId: planned.sourcePoint.runId!,
@@ -2906,15 +2902,10 @@ effectIt.effect.each([
               status: "completed",
               ordinal: 1,
               nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              title: null,
               startedAt: run.requestedAt,
               completedAt: run.requestedAt,
               updatedAt: run.requestedAt,
-            },
+            }),
           ],
         }),
       );
@@ -2991,29 +2982,27 @@ effectIt.effect.each(["before-start", "during-fork"] as const)(
         activeAttemptId: null,
         status: "completed" as const,
       };
-      const items = [earlierRun, selectedRun].map((sourceRun, ordinal) => ({
-        type: "user_message" as const,
-        id: TurnItemId.make(`parent-item-${ordinal}`),
-        threadId: parentThreadId,
-        runId: sourceRun.id,
-        nodeId: null,
-        providerThreadId: sourceRun.providerThreadId,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal,
-        status: "completed" as const,
-        title: null,
-        startedAt: parent.updatedAt,
-        completedAt: parent.updatedAt,
-        updatedAt: parent.updatedAt,
-        createdBy: "user" as const,
-        creationSource: "server" as const,
-        messageId: MessageId.make(`parent-message-${ordinal}`),
-        text: ordinal === 0 ? "KEPT_HISTORY" : "ROLLED_BACK_HISTORY",
-        inputIntent: "turn_start" as const,
-        attachments: [],
-      }));
+      const items = [earlierRun, selectedRun].map((sourceRun, ordinal) =>
+        turnItemFixture({
+          type: "user_message" as const,
+          id: TurnItemId.make(`parent-item-${ordinal}`),
+          threadId: parentThreadId,
+          runId: sourceRun.id,
+          nodeId: null,
+          providerThreadId: sourceRun.providerThreadId,
+          ordinal,
+          status: "completed" as const,
+          startedAt: parent.updatedAt,
+          completedAt: parent.updatedAt,
+          updatedAt: parent.updatedAt,
+          createdBy: "user" as const,
+          creationSource: "server" as const,
+          messageId: MessageId.make(`parent-message-${ordinal}`),
+          text: ordinal === 0 ? "KEPT_HISTORY" : "ROLLED_BACK_HISTORY",
+          inputIntent: "turn_start" as const,
+          attachments: [],
+        }),
+      );
       parent = {
         ...parent,
         runs: [
@@ -3086,27 +3075,23 @@ effectIt.effect("leaves delegated children to their own runs when the parent sta
       previousTurn: { runStatus: "completed", turnStatus: "completed" },
     });
     const projection = harness.projection();
-    const completedChild = (origin: "provider_native" | "app_owned") => ({
-      id: NodeId.make(`node:${origin}`),
-      threadId: projection.thread.id,
-      runId: projection.runs[0]!.id,
-      parentNodeId: NodeId.make(`node:${origin}:parent`),
-      origin,
-      createdBy: "agent" as const,
-      driver: ProviderDriverKind.make("codex"),
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      providerThreadId: ProviderThreadId.make(`provider-thread:${origin}`),
-      childThreadId: ThreadId.make(`thread:${origin}`),
-      nativeTaskRef: null,
-      prompt: "work",
-      title: null,
-      model: null,
-      status: "completed" as const,
-      result: "done",
-      startedAt: null,
-      completedAt: null,
-      updatedAt: projection.updatedAt,
-    });
+    const completedChild = (origin: "provider_native" | "app_owned") =>
+      subagentFixture({
+        id: NodeId.make(`node:${origin}`),
+        threadId: projection.thread.id,
+        runId: projection.runs[0]!.id,
+        parentNodeId: NodeId.make(`node:${origin}:parent`),
+        origin,
+        createdBy: "agent" as const,
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerThreadId: ProviderThreadId.make(`provider-thread:${origin}`),
+        childThreadId: ThreadId.make(`thread:${origin}`),
+        prompt: "work",
+        status: "completed" as const,
+        result: "done",
+        updatedAt: projection.updatedAt,
+      });
     harness.setProjection({
       ...projection,
       subagents: [completedChild("provider_native"), completedChild("app_owned")],

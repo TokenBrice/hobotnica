@@ -25,6 +25,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { commands } from "./testkit/OrchestrationBuilders.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -54,32 +55,24 @@ it.effect("a receipt for a different command type cannot resume the same thread'
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const sql = yield* SqlClient.SqlClient;
     const threadId = ThreadId.make("thread:receipt-type");
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("command:receipt-type:create"),
-      threadId,
-      projectId: ProjectId.make("project:receipt-type"),
-      title: "Receipt type",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("command:receipt-type:create"),
+        threadId,
+        projectId: ProjectId.make("project:receipt-type"),
+        title: "Receipt type",
+        modelSelection,
+      }),
+    );
     yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("command:receipt-type:queued"),
-      threadId,
-      messageId: MessageId.make("message:receipt-type"),
-      text: "Wait for the drain",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("command:receipt-type:queued"),
+        threadId,
+        messageId: MessageId.make("message:receipt-type"),
+        text: "Wait for the drain",
+      }),
+    );
     yield* sql`UPDATE server_drain_state SET draining = 0 WHERE id = 1`;
     const commandId = CommandId.make("command:receipt-type:shared");
     const rename = {
@@ -143,20 +136,15 @@ it.effect("a command id reused concurrently for two threads succeeds for only on
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const threadIds = [ThreadId.make("thread:race-a"), ThreadId.make("thread:race-b")];
     for (const threadId of threadIds) {
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`create:${threadId}`),
-        threadId,
-        projectId: ProjectId.make("project:receipt-race"),
-        title: threadId,
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`create:${threadId}`),
+          threadId,
+          projectId: ProjectId.make("project:receipt-race"),
+          title: threadId,
+          modelSelection,
+        }),
+      );
     }
 
     const arrived = yield* Ref.make(0);

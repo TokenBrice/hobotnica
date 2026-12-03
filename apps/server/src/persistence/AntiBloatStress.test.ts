@@ -1,7 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
-  EventId,
   MessageId,
   NodeId,
   ProjectId,
@@ -35,6 +34,13 @@ import { stripUnservedToolOutputImageBytes } from "../orchestration-v2/toolOutpu
 import * as DatabaseStorage from "./DatabaseStorage.ts";
 import * as OrchestrationEventStore from "./OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
+import {
+  events,
+  messageFixture,
+  subagentFixture,
+  threadFixture,
+  turnItemFixture,
+} from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const driver = ProviderDriverKind.make("claudeAgent");
 const providerInstanceId = ProviderInstanceId.make("claudeAgent");
@@ -50,33 +56,22 @@ function makeThread(
   },
 ): OrchestrationV2AppThread {
   const parentThreadId = options?.parentThreadId ?? null;
-  return {
+  return threadFixture({
     id,
     projectId,
     title: `Thread ${id}`,
     providerInstanceId,
     modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
     lineage: {
       rootThreadId: parentThreadId ?? id,
       parentThreadId,
       relationshipToParent: parentThreadId === null ? null : "subagent",
     },
-    forkedFrom: null,
     createdBy: parentThreadId === null ? "user" : "agent",
     creationSource: "mcp",
     createdAt: at,
-    updatedAt: at,
-    archivedAt: null,
-    settledOverride: null,
     settledAt: options?.settledAt ?? null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 function fileSizeOrZero(fs: FileSystem.FileSystem, filePath: string) {
@@ -151,14 +146,13 @@ it.effect(
 
         yield* sink.write({
           events: [
-            {
-              id: EventId.make("event:wave:parent:created"),
-              type: "thread.created",
+            events.threadCreated({
+              id: "event:wave:parent:created",
               threadId: parentId,
               providerInstanceId,
               occurredAt: settledAt,
               payload: makeThread(parentId, projectId, settledAt),
-            },
+            }),
           ],
         });
 
@@ -174,15 +168,11 @@ it.effect(
           const msgId = MessageId.make(`msg:wave-${agentIndex}`);
           const assistantItemId = TurnItemId.make(`item:wave-${agentIndex}:assistant`);
 
-          const rawCommandItem: OrchestrationV2TurnItem = {
+          const rawCommandItem: OrchestrationV2TurnItem = turnItemFixture({
             id: TurnItemId.make(`item:wave-${agentIndex}:cmd`),
             threadId: childId,
             runId: null,
             nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             status: "completed",
             title: "Run test suite",
@@ -192,7 +182,7 @@ it.effect(
             type: "command_execution",
             input: `vp test run suite-${agentIndex} ${"--flag ".repeat(4_000)}`,
             output: hugeCommandOutput(agentIndex),
-          };
+          });
 
           const htmlRender = {
             attachmentId: `att:wave-html-${agentIndex}`,
@@ -202,15 +192,11 @@ it.effect(
           const viewedImagePath = `/tmp/wave-${agentIndex}-preview.png`;
           const sentMessage = `Agent #${agentIndex} sent status card to user.`;
 
-          const rawToolItem: OrchestrationV2TurnItem = {
+          const rawToolItem: OrchestrationV2TurnItem = turnItemFixture({
             id: TurnItemId.make(`item:wave-${agentIndex}:tool`),
             threadId: childId,
             runId: null,
             nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 2,
             status: "completed",
             title: "html_render",
@@ -244,29 +230,24 @@ it.effect(
                 },
               ],
             },
-          };
+          });
 
-          const rawReasoningItem: OrchestrationV2TurnItem = {
+          const rawReasoningItem: OrchestrationV2TurnItem = turnItemFixture({
             id: TurnItemId.make(`item:wave-${agentIndex}:reasoning`),
             threadId: childId,
             runId: null,
             nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 3,
             status: "completed",
-            title: null,
             startedAt: settledAt,
             completedAt: settledAt,
             updatedAt: settledAt,
             type: "reasoning",
             text: hugeReasoningText(agentIndex),
             streaming: false,
-          };
+          });
 
-          const rawSubagent: OrchestrationV2Subagent = {
+          const rawSubagent: OrchestrationV2Subagent = subagentFixture({
             id: subagentId,
             threadId: parentId,
             runId: null,
@@ -275,9 +256,7 @@ it.effect(
             createdBy: "agent",
             driver,
             providerInstanceId,
-            providerThreadId: null,
             childThreadId: childId,
-            nativeTaskRef: null,
             prompt: hugeSubagentPrompt(agentIndex),
             progress: `Progress ${agentIndex}: ${"step ".repeat(3_000)}`,
             title: `Wave Worker ${agentIndex}`,
@@ -287,7 +266,7 @@ it.effect(
             startedAt: settledAt,
             completedAt: settledAt,
             updatedAt: settledAt,
-          };
+          });
 
           rawIngestedBytes +=
             Buffer.byteLength(JSON.stringify(rawCommandItem), "utf8") +
@@ -302,9 +281,8 @@ it.effect(
 
           yield* sink.write({
             events: [
-              {
-                id: EventId.make(`event:wave-${agentIndex}:created`),
-                type: "thread.created",
+              events.threadCreated({
+                id: `event:wave-${agentIndex}:created`,
                 threadId: childId,
                 providerInstanceId,
                 occurredAt: settledAt,
@@ -312,35 +290,31 @@ it.effect(
                   parentThreadId: parentId,
                   settledAt,
                 }),
-              },
-              {
-                id: EventId.make(`event:wave-${agentIndex}:cmd`),
-                type: "turn-item.updated",
+              }),
+              events.turnItemUpdated({
+                id: `event:wave-${agentIndex}:cmd`,
                 threadId: childId,
                 occurredAt: settledAt,
                 payload: cappedCmd,
-              },
-              {
-                id: EventId.make(`event:wave-${agentIndex}:tool`),
-                type: "turn-item.updated",
+              }),
+              events.turnItemUpdated({
+                id: `event:wave-${agentIndex}:tool`,
                 threadId: childId,
                 occurredAt: settledAt,
                 payload: cappedTool,
-              },
-              {
-                id: EventId.make(`event:wave-${agentIndex}:reasoning`),
-                type: "turn-item.updated",
+              }),
+              events.turnItemUpdated({
+                id: `event:wave-${agentIndex}:reasoning`,
                 threadId: childId,
                 occurredAt: settledAt,
                 payload: cappedReasoning,
-              },
-              {
-                id: EventId.make(`event:wave-${agentIndex}:subagent`),
-                type: "subagent.updated",
+              }),
+              events.subagentUpdated({
+                id: `event:wave-${agentIndex}:subagent`,
                 threadId: parentId,
                 occurredAt: settledAt,
                 payload: cappedSubagent,
-              },
+              }),
             ],
           });
 
@@ -351,43 +325,30 @@ it.effect(
             rawIngestedBytes += Buffer.byteLength(accumulated, "utf8") * 2;
             const written = yield* sink.write({
               events: [
-                {
-                  id: EventId.make(`event:wave-${agentIndex}:stream-msg:${chunk}`),
-                  type: "message.updated",
-                  threadId: childId,
+                events.messageUpdated({
+                  id: `event:wave-${agentIndex}:stream-msg:${chunk}`,
                   occurredAt: settledAt,
-                  payload: {
+                  payload: messageFixture({
                     createdBy: "agent",
                     creationSource: "provider",
                     id: msgId,
                     threadId: childId,
-                    runId: null,
-                    nodeId: null,
                     role: "assistant",
                     text: accumulated,
-                    attachments: [],
                     streaming: true,
                     createdAt: settledAt,
-                    updatedAt: settledAt,
-                  },
-                },
-                {
-                  id: EventId.make(`event:wave-${agentIndex}:stream-item:${chunk}`),
-                  type: "turn-item.updated",
-                  threadId: childId,
+                  }),
+                }),
+                events.turnItemUpdated({
+                  id: `event:wave-${agentIndex}:stream-item:${chunk}`,
                   occurredAt: settledAt,
-                  payload: {
+                  payload: turnItemFixture({
                     id: assistantItemId,
                     threadId: childId,
                     runId: null,
                     nodeId: null,
-                    providerThreadId: null,
-                    providerTurnId: null,
-                    nativeItemRef: null,
-                    parentItemId: null,
                     ordinal: 4,
                     status: "running",
-                    title: null,
                     startedAt: settledAt,
                     completedAt: null,
                     updatedAt: settledAt,
@@ -395,8 +356,8 @@ it.effect(
                     messageId: msgId,
                     text: accumulated,
                     streaming: true,
-                  },
-                },
+                  }),
+                }),
               ],
             });
             if (agentIndex === 0 && chunk === 5) {
@@ -449,43 +410,29 @@ it.effect(
           const finalText = preservedFinalAnswer(agentIndex);
           yield* sink.write({
             events: [
-              {
-                id: EventId.make(`event:wave-${agentIndex}:final-msg`),
-                type: "message.updated",
-                threadId: childId,
+              events.messageUpdated({
+                id: `event:wave-${agentIndex}:final-msg`,
                 occurredAt: settledAt,
-                payload: {
+                payload: messageFixture({
                   createdBy: "agent",
                   creationSource: "provider",
                   id: msgId,
                   threadId: childId,
-                  runId: null,
-                  nodeId: null,
                   role: "assistant",
                   text: finalText,
-                  attachments: [],
-                  streaming: false,
                   createdAt: settledAt,
-                  updatedAt: settledAt,
-                },
-              },
-              {
-                id: EventId.make(`event:wave-${agentIndex}:final-item`),
-                type: "turn-item.updated",
-                threadId: childId,
+                }),
+              }),
+              events.turnItemUpdated({
+                id: `event:wave-${agentIndex}:final-item`,
                 occurredAt: settledAt,
-                payload: {
+                payload: turnItemFixture({
                   id: assistantItemId,
                   threadId: childId,
                   runId: null,
                   nodeId: null,
-                  providerThreadId: null,
-                  providerTurnId: null,
-                  nativeItemRef: null,
-                  parentItemId: null,
                   ordinal: 4,
                   status: "completed",
-                  title: null,
                   startedAt: settledAt,
                   completedAt: settledAt,
                   updatedAt: settledAt,
@@ -493,8 +440,8 @@ it.effect(
                   messageId: msgId,
                   text: finalText,
                   streaming: false,
-                },
-              },
+                }),
+              }),
             ],
           });
         }

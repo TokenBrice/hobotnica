@@ -1,0 +1,571 @@
+import type {
+  WireOrchestrationV2DynamicToolTurnItem,
+  WireSubagentTelemetryEntry,
+  WireRunLedgerRollup,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { act } from "react";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { getActiveElapsedTimerCount } from "../state/elapsedTimer.ts";
+import {
+  groupFleetAgentsByWave,
+  selectFleetAgentsForThread,
+  selectThreadFleet,
+} from "../state/fleetReducer.ts";
+import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
+import {
+  T0,
+  T0_MS,
+  findButtonByText,
+  makeFleetTelemetry,
+  useCockpitTestRoot,
+  PARENT_THREAD_ID,
+  PARENT_WAVE_ID,
+  makeParentProjection,
+  makeSeatTelemetry,
+} from "../testUtils/cockpitFixtures.ts";
+import type { Root } from "react-dom/client";
+import { applyThreadStreamItem, createInitialActiveThreadState } from "../state/threadSync.ts";
+
+describe("DelegationWaveCard anchors and tool details", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+
+  it("DelegationWaveCard defaults to a compact anchor while Fleet is visible, exposes Focus in Fleet, and persists user expand/collapse overrides", () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-a": makeFleetTelemetry({
+        key: "child-a",
+        subagentId: "sub-a",
+        owningThreadId: "thread-1",
+        childThreadId: "child-a",
+        waveId: "run-1:wave-0",
+        title: "Seat Alpha",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        phase: "thinking",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 1_000,
+      }),
+      "child-b": makeFleetTelemetry({
+        key: "child-b",
+        subagentId: "sub-b",
+        owningThreadId: "thread-1",
+        childThreadId: "child-b",
+        waveId: "run-1:wave-0",
+        title: "Seat Beta",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "child-b",
+            requestId: "req-b",
+            audience: "operator",
+            summary: "Approve write",
+            awaitingSinceMs: T0_MS + 2_000,
+          },
+        ],
+        startedAtMs: T0_MS + 1_000,
+        updatedAtMs: T0_MS + 2_000,
+      }),
+    };
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-1",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    const highlightWave = vi.fn();
+    const inspectSubagent = vi.fn();
+    const openCompareWithKeys = vi.fn();
+    useCockpitStore.setState({ highlightWave, inspectSubagent, openCompareWithKeys });
+
+    // Fleet rail open: the active wave stays a compact anchor instead of duplicating the Fleet grid.
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={true} />);
+    });
+    expect(container.querySelector('[data-wave-card-mode="anchor"]')).not.toBeNull();
+    expect(container.querySelector('[data-wave-expanded="false"]')).not.toBeNull();
+    expect(container.textContent).toContain("Wave 1");
+    expect(container.textContent).toContain("2 agents");
+    expect(container.textContent).not.toContain("Seat Alpha");
+    expect(useCockpitStore.getState().waveExpandedOverrideByKey["run-1:wave-0"]).toBeUndefined();
+
+    const focusInFleetButton = findButtonByText(container, "Focus in Fleet");
+    expect(focusInFleetButton).toBeDefined();
+    act(() => {
+      focusInFleetButton!.click();
+    });
+    expect(highlightWave).toHaveBeenCalledWith("run-1:wave-0");
+
+    // Fleet hidden: the same active wave expands its agent grid inline by default.
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />);
+    });
+    expect(container.querySelector('[data-wave-card-mode="grid"]')).not.toBeNull();
+    expect(container.querySelector('[data-wave-expanded="true"]')).not.toBeNull();
+    expect(container.textContent).toContain("Seat Alpha");
+    expect(container.textContent).toContain("Seat Beta");
+
+    // Collapsing inline persists in waveExpandedOverrideByKey and survives fleetVisible toggles.
+    const toggleHeaderBtn = container.querySelector<HTMLButtonElement>(
+      '[data-delegation-wave-id="run-1:wave-0"] button[aria-expanded]',
+    )!;
+    act(() => {
+      toggleHeaderBtn.click();
+    });
+    expect(useCockpitStore.getState().waveExpandedOverrideByKey["run-1:wave-0"]).toBe(false);
+    expect(container.textContent).not.toContain("Seat Alpha");
+
+    // An explicit expand wins over the compact default even while Fleet is visible.
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={true} />);
+    });
+    expect(container.textContent).not.toContain("Seat Alpha");
+    act(() => {
+      toggleHeaderBtn.click();
+    });
+    expect(useCockpitStore.getState().waveExpandedOverrideByKey["run-1:wave-0"]).toBe(true);
+    expect(container.querySelector('[data-wave-card-mode="anchor"]')).not.toBeNull();
+    expect(container.textContent).toContain("Seat Alpha");
+    const alphaChipButton = findButtonByText(container, "Seat Alpha");
+    expect(alphaChipButton).toBeDefined();
+    act(() => {
+      alphaChipButton!.click();
+    });
+    expect(inspectSubagent).toHaveBeenCalledWith({
+      key: "child-a",
+      owningThreadId: "thread-1",
+      subagentId: "sub-a",
+      childThreadId: "child-a",
+      origin: "app_owned",
+    });
+  });
+
+  it("DelegationWaveCard renders Tool details (4) collapsed by default with 0 getTurnItem RPCs and fetches lazily only on expand", async () => {
+    const getTurnItem = vi.fn().mockResolvedValue({
+      item: {
+        type: "dynamic_tool",
+        id: "tool-del-2",
+        threadId: "thread-1",
+        runId: "run-1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: "Delegate Beta",
+        toolName: "delegate_task",
+        input: { role: "reviewer", title: "Seat Beta", task: "Inspect SQL bindings" },
+        output: { taskId: "sub-b", status: "launched" },
+        outputOmitted: false,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+      } satisfies WireOrchestrationV2DynamicToolTurnItem,
+    });
+
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-a": makeFleetTelemetry({
+        key: "child-a",
+        subagentId: "sub-a",
+        owningThreadId: "thread-1",
+        childThreadId: "child-a",
+        waveId: "run-1:wave-0",
+        title: "Seat Alpha",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+      }),
+      "child-b": makeFleetTelemetry({
+        key: "child-b",
+        subagentId: "sub-b",
+        owningThreadId: "thread-1",
+        childThreadId: "child-b",
+        waveId: "run-1:wave-0",
+        title: "Seat Beta",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+      }),
+    };
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-1",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    const foldedTools: ReadonlyArray<WireOrchestrationV2DynamicToolTurnItem> = [1, 2, 3, 4].map(
+      (idx) => ({
+        type: "dynamic_tool",
+        id: `tool-del-${idx}`,
+        threadId: "thread-1",
+        runId: "run-1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: idx,
+        status: "completed",
+        title: `Delegate Seat ${idx}`,
+        toolName: "delegate_task",
+        input: { title: `Seat ${idx}` },
+        outputOmitted: true,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+      }),
+    );
+
+    useCockpitStore.setState({ getTurnItem });
+
+    act(() => {
+      root.render(
+        <DelegationWaveCard
+          threadId="thread-1"
+          wave={wave}
+          fleetVisible={true}
+          foldedDelegationTools={foldedTools}
+        />,
+      );
+    });
+
+    // Renders SVG provider icon cluster with zero raw glyphs.
+    expect(container.querySelector('[data-provider-icon="codex"]')).not.toBeNull();
+    expect(container.querySelector('[data-provider-icon="claude"]')).not.toBeNull();
+    expect(container.textContent).not.toMatch(/[◆▲●■]/u);
+
+    // Collapsed by default -> 0 getTurnItem calls.
+    const toggleBtn = findButtonByText(container, "Tool details (4)");
+    expect(toggleBtn).toBeDefined();
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-wave-tool-details-drawer="true"]')).toBeNull();
+    expect(getTurnItem).not.toHaveBeenCalled();
+
+    // Expanding the drawer lists all 4 calls while still issuing 0 getTurnItem RPCs.
+    act(() => {
+      toggleBtn!.click();
+    });
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelectorAll("[data-folded-tool-id]")).toHaveLength(4);
+    expect(getTurnItem).not.toHaveBeenCalled();
+
+    // Expanding an individual folded call triggers lazy getTurnItem for that call ONLY.
+    const secondToolBtn = container.querySelector<HTMLButtonElement>(
+      '[data-folded-tool-id="tool-del-2"] button',
+    );
+    expect(secondToolBtn).not.toBeNull();
+    await act(async () => {
+      secondToolBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getTurnItem).toHaveBeenCalledTimes(1);
+    expect(getTurnItem).toHaveBeenCalledWith("thread-1", "tool-del-2");
+    expect(container.textContent).toContain("Inspect SQL bindings");
+    expect(container.textContent).toContain("launched");
+  });
+
+  it("DelegationWaveCard defaults completed waves collapsed with frozen timer, caps avatar cluster at 6 +N, and toggles W4 planProgress checklist", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS + 600_000);
+
+    const completedTelemetry: Record<string, WireSubagentTelemetryEntry> = {};
+    for (let idx = 1; idx <= 8; idx += 1) {
+      completedTelemetry[`done-${idx}`] = makeFleetTelemetry({
+        key: `done-${idx}`,
+        subagentId: `sub-done-${idx}`,
+        owningThreadId: "thread-w",
+        childThreadId: `done-${idx}`,
+        waveId: "run-1:wave-0",
+        role: "review",
+        title: `Reviewer ${idx}`,
+        phase: "completed",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 102_000,
+        // Deliberately omit completedAtMs on last seat to prove fallback freezes timer at max(updatedAtMs).
+        completedAtMs: idx === 8 ? null : T0_MS + 90_000,
+        planProgress:
+          idx === 1
+            ? {
+                completed: 2,
+                total: 3,
+                currentStep: "Check edge cases",
+                steps: [
+                  { text: "Audit auth guards", status: "completed" },
+                  { text: "Review SQL bindings", status: "completed" },
+                  { text: "Check edge cases", status: "running" },
+                ],
+              }
+            : null,
+      });
+    }
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-w",
+      telemetryByKey: completedTelemetry,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-w" wave={wave} fleetVisible={false} />);
+    });
+
+    // Cleanly completed wave defaults collapsed to 1 crisp line with frozen 1m 42s timer and +2 avatar overflow.
+    expect(container.querySelector('[data-wave-expanded="false"]')).not.toBeNull();
+    expect(container.querySelector('[data-wave-avatar-overflow="true"]')?.textContent).toBe("+2");
+    expect(container.textContent).toContain("✓8");
+    expect(container.textContent).toContain("1m 42s");
+    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(container.textContent).not.toContain("Reviewer 1");
+
+    // Expanding inline reveals rows and W4 clickable checklist preview.
+    const toggleBtn = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    act(() => {
+      toggleBtn.click();
+    });
+    expect(container.textContent).toContain("Reviewer 1");
+    expect(container.textContent).toContain("Check edge cases");
+
+    const checklistToggle = findButtonByText(container, "2/3");
+    expect(checklistToggle).toBeDefined();
+    act(() => {
+      checklistToggle!.click();
+    });
+    const stepsList = container.querySelector('[data-plan-steps-preview="true"]');
+    expect(stepsList).not.toBeNull();
+    expect(stepsList?.textContent).toContain("Audit auth guards");
+    expect(stepsList?.textContent).toContain("Review SQL bindings");
+  });
+
+  it("DelegationWaveCard caps expanded waves at 4 priority-sorted children, keeps inspected child visible, and toggles Show N more / Show fewer", () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "done-1": makeFleetTelemetry({
+        key: "done-1",
+        subagentId: "sub-done-1",
+        owningThreadId: "thread-cap",
+        childThreadId: "done-1",
+        waveId: "run-1:wave-0",
+        title: "Done First",
+        phase: "completed",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 10_000,
+        completedAtMs: T0_MS + 10_000,
+      }),
+      "done-2": makeFleetTelemetry({
+        key: "done-2",
+        subagentId: "sub-done-2",
+        owningThreadId: "thread-cap",
+        childThreadId: "done-2",
+        waveId: "run-1:wave-0",
+        title: "Done Second",
+        phase: "completed",
+        startedAtMs: T0_MS + 1_000,
+        updatedAtMs: T0_MS + 11_000,
+        completedAtMs: T0_MS + 11_000,
+      }),
+      "failed-1": makeFleetTelemetry({
+        key: "failed-1",
+        subagentId: "sub-failed-1",
+        owningThreadId: "thread-cap",
+        childThreadId: "failed-1",
+        waveId: "run-1:wave-0",
+        title: "Failed Seat",
+        phase: "failed",
+        failureSummary: "Exit 1",
+        startedAtMs: T0_MS + 2_000,
+        updatedAtMs: T0_MS + 12_000,
+        completedAtMs: T0_MS + 12_000,
+      }),
+      "running-1": makeFleetTelemetry({
+        key: "running-1",
+        subagentId: "sub-running-1",
+        owningThreadId: "thread-cap",
+        childThreadId: "running-1",
+        waveId: "run-1:wave-0",
+        title: "Active Worker",
+        phase: "thinking",
+        startedAtMs: T0_MS + 3_000,
+        updatedAtMs: T0_MS + 13_000,
+      }),
+      "needs-1": makeFleetTelemetry({
+        key: "needs-1",
+        subagentId: "sub-needs-1",
+        owningThreadId: "thread-cap",
+        childThreadId: "needs-1",
+        waveId: "run-1:wave-0",
+        title: "Approval Seat",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "needs-1",
+            requestId: "req-cap-1",
+            audience: "operator",
+            summary: "Approve write",
+            awaitingSinceMs: T0_MS + 14_000,
+          },
+        ],
+        startedAtMs: T0_MS + 4_000,
+        updatedAtMs: T0_MS + 14_000,
+      }),
+      "done-3": makeFleetTelemetry({
+        key: "done-3",
+        subagentId: "sub-done-3",
+        owningThreadId: "thread-cap",
+        childThreadId: "done-3",
+        waveId: "run-1:wave-0",
+        title: "Done Third",
+        phase: "completed",
+        startedAtMs: T0_MS + 5_000,
+        updatedAtMs: T0_MS + 15_000,
+        completedAtMs: T0_MS + 15_000,
+      }),
+    };
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-cap",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-cap" wave={wave} fleetVisible={false} />);
+    });
+
+    const visibleKeys = () =>
+      Array.from(container.querySelectorAll("[data-wave-child-key]")).map((el) =>
+        el.getAttribute("data-wave-child-key"),
+      );
+
+    expect(visibleKeys()).toEqual(["needs-1", "running-1", "failed-1", "done-1"]);
+    const showMoreBtn = container.querySelector<HTMLButtonElement>('[data-wave-show-more="true"]');
+    expect(showMoreBtn?.textContent).toBe("Show 2 more");
+    expect(showMoreBtn?.getAttribute("aria-expanded")).toBe("false");
+
+    // Inspecting a hidden child includes it in the visible slice and decrements hidden count.
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        inspectedChild: {
+          ...state.inspectedChild,
+          target: {
+            key: "done-3",
+            owningThreadId: "thread-cap",
+            subagentId: "sub-done-3",
+            childThreadId: "done-3",
+            origin: "app_owned",
+          },
+        },
+      }));
+    });
+    expect(visibleKeys()).toEqual(["needs-1", "running-1", "failed-1", "done-1", "done-3"]);
+    expect(container.querySelector('[data-wave-show-more="true"]')?.textContent).toBe(
+      "Show 1 more",
+    );
+
+    // Clear inspected target, then expand via "Show 2 more" and collapse via "Show fewer".
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        inspectedChild: { ...state.inspectedChild, target: null },
+      }));
+    });
+    const expandBtn = container.querySelector<HTMLButtonElement>('[data-wave-show-more="true"]')!;
+    expect(expandBtn.textContent).toBe("Show 2 more");
+    act(() => {
+      expandBtn.click();
+    });
+    expect(visibleKeys()).toEqual([
+      "needs-1",
+      "running-1",
+      "failed-1",
+      "done-1",
+      "done-2",
+      "done-3",
+    ]);
+    expect(expandBtn.textContent).toBe("Show fewer");
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => {
+      expandBtn.click();
+    });
+    expect(visibleKeys()).toEqual(["needs-1", "running-1", "failed-1", "done-1"]);
+    expect(expandBtn.textContent).toBe("Show 2 more");
+  });
+});
+
+describe("live run-ledger frames", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+
+  it("re-renders DelegationWaveCard when a run-ledger frame lands after the snapshot", () => {
+    const ledger = (runs: number): WireRunLedgerRollup => ({
+      runs,
+      wallMs: 60_000,
+      turnCount: null,
+      inputTokens: 1_000,
+      cachedInputTokens: null,
+      outputTokens: 0,
+      usageStatus: "complete",
+      pausedCount: 0,
+      ackRuns: 0,
+    });
+    useCockpitStore.setState({
+      activeThreadId: PARENT_THREAD_ID,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: PARENT_THREAD_ID,
+        lastSequence: 42,
+        projection: makeParentProjection({ waveRunLedgers: { [PARENT_WAVE_ID]: ledger(1) } }),
+      },
+      subagentTelemetryByKey: { done: makeSeatTelemetry("done") },
+    });
+    const [wave] = groupFleetAgentsByWave(
+      selectThreadFleet(useCockpitStore.getState(), PARENT_THREAD_ID),
+    );
+    act(() => {
+      root.render(
+        <DelegationWaveCard threadId={PARENT_THREAD_ID} wave={wave!} fleetVisible={false} />,
+      );
+    });
+    expect(container.querySelector("[data-wave-run-ledger]")?.textContent).toBe(
+      "1 run · 1m 00s · 1.0k tok",
+    );
+
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: applyThreadStreamItem(state.activeThread, PARENT_THREAD_ID, {
+          kind: "run-ledger",
+          runLedger: ledger(3),
+          waveRunLedgers: { [PARENT_WAVE_ID]: ledger(2) },
+        }),
+      }));
+    });
+    expect(container.querySelector("[data-wave-run-ledger]")?.textContent).toBe(
+      "2 runs · 1m 00s · 1.0k tok",
+    );
+    const { activeThread } = useCockpitStore.getState();
+    expect(activeThread.lastSequence).toBe(42);
+    expect(activeThread.projection?.runLedger?.runs).toBe(3);
+  });
+});

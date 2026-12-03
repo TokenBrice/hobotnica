@@ -48,6 +48,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import * as OrchestrationEventStore from "./OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
+import { turnItemFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
@@ -229,7 +230,7 @@ function makeLifecycleAdapter(input: {
                 {
                   type: "turn_item.updated",
                   driver: input.driver,
-                  turnItem: {
+                  turnItem: turnItemFixture({
                     id: TurnItemId.make(
                       `turn-item:${turnInput.threadId}:${turnInput.runOrdinal}:assistant`,
                     ),
@@ -238,11 +239,8 @@ function makeLifecycleAdapter(input: {
                     nodeId: turnInput.rootNodeId,
                     providerThreadId: turnInput.providerThread.id,
                     providerTurnId,
-                    nativeItemRef: null,
-                    parentItemId: null,
                     ordinal: turnInput.runOrdinal * 100 + 1,
                     status: "completed",
-                    title: null,
                     startedAt: eventTime,
                     completedAt: eventTime,
                     updatedAt: eventTime,
@@ -252,7 +250,7 @@ function makeLifecycleAdapter(input: {
                     ),
                     text: input.replyText,
                     streaming: false,
-                  },
+                  }),
                 },
                 {
                   type: "turn.terminal",

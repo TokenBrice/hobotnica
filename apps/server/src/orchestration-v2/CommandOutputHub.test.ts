@@ -29,6 +29,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { events, threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const layerTestDatabase = SqlitePersistence.layerMemory;
 const layerTestStores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
@@ -66,40 +67,23 @@ const seedThread = Effect.gen(function* () {
   const now = yield* DateTime.now;
   const projectId = yield* idAllocator.allocate.project({ fixtureName: "command-output" });
   const threadId = yield* idAllocator.allocate.thread({ fixtureName: "command-output", projectId });
-  const thread: OrchestrationV2AppThread = {
-    createdBy: "user",
-    creationSource: "web",
+  const thread: OrchestrationV2AppThread = threadFixture({
     id: threadId,
     projectId,
     title: "Command output",
-    providerInstanceId: modelSelection.instanceId,
     modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
     branchPullRequest: null,
     activeOrderKey: null,
-    activeProviderThreadId: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-    forkedFrom: null,
     createdAt: now,
-    updatedAt: now,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
   yield* eventSink.write({
     events: [
-      {
+      events.threadCreated({
         id: yield* idAllocator.allocate.event({ threadId }),
-        type: "thread.created",
         threadId,
         occurredAt: now,
         payload: thread,
-      },
+      }),
     ],
   });
   return threadId;
@@ -140,15 +124,14 @@ const writeCommandItem = (
     };
     yield* eventSink.write({
       events: [
-        {
+        events.turnItemUpdated({
           id: yield* idAllocator.allocate.event({ threadId }),
-          type: "turn-item.updated",
           threadId,
           driver,
           providerInstanceId: modelSelection.instanceId,
           occurredAt: startedAt,
           payload: item,
-        },
+        }),
       ],
     });
   });

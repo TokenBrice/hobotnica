@@ -65,6 +65,13 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  commands,
+  messageFixture,
+  providerThreadFixture,
+  subagentFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -105,20 +112,15 @@ const pullRequest = (number: number) => ({
 const createWatchingThread = (threadId: ThreadId, number: number) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make(`create:${threadId}`),
-      threadId,
-      projectId: ProjectId.make("project:thread-stop"),
-      title: threadId,
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId: ProjectId.make("project:thread-stop"),
+        title: threadId,
+        modelSelection,
+      }),
+    );
     yield* watch(threadId, number);
   });
 
@@ -138,17 +140,15 @@ const watch = (threadId: ThreadId, number: number) =>
 const send = (threadId: ThreadId, text: string, type: "start_immediately" | "queue_after_active") =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make(`send:${threadId}:${text}`),
-      threadId,
-      messageId: MessageId.make(`message:${threadId}:${text}`),
-      text,
-      attachments: [],
-      dispatchMode: { type },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make(`send:${threadId}:${text}`),
+        threadId,
+        messageId: MessageId.make(`message:${threadId}:${text}`),
+        text,
+        dispatchMode: { type },
+      }),
+    );
   });
 
 const delegate = (parentThreadId: ThreadId, task: string) =>
@@ -789,22 +789,22 @@ it.effect.each(["thread.stop", "run.interrupt"] as const)(
       yield* send(threadId, "active", "start_immediately");
       yield* send(threadId, "user follow-up", "queue_after_active");
       for (const creationSource of ["provider", "server"] as const) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`notification:${type}:${creationSource}`),
-          threadId,
-          messageId: MessageId.make(`notification:${type}:${creationSource}`),
-          text: "Background activity updated",
-          attachments: [],
-          createdBy: "agent",
-          creationSource,
-          notification: {
-            source: { kind: "background_task" },
-            outcome: "updated",
-            summary: "Background activity updated",
-          },
-          dispatchMode: { type: "queue_after_active" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`notification:${type}:${creationSource}`),
+            threadId,
+            messageId: MessageId.make(`notification:${type}:${creationSource}`),
+            text: "Background activity updated",
+            createdBy: "agent",
+            creationSource,
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "updated",
+              summary: "Background activity updated",
+            },
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
       }
       const before = yield* orchestrator.getThreadProjection(threadId);
       const buffered = before.runs.find((run) =>
@@ -841,17 +841,17 @@ it.effect("a message the user sends after Stop releases the held queue; an agent
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const threadId = ThreadId.make("thread:stop-release");
     const agentSend = (text: string) =>
-      orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`agent-send:${text}`),
-        threadId,
-        messageId: MessageId.make(`message:${threadId}:${text}`),
-        text,
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "mcp",
-      });
+      orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`agent-send:${text}`),
+          threadId,
+          messageId: MessageId.make(`message:${threadId}:${text}`),
+          text,
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        }),
+      );
     yield* createWatchingThread(threadId, 6);
     yield* send(threadId, "active", "start_immediately");
     yield* send(threadId, "queued before the stop", "queue_after_active");
@@ -881,18 +881,16 @@ it.effect("a message the user sends after Stop releases the held queue; an agent
     });
 
     // A scheduled task the user created is not the user coming back.
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("scheduled-send"),
-      threadId,
-      messageId: MessageId.make(`message:${threadId}:scheduled`),
-      text: "Nightly check",
-      attachments: [],
-      dispatchMode: { type: "queue_after_active" },
-      createdBy: "user",
-      creationSource: "web",
-      scheduledTaskId: ScheduledTaskId.make("scheduled:nightly"),
-    });
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("scheduled-send"),
+        threadId,
+        messageId: MessageId.make(`message:${threadId}:scheduled`),
+        text: "Nightly check",
+        dispatchMode: { type: "queue_after_active" },
+        scheduledTaskId: ScheduledTaskId.make("scheduled:nightly"),
+      }),
+    );
     const scheduled = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
     assert.deepEqual((yield* threadState(threadId)).runs, [
       "interrupted",
@@ -1127,15 +1125,12 @@ it.effect("a run Stop reached cannot delegate or start a watch, even after it en
       threadId,
       runId: run.id,
       occurredAt: now,
-      payload: {
+      payload: turnItemFixture({
         id: TurnItemId.make("turn-item:stop-barrier:interrupt-request"),
         threadId,
         runId: run.id,
         nodeId: run.rootNodeId!,
         providerThreadId: run.providerThreadId!,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 1_000,
         status: "completed",
         title: "Interrupt requested",
@@ -1144,7 +1139,7 @@ it.effect("a run Stop reached cannot delegate or start a watch, even after it en
         updatedAt: now,
         type: "run_interrupt_request",
         message: "Stop",
-      },
+      }),
     });
 
     assert.isTrue(Exit.isFailure(yield* Effect.exit(delegate(threadId, "late task"))));
@@ -1823,15 +1818,13 @@ it.effect("an unanswered Stop is flagged until Force stop ends the run with its 
       type: "turn-item.updated",
       runId: run.id,
       occurredAt: now,
-      payload: {
+      payload: turnItemFixture({
         id: TurnItemId.make("turn-item:force-stop:interrupt-request"),
         threadId,
         runId: run.id,
         nodeId: run.rootNodeId!,
         providerThreadId,
         providerTurnId,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 1_000,
         status: "completed",
         title: "Interrupt requested",
@@ -1840,7 +1833,7 @@ it.effect("an unanswered Stop is flagged until Force stop ends the run with its 
         updatedAt: now,
         type: "run_interrupt_request",
         message: "Stopped by user",
-      },
+      }),
     });
     const target = { threadId, providerThreadId, providerTurnId };
     const request = Effect.map(orchestrator.getThreadProjection(threadId), (projection) =>
@@ -2172,25 +2165,20 @@ it.effect.each([
               },
               events: Stream.fromQueue(events),
               ensureThread: ({ threadId }) =>
-                Effect.succeed({
-                  id: ProviderThreadId.make(
-                    `provider-thread:${input.providerSessionId}:${threadId}`,
-                  ),
-                  driver,
-                  providerInstanceId: instanceId,
-                  providerSessionId: input.providerSessionId,
-                  appThreadId: threadId,
-                  ownerNodeId: null,
-                  nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
-                  nativeConversationHeadRef: null,
-                  status: "idle",
-                  firstRunOrdinal: null,
-                  lastRunOrdinal: null,
-                  handoffIds: [],
-                  forkedFrom: null,
-                  createdAt: now,
-                  updatedAt: now,
-                }),
+                Effect.succeed(
+                  providerThreadFixture({
+                    id: ProviderThreadId.make(
+                      `provider-thread:${input.providerSessionId}:${threadId}`,
+                    ),
+                    driver,
+                    providerInstanceId: instanceId,
+                    providerSessionId: input.providerSessionId,
+                    appThreadId: threadId,
+                    nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
+                    status: "idle",
+                    createdAt: now,
+                  }),
+                ),
               resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
               startTurn: (turn) =>
                 Effect.gen(function* () {
@@ -2275,20 +2263,16 @@ it.effect.each([
           Stream.runDrain,
           Effect.forkScoped,
         );
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("create:force-stop-follow-up"),
-          threadId,
-          projectId: ProjectId.make("project:thread-stop"),
-          title: "Force stop follow-up",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("create:force-stop-follow-up"),
+            threadId,
+            projectId: ProjectId.make("project:thread-stop"),
+            title: "Force stop follow-up",
+            modelSelection,
+            worktreePath: cwd,
+          }),
+        );
         const firstRunning = yield* runningTurn;
         yield* send(threadId, "first", "start_immediately");
         yield* worker.drain();
@@ -2395,18 +2379,15 @@ it.effect(
 
       // The user presses Resume on the stopped child.
       const resumeMessageId = MessageId.make("message:stop-resume-child:resume");
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("resume:stop-resume-child"),
-        threadId: childThreadId,
-        messageId: resumeMessageId,
-        text: "",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        manualContinuationOfRunId: interrupted.id,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("resume:stop-resume-child"),
+          threadId: childThreadId,
+          messageId: resumeMessageId,
+          text: "",
+          manualContinuationOfRunId: interrupted.id,
+        }),
+      );
       const resumed = (yield* orchestrator.getThreadProjection(childThreadId)).runs.find(
         (run) => run.userMessageId === resumeMessageId,
       )!;
@@ -2419,20 +2400,16 @@ it.effect(
         threadId: childThreadId,
         runId: resumed.id,
         occurredAt: now,
-        payload: {
+        payload: messageFixture({
           id: MessageId.make("message:stop-resume-child:answer"),
           threadId: childThreadId,
           runId: resumed.id,
-          nodeId: null,
           role: "assistant",
           text: "CHILD_DONE",
-          attachments: [],
-          streaming: false,
           createdBy: "agent",
           creationSource: "server",
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       });
       yield* projections.apply({
         id: EventId.make("event:stop-resume-child:completed"),
@@ -2610,7 +2587,7 @@ it.effect(
         yield* Queue.offer(events, {
           type: "subagent.updated",
           driver,
-          subagent: {
+          subagent: subagentFixture({
             id: subagentId,
             threadId,
             runId,
@@ -2624,18 +2601,15 @@ it.effect(
             nativeTaskRef: { driver, nativeId: "native-subagent-1", strength: "strong" },
             prompt: "Investigate child task",
             title: "Child task",
-            model: null,
             status: "running",
-            result: null,
             startedAt: now,
-            completedAt: null,
             updatedAt: now,
-          },
+          }),
         });
         yield* Queue.offer(events, {
           type: "turn_item.updated",
           driver,
-          turnItem: {
+          turnItem: turnItemFixture({
             id: subagentItemId,
             type: "subagent",
             threadId,
@@ -2643,8 +2617,6 @@ it.effect(
             nodeId: subagentId,
             providerThreadId,
             providerTurnId: rootProviderTurnId,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 101,
             status: "running",
             title: "Child task",
@@ -2658,7 +2630,7 @@ it.effect(
             childThreadId,
             prompt: "Investigate child task",
             result: null,
-          },
+          }),
         });
         yield* Queue.offer(events, {
           type: "node.updated",
@@ -2701,7 +2673,7 @@ it.effect(
         yield* Queue.offer(events, {
           type: "subagent.updated",
           driver,
-          subagent: {
+          subagent: subagentFixture({
             id: subagentId,
             threadId,
             runId,
@@ -2715,13 +2687,12 @@ it.effect(
             nativeTaskRef: { driver, nativeId: "native-subagent-1", strength: "strong" },
             prompt: "Investigate child task",
             title: "Child task",
-            model: null,
             status: "completed",
             result: "late result",
             startedAt: now,
             completedAt: now,
             updatedAt: now,
-          },
+          }),
         });
         yield* Effect.yieldNow;
       }).pipe(Effect.provide(layerRunExecution));

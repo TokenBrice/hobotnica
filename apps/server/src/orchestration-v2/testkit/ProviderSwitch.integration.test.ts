@@ -62,6 +62,12 @@ import {
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  commands,
+  events as testEvents,
+  providerThreadFixture,
+  turnItemFixture,
+} from "./OrchestrationBuilders.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -343,25 +349,22 @@ function makeTestAdapter(input: {
                   yield* PubSub.publish(events, {
                     type: "turn_item.updated",
                     driver: input.driver,
-                    turnItem: {
+                    turnItem: turnItemFixture({
                       id: input.heldRunningToolCall.id,
                       threadId: turnInput.threadId,
                       runId: turnInput.runId,
                       nodeId: turnInput.rootNodeId,
                       providerThreadId: turnInput.providerThread.id,
                       providerTurnId,
-                      nativeItemRef: null,
-                      parentItemId: null,
                       ordinal: turnInput.runOrdinal * 100 + 1,
                       status: "running",
-                      title: null,
                       startedAt,
                       completedAt: null,
                       updatedAt: startedAt,
                       type: "dynamic_tool",
                       toolName: input.heldRunningToolCall.toolName,
                       input: {},
-                    },
+                    }),
                   });
                 }
                 yield* Deferred.succeed(input.holdFirstTurn, undefined);
@@ -420,7 +423,7 @@ function makeTestAdapter(input: {
                 {
                   type: "turn_item.updated",
                   driver: input.driver,
-                  turnItem: {
+                  turnItem: turnItemFixture({
                     id: TurnItemId.make(
                       `turn-item:${input.driver}:${turnInput.threadId}:${turnInput.runOrdinal}:assistant`,
                     ),
@@ -429,11 +432,8 @@ function makeTestAdapter(input: {
                     nodeId: turnInput.rootNodeId,
                     providerThreadId: turnInput.providerThread.id,
                     providerTurnId,
-                    nativeItemRef: null,
-                    parentItemId: null,
                     ordinal: turnInput.runOrdinal * 100 + 1,
                     status: terminalStatus,
-                    title: null,
                     startedAt: eventTime,
                     completedAt: eventTime,
                     updatedAt: eventTime,
@@ -443,7 +443,7 @@ function makeTestAdapter(input: {
                     ),
                     text: rejectedHistory ? "" : response,
                     streaming: false,
-                  },
+                  }),
                 },
                 {
                   type: "turn.terminal",
@@ -1390,18 +1390,15 @@ describe("orchestration v2 provider switching", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const dispatch = (ordinal: number, text: string, selection: ModelSelection) =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`headroom:${ordinal}`),
-            threadId,
-            messageId: MessageId.make(`headroom:${ordinal}`),
-            createdBy: "user",
-            creationSource: "web",
-            text,
-            attachments: [],
-            modelSelection: selection,
-            dispatchMode: { type: "start_immediately" },
-          });
+          orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`headroom:${ordinal}`),
+              threadId,
+              messageId: MessageId.make(`headroom:${ordinal}`),
+              text,
+              modelSelection: selection,
+            }),
+          );
         const wait = (ordinal: number) =>
           orchestrator.streamStoredEvents.pipe(
             Stream.filter(
@@ -1413,20 +1410,15 @@ describe("orchestration v2 provider switching", () => {
             Stream.runHead,
             Effect.andThen(worker.drain()),
           );
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("headroom:create"),
-          threadId,
-          projectId,
-          createdBy: "user",
-          creationSource: "web",
-          title: "Handoff estimate headroom",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("headroom:create"),
+            threadId,
+            projectId,
+            title: "Handoff estimate headroom",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+          }),
+        );
         yield* dispatch(1, "Write the long report", CLAUDE_MODEL_SELECTION);
         yield* wait(1);
         yield* dispatch(2, "Continue elsewhere", CODEX_MODEL_SELECTION);
@@ -1487,45 +1479,34 @@ describe("orchestration v2 provider switching", () => {
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("imported-native:create"),
-          threadId,
-          projectId,
-          createdBy: "system",
-          creationSource: "server",
-          title: "Imported Claude Code session",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("imported-native:create"),
+            threadId,
+            projectId,
+            createdBy: "system",
+            creationSource: "server",
+            title: "Imported Claude Code session",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+          }),
+        );
         // Rows a legacy session import left behind: imported messages without a run,
         // bound to the strong native session they came from.
         const created = yield* orchestrator.getThreadProjection(threadId);
         const at = created.thread.createdAt;
-        const providerThread: OrchestrationV2ProviderThread = {
+        const providerThread: OrchestrationV2ProviderThread = providerThreadFixture({
           id: ProviderThreadId.make("provider-thread:imported-native"),
           driver: CLAUDE_DRIVER,
           providerInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
-          providerSessionId: null,
           appThreadId: threadId,
-          ownerNodeId: null,
           nativeThreadRef: {
             driver: CLAUDE_DRIVER,
             nativeId: "native-session",
             strength: "strong",
           },
-          nativeConversationHeadRef: null,
           status: "idle",
-          firstRunOrdinal: null,
-          lastRunOrdinal: null,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: at,
-          updatedAt: at,
-        };
+        });
         const common = {
           threadId,
           runId: null,
@@ -1554,9 +1535,8 @@ describe("orchestration v2 provider switching", () => {
                 activeProviderThreadId: providerThread.id,
               },
             },
-            {
-              id: EventId.make("imported-native:user"),
-              type: "turn-item.updated",
+            testEvents.turnItemUpdated({
+              id: "imported-native:user",
               threadId,
               occurredAt: at,
               payload: {
@@ -1571,10 +1551,9 @@ describe("orchestration v2 provider switching", () => {
                 text: "Remember the code word PELICAN.",
                 attachments: [],
               },
-            },
-            {
-              id: EventId.make("imported-native:assistant"),
-              type: "turn-item.updated",
+            }),
+            testEvents.turnItemUpdated({
+              id: "imported-native:assistant",
               threadId,
               occurredAt: at,
               payload: {
@@ -1586,32 +1565,28 @@ describe("orchestration v2 provider switching", () => {
                 text: "OK",
                 streaming: false,
               },
-            },
-            {
-              id: EventId.make("imported-native:provider-thread"),
-              type: "provider-thread.updated",
+            }),
+            testEvents.providerThreadUpdated({
+              id: "imported-native:provider-thread",
               threadId,
               driver: CLAUDE_DRIVER,
               providerInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
               occurredAt: at,
               payload: providerThread,
-            },
+            }),
           ],
         });
         const send = (ordinal: number, modelSelection: ModelSelection) =>
           Effect.gen(function* () {
-            yield* orchestrator.dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make(`imported-native:${ordinal}`),
-              threadId,
-              messageId: MessageId.make(`imported-native:${ordinal}`),
-              createdBy: "user",
-              creationSource: "web",
-              text: "What was the code word?",
-              attachments: [],
-              modelSelection,
-              dispatchMode: { type: "start_immediately" },
-            });
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`imported-native:${ordinal}`),
+                threadId,
+                messageId: MessageId.make(`imported-native:${ordinal}`),
+                text: "What was the code word?",
+                modelSelection,
+              }),
+            );
             yield* orchestrator.streamStoredEvents.pipe(
               Stream.filter(
                 ({ event }) =>
@@ -1913,18 +1888,15 @@ describe("orchestration v2 provider switching", () => {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const runToCompletion = Effect.fn("runToCompletion")(function* (ordinal: number) {
-            yield* orchestrator.dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make(`resume-fallback:${ordinal}`),
-              threadId,
-              messageId: MessageId.make(`resume-fallback:${ordinal}`),
-              createdBy: "user",
-              creationSource: "web",
-              text: `Request ${ordinal}`,
-              attachments: [],
-              modelSelection: CLAUDE_MODEL_SELECTION,
-              dispatchMode: { type: "start_immediately" },
-            });
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`resume-fallback:${ordinal}`),
+                threadId,
+                messageId: MessageId.make(`resume-fallback:${ordinal}`),
+                text: `Request ${ordinal}`,
+                modelSelection: CLAUDE_MODEL_SELECTION,
+              }),
+            );
             yield* orchestrator.streamStoredEvents.pipe(
               Stream.filter(
                 ({ event }) =>
@@ -1940,20 +1912,15 @@ describe("orchestration v2 provider switching", () => {
               "completed",
             );
           });
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            commandId: CommandId.make("resume-fallback:create"),
-            threadId,
-            projectId,
-            createdBy: "user",
-            creationSource: "web",
-            title: "Resume fallback",
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make("resume-fallback:create"),
+              threadId,
+              projectId,
+              title: "Resume fallback",
+              modelSelection: CLAUDE_MODEL_SELECTION,
+            }),
+          );
           yield* runToCompletion(1);
           const providerThread = (yield* orchestrator.getThreadProjection(
             threadId,
@@ -2048,18 +2015,15 @@ describe("orchestration v2 provider switching", () => {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const runToCompletion = Effect.fn("runToCompletion")(function* (ordinal: number) {
-            yield* orchestrator.dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make(`dropped-native:${ordinal}`),
-              threadId,
-              messageId: MessageId.make(`dropped-native:${ordinal}`),
-              createdBy: "user",
-              creationSource: "web",
-              text: `Request ${ordinal}`,
-              attachments: [],
-              modelSelection: CLAUDE_MODEL_SELECTION,
-              dispatchMode: { type: "start_immediately" },
-            });
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`dropped-native:${ordinal}`),
+                threadId,
+                messageId: MessageId.make(`dropped-native:${ordinal}`),
+                text: `Request ${ordinal}`,
+                modelSelection: CLAUDE_MODEL_SELECTION,
+              }),
+            );
             yield* orchestrator.streamStoredEvents.pipe(
               Stream.filter(
                 ({ event }) =>
@@ -2075,20 +2039,15 @@ describe("orchestration v2 provider switching", () => {
               "completed",
             );
           });
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            commandId: CommandId.make("dropped-native:create"),
-            threadId,
-            projectId,
-            createdBy: "user",
-            creationSource: "web",
-            title: "Dropped native handle",
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make("dropped-native:create"),
+              threadId,
+              projectId,
+              title: "Dropped native handle",
+              modelSelection: CLAUDE_MODEL_SELECTION,
+            }),
+          );
           yield* runToCompletion(1);
           const providerThread = (yield* orchestrator.getThreadProjection(
             threadId,
@@ -2106,13 +2065,12 @@ describe("orchestration v2 provider switching", () => {
           // Migration 015 drops the handle of a session an interrupted rewind may have truncated.
           yield* (yield* EventSink.EventSinkV2).write({
             events: [
-              {
-                id: EventId.make("dropped-native:reset"),
-                type: "provider-thread.updated",
+              testEvents.providerThreadUpdated({
+                id: "dropped-native:reset",
                 threadId,
                 occurredAt: yield* DateTime.now,
                 payload: { ...providerThread, nativeThreadRef: null },
-              },
+              }),
             ],
           });
           yield* runToCompletion(2);
@@ -2182,36 +2140,28 @@ describe("orchestration v2 provider switching", () => {
         return yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            commandId: CommandId.make("unverified-replacement:create"),
-            threadId,
-            projectId,
-            createdBy: "user",
-            creationSource: "web",
-            title: "Unverified replacement",
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make("unverified-replacement:create"),
+              threadId,
+              projectId,
+              title: "Unverified replacement",
+              modelSelection: CLAUDE_MODEL_SELECTION,
+            }),
+          );
           return yield* body({
             orchestrator,
             worker,
             dispatchRequest: (ordinal, selection) =>
-              orchestrator.dispatch({
-                type: "message.dispatch",
-                commandId: CommandId.make(`unverified-replacement:${ordinal}`),
-                threadId,
-                messageId: MessageId.make(`unverified-replacement:${ordinal}`),
-                createdBy: "user",
-                creationSource: "web",
-                text: `Request ${ordinal}`,
-                attachments: [],
-                modelSelection: selection,
-                dispatchMode: { type: "start_immediately" },
-              }),
+              orchestrator.dispatch(
+                commands.messageDispatch({
+                  commandId: CommandId.make(`unverified-replacement:${ordinal}`),
+                  threadId,
+                  messageId: MessageId.make(`unverified-replacement:${ordinal}`),
+                  text: `Request ${ordinal}`,
+                  modelSelection: selection,
+                }),
+              ),
             awaitSettled: (ordinal) =>
               orchestrator.streamStoredEvents.pipe(
                 Stream.filter(
@@ -2287,13 +2237,12 @@ describe("orchestration v2 provider switching", () => {
             // The native session has no room left for the returning handoff.
             yield* (yield* EventSink.EventSinkV2).write({
               events: [
-                {
-                  id: EventId.make("unverified-replacement-usage"),
-                  type: "provider-thread.updated",
+                testEvents.providerThreadUpdated({
+                  id: "unverified-replacement-usage",
                   threadId,
                   occurredAt: yield* DateTime.now,
                   payload: { ...target, contextUsage: { usedTokens: 31_000, maxTokens: 32_000 } },
-                },
+                }),
               ],
             });
             yield* dispatchRequest(2, CODEX_MODEL_SELECTION);
@@ -2465,14 +2414,13 @@ describe("orchestration v2 provider switching", () => {
             const settledAt = yield* DateTime.now;
             yield* (yield* EventSink.EventSinkV2).write({
               events: [
-                {
-                  id: EventId.make("unverified-replacement-interrupted"),
-                  type: "run.updated",
+                testEvents.runUpdated({
+                  id: "unverified-replacement-interrupted",
                   threadId,
                   runId: run2.id,
                   occurredAt: settledAt,
                   payload: { ...run2, status: "interrupted", completedAt: settledAt },
-                },
+                }),
               ],
             });
             yield* Deferred.succeed(releaseReplacement, undefined);
@@ -2700,18 +2648,16 @@ describe("orchestration v2 provider switching", () => {
           sizeBytes: 100_000,
         };
         const run = Effect.fn("run")(function* (ordinal: number) {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`refused-start:${ordinal}`),
-            threadId,
-            messageId: MessageId.make(`refused-start:${ordinal}`),
-            createdBy: "user",
-            creationSource: "web",
-            text: `Request ${ordinal}`,
-            attachments: ordinal === 2 ? [missedImage] : [],
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            dispatchMode: { type: "start_immediately" },
-          });
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`refused-start:${ordinal}`),
+              threadId,
+              messageId: MessageId.make(`refused-start:${ordinal}`),
+              text: `Request ${ordinal}`,
+              attachments: ordinal === 2 ? [missedImage] : [],
+              modelSelection: CLAUDE_MODEL_SELECTION,
+            }),
+          );
           yield* orchestrator.streamStoredEvents.pipe(
             Stream.filter(
               ({ event }) =>
@@ -2724,20 +2670,15 @@ describe("orchestration v2 provider switching", () => {
           yield* worker.drain();
           return (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status;
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("refused-start:create"),
-          threadId,
-          projectId,
-          createdBy: "user",
-          creationSource: "web",
-          title: "Refused start",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("refused-start:create"),
+            threadId,
+            projectId,
+            title: "Refused start",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+          }),
+        );
         assert.equal(yield* run(1), "completed");
         yield* Ref.set(refuseStarts, 2);
         assert.equal(yield* run(2), "failed");
@@ -3020,38 +2961,30 @@ describe("orchestration v2 provider switching", () => {
             Stream.runDrain,
             Effect.forkScoped,
           );
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`command:${key}:create`),
-          threadId: scenarioThreadId,
-          projectId: ProjectId.make(`project:${key}`),
-          title: "Tool call releases its session",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`command:${key}:create`),
+            threadId: scenarioThreadId,
+            projectId: ProjectId.make(`project:${key}`),
+            title: "Tool call releases its session",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+          }),
+        );
         const toolCallRunning = yield* awaitEvent(
           (event) =>
             event.type === "turn-item.updated" &&
             event.payload.id === toolCallId &&
             event.payload.status === "running",
         );
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`command:${key}:message`),
-          threadId: scenarioThreadId,
-          messageId: MessageId.make(`message:${key}`),
-          text: "Release this session",
-          attachments: [],
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`command:${key}:message`),
+            threadId: scenarioThreadId,
+            messageId: MessageId.make(`message:${key}`),
+            text: "Release this session",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+          }),
+        );
         yield* Deferred.await(started);
         yield* Fiber.join(toolCallRunning);
 
@@ -3138,32 +3071,24 @@ describe("orchestration v2 provider switching", () => {
                 Effect.andThen(worker.drain()),
               );
             const dispatch = (key: string, text: string, modelSelection: ModelSelection) =>
-              orchestrator.dispatch({
-                type: "message.dispatch",
-                commandId: CommandId.make(`command:slash-handoff:${key}`),
+              orchestrator.dispatch(
+                commands.messageDispatch({
+                  commandId: CommandId.make(`command:slash-handoff:${key}`),
+                  threadId,
+                  messageId: MessageId.make(`message:slash-handoff:${key}`),
+                  text,
+                  modelSelection,
+                }),
+              );
+            yield* orchestrator.dispatch(
+              commands.threadCreate({
+                commandId: CommandId.make("command:slash-handoff:create"),
                 threadId,
-                messageId: MessageId.make(`message:slash-handoff:${key}`),
-                createdBy: "user",
-                creationSource: "web",
-                text,
-                attachments: [],
-                modelSelection,
-                dispatchMode: { type: "start_immediately" },
-              });
-            yield* orchestrator.dispatch({
-              type: "thread.create",
-              commandId: CommandId.make("command:slash-handoff:create"),
-              threadId,
-              projectId,
-              createdBy: "user",
-              creationSource: "web",
-              title: "Slash command provider handoff",
-              modelSelection: CODEX_MODEL_SELECTION,
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              branch: null,
-              worktreePath: null,
-            });
+                projectId,
+                title: "Slash command provider handoff",
+                modelSelection: CODEX_MODEL_SELECTION,
+              }),
+            );
             yield* dispatch("source", originalPrompt, CODEX_MODEL_SELECTION);
             yield* waitForRun(1);
             yield* dispatch("slash", firstMessage, ACP_REGISTRY_MODEL_SELECTION);
@@ -3255,46 +3180,37 @@ describe("orchestration v2 provider switching", () => {
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`command:queued-capability:create:${key}`),
-            threadId: scenarioThreadId,
-            projectId: ProjectId.make(`project:queued-capability:${key}`),
-            title: "Queued capability",
-            modelSelection: CODEX_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: cwd,
-          });
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`command:queued-capability:first:${key}`),
-            threadId: scenarioThreadId,
-            messageId: MessageId.make(`message:queued-capability:first:${key}`),
-            text: "Current Codex turn",
-            attachments: [],
-            modelSelection: CODEX_MODEL_SELECTION,
-            dispatchMode: { type: "start_immediately" },
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make(`command:queued-capability:create:${key}`),
+              threadId: scenarioThreadId,
+              projectId: ProjectId.make(`project:queued-capability:${key}`),
+              title: "Queued capability",
+              modelSelection: CODEX_MODEL_SELECTION,
+              worktreePath: cwd,
+            }),
+          );
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`command:queued-capability:first:${key}`),
+              threadId: scenarioThreadId,
+              messageId: MessageId.make(`message:queued-capability:first:${key}`),
+              text: "Current Codex turn",
+              modelSelection: CODEX_MODEL_SELECTION,
+            }),
+          );
           yield* Deferred.await(started);
           yield* worker.drain();
-          const queue = orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`command:queued-capability:claude:${key}`),
-            threadId: scenarioThreadId,
-            messageId: MessageId.make(`message:queued-capability:claude:${key}`),
-            text: "Queued Claude turn",
-            attachments: [],
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            dispatchMode: { type: "queue_after_active" },
-          });
+          const queue = orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`command:queued-capability:claude:${key}`),
+              threadId: scenarioThreadId,
+              messageId: MessageId.make(`message:queued-capability:claude:${key}`),
+              text: "Queued Claude turn",
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              dispatchMode: { type: "queue_after_active" },
+            }),
+          );
           if (scenario.selectedSupportsQueue) {
             yield* queue;
           } else {
@@ -3379,32 +3295,25 @@ describe("orchestration v2 provider switching", () => {
     );
     const startClaudeTurn = Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`command:steer-provider-switch:${key}:create`),
-        threadId,
-        projectId: ProjectId.make(`project:steer-provider-switch:${key}`),
-        title: "Steer provider switch",
-        modelSelection: CLAUDE_MODEL_SELECTION,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`command:steer-provider-switch:${key}:first`),
-        threadId,
-        messageId: MessageId.make(`message:steer-provider-switch:${key}:first`),
-        text: "Current Claude turn",
-        attachments: [],
-        modelSelection: CLAUDE_MODEL_SELECTION,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`command:steer-provider-switch:${key}:create`),
+          threadId,
+          projectId: ProjectId.make(`project:steer-provider-switch:${key}`),
+          title: "Steer provider switch",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          worktreePath: cwd,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`command:steer-provider-switch:${key}:first`),
+          threadId,
+          messageId: MessageId.make(`message:steer-provider-switch:${key}:first`),
+          text: "Current Claude turn",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+        }),
+      );
     });
     const markClaudeTurnRunning = Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -3413,9 +3322,8 @@ describe("orchestration v2 provider switching", () => {
       const now = yield* DateTime.now;
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make(`event:steer-provider-switch:${key}:first-turn-running`),
-            type: "provider-turn.updated",
+          testEvents.providerTurnUpdated({
+            id: `event:steer-provider-switch:${key}:first-turn-running`,
             threadId,
             runId: claudeRun!.id,
             nodeId: claudeRun!.rootNodeId!,
@@ -3434,25 +3342,22 @@ describe("orchestration v2 provider switching", () => {
               startedAt: now,
               completedAt: null,
             },
-          },
+          }),
         ],
       });
     });
     const steerToCodex = Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      return yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`command:steer-provider-switch:${key}:codex`),
-        threadId,
-        messageId: MessageId.make(`message:steer-provider-switch:${key}:codex`),
-        text: "Continue with Codex",
-        attachments: [],
-        modelSelection: CODEX_MODEL_SELECTION,
-        deliveryIntent: "steer",
-        dispatchMode: { type: "start_immediately" },
-      });
+      return yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`command:steer-provider-switch:${key}:codex`),
+          threadId,
+          messageId: MessageId.make(`message:steer-provider-switch:${key}:codex`),
+          text: "Continue with Codex",
+          modelSelection: CODEX_MODEL_SELECTION,
+          deliveryIntent: "steer",
+        }),
+      );
     });
     return {
       threadId,
@@ -3546,18 +3451,16 @@ describe("orchestration v2 provider switching", () => {
         yield* harness.markClaudeTurnRunning;
         const [claudeRun] = (yield* orchestrator.getThreadProjection(harness.threadId)).runs;
         // An explicit steer without a delivery intent, as thread tools send it.
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:steer-provider-switch:goal:codex"),
-          threadId: harness.threadId,
-          messageId: MessageId.make("message:steer-provider-switch:goal:codex"),
-          text: "/goal all tests pass",
-          attachments: [],
-          modelSelection: CODEX_MODEL_SELECTION,
-          dispatchMode: { type: "steer_active", targetRunId: claudeRun!.id },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:steer-provider-switch:goal:codex"),
+            threadId: harness.threadId,
+            messageId: MessageId.make("message:steer-provider-switch:goal:codex"),
+            text: "/goal all tests pass",
+            modelSelection: CODEX_MODEL_SELECTION,
+            dispatchMode: { type: "steer_active", targetRunId: claudeRun!.id },
+          }),
+        );
         const projection = yield* orchestrator.getThreadProjection(harness.threadId);
         assert.isTrue(
           projection.turnItems.some(
@@ -3653,32 +3556,26 @@ describe("orchestration v2 provider switching", () => {
             { readonly type: "message.dispatch" }
           >["dispatchMode"],
         ) =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`command:queued-steer-provider-switch:${key}`),
+          orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`command:queued-steer-provider-switch:${key}`),
+              threadId: queuedThreadId,
+              messageId: MessageId.make(`message:queued-steer-provider-switch:${key}`),
+              text: `Prompt ${key}`,
+              modelSelection,
+              dispatchMode,
+            }),
+          );
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:queued-steer-provider-switch:create"),
             threadId: queuedThreadId,
-            messageId: MessageId.make(`message:queued-steer-provider-switch:${key}`),
-            text: `Prompt ${key}`,
-            attachments: [],
-            modelSelection,
-            dispatchMode,
-          });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:queued-steer-provider-switch:create"),
-          threadId: queuedThreadId,
-          projectId: ProjectId.make("project:queued-steer-provider-switch"),
-          title: "Queued steer provider switch",
-          modelSelection: CODEX_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+            projectId: ProjectId.make("project:queued-steer-provider-switch"),
+            title: "Queued steer provider switch",
+            modelSelection: CODEX_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
         yield* dispatch("first", CODEX_MODEL_SELECTION, { type: "start_immediately" });
         yield* Deferred.await(started);
         yield* worker.drain();
@@ -3694,9 +3591,8 @@ describe("orchestration v2 provider switching", () => {
         const now = yield* DateTime.now;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make("event:queued-steer-provider-switch:first-turn-running"),
-              type: "provider-turn.updated",
+            testEvents.providerTurnUpdated({
+              id: "event:queued-steer-provider-switch:first-turn-running",
               threadId: queuedThreadId,
               runId: beforeSteer.runs[0]!.id,
               nodeId: beforeSteer.runs[0]!.rootNodeId!,
@@ -3714,7 +3610,7 @@ describe("orchestration v2 provider switching", () => {
                 startedAt: now,
                 completedAt: null,
               },
-            },
+            }),
           ],
         });
         const queuedClaudeCompleted = yield* orchestrator.streamStoredEvents.pipe(
@@ -3742,9 +3638,8 @@ describe("orchestration v2 provider switching", () => {
         const interruptedAt = yield* DateTime.now;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make("event:queued-steer-provider-switch:first-turn-interrupted"),
-              type: "provider-turn.updated",
+            testEvents.providerTurnUpdated({
+              id: "event:queued-steer-provider-switch:first-turn-interrupted",
               threadId: queuedThreadId,
               runId: beforeSteer.runs[0]!.id,
               nodeId: beforeSteer.runs[0]!.rootNodeId!,
@@ -3756,7 +3651,7 @@ describe("orchestration v2 provider switching", () => {
                 status: "interrupted",
                 completedAt: interruptedAt,
               },
-            },
+            }),
             {
               id: EventId.make("event:queued-steer-provider-switch:first-attempt-interrupted"),
               type: "run-attempt.updated",
@@ -3885,45 +3780,36 @@ describe("orchestration v2 provider switching", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:queued-account-switch:create"),
-          threadId: queuedThreadId,
-          projectId: ProjectId.make("project:queued-account-switch"),
-          title: "Queued account switch",
-          modelSelection: CODEX_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:queued-account-switch:first"),
-          threadId: queuedThreadId,
-          messageId: MessageId.make("message:queued-account-switch:first"),
-          text: "First account turn",
-          attachments: [],
-          modelSelection: CODEX_MODEL_SELECTION,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:queued-account-switch:create"),
+            threadId: queuedThreadId,
+            projectId: ProjectId.make("project:queued-account-switch"),
+            title: "Queued account switch",
+            modelSelection: CODEX_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:queued-account-switch:first"),
+            threadId: queuedThreadId,
+            messageId: MessageId.make("message:queued-account-switch:first"),
+            text: "First account turn",
+            modelSelection: CODEX_MODEL_SELECTION,
+          }),
+        );
         yield* Deferred.await(started);
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:queued-account-switch:second"),
-          threadId: queuedThreadId,
-          messageId: MessageId.make("message:queued-account-switch:second"),
-          text: "Alternate account turn",
-          attachments: [],
-          modelSelection: alternateSelection,
-          dispatchMode: { type: "queue_after_active" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:queued-account-switch:second"),
+            threadId: queuedThreadId,
+            messageId: MessageId.make("message:queued-account-switch:second"),
+            text: "Alternate account turn",
+            modelSelection: alternateSelection,
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const queued = yield* orchestrator.getThreadProjection(queuedThreadId);
         assert.deepEqual(
           queued.runs.map((run) => run.status),
@@ -3937,15 +3823,14 @@ describe("orchestration v2 provider switching", () => {
         const now = yield* DateTime.now;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make("event:queued-account-switch:first-complete"),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: "event:queued-account-switch:first-complete",
               threadId: queuedThreadId,
               runId: queued.runs[0]!.id,
               providerInstanceId: CODEX_MODEL_SELECTION.instanceId,
               occurredAt: now,
               payload: { ...queued.runs[0]!, status: "completed", completedAt: now },
-            },
+            }),
           ],
         });
         yield* orchestrator.resumeQueuedRuns;
@@ -4036,34 +3921,28 @@ describe("orchestration v2 provider switching", () => {
         const eventSink = yield* EventSink.EventSinkV2;
         const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
         const dispatch = (ordinal: number, modelSelection: ModelSelection) =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`command:queued-provider-switch:${ordinal}`),
+          orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`command:queued-provider-switch:${ordinal}`),
+              threadId: queuedThreadId,
+              messageId: MessageId.make(`message:queued-provider-switch:${ordinal}`),
+              text: `Prompt ${ordinal}`,
+              modelSelection,
+              dispatchMode: {
+                type: ordinal === 1 ? "start_immediately" : "queue_after_active",
+              },
+            }),
+          );
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:queued-provider-switch:create"),
             threadId: queuedThreadId,
-            messageId: MessageId.make(`message:queued-provider-switch:${ordinal}`),
-            text: `Prompt ${ordinal}`,
-            attachments: [],
-            modelSelection,
-            dispatchMode: {
-              type: ordinal === 1 ? "start_immediately" : "queue_after_active",
-            },
-          });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:queued-provider-switch:create"),
-          threadId: queuedThreadId,
-          projectId: ProjectId.make("project:queued-provider-switch"),
-          title: "Queued provider switch",
-          modelSelection: CODEX_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+            projectId: ProjectId.make("project:queued-provider-switch"),
+            title: "Queued provider switch",
+            modelSelection: CODEX_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
         yield* dispatch(1, CODEX_MODEL_SELECTION);
         yield* Deferred.await(started);
         yield* dispatch(2, CODEX_MODEL_SELECTION);
@@ -4096,26 +3975,20 @@ describe("orchestration v2 provider switching", () => {
                 status,
               },
             })),
-            {
-              id: EventId.make("event:queued-provider-switch:first-response"),
-              type: "turn-item.updated",
-              threadId: queuedThreadId,
+            testEvents.turnItemUpdated({
+              id: "event:queued-provider-switch:first-response",
               runId: queued.runs[0]!.id,
               nodeId: queued.runs[0]!.rootNodeId!,
               providerInstanceId: CODEX_MODEL_SELECTION.instanceId,
               occurredAt: now,
-              payload: {
+              payload: turnItemFixture({
                 id: TurnItemId.make("turn-item:queued-provider-switch:first-response"),
                 threadId: queuedThreadId,
                 runId: queued.runs[0]!.id,
                 nodeId: queued.runs[0]!.rootNodeId!,
                 providerThreadId: queued.runs[0]!.providerThreadId,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 101,
                 status: "completed",
-                title: null,
                 startedAt: now,
                 completedAt: now,
                 updatedAt: now,
@@ -4123,17 +3996,16 @@ describe("orchestration v2 provider switching", () => {
                 messageId: MessageId.make("message:queued-provider-switch:first-response"),
                 text: "Codex current turn complete",
                 streaming: false,
-              },
-            },
-            {
-              id: EventId.make("event:queued-provider-switch:first-complete"),
-              type: "run.updated",
+              }),
+            }),
+            testEvents.runUpdated({
+              id: "event:queued-provider-switch:first-complete",
               threadId: queuedThreadId,
               runId: queued.runs[0]!.id,
               providerInstanceId: CODEX_MODEL_SELECTION.instanceId,
               occurredAt: now,
               payload: { ...queued.runs[0]!, status: "completed", completedAt: now },
-            },
+            }),
           ],
         });
         yield* orchestrator.resumeQueuedRuns;
@@ -4318,32 +4190,26 @@ describe("orchestration v2 provider switching", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const send = (ordinal: number, modelSelection: ModelSelection, attempt = "") =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`command:handoff-releases-session:${ordinal}${attempt}`),
+          orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`command:handoff-releases-session:${ordinal}${attempt}`),
+              threadId: handoffThreadId,
+              messageId: MessageId.make(`message:handoff-releases-session:${ordinal}${attempt}`),
+              text: `Prompt ${ordinal}`,
+              modelSelection,
+              dispatchMode: { type: queued ? "queue_after_active" : "start_immediately" },
+            }),
+          );
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:handoff-releases-session:create"),
             threadId: handoffThreadId,
-            messageId: MessageId.make(`message:handoff-releases-session:${ordinal}${attempt}`),
-            text: `Prompt ${ordinal}`,
-            attachments: [],
-            modelSelection,
-            dispatchMode: { type: queued ? "queue_after_active" : "start_immediately" },
-          });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:handoff-releases-session:create"),
-          threadId: handoffThreadId,
-          projectId: ProjectId.make("project:handoff-releases-session"),
-          title: "Handoff releases session",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+            projectId: ProjectId.make("project:handoff-releases-session"),
+            title: "Handoff releases session",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
         yield* send(1, CLAUDE_MODEL_SELECTION);
 
         if (queued) {
@@ -4497,32 +4363,25 @@ describe("orchestration v2 provider switching", () => {
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`command:settings-background-${change}:create`),
-          threadId,
-          projectId: ProjectId.make(`project:settings-background-${change}`),
-          title: "Settings change with background work",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`command:settings-background-${change}:send`),
-          threadId,
-          messageId: MessageId.make(`message:settings-background-${change}:send`),
-          text: "Start background work",
-          attachments: [],
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`command:settings-background-${change}:create`),
+            threadId,
+            projectId: ProjectId.make(`project:settings-background-${change}`),
+            title: "Settings change with background work",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`command:settings-background-${change}:send`),
+            threadId,
+            messageId: MessageId.make(`message:settings-background-${change}:send`),
+            text: "Start background work",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+          }),
+        );
         yield* worker.drain();
         const afterFirst = yield* waitForIdle(threadId);
         const session = afterFirst.providerSessions[0];
@@ -4615,18 +4474,16 @@ describe("orchestration v2 provider switching", () => {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const send = (ordinal: number, modelSelection: ModelSelection) =>
-            orchestrator.dispatch({
-              type: "message.dispatch",
-              createdBy: "user",
-              creationSource: "web",
-              commandId: CommandId.make(`command:retained-session-background:${ordinal}`),
-              threadId,
-              messageId: MessageId.make(`message:retained-session-background:${ordinal}`),
-              text: `Prompt ${ordinal}`,
-              attachments: [],
-              modelSelection,
-              dispatchMode: { type: "queue_after_active" },
-            });
+            orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`command:retained-session-background:${ordinal}`),
+                threadId,
+                messageId: MessageId.make(`message:retained-session-background:${ordinal}`),
+                text: `Prompt ${ordinal}`,
+                modelSelection,
+                dispatchMode: { type: "queue_after_active" },
+              }),
+            );
           const selectGrok = (attempt: string) =>
             orchestrator.dispatch({
               type: "thread.model-selection.set",
@@ -4634,20 +4491,16 @@ describe("orchestration v2 provider switching", () => {
               threadId,
               modelSelection: ACP_REGISTRY_MODEL_SELECTION,
             });
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("command:retained-session-background:create"),
-            threadId,
-            projectId: ProjectId.make("project:retained-session-background"),
-            title: "Retained session with background work",
-            modelSelection: CODEX_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: cwd,
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make("command:retained-session-background:create"),
+              threadId,
+              projectId: ProjectId.make("project:retained-session-background"),
+              title: "Retained session with background work",
+              modelSelection: CODEX_MODEL_SELECTION,
+              worktreePath: cwd,
+            }),
+          );
           yield* send(1, CODEX_MODEL_SELECTION);
           yield* Deferred.await(firstStarted);
           yield* send(2, CLAUDE_MODEL_SELECTION);
@@ -4812,20 +4665,16 @@ describe("orchestration v2 provider switching", () => {
               deliveryIntent: "auto",
               dispatchMode: { type: "start_immediately" },
             });
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`command:fresh-context:${key}:create`),
-            threadId: freshThreadId,
-            projectId: ProjectId.make(`project:fresh-context:${key}`),
-            title: "Fresh context",
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: cwd,
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make(`command:fresh-context:${key}:create`),
+              threadId: freshThreadId,
+              projectId: ProjectId.make(`project:fresh-context:${key}`),
+              title: "Fresh context",
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              worktreePath: cwd,
+            }),
+          );
           // Codex keeps a native thread from before the fresh run that must not resume.
           yield* send("zero", CODEX_MODEL_SELECTION);
           yield* worker.drain();
@@ -4991,34 +4840,28 @@ describe("orchestration v2 provider switching", () => {
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           // The command ScheduledTaskService sends for a fresh-session schedule.
           const fire = (name: string) =>
-            orchestrator.dispatch({
-              type: "message.dispatch",
-              createdBy: "user",
-              creationSource: "web",
-              commandId: CommandId.make(`scheduled-task:scheduled-fresh-background:${name}`),
+            orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`scheduled-task:scheduled-fresh-background:${name}`),
+                threadId,
+                messageId: MessageId.make(`message:scheduled-fresh-background:${name}`),
+                scheduledTaskId: ScheduledTaskId.make("scheduled-fresh-background"),
+                text: `Scheduled ${name}`,
+                modelSelection: CLAUDE_MODEL_SELECTION,
+                freshContext: true,
+                dispatchMode: { type: "queue_after_active" },
+              }),
+            );
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make("command:scheduled-fresh-background:create"),
               threadId,
-              messageId: MessageId.make(`message:scheduled-fresh-background:${name}`),
-              scheduledTaskId: ScheduledTaskId.make("scheduled-fresh-background"),
-              text: `Scheduled ${name}`,
-              attachments: [],
+              projectId: ProjectId.make("project:scheduled-fresh-background"),
+              title: "Scheduled fresh session",
               modelSelection: CLAUDE_MODEL_SELECTION,
-              freshContext: true,
-              dispatchMode: { type: "queue_after_active" },
-            });
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("command:scheduled-fresh-background:create"),
-            threadId,
-            projectId: ProjectId.make("project:scheduled-fresh-background"),
-            title: "Scheduled fresh session",
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: cwd,
-          });
+              worktreePath: cwd,
+            }),
+          );
           yield* fire("first");
           yield* worker.drain();
           yield* waitForIdle(threadId);
@@ -5096,20 +4939,16 @@ describe("orchestration v2 provider switching", () => {
                 }
               : {}),
           });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:scheduled-fresh-user-chat:create"),
-          threadId,
-          projectId: ProjectId.make("project:scheduled-fresh-user-chat"),
-          title: "User chat with a fresh-session schedule",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:scheduled-fresh-user-chat:create"),
+            threadId,
+            projectId: ProjectId.make("project:scheduled-fresh-user-chat"),
+            title: "User chat with a fresh-session schedule",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
         const eventSink = yield* EventSink.EventSinkV2;
         for (const [name, scheduled] of [
           ["user-first", false],
@@ -5126,32 +4965,25 @@ describe("orchestration v2 provider switching", () => {
             const compactedAt = yield* DateTime.now;
             yield* eventSink.write({
               events: [
-                {
-                  id: EventId.make("event:scheduled-fresh-user-chat:compaction"),
-                  type: "turn-item.updated",
-                  threadId,
+                testEvents.turnItemUpdated({
+                  id: "event:scheduled-fresh-user-chat:compaction",
                   runId: run.id,
                   nodeId: run.rootNodeId!,
                   occurredAt: compactedAt,
-                  payload: {
+                  payload: turnItemFixture({
                     id: TurnItemId.make("item:scheduled-fresh-user-chat:compaction"),
                     threadId,
                     runId: run.id,
                     nodeId: run.rootNodeId,
-                    providerThreadId: null,
-                    providerTurnId: null,
-                    nativeItemRef: null,
-                    parentItemId: null,
                     ordinal: 1_000,
                     status: "completed",
-                    title: null,
                     startedAt: compactedAt,
                     completedAt: compactedAt,
                     updatedAt: compactedAt,
                     type: "compaction",
                     driver: CLAUDE_DRIVER,
-                  },
-                },
+                  }),
+                }),
               ],
             });
             continue;
@@ -5254,20 +5086,16 @@ describe("orchestration v2 provider switching", () => {
               yield* worker.drain();
               yield* waitForIdle(threadId);
             });
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("command:fresh-context-old-session-wake:create"),
-            threadId,
-            projectId: ProjectId.make("project:fresh-context-old-session-wake"),
-            title: "Fresh context with an old session's background task",
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: cwd,
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make("command:fresh-context-old-session-wake:create"),
+              threadId,
+              projectId: ProjectId.make("project:fresh-context-old-session-wake"),
+              title: "Fresh context with an old session's background task",
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              worktreePath: cwd,
+            }),
+          );
           yield* dispatch("before-clear");
           yield* Deferred.await(started);
           // Queued behind a running turn, the fresh run starts without waiting for its background work.
@@ -5297,13 +5125,12 @@ describe("orchestration v2 provider switching", () => {
           const settledAt = yield* DateTime.now;
           yield* eventSink.write({
             events: [
-              {
-                id: EventId.make("event:fresh-context-old-session-wake:old-session-settled"),
-                type: "provider-thread.updated",
+              testEvents.providerThreadUpdated({
+                id: "event:fresh-context-old-session-wake:old-session-settled",
                 threadId,
                 occurredAt: settledAt,
                 payload: { ...oldProviderThread, pendingBackgroundTasks: [], updatedAt: settledAt },
-              },
+              }),
             ],
           });
           yield* send("next-user-message");
@@ -5385,20 +5212,16 @@ describe("orchestration v2 provider switching", () => {
             ...options,
             dispatchMode: { type: "queue_after_active" },
           });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:fresh-context-reserved:create"),
-          threadId: reservedThreadId,
-          projectId: ProjectId.make("project:fresh-context-reserved"),
-          title: "Fresh context reserved",
-          modelSelection: CODEX_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:fresh-context-reserved:create"),
+            threadId: reservedThreadId,
+            projectId: ProjectId.make("project:fresh-context-reserved"),
+            title: "Fresh context reserved",
+            modelSelection: CODEX_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
         yield* send("zero", CODEX_MODEL_SELECTION);
         yield* worker.drain();
         yield* waitForIdle(reservedThreadId);
@@ -5539,50 +5362,43 @@ describe("orchestration v2 provider switching", () => {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const dispatch = (text: string, modelSelection: ModelSelection) =>
-            orchestrator.dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make(text),
-              messageId: MessageId.make(text),
+            orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(text),
+                messageId: MessageId.make(text),
+                threadId,
+                text,
+                modelSelection,
+              }),
+            );
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make("create"),
               threadId,
-              text,
-              modelSelection,
-              attachments: [],
-              createdBy: "user",
-              creationSource: "web",
-              dispatchMode: { type: "start_immediately" },
-            });
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            commandId: CommandId.make("create"),
-            threadId,
-            projectId,
-            createdBy: "user",
-            creationSource: "web",
-            title: "PR wake",
-            modelSelection: CODEX_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: cwd,
-          });
+              projectId,
+              title: "PR wake",
+              modelSelection: CODEX_MODEL_SELECTION,
+              worktreePath: cwd,
+            }),
+          );
           yield* dispatch("Original work", CODEX_MODEL_SELECTION);
           yield* Deferred.await(started);
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make("wake"),
-            messageId: MessageId.make("wake"),
-            threadId,
-            text: "Review the new PR comments",
-            attachments: [],
-            createdBy: "agent",
-            creationSource: "server",
-            dispatchMode: { type: "queue_after_active" },
-            notification: {
-              source: { kind: "monitor" },
-              outcome: "updated",
-              summary: "New PR comments",
-            },
-          });
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("wake"),
+              messageId: MessageId.make("wake"),
+              threadId,
+              text: "Review the new PR comments",
+              createdBy: "agent",
+              creationSource: "server",
+              dispatchMode: { type: "queue_after_active" },
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "updated",
+                summary: "New PR comments",
+              },
+            }),
+          );
           const [active, wake] = (yield* orchestrator.getThreadProjection(threadId)).runs;
           assert.isDefined(active);
           assert.isDefined(wake);
@@ -5720,57 +5536,44 @@ describe("orchestration v2 provider switching", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:queued-handoff-rejection:create"),
-          threadId: rejectedThreadId,
-          projectId: ProjectId.make("project:queued-handoff-rejection"),
-          title: "Queued handoff rejection",
-          modelSelection: CODEX_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:queued-handoff-rejection:first"),
-          threadId: rejectedThreadId,
-          messageId: MessageId.make("message:queued-handoff-rejection:first"),
-          text: "First Codex turn",
-          attachments: [],
-          modelSelection: CODEX_MODEL_SELECTION,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:queued-handoff-rejection:create"),
+            threadId: rejectedThreadId,
+            projectId: ProjectId.make("project:queued-handoff-rejection"),
+            title: "Queued handoff rejection",
+            modelSelection: CODEX_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:queued-handoff-rejection:first"),
+            threadId: rejectedThreadId,
+            messageId: MessageId.make("message:queued-handoff-rejection:first"),
+            text: "First Codex turn",
+            modelSelection: CODEX_MODEL_SELECTION,
+          }),
+        );
         yield* Deferred.await(started);
         const active = yield* orchestrator.getThreadProjection(rejectedThreadId);
         const now = yield* DateTime.now;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make("event:queued-handoff-rejection:existing-item"),
-              type: "turn-item.updated",
-              threadId: rejectedThreadId,
+            testEvents.turnItemUpdated({
+              id: "event:queued-handoff-rejection:existing-item",
               runId: active.runs[0]!.id,
               nodeId: active.runs[0]!.rootNodeId!,
               providerInstanceId: CODEX_MODEL_SELECTION.instanceId,
               occurredAt: now,
-              payload: {
+              payload: turnItemFixture({
                 id: TurnItemId.make("turn-item:queued-handoff-rejection:existing-item"),
                 threadId: rejectedThreadId,
                 runId: active.runs[0]!.id,
                 nodeId: active.runs[0]!.rootNodeId!,
                 providerThreadId: active.runs[0]!.providerThreadId,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 150,
                 status: "completed",
-                title: null,
                 inputIntent: "turn_start",
                 startedAt: now,
                 completedAt: now,
@@ -5781,34 +5584,30 @@ describe("orchestration v2 provider switching", () => {
                 attachments: [],
                 createdBy: "user",
                 creationSource: "web",
-              },
-            },
+              }),
+            }),
           ],
         });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:queued-handoff-rejection:claude"),
-          threadId: rejectedThreadId,
-          messageId: rejectedMessageId,
-          text: "Unsupported Claude turn",
-          attachments: [],
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          dispatchMode: { type: "queue_after_active" },
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:queued-handoff-rejection:later"),
-          threadId: rejectedThreadId,
-          messageId: MessageId.make("message:queued-handoff-rejection:later"),
-          text: "Later Codex turn",
-          attachments: [],
-          modelSelection: CODEX_MODEL_SELECTION,
-          dispatchMode: { type: "queue_after_active" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:queued-handoff-rejection:claude"),
+            threadId: rejectedThreadId,
+            messageId: rejectedMessageId,
+            text: "Unsupported Claude turn",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:queued-handoff-rejection:later"),
+            threadId: rejectedThreadId,
+            messageId: MessageId.make("message:queued-handoff-rejection:later"),
+            text: "Later Codex turn",
+            modelSelection: CODEX_MODEL_SELECTION,
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const queued = yield* orchestrator.getThreadProjection(rejectedThreadId);
         assert.deepEqual(
           queued.runs.map((run) => run.status),
@@ -5826,15 +5625,14 @@ describe("orchestration v2 provider switching", () => {
         const queuedSequence = yield* eventSink.latestSequence({ threadId: rejectedThreadId });
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make("event:queued-handoff-rejection:first-complete"),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: "event:queued-handoff-rejection:first-complete",
               threadId: rejectedThreadId,
               runId: queued.runs[0]!.id,
               providerInstanceId: CODEX_MODEL_SELECTION.instanceId,
               occurredAt: now,
               payload: { ...queued.runs[0]!, status: "completed", completedAt: now },
-            },
+            }),
           ],
         });
         yield* orchestrator.resumeQueuedRuns;
@@ -5985,37 +5783,29 @@ describe("orchestration v2 provider switching", () => {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const send = (threadId: ThreadId, name: string, modelSelection: ModelSelection) =>
-            orchestrator.dispatch({
-              type: "message.dispatch",
-              createdBy: "user",
-              creationSource: "web",
-              commandId: CommandId.make(`command:fork-switch-history:${key}:${name}`),
-              threadId,
-              messageId: MessageId.make(`message:fork-switch-history:${key}:${name}`),
-              text: `Prompt ${name}`,
-              attachments: [],
-              modelSelection,
-              dispatchMode: { type: "start_immediately" },
-            });
+            orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`command:fork-switch-history:${key}:${name}`),
+                threadId,
+                messageId: MessageId.make(`message:fork-switch-history:${key}:${name}`),
+                text: `Prompt ${name}`,
+                modelSelection,
+              }),
+            );
           const settle = (threadId: ThreadId) =>
             worker.drain().pipe(
               Effect.andThen(waitForIdle(threadId)),
               Effect.tap(() => worker.drain()),
             );
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`command:fork-switch-history:${key}:create`),
-            threadId: sourceThreadId,
-            projectId,
-            title: "Fork switch history",
-            modelSelection: CODEX_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make(`command:fork-switch-history:${key}:create`),
+              threadId: sourceThreadId,
+              projectId,
+              title: "Fork switch history",
+              modelSelection: CODEX_MODEL_SELECTION,
+            }),
+          );
           yield* send(sourceThreadId, "source", CODEX_MODEL_SELECTION);
           const source = yield* settle(sourceThreadId);
           yield* orchestrator.dispatch({
@@ -6152,36 +5942,29 @@ describe("orchestration v2 provider switching", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const testThreadId = ThreadId.make(`thread:dropped-handoff:${variant}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`command:dropped-handoff:${variant}:create`),
-          threadId: testThreadId,
-          projectId,
-          title: `Dropped handoff ${variant}`,
-          modelSelection: CODEX_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`command:dropped-handoff:${variant}:create`),
+            threadId: testThreadId,
+            projectId,
+            title: `Dropped handoff ${variant}`,
+            modelSelection: CODEX_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
         let step = 0;
         const send = (text: string, modelSelection: ModelSelection) =>
           Effect.gen(function* () {
             step += 1;
-            yield* orchestrator.dispatch({
-              type: "message.dispatch",
-              createdBy: "user",
-              creationSource: "web",
-              commandId: CommandId.make(`command:dropped-handoff:${variant}:msg-${step}`),
-              threadId: testThreadId,
-              messageId: MessageId.make(`message:dropped-handoff:${variant}:${step}`),
-              text,
-              attachments: [],
-              modelSelection,
-              dispatchMode: { type: "start_immediately" },
-            });
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`command:dropped-handoff:${variant}:msg-${step}`),
+                threadId: testThreadId,
+                messageId: MessageId.make(`message:dropped-handoff:${variant}:${step}`),
+                text,
+                modelSelection,
+              }),
+            );
             yield* worker.drain();
             yield* waitForIdle(testThreadId);
             yield* worker.drain();
@@ -6294,36 +6077,29 @@ describe("orchestration v2 provider switching", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const testThreadId = ThreadId.make("thread:stopped-request-dropped");
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:stopped-request-dropped:create"),
-          threadId: testThreadId,
-          projectId,
-          title: "Stopped request dropped",
-          modelSelection: CODEX_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:stopped-request-dropped:create"),
+            threadId: testThreadId,
+            projectId,
+            title: "Stopped request dropped",
+            modelSelection: CODEX_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
         let step = 0;
         const send = (text: string) =>
           Effect.gen(function* () {
             step += 1;
-            yield* orchestrator.dispatch({
-              type: "message.dispatch",
-              createdBy: "user",
-              creationSource: "web",
-              commandId: CommandId.make(`command:stopped-request-dropped:msg-${step}`),
-              threadId: testThreadId,
-              messageId: MessageId.make(`message:stopped-request-dropped:${step}`),
-              text,
-              attachments: [],
-              modelSelection: CODEX_MODEL_SELECTION,
-              dispatchMode: { type: "start_immediately" },
-            });
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`command:stopped-request-dropped:msg-${step}`),
+                threadId: testThreadId,
+                messageId: MessageId.make(`message:stopped-request-dropped:${step}`),
+                text,
+                modelSelection: CODEX_MODEL_SELECTION,
+              }),
+            );
             yield* worker.drain();
             yield* waitForIdle(testThreadId);
             yield* worker.drain();
@@ -6396,36 +6172,29 @@ describe("orchestration v2 provider switching", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const testThreadId = ThreadId.make("thread:carried-handoff-cut-by-restart");
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:carried-handoff-cut:create"),
-          threadId: testThreadId,
-          projectId,
-          title: "Carried handoff cut by restart",
-          modelSelection: CODEX_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:carried-handoff-cut:create"),
+            threadId: testThreadId,
+            projectId,
+            title: "Carried handoff cut by restart",
+            modelSelection: CODEX_MODEL_SELECTION,
+            worktreePath: cwd,
+          }),
+        );
         let step = 0;
         const send = (text: string, modelSelection: ModelSelection) =>
           Effect.gen(function* () {
             step += 1;
-            yield* orchestrator.dispatch({
-              type: "message.dispatch",
-              createdBy: "user",
-              creationSource: "web",
-              commandId: CommandId.make(`command:carried-handoff-cut:msg-${step}`),
-              threadId: testThreadId,
-              messageId: MessageId.make(`message:carried-handoff-cut:${step}`),
-              text,
-              attachments: [],
-              modelSelection,
-              dispatchMode: { type: "start_immediately" },
-            });
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`command:carried-handoff-cut:msg-${step}`),
+                threadId: testThreadId,
+                messageId: MessageId.make(`message:carried-handoff-cut:${step}`),
+                text,
+                modelSelection,
+              }),
+            );
             yield* worker.drain();
             yield* waitForIdle(testThreadId);
             yield* worker.drain();

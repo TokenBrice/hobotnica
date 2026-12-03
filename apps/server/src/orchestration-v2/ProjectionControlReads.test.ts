@@ -35,6 +35,12 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
+import {
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+  threadFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const threadId = ThreadId.make("thread:control-reads");
 const providerThreadId = ProviderThreadId.make("provider-thread:control-reads");
@@ -56,60 +62,41 @@ function fixtureEvents(now: DateTime.Utc): ReadonlyArray<OrchestrationV2DomainEv
       ...common,
       id: EventId.make("control:thread"),
       type: "thread.created",
-      payload: {
+      payload: threadFixture({
         id: threadId,
         projectId: ProjectId.make("project:control-reads"),
         title: "Control reads",
         providerInstanceId,
         modelSelection,
-        createdBy: "user",
-        creationSource: "web",
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
         worktreePath: "/workspace",
         activeProviderThreadId: providerThreadId,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      },
+      }),
     },
     {
       ...common,
       id: EventId.make("control:provider-thread"),
       type: "provider-thread.updated",
-      payload: {
+      payload: providerThreadFixture({
         id: providerThreadId,
         driver,
         providerInstanceId,
         providerSessionId,
         appThreadId: threadId,
-        ownerNodeId: null,
         nativeThreadRef: { driver, nativeId: "native-control-thread", strength: "strong" },
-        nativeConversationHeadRef: null,
         status: "active",
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-      },
+      }),
     },
     {
       ...common,
       id: EventId.make("control:run"),
       type: "run.created",
-      payload: {
+      payload: runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId,
         modelSelection,
         providerThreadId,
@@ -119,9 +106,7 @@ function fixtureEvents(now: DateTime.Utc): ReadonlyArray<OrchestrationV2DomainEv
         status: "running",
         requestedAt: now,
         startedAt: now,
-        completedAt: null,
-        contextHandoffId: null,
-      },
+      }),
     },
     {
       ...common,
@@ -161,20 +146,14 @@ function fixtureEvents(now: DateTime.Utc): ReadonlyArray<OrchestrationV2DomainEv
       ...common,
       id: EventId.make("control:message"),
       type: "message.updated",
-      payload: {
+      payload: messageFixture({
         id: messageId,
         threadId,
         runId,
         nodeId,
-        role: "user",
         text: "Use the smaller fix.",
-        attachments: [],
-        streaming: false,
-        createdBy: "user",
-        creationSource: "web",
         createdAt: now,
-        updatedAt: now,
-      },
+      }),
     },
     {
       ...common,

@@ -22,6 +22,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isAutoSettlementCandidate, resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
+import {
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+  subagentFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const layerSql = ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
@@ -81,22 +88,18 @@ const createRun = Effect.fn(function* (
     type: "run.created",
     threadId,
     occurredAt: old,
-    payload: {
+    payload: runFixture({
       id: runId,
       threadId,
       ordinal,
       providerInstanceId,
       modelSelection,
-      providerThreadId: null,
       userMessageId: MessageId.make(`message:${runId}`),
-      rootNodeId: null,
-      activeAttemptId: null,
       status,
       requestedAt: old,
       startedAt: status === "queued" ? null : old,
       completedAt: ["completed", "rolled_back", "failed"].includes(status) ? old : null,
-      contextHandoffId: null,
-    },
+    }),
   });
   return runId;
 });
@@ -113,26 +116,21 @@ const createItem = Effect.fn(function* (
     type: "turn-item.updated",
     threadId,
     occurredAt: old,
-    payload: {
+    payload: turnItemFixture({
       id: TurnItemId.make(`item:${runId}`),
       threadId,
       runId,
       nodeId: null,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
       ordinal: 1,
       type: "dynamic_tool",
       status,
-      title: null,
       startedAt: old,
       completedAt: status === "completed" ? old : null,
       updatedAt: old,
       toolName: "background",
       input: persistent ? { persistent: true } : null,
       output: null,
-    },
+    }),
   });
 });
 
@@ -183,20 +181,12 @@ it.effect(
         type: "message.updated",
         threadId: recent,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: messageFixture({
           id: MessageId.make("message:settlement:recent"),
           threadId: recent,
-          runId: null,
-          nodeId: null,
-          role: "user",
           text: "Next turn",
-          attachments: [],
-          streaming: false,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       });
       const failed = yield* createThread("failed");
       yield* createRun(failed, "failed");
@@ -226,24 +216,15 @@ it.effect(
         type: "provider-thread.updated",
         threadId: roster,
         occurredAt: old,
-        payload: {
+        payload: providerThreadFixture({
           id: ProviderThreadId.make("provider-thread:settlement"),
           appThreadId: roster,
-          ownerNodeId: null,
           driver: ProviderDriverKind.make("codex"),
           providerInstanceId,
-          providerSessionId: null,
-          nativeThreadRef: null,
-          nativeConversationHeadRef: null,
           status: "idle",
-          firstRunOrdinal: null,
-          lastRunOrdinal: null,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: old,
-          updatedAt: old,
           pendingBackgroundTasks: [{ taskId: "running-task", kind: "subagent" }],
-        },
+        }),
       });
       const candidates = yield* store.getSettlementCandidates();
       const shell = yield* store.getShellSnapshot({ location: "active" });
@@ -319,20 +300,14 @@ it.effect("sql: the resuming message time counts MCP sends and ignores agent not
         type: "message.updated",
         threadId,
         occurredAt: at,
-        payload: {
+        payload: messageFixture({
           createdBy,
           creationSource,
           id: MessageId.make(`message:settlement:${id}`),
           threadId,
-          runId: null,
-          nodeId: null,
-          role: "user",
           text: id,
-          attachments: [],
-          streaming: false,
           createdAt: at,
-          updatedAt: at,
-        },
+        }),
       });
     const written = DateTime.subtract(now, { hours: 2 });
     const sent = DateTime.subtract(now, { hours: 1 });
@@ -481,7 +456,7 @@ it.effect("sql: a finished subagent waits for its active parent to hold the resu
         driver: ProviderDriverKind.make("codex"),
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: subagentFixture({
           id: taskId,
           threadId: parent,
           runId: null,
@@ -490,19 +465,15 @@ it.effect("sql: a finished subagent waits for its active parent to hold the resu
           createdBy: "agent",
           driver: ProviderDriverKind.make("codex"),
           providerInstanceId,
-          providerThreadId: null,
           childThreadId: child,
-          nativeTaskRef: null,
           prompt: "Reply PONG",
-          title: null,
-          model: null,
           completionDelivery: { state, observedByRunId: null },
           status: "completed",
           result: "PONG",
           startedAt: old,
           completedAt: old,
           updatedAt: now,
-        },
+        }),
       });
       if (state === "pending") {
         yield* createRun(child, "completed");
@@ -532,7 +503,7 @@ it.effect("sql: a provider-native subagent with no run settles once its task end
         driver: ProviderDriverKind.make("codex"),
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: subagentFixture({
           id: taskId,
           threadId: parent,
           runId: null,
@@ -541,18 +512,14 @@ it.effect("sql: a provider-native subagent with no run settles once its task end
           createdBy: "agent",
           driver: ProviderDriverKind.make("codex"),
           providerInstanceId,
-          providerThreadId: null,
           childThreadId: child,
-          nativeTaskRef: null,
           prompt: "Explore",
-          title: null,
-          model: null,
           status,
           result: status === "completed" ? "Done" : null,
           startedAt: old,
           completedAt: status === "completed" ? old : null,
           updatedAt: now,
-        },
+        }),
       });
       if (status === "running") assert.deepEqual(yield* ids(), [parent]);
     }

@@ -96,6 +96,7 @@ import { CODEX_THREAD_CONFIG, buildCodexTurnStartParams } from "./codexTurnStart
 import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./codexIdentity.ts";
 import { withCodexReplayChildMetadata } from "./CodexAdapterV2.testkit.ts";
 import * as CodexAdapterV2Testkit from "./CodexAdapterV2.testkit.ts";
+import { providerThreadFixture, threadFixture } from "../testkit/OrchestrationBuilders.ts";
 
 const replayTranscriptJson = Schema.fromJsonString(CodexReplay.CodexAppServerReplayTranscript);
 const encodeReplayTranscriptJson = Schema.encodeEffect(replayTranscriptJson);
@@ -527,27 +528,22 @@ describe("CodexAdapterV2 rollback mapping", () => {
     Effect.gen(function* () {
       const now = yield* DateTime.now;
       const providerThreadId = ProviderThreadId.make("provider-thread-codex-rollback");
-      const providerThread: OrchestrationV2ProviderThread = {
+      const providerThread: OrchestrationV2ProviderThread = providerThreadFixture({
         id: providerThreadId,
         driver: CODEX_DRIVER_KIND,
         providerInstanceId: ProviderInstanceId.make("codex"),
         providerSessionId: ProviderSessionId.make("provider-session-codex-rollback"),
         appThreadId: ThreadId.make("thread-codex-rollback"),
-        ownerNodeId: null,
         nativeThreadRef: {
           driver: CODEX_DRIVER_KIND,
           nativeId: "native-thread-codex-rollback",
           strength: "strong",
         },
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 3,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-      };
+      });
       const providerTurn = (
         id: string,
         ordinal: number,
@@ -594,27 +590,23 @@ describe("CodexAdapterV2 rollback mapping", () => {
 
 describe("CodexAdapterV2 fork boundary", () => {
   const providerThreadId = ProviderThreadId.make("provider-thread-codex-fork-boundary");
-  const makeProviderThread = (now: DateTime.Utc): OrchestrationV2ProviderThread => ({
-    id: providerThreadId,
-    driver: CODEX_DRIVER_KIND,
-    providerInstanceId: ProviderInstanceId.make("codex"),
-    providerSessionId: ProviderSessionId.make("provider-session-codex-fork-boundary"),
-    appThreadId: ThreadId.make("thread-codex-fork-boundary"),
-    ownerNodeId: null,
-    nativeThreadRef: {
+  const makeProviderThread = (now: DateTime.Utc): OrchestrationV2ProviderThread =>
+    providerThreadFixture({
+      id: providerThreadId,
       driver: CODEX_DRIVER_KIND,
-      nativeId: "native-thread-codex-fork-boundary",
-      strength: "strong",
-    },
-    nativeConversationHeadRef: null,
-    status: "idle",
-    firstRunOrdinal: 1,
-    lastRunOrdinal: 2,
-    handoffIds: [],
-    forkedFrom: null,
-    createdAt: now,
-    updatedAt: now,
-  });
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerSessionId: ProviderSessionId.make("provider-session-codex-fork-boundary"),
+      appThreadId: ThreadId.make("thread-codex-fork-boundary"),
+      nativeThreadRef: {
+        driver: CODEX_DRIVER_KIND,
+        nativeId: "native-thread-codex-fork-boundary",
+        strength: "strong",
+      },
+      status: "idle",
+      firstRunOrdinal: 1,
+      lastRunOrdinal: 2,
+      createdAt: now,
+    });
   const makeProviderTurn = (
     id: string,
     ordinal: number,
@@ -698,33 +690,15 @@ function makeCodexTestAppThread(input: {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly now: DateTime.Utc;
 }): OrchestrationV2AppThread {
-  return {
-    createdBy: "user",
-    creationSource: "web",
+  return threadFixture({
     id: input.threadId,
     projectId: ProjectId.make(`project-${input.threadId}`),
     title: CODEX_TEST_THREAD_TITLE,
     providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
     modelSelection: CODEX_TEST_MODEL_SELECTION,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
     activeProviderThreadId: input.providerThread.id,
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: input.threadId,
-    },
-    forkedFrom: null,
     createdAt: input.now,
-    updatedAt: input.now,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 function makeCodexTestTurnInput(input: {

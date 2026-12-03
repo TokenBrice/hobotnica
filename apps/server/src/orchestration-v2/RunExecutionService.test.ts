@@ -61,6 +61,11 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import {
+  messageFixture,
+  subagentFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const mockEventSink = (implementation: Partial<EventSink.EventSinkV2["Service"]>) =>
   Layer.mock(EventSink.EventSinkV2)({
@@ -135,7 +140,7 @@ it.effect("routes shared-runtime events only to their owning root run", () =>
     const messageEvent: ProviderAdapter.ProviderAdapterV2Event = {
       type: "message.updated",
       driver,
-      message: {
+      message: messageFixture({
         createdBy: "agent",
         creationSource: "provider",
         id: MessageId.make("message:shared-runtime:first"),
@@ -144,11 +149,8 @@ it.effect("routes shared-runtime events only to their owning root run", () =>
         nodeId: NodeId.make("node:shared-runtime:first"),
         role: "assistant",
         text: "first only",
-        attachments: [],
-        streaming: false,
         createdAt: now,
-        updatedAt: now,
-      },
+      }),
     };
     const terminalEvent: ProviderAdapter.ProviderAdapterV2Event = {
       type: "turn.terminal",
@@ -266,7 +268,7 @@ it("routes only enrolled workflow members after the root turn ends", () => {
   assert.isFalse(
     RunExecutionService.routeProviderEvent(childCreated(memberId, earlyChild), identity, ended)[0],
   );
-  const coordinator: OrchestrationV2Subagent = {
+  const coordinator: OrchestrationV2Subagent = subagentFixture({
     id: NodeId.make("node:late-child:workflow"),
     threadId,
     runId: identity.runId,
@@ -275,22 +277,16 @@ it("routes only enrolled workflow members after the root turn ends", () => {
     createdBy: "agent",
     driver,
     providerInstanceId: ProviderInstanceId.make("codex"),
-    providerThreadId: null,
     childThreadId: earlyChild,
-    nativeTaskRef: null,
     prompt: "Review the code",
     title: "Review",
-    model: null,
     status: "running",
-    result: null,
-    startedAt: null,
-    completedAt: null,
     updatedAt: DateTime.makeUnsafe(0),
     workflow: {
       phases: [],
       agents: [{ index: 0, label: "Reviewer", state: "running", childThreadId: memberId }],
     },
-  };
+  });
   const [foreignAccepted, afterForeign] = RunExecutionService.routeProviderEvent(
     {
       type: "subagent.updated",
@@ -362,27 +358,23 @@ it("moves a child thread to the run that shows its subagent now", () => {
   const siblingChild = ThreadId.make("thread:handoff:sibling");
   const providerThreadOf = (childThreadId: ThreadId) =>
     ProviderThreadId.make(`provider-thread:${childThreadId}`);
-  const subagent = (childThreadId: ThreadId, runId: RunId): OrchestrationV2Subagent => ({
-    id: NodeId.make(`node:${childThreadId}`),
-    threadId,
-    runId,
-    parentNodeId: NodeId.make("node:handoff"),
-    origin: "provider_native",
-    createdBy: "agent",
-    driver,
-    providerInstanceId: ProviderInstanceId.make("codex"),
-    providerThreadId: providerThreadOf(childThreadId),
-    childThreadId,
-    nativeTaskRef: null,
-    prompt: "Work",
-    title: "Work",
-    model: null,
-    status: "running",
-    result: null,
-    startedAt: null,
-    completedAt: null,
-    updatedAt: DateTime.makeUnsafe(0),
-  });
+  const subagent = (childThreadId: ThreadId, runId: RunId): OrchestrationV2Subagent =>
+    subagentFixture({
+      id: NodeId.make(`node:${childThreadId}`),
+      threadId,
+      runId,
+      parentNodeId: NodeId.make("node:handoff"),
+      origin: "provider_native",
+      createdBy: "agent",
+      driver,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerThreadId: providerThreadOf(childThreadId),
+      childThreadId,
+      prompt: "Work",
+      title: "Work",
+      status: "running",
+      updatedAt: DateTime.makeUnsafe(0),
+    });
   const childMessage = (childThreadId: ThreadId) =>
     ({
       type: "message.updated",
@@ -4127,7 +4119,7 @@ function makeRunOwnedSubagentFixture(input: {
   readonly status: "running" | "interrupted";
 }): OrchestrationV2Subagent {
   const now = DateTime.makeUnsafe("2026-07-21T12:00:00.000Z");
-  return {
+  return subagentFixture({
     id: input.ids.subagentNodeId,
     threadId: input.ids.threadId,
     runId: input.ids.runId,
@@ -4136,7 +4128,6 @@ function makeRunOwnedSubagentFixture(input: {
     createdBy: "agent",
     driver: input.driver,
     providerInstanceId: input.providerInstanceId,
-    providerThreadId: null,
     childThreadId: input.childThreadId,
     nativeTaskRef: {
       driver: input.driver,
@@ -4145,13 +4136,10 @@ function makeRunOwnedSubagentFixture(input: {
     },
     prompt: "hold",
     title: "Live-test subagent hold",
-    model: null,
     status: input.status,
-    result: null,
     startedAt: now,
-    completedAt: null,
     updatedAt: now,
-  };
+  });
 }
 
 function makeRunOwnedSubagentTurnItemFixture(input: {
@@ -4162,7 +4150,7 @@ function makeRunOwnedSubagentTurnItemFixture(input: {
   readonly status: "running" | "interrupted";
 }): Extract<OrchestrationV2TurnItem, { type: "subagent" }> {
   const now = DateTime.makeUnsafe("2026-07-21T12:00:00.000Z");
-  return {
+  return turnItemFixture({
     id: input.ids.itemId,
     threadId: input.ids.threadId,
     runId: input.ids.runId,
@@ -4174,7 +4162,6 @@ function makeRunOwnedSubagentTurnItemFixture(input: {
       nativeId: `task:${input.ids.subagentNodeId}`,
       strength: "strong",
     },
-    parentItemId: null,
     ordinal: 3,
     status: input.status,
     title: "Live-test subagent hold",
@@ -4189,7 +4176,7 @@ function makeRunOwnedSubagentTurnItemFixture(input: {
     childThreadId: input.childThreadId,
     prompt: "hold",
     result: null,
-  };
+  });
 }
 
 function makeLinkedChildTurnItemFixture(input: {
@@ -4591,7 +4578,7 @@ it.effect.each([
         {
           type: "message.updated",
           driver,
-          message: {
+          message: messageFixture({
             createdBy: "agent",
             creationSource: "provider",
             id: MessageId.make(`message:${key}`),
@@ -4600,11 +4587,9 @@ it.effect.each([
             nodeId: ids.rootNodeId,
             role: "assistant",
             text,
-            attachments: [],
             streaming,
             createdAt: now,
-            updatedAt: now,
-          },
+          }),
         },
         {
           type: "turn_item.updated",
@@ -4881,20 +4866,17 @@ function streamedMessageEvent(input: {
   return {
     type: "message.updated",
     driver,
-    message: {
+    message: messageFixture({
       createdBy: input.role === "user" ? "user" : "agent",
       creationSource: "provider",
       id: MessageId.make(input.id),
       threadId: input.threadId,
       runId: input.runId,
-      nodeId: null,
       role: input.role,
       text: input.text,
-      attachments: [],
       streaming: input.streaming,
       createdAt: now,
-      updatedAt: now,
-    },
+    }),
   } as ProviderAdapter.ProviderAdapterV2Event;
 }
 

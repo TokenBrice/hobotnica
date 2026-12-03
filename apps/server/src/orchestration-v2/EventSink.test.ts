@@ -30,6 +30,11 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import {
+  events as testEvents,
+  runFixture,
+  threadFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const providerInstanceId = ProviderInstanceId.make("codex");
 const modelSelection: ModelSelection = {
@@ -42,33 +47,19 @@ function makeThread(
   now: DateTime.Utc,
   parentThreadId: ThreadId | null = null,
 ): OrchestrationV2AppThread {
-  return {
-    createdBy: "user",
-    creationSource: "web",
+  return threadFixture({
     id: threadId,
     projectId: ProjectId.make("project:event-sink-test"),
     title: `Thread ${threadId}`,
     providerInstanceId,
     modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
     lineage: {
       parentThreadId,
       relationshipToParent: parentThreadId === null ? null : "subagent",
       rootThreadId: parentThreadId ?? threadId,
     },
-    forkedFrom: null,
     createdAt: now,
-    updatedAt: now,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 function makeRun(
@@ -78,23 +69,18 @@ function makeRun(
   status: "starting" | "running",
   now: DateTime.Utc,
 ): OrchestrationV2Run {
-  return {
+  return runFixture({
     id,
     threadId,
-    ordinal: 1,
     providerInstanceId,
     modelSelection,
-    providerThreadId: null,
     userMessageId: MessageId.make(`message:${id}`),
-    rootNodeId: null,
     activeAttemptId,
     status,
     queuePosition: null,
     requestedAt: now,
     startedAt: status === "running" ? now : null,
-    completedAt: null,
-    contextHandoffId: null,
-  };
+  });
 }
 
 function makeTestEventSink(options: {
@@ -182,48 +168,43 @@ it.effect(
       yield* Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const seedEvents: ReadonlyArray<OrchestrationV2DomainEvent> = [
-          {
-            id: EventId.make("event:ledger-deadlock:parent"),
-            type: "thread.created",
+          testEvents.threadCreated({
+            id: "event:ledger-deadlock:parent",
             threadId: parentId,
             providerInstanceId,
             occurredAt: now,
             payload: makeThread(parentId, now),
-          },
-          {
-            id: EventId.make("event:ledger-deadlock:child-1"),
-            type: "thread.created",
+          }),
+          testEvents.threadCreated({
+            id: "event:ledger-deadlock:child-1",
             threadId: child1Id,
             providerInstanceId,
             occurredAt: now,
             payload: makeThread(child1Id, now, parentId),
-          },
-          {
-            id: EventId.make("event:ledger-deadlock:child-2"),
-            type: "thread.created",
+          }),
+          testEvents.threadCreated({
+            id: "event:ledger-deadlock:child-2",
             threadId: child2Id,
             providerInstanceId,
             occurredAt: now,
             payload: makeThread(child2Id, now, parentId),
-          },
-          {
-            id: EventId.make("event:ledger-deadlock:run-1:starting"),
-            type: "run.created",
+          }),
+          testEvents.runCreated({
+            id: "event:ledger-deadlock:run-1:starting",
             threadId: child1Id,
             runId: run1Id,
             providerInstanceId,
             occurredAt: now,
             payload: makeRun(run1Id, child1Id, attempt1Id, "starting", now),
-          },
-          {
-            id: EventId.make("event:ledger-deadlock:run-2:starting"),
-            type: "run.created",
+          }),
+          testEvents.runCreated({
+            id: "event:ledger-deadlock:run-2:starting",
             threadId: child2Id,
             runId: run2Id,
             providerInstanceId,
             occurredAt: now,
             payload: makeRun(run2Id, child2Id, attempt2Id, "starting", now),
-          },
+          }),
         ];
         yield* eventSink.write({ events: seedEvents });
 
@@ -251,15 +232,14 @@ it.effect(
             activeAttemptId: attempt1Id,
             expectedStatus: "starting",
             events: [
-              {
+              testEvents.runUpdated({
                 id: run1RunningEventId,
-                type: "run.updated",
                 threadId: child1Id,
                 runId: run1Id,
                 providerInstanceId,
                 occurredAt: now,
                 payload: makeRun(run1Id, child1Id, attempt1Id, "running", now),
-              },
+              }),
             ],
           })
           .pipe(Effect.forkDetach);
@@ -272,15 +252,14 @@ it.effect(
             activeAttemptId: attempt2Id,
             expectedStatus: "starting",
             events: [
-              {
+              testEvents.runUpdated({
                 id: run2RunningEventId,
-                type: "run.updated",
                 threadId: child2Id,
                 runId: run2Id,
                 providerInstanceId,
                 occurredAt: now,
                 payload: makeRun(run2Id, child2Id, attempt2Id, "running", now),
-              },
+              }),
             ],
           })
           .pipe(Effect.forkDetach);
@@ -336,48 +315,43 @@ it.effect(
         const eventSink = yield* EventSink.EventSinkV2;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make("event:ledger-batch:parent"),
-              type: "thread.created",
+            testEvents.threadCreated({
+              id: "event:ledger-batch:parent",
               threadId: parentId,
               providerInstanceId,
               occurredAt: now,
               payload: makeThread(parentId, now),
-            },
-            {
-              id: EventId.make("event:ledger-batch:child-1"),
-              type: "thread.created",
+            }),
+            testEvents.threadCreated({
+              id: "event:ledger-batch:child-1",
               threadId: child1Id,
               providerInstanceId,
               occurredAt: now,
               payload: makeThread(child1Id, now, parentId),
-            },
-            {
-              id: EventId.make("event:ledger-batch:child-2"),
-              type: "thread.created",
+            }),
+            testEvents.threadCreated({
+              id: "event:ledger-batch:child-2",
               threadId: child2Id,
               providerInstanceId,
               occurredAt: now,
               payload: makeThread(child2Id, now, parentId),
-            },
-            {
-              id: EventId.make("event:ledger-batch:run-1:starting"),
-              type: "run.created",
+            }),
+            testEvents.runCreated({
+              id: "event:ledger-batch:run-1:starting",
               threadId: child1Id,
               runId: run1Id,
               providerInstanceId,
               occurredAt: now,
               payload: makeRun(run1Id, child1Id, attempt1Id, "starting", now),
-            },
-            {
-              id: EventId.make("event:ledger-batch:run-2:starting"),
-              type: "run.created",
+            }),
+            testEvents.runCreated({
+              id: "event:ledger-batch:run-2:starting",
               threadId: child2Id,
               runId: run2Id,
               providerInstanceId,
               occurredAt: now,
               payload: makeRun(run2Id, child2Id, attempt2Id, "starting", now),
-            },
+            }),
           ],
         });
 
@@ -401,15 +375,14 @@ it.effect(
           .withProviderBatch(
             eventSink.write({
               events: [
-                {
+                testEvents.runUpdated({
                   id: run1RunningEventId,
-                  type: "run.updated",
                   threadId: child1Id,
                   runId: run1Id,
                   providerInstanceId,
                   occurredAt: now,
                   payload: makeRun(run1Id, child1Id, attempt1Id, "running", now),
-                },
+                }),
               ],
             }),
           )
@@ -419,15 +392,14 @@ it.effect(
         const second = yield* eventSink
           .write({
             events: [
-              {
+              testEvents.runUpdated({
                 id: run2RunningEventId,
-                type: "run.updated",
                 threadId: child2Id,
                 runId: run2Id,
                 providerInstanceId,
                 occurredAt: now,
                 payload: makeRun(run2Id, child2Id, attempt2Id, "running", now),
-              },
+              }),
             ],
           })
           .pipe(Effect.forkDetach);

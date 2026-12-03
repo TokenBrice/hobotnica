@@ -34,6 +34,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { commands, turnItemFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const providerInstanceId = ProviderInstanceId.make("codex-restart-test");
@@ -303,20 +304,16 @@ it.live("retries a failed selection restart session open before completing", () 
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const eventSink = yield* EventSink.EventSinkV2;
 
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("command:selection-restart:create"),
-        threadId,
-        projectId: ProjectId.make("project:selection-restart"),
-        title: "Selection restart",
-        modelSelection: initialSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("command:selection-restart:create"),
+          threadId,
+          projectId: ProjectId.make("project:selection-restart"),
+          title: "Selection restart",
+          modelSelection: initialSelection,
+          worktreePath: cwd,
+        }),
+      );
       const running = yield* eventSink
         .stream({
           threadId,
@@ -331,18 +328,15 @@ it.live("retries a failed selection restart session open before completing", () 
           Stream.runDrain,
           Effect.forkScoped,
         );
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("command:selection-restart:first"),
-        threadId,
-        messageId: MessageId.make("message:selection-restart:first"),
-        text: "first",
-        attachments: [],
-        modelSelection: initialSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("command:selection-restart:first"),
+          threadId,
+          messageId: MessageId.make("message:selection-restart:first"),
+          text: "first",
+          modelSelection: initialSelection,
+        }),
+      );
       yield* Fiber.join(running);
       yield* worker.drain();
       const activeProjection = yield* orchestrator.getThreadProjection(threadId);
@@ -366,18 +360,16 @@ it.live("retries a failed selection restart session open before completing", () 
           Stream.runDrain,
           Effect.forkScoped,
         );
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("command:selection-restart:second"),
-        threadId,
-        messageId: MessageId.make("message:selection-restart:second"),
-        text: "second",
-        attachments: [],
-        modelSelection: replacementSelection,
-        dispatchMode: { type: "restart_active", targetRunId: activeRunId },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("command:selection-restart:second"),
+          threadId,
+          messageId: MessageId.make("message:selection-restart:second"),
+          text: "second",
+          modelSelection: replacementSelection,
+          dispatchMode: { type: "restart_active", targetRunId: activeRunId },
+        }),
+      );
       yield* Fiber.join(completed);
       yield* worker.drain();
       return {
@@ -486,7 +478,7 @@ it.live.each(["pooled", "exclusive"] as const)(
                         yield* Queue.offer(toolEvents, {
                           type: "turn_item.updated",
                           driver,
-                          turnItem: {
+                          turnItem: turnItemFixture({
                             id: handoffToolId,
                             type: "dynamic_tool",
                             threadId: turn.threadId,
@@ -494,8 +486,6 @@ it.live.each(["pooled", "exclusive"] as const)(
                             nodeId: turn.rootNodeId,
                             providerThreadId: turn.providerThread.id,
                             providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
-                            nativeItemRef: null,
-                            parentItemId: null,
                             ordinal: 1,
                             status: "running",
                             title: "t3_worktree_handoff",
@@ -505,7 +495,7 @@ it.live.each(["pooled", "exclusive"] as const)(
                             startedAt: now,
                             completedAt: null,
                             updatedAt: now,
-                          },
+                          }),
                         });
                       }),
                     interruptTurn: () => Effect.die("an exclusive handoff must not interrupt"),
@@ -519,20 +509,16 @@ it.live.each(["pooled", "exclusive"] as const)(
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const eventSink = yield* EventSink.EventSinkV2;
 
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:workspace-handoff:create"),
-          threadId,
-          projectId: ProjectId.make("project:workspace-handoff"),
-          title: "Workspace handoff",
-          modelSelection: initialSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("command:workspace-handoff:create"),
+            threadId,
+            projectId: ProjectId.make("project:workspace-handoff"),
+            title: "Workspace handoff",
+            modelSelection: initialSelection,
+            worktreePath: cwd,
+          }),
+        );
         const running = yield* eventSink
           .stream({
             threadId,
@@ -548,18 +534,15 @@ it.live.each(["pooled", "exclusive"] as const)(
             Stream.runDrain,
             Effect.forkScoped,
           );
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:workspace-handoff:first"),
-          threadId,
-          messageId: MessageId.make("message:workspace-handoff:first"),
-          text: "move to a worktree",
-          attachments: [],
-          modelSelection: initialSelection,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:workspace-handoff:first"),
+            threadId,
+            messageId: MessageId.make("message:workspace-handoff:first"),
+            text: "move to a worktree",
+            modelSelection: initialSelection,
+          }),
+        );
         yield* Fiber.join(running);
         yield* worker.drain();
 
@@ -689,48 +672,39 @@ it.live("Stop during a restart interrupts the turn the restart could not stop", 
         Stream.runDrain,
         Effect.forkScoped({ startImmediately: true }),
       );
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("command:selection-restart-stop:create"),
-        threadId,
-        projectId: ProjectId.make("project:selection-restart-stop"),
-        title: "Stop during restart",
-        modelSelection: initialSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("command:selection-restart-stop:first"),
-        threadId,
-        messageId: MessageId.make("message:selection-restart-stop:first"),
-        text: "first",
-        attachments: [],
-        modelSelection: initialSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("command:selection-restart-stop:create"),
+          threadId,
+          projectId: ProjectId.make("project:selection-restart-stop"),
+          title: "Stop during restart",
+          modelSelection: initialSelection,
+          worktreePath: cwd,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("command:selection-restart-stop:first"),
+          threadId,
+          messageId: MessageId.make("message:selection-restart-stop:first"),
+          text: "first",
+          modelSelection: initialSelection,
+        }),
+      );
       yield* worker.drain();
       yield* Fiber.join(running);
       const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
 
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("command:selection-restart-stop:steer"),
-        threadId,
-        messageId: MessageId.make("message:selection-restart-stop:steer"),
-        text: "Are you still going?",
-        attachments: [],
-        modelSelection: initialSelection,
-        dispatchMode: { type: "restart_active", targetRunId: runId },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("command:selection-restart-stop:steer"),
+          threadId,
+          messageId: MessageId.make("message:selection-restart-stop:steer"),
+          text: "Are you still going?",
+          modelSelection: initialSelection,
+          dispatchMode: { type: "restart_active", targetRunId: runId },
+        }),
+      );
       yield* orchestrator.dispatch({
         type: "run.interrupt",
         commandId: CommandId.make("command:selection-restart-stop:stop"),
@@ -793,37 +767,30 @@ it.live(
               Stream.runDrain,
               Effect.forkScoped,
             );
-            yield* orchestrator.dispatch({
-              type: "message.dispatch",
-              createdBy: "user",
-              creationSource: "web",
-              commandId: CommandId.make(`${name}:${step}`),
-              threadId,
-              messageId: MessageId.make(`${name}:${step}`),
-              text: step,
-              attachments: [],
-              modelSelection,
-              dispatchMode: { type: "start_immediately" },
-            });
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`${name}:${step}`),
+                threadId,
+                messageId: MessageId.make(`${name}:${step}`),
+                text: step,
+                modelSelection,
+              }),
+            );
             yield* worker.drain();
             yield* Fiber.join(terminal);
             yield* worker.drain();
             return yield* orchestrator.getThreadProjection(threadId);
           });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${name}:create`),
-          threadId,
-          projectId: ProjectId.make(`project:${name}`),
-          title: name,
-          modelSelection: seedSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${name}:create`),
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            title: name,
+            modelSelection: seedSelection,
+            worktreePath: cwd,
+          }),
+        );
         const first = yield* dispatch("first", seedSelection);
         const liveSession = first.providerSessions.find(
           (session) => session.status !== "stopped" && session.status !== "error",
@@ -1000,20 +967,16 @@ it.live.each(accountSwitchModes)(
           ...initialSelection,
           model: active ? initialSelection.model : "complete",
         };
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${name}:create`),
-          threadId,
-          projectId: ProjectId.make(`project:${name}`),
-          title: name,
-          modelSelection: selection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${name}:create`),
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            title: name,
+            modelSelection: selection,
+            worktreePath: cwd,
+          }),
+        );
         const dispatch = (step: string, modelSelection: ModelSelection, targetRunId?: RunId) =>
           Effect.gen(function* () {
             const terminal = yield* orchestrator.streamDomainEvents.pipe(
@@ -1026,21 +989,19 @@ it.live.each(accountSwitchModes)(
               Stream.runDrain,
               Effect.forkScoped,
             );
-            yield* orchestrator.dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make(`${name}:${step}`),
-              threadId,
-              messageId: MessageId.make(`${name}:${step}`),
-              text: step,
-              attachments: [],
-              modelSelection,
-              dispatchMode:
-                targetRunId === undefined
-                  ? { type: "start_immediately" }
-                  : { type: "restart_active", targetRunId },
-              createdBy: "user",
-              creationSource: "web",
-            });
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`${name}:${step}`),
+                threadId,
+                messageId: MessageId.make(`${name}:${step}`),
+                text: step,
+                modelSelection,
+                dispatchMode:
+                  targetRunId === undefined
+                    ? { type: "start_immediately" }
+                    : { type: "restart_active", targetRunId },
+              }),
+            );
             yield* worker.drain();
             yield* Fiber.join(terminal);
             yield* worker.drain();

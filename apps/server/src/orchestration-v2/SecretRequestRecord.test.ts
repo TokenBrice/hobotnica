@@ -26,6 +26,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { commands, providerThreadFixture, runFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -72,20 +73,15 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-secret-request-record"),
-      threadId,
-      projectId,
-      title: "Secret request record",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-secret-request-record"),
+        threadId,
+        projectId,
+        title: "Secret request record",
+        modelSelection,
+      }),
+    );
     yield* projections.apply({
       id: EventId.make("secret-request-record:session"),
       type: "provider-session.attached",
@@ -109,33 +105,27 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
       type: "provider-thread.updated",
       threadId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: providerThreadId,
         driver: adapter.driver,
         providerInstanceId: instanceId,
         providerSessionId: sessionId,
         appThreadId: threadId,
-        ownerNodeId: null,
         nativeThreadRef: { driver: adapter.driver, nativeId: "native-thread", strength: "strong" },
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-      },
+      }),
     });
     yield* projections.apply({
       id: EventId.make("secret-request-record:run"),
       type: "run.created",
       threadId,
       occurredAt: now,
-      payload: {
+      payload: runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId: instanceId,
         modelSelection,
         providerThreadId,
@@ -145,9 +135,7 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
         status: "running",
         requestedAt: now,
         startedAt: now,
-        completedAt: null,
-        contextHandoffId: null,
-      },
+      }),
     });
     yield* projections.apply({
       id: EventId.make("secret-request-record:attempt-1"),
@@ -257,10 +245,9 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
       type: "run.updated",
       threadId,
       occurredAt: now,
-      payload: {
+      payload: runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId: instanceId,
         modelSelection,
         providerThreadId,
@@ -270,9 +257,7 @@ it.effect("closes a secret card recorded under an earlier root after a steering 
         status: "starting",
         requestedAt: now,
         startedAt: now,
-        completedAt: null,
-        contextHandoffId: null,
-      },
+      }),
     });
     yield* projections.apply({
       id: EventId.make("secret-request-record:attempt-2"),

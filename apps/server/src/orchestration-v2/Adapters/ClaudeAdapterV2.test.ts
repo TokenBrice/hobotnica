@@ -178,6 +178,7 @@ import {
   materializeFixtureInput,
   projectionFor,
 } from "../testkit/fixtures/shared.ts";
+import { providerThreadFixture, threadFixture } from "../testkit/OrchestrationBuilders.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
   const sdk = await importOriginal<typeof ClaudeSdk>();
@@ -263,33 +264,15 @@ function makeClaudeTestAppThread(input: {
   readonly now: DateTime.Utc;
   readonly title?: string;
 }): OrchestrationV2AppThread {
-  return {
-    createdBy: "user",
-    creationSource: "web",
+  return threadFixture({
     id: input.threadId,
     projectId: ProjectId.make(`project-${input.threadId}`),
     title: input.title ?? "Claude attachment test",
     providerInstanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
     modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
     activeProviderThreadId: input.providerThread.id,
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: input.threadId,
-    },
-    forkedFrom: null,
     createdAt: input.now,
-    updatedAt: input.now,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 function makeClaudeTestTurnInput(input: {
@@ -3298,9 +3281,7 @@ describe("ClaudeAdapterV2 native fork", () => {
       assert.equal(forkedProviderThread.forkedFrom?.providerTurnId, providerTurnId);
 
       yield* runtime.startTurn({
-        appThread: {
-          createdBy: "user",
-          creationSource: "web",
+        appThread: threadFixture({
           id: targetThreadId,
           projectId: ProjectId.make("project-claude-fork-target"),
           title: "Claude fork target",
@@ -3309,25 +3290,14 @@ describe("ClaudeAdapterV2 native fork", () => {
             instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
             model: "claude-sonnet-4-6",
           },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
           activeProviderThreadId: forkedProviderThread.id,
           lineage: {
             parentThreadId: sourceThreadId,
             relationshipToParent: "fork",
             rootThreadId: sourceThreadId,
           },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
         threadId: targetThreadId,
         runId: RunId.make("run-claude-fork-target"),
         runOrdinal: 1,
@@ -3622,7 +3592,7 @@ describe("ClaudeAdapterV2 native session identity", () => {
                 threadId,
                 modelSelection: CLAUDE_TEST_MODEL_SELECTION,
                 runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
-                providerThread: {
+                providerThread: providerThreadFixture({
                   id: idAllocator.derive.providerThread({
                     driver: CLAUDE_PROVIDER,
                     providerInstanceId: CLAUDE_DEFAULT_INSTANCE_ID,
@@ -3630,26 +3600,18 @@ describe("ClaudeAdapterV2 native session identity", () => {
                   }),
                   driver: CLAUDE_PROVIDER,
                   providerInstanceId: CLAUDE_DEFAULT_INSTANCE_ID,
-                  providerSessionId: null,
                   appThreadId: threadId,
-                  ownerNodeId: null,
                   nativeThreadRef: {
                     driver: CLAUDE_PROVIDER,
                     nativeId: importedNativeThreadId,
                     strength: "strong",
                   },
-                  nativeConversationHeadRef: null,
                   status: "not_loaded",
-                  firstRunOrdinal: null,
-                  lastRunOrdinal: null,
-                  handoffIds: [],
-                  forkedFrom: null,
                   contextUsage: null,
                   nativeMetadata: null,
                   goal: null,
                   createdAt: now,
-                  updatedAt: now,
-                },
+                }),
               });
         yield* runtime.startTurn(
           makeClaudeTestTurnInput({

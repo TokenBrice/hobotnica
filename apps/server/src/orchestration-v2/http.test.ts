@@ -5,7 +5,6 @@ import {
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   EnvironmentId,
-  EventId,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   OrchestrationV2AppThread,
@@ -45,6 +44,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { events } from "./testkit/OrchestrationBuilders.ts";
 
 class TranscriptTestApi extends HttpApi.make("environment").add(
   EnvironmentHttpApi.groups.orchestration,
@@ -144,13 +144,12 @@ const serveOrchestrationHttp = (
     const eventSink = Context.get(services, EventSinkV2);
     yield* eventSink.write({
       events: [
-        {
-          id: EventId.make("create-source"),
-          type: "thread.created",
+        events.threadCreated({
+          id: "create-source",
           threadId: thread.id,
           occurredAt: now,
           payload: thread,
-        },
+        }),
       ],
     });
     const routes = HttpApiBuilder.layer(TranscriptTestApi).pipe(
@@ -253,13 +252,14 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
       (yield* decodeTranscript(yield* Effect.promise(() => emptyResponse.json()))).items,
     ).toEqual([]);
     yield* eventSink.write({
-      events: items.map((item) => ({
-        id: EventId.make(`create-${item.id}`),
-        type: "turn-item.updated" as const,
-        threadId: thread.id,
-        occurredAt: now,
-        payload: item,
-      })),
+      events: items.map((item) =>
+        events.turnItemUpdated({
+          id: `create-${item.id}`,
+          threadId: thread.id,
+          occurredAt: now,
+          payload: item,
+        }),
+      ),
     });
 
     const response = yield* read(thread.id);
@@ -287,16 +287,15 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
     ] as const) {
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make(`boundary-${expectedStatus}`),
-            type: "turn-item.updated",
+          events.turnItemUpdated({
+            id: `boundary-${expectedStatus}`,
             threadId: thread.id,
             occurredAt: now,
             payload: {
               ...items.find((item) => item.type === "command_execution")!,
               output: boundaryOutput + suffix,
             },
-          },
+          }),
         ],
       });
       const response = yield* read(thread.id);
@@ -355,13 +354,12 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
     // The export leaves a rolled back run out, so its output cannot reject it.
     yield* eventSink.write({
       events: [
-        {
-          id: EventId.make("create-rolled-back-run"),
-          type: "run.created",
+        events.runCreated({
+          id: "create-rolled-back-run",
           threadId: thread.id,
           occurredAt: now,
           payload: rolledBackRun,
-        },
+        }),
       ],
     });
     yield* sql`
@@ -389,13 +387,14 @@ it.effect("streams the full snapshot with the endpoint's errors", () =>
   Effect.gen(function* () {
     const { services, eventSink, handler } = yield* serveOrchestrationHttp(() => true);
     yield* eventSink.write({
-      events: items.map((item) => ({
-        id: EventId.make(`create-${item.id}`),
-        type: "turn-item.updated" as const,
-        threadId: thread.id,
-        occurredAt: now,
-        payload: item,
-      })),
+      events: items.map((item) =>
+        events.turnItemUpdated({
+          id: `create-${item.id}`,
+          threadId: thread.id,
+          occurredAt: now,
+          payload: item,
+        }),
+      ),
     });
     const read = (serve: typeof handler, threadId: ThreadId) =>
       Effect.promise(() =>
@@ -462,9 +461,8 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
     yield* eventSink.write({
       events: Array.from({ length: 26 }, (_, index) => {
         const id = ThreadId.make(`settled-${index}`);
-        return {
-          id: EventId.make(`create-${id}`),
-          type: "thread.created" as const,
+        return events.threadCreated({
+          id: `create-${id}`,
           threadId: id,
           occurredAt: now,
           payload: {
@@ -474,7 +472,7 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
             settledOverride: "settled" as const,
             settledAt: DateTime.makeUnsafe(Date.UTC(2026, 8, 1 + index)),
           },
-        };
+        });
       }),
     });
     const shell = (query: string) =>

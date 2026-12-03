@@ -28,6 +28,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { commands } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const adapter = {
@@ -152,20 +153,16 @@ const renameRacingTheUser = (threadId: ThreadId, userRaises: boolean) =>
 const createSupervisedThread = (threadId: ThreadId) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make(`create:${threadId}`),
-      threadId,
-      projectId: ProjectId.make("project:mcp-race"),
-      title: "Before",
-      modelSelection: { instanceId, model: "gpt-5" },
-      runtimeMode: "approval-required",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId: ProjectId.make("project:mcp-race"),
+        title: "Before",
+        modelSelection: { instanceId, model: "gpt-5" },
+        runtimeMode: "approval-required",
+      }),
+    );
   });
 
 it.layer(layerOrchestrator)("writesThreads against a mode raise", (it) => {

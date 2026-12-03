@@ -18,6 +18,16 @@ import { applyOlderSettledThreadsPage, createInitialShellState } from "../state/
 import { CommandPalette } from "./CommandPalette.tsx";
 import { ContextMenu } from "./ContextMenu.tsx";
 import { NavRail } from "./NavRail.tsx";
+import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import { NeedsYouTray } from "./NeedsYouTray.tsx";
+import {
+  T0 as FIXTURE_T0,
+  makeProject as fixtureMakeProject,
+  makeProjection,
+  makeTelemetryEntry as fixtureMakeTelemetryEntry,
+  makeThreadShell,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
 
 function NavRailWithContextMenu({
   searchInputRef,
@@ -2732,5 +2742,339 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 205 }));
     });
     expect(dispatchCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  it("NavRail colors ArmMeter segments per active child provider and NeedsYouTray auto-expands on focusNeedsYouNonce", async () => {
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": fixtureMakeProject() },
+      threadsById: {
+        "thread-1": makeThreadShell("thread-1", {
+          title: "Multi-provider fleet",
+          activeSubagentCount: 2,
+        }),
+      },
+    };
+    const subagentTelemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-codex": fixtureMakeTelemetryEntry(
+        {
+          key: "child-codex",
+          subagentId: "sub-codex",
+          owningThreadId: "thread-1",
+          providerDriver: "codex",
+          providerInstanceId: "codex",
+          startedAtMs: 1_700_000_001_000,
+        },
+        1_700_000_000_000,
+      ),
+      "child-claude": fixtureMakeTelemetryEntry(
+        {
+          key: "child-claude",
+          subagentId: "sub-claude",
+          owningThreadId: "thread-1",
+          providerDriver: "claudeAgent",
+          providerInstanceId: "claudeAgent",
+          startedAtMs: 1_700_000_002_000,
+        },
+        1_700_000_000_000,
+      ),
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "thread-1",
+      subagentTelemetryByKey,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const activeBadge = container.querySelector('[aria-label="2 active subagents"]');
+    expect(activeBadge).not.toBeNull();
+    expect(activeBadge?.textContent).toContain("2");
+
+    // NeedsYouTray expands and focuses when focusNeedsYouNonce increments.
+    const projection = makeProjection("thread-1", {
+      runtimeRequests: [
+        {
+          id: "req-focus-1",
+          nodeId: "node-1",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-1" },
+          createdAt: FIXTURE_T0,
+          resolvedAt: null,
+        },
+      ],
+      turnItems: [
+        {
+          id: "item-focus-1",
+          type: "approval_request",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: "Approve build step",
+          startedAt: FIXTURE_T0,
+          completedAt: null,
+          updatedAt: FIXTURE_T0,
+          requestId: "req-focus-1",
+          requestKind: "command",
+          prompt: "vp build",
+        },
+      ],
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      },
+      focusNeedsYouNonce: 0,
+    });
+
+    act(() => {
+      root.render(<NeedsYouTray threadId="thread-1" />);
+    });
+
+    const collapseBtn = container.querySelector<HTMLButtonElement>(
+      'button[data-tray-collapse="true"]',
+    );
+    expect(collapseBtn).not.toBeNull();
+    act(() => {
+      collapseBtn!.click();
+    });
+    expect(collapseBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).not.toContain("Approve build step");
+
+    vi.useFakeTimers();
+    await act(async () => {
+      useCockpitStore.getState().requestFocusNeedsYou();
+      vi.runAllTimers();
+      await Promise.resolve();
+    });
+
+    expect(collapseBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("Approve build step");
+  });
+
+  it("NavRail renders ProjectSwitcher filter, ProjectMonogram headers, ProviderIcon rows, and compact 2-button Footer Dock", async () => {
+    await import("./ProjectSwitcher.tsx");
+    const onStartDraft = vi.fn();
+    const openAddProjectModal = vi.fn();
+    const openSettingsModal = vi.fn();
+
+    const fixtureMakeProvider = (
+      instanceId: string,
+      driver: string,
+      displayName: string,
+      status: WireProviderStatus["status"],
+      enabled = true,
+    ): WireProviderStatus => ({
+      instanceId,
+      driver,
+      displayName,
+      enabled,
+      status,
+      installed: true,
+      version: "1.0.0",
+      checkedAt: FIXTURE_T0,
+      auth: { status: status === "ready" ? "authenticated" : "unauthenticated" },
+      models: [],
+      slashCommands: [],
+      skills: [],
+    });
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-alpha": fixtureMakeProject({ id: "proj-alpha", title: "Alpha Repo" }),
+        "proj-beta": fixtureMakeProject({ id: "proj-beta", title: "Beta Repo" }),
+      },
+      threadsById: {
+        "thread-a1": makeThreadShell("thread-a1", {
+          projectId: "proj-alpha",
+          title: "Alpha Active",
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        }),
+        "thread-a2": makeThreadShell("thread-a2", {
+          projectId: "proj-alpha",
+          title: "Alpha Settled",
+          settledAt: FIXTURE_T0,
+        }),
+        "thread-b1": makeThreadShell("thread-b1", {
+          projectId: "proj-beta",
+          title: "Beta Active",
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      selectedProjectFilterId: null,
+      providers: [
+        fixtureMakeProvider("codex", "codex", "Codex", "ready"),
+        fixtureMakeProvider("claudeAgent", "claudeAgent", "Claude", "ready"),
+        fixtureMakeProvider("antigravity", "antigravity", "Antigravity", "warning"),
+        fixtureMakeProvider("glm-acp", "acpRegistry", "GLM", "disabled", false),
+      ],
+      openAddProjectModal,
+      openSettingsModal,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    await act(async () => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={onStartDraft} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Thread rows render ProjectFavicon/ProjectMonogram and crisp ProviderIcon SVGs in a flat list.
+    expect(
+      container.querySelectorAll('[data-slot="project-monogram"]').length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector('[data-provider-icon="codex"]')).not.toBeNull();
+    expect(container.querySelector('[data-provider-icon="claude"]')).not.toBeNull();
+
+    // Project scope popover exposes "+ Add project" and scopes active/settled lists to Alpha Repo.
+    const filterTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Filter by project"]',
+    );
+    expect(filterTrigger).not.toBeNull();
+    act(() => {
+      filterTrigger!.click();
+    });
+    const addProjectOption = Array.from(container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Add project"),
+    ) as HTMLButtonElement | undefined;
+    expect(addProjectOption).toBeDefined();
+    act(() => {
+      addProjectOption!.click();
+    });
+    expect(openAddProjectModal).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      filterTrigger!.click();
+    });
+    const alphaOption = Array.from(container.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes("Alpha Repo"),
+    ) as HTMLButtonElement | undefined;
+    expect(alphaOption).toBeDefined();
+    act(() => {
+      alphaOption!.click();
+    });
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBe("proj-alpha");
+    expect(container.textContent).toContain("Alpha Active");
+    expect(container.textContent).not.toContain("Beta Active");
+
+    // Compose button forwards scoped project ID to onStartDraft.
+    const composeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New thread"]',
+    );
+    expect(composeBtn).not.toBeNull();
+    act(() => {
+      composeBtn!.click();
+    });
+    expect(onStartDraft).toHaveBeenCalledWith("proj-alpha");
+
+    // Expanding bottom Settled shelf keeps Alpha Repo scope active.
+    const settledToggle = Array.from(container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Settled"),
+    ) as HTMLButtonElement | undefined;
+    expect(settledToggle).toBeDefined();
+    act(() => {
+      settledToggle!.click();
+    });
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBe("proj-alpha");
+    expect(container.textContent).toContain("Alpha Settled");
+
+    // Slimmer 2-button footer dock: Settings opens Providers when a provider needs attention (and shows the warning dot).
+    const settingsBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open settings, provider needs attention"]',
+    );
+    expect(settingsBtn).not.toBeNull();
+    act(() => {
+      settingsBtn!.click();
+    });
+    expect(openSettingsModal).toHaveBeenCalledWith("providers");
+  });
+
+  it("NavRail keeps Needs You badge clear of bottom-right hover actions and preserves focus when toggling Delete confirmation", () => {
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": fixtureMakeProject() },
+      threadsById: {
+        "thread-1": makeThreadShell("thread-1", {
+          title: "Blocked Thread",
+          pendingOperatorActionCount: 2,
+          pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: FIXTURE_T0 },
+        }),
+      },
+    };
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "thread-1",
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
+    });
+
+    const actionsStrip = container.querySelector<HTMLDivElement>(
+      '[data-thread-row-actions="true"]',
+    );
+    expect(actionsStrip).not.toBeNull();
+    expect(actionsStrip?.className).toContain("focus-within:opacity-100");
+    expect(actionsStrip?.className).toContain("focus-within:pointer-events-auto");
+    expect(actionsStrip?.className).not.toContain("group-focus-within");
+    expect(actionsStrip?.className).toContain("top-2");
+    expect(actionsStrip?.className).not.toContain("top-1/2");
+
+    // Clicking Trash moves focus into the delete confirmation controls instead of dropping to document.body.
+    const trashBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delete thread"]',
+    );
+    expect(trashBtn).not.toBeNull();
+    act(() => {
+      trashBtn!.focus();
+      trashBtn!.click();
+    });
+    const confirmStrip = container.querySelector<HTMLDivElement>(
+      '[data-thread-delete-confirm="true"]',
+    );
+    expect(confirmStrip).not.toBeNull();
+    expect(confirmStrip?.className).toContain("top-2");
+    expect(confirmStrip?.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
+
+    // Cancelling delete returns focus cleanly back to the Trash trigger.
+    act(() => {
+      (document.activeElement as HTMLButtonElement).click();
+    });
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Delete thread");
   });
 });

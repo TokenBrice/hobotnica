@@ -21,6 +21,7 @@ import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { QueueTray } from "./QueueTray.tsx";
 import { WorktreeSetupStrip } from "./WorktreeSetupStrip.tsx";
+import { makeProjection, makeThreadShell } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:02:00.000Z";
@@ -63,47 +64,7 @@ function makeClaudeProvider(): WireProviderStatus {
 }
 
 function makeBaseProjection(): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: "thread-1",
-      projectId: "proj-1",
-      title: "Cockpit Test",
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: "main",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-  };
+  return makeProjection("thread-1", {}, { title: "Cockpit Test", branch: "main" });
 }
 
 // The tray mounts only the selected card until a person opens "Show all".
@@ -605,25 +566,12 @@ describe("cockpit core MVP components", () => {
       return { item: null };
     });
 
-    const childThread: WireOrchestrationV2ThreadShell = {
+    const childThread: WireOrchestrationV2ThreadShell = makeThreadShell("thread-child-1", {
+      title: "Worker A",
       createdBy: "agent",
       creationSource: "provider",
-      id: "thread-child-1",
-      projectId: "proj-1",
-      title: "Worker A",
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
       runtimeMode: "approval-required",
-      interactionMode: "default",
       branch: "main",
-      worktreePath: null,
-      lineage: {
-        parentThreadId: "thread-1",
-        relationshipToParent: "subagent",
-        rootThreadId: "thread-1",
-      },
-      forkedFrom: null,
-      activeProviderThreadId: null,
       latestRunId: "run-child-1",
       activeRunId: "run-child-1",
       status: "waiting",
@@ -632,18 +580,14 @@ describe("cockpit core MVP components", () => {
         kind: "command",
         createdAt: T0,
       },
-      latestVisibleMessage: null,
-      latestUserMessageAt: null,
-      hasActionableProposedPlan: false,
       itemCount: 1,
       visibleItemCount: 1,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      deletedAt: null,
-    };
+      lineage: {
+        parentThreadId: "thread-1",
+        relationshipToParent: "subagent",
+        rootThreadId: "thread-1",
+      },
+    });
 
     const projection: WireOrchestrationV2ThreadProjection = {
       ...makeBaseProjection(),

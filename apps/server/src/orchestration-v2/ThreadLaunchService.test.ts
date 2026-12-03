@@ -75,6 +75,7 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { commands } from "./testkit/OrchestrationBuilders.ts";
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -686,17 +687,15 @@ it.effect.each([" /COMPACT "])(
         );
         const commandId = CommandId.make("compact-title-conversation");
         const messageId = MessageId.make("compact-title-conversation-message");
-        yield* threads.dispatch({
-          type: "message.dispatch",
-          commandId,
-          threadId: launched.threadId,
-          messageId,
-          createdBy: "user",
-          creationSource: "web",
-          text: "Fix the failing parser",
-          attachments: [],
-          dispatchMode: { type: "defer_start" },
-        });
+        yield* threads.dispatch(
+          commands.messageDispatch({
+            commandId,
+            threadId: launched.threadId,
+            messageId,
+            text: "Fix the failing parser",
+            dispatchMode: { type: "defer_start" },
+          }),
+        );
         assert.equal(
           (yield* threads.getThreadProjection(launched.threadId)).thread.titleRegeneration
             ?.requestId,
@@ -768,17 +767,15 @@ it.effect("keeps native maintenance commands out of steering and restart message
         const targetRun = before.runs[0];
         if (targetRun === undefined) return yield* Effect.die("Launch must create a run");
         const commandId = CommandId.make(`${scenario.name}:message`);
-        const dispatch = threads.dispatch({
-          type: "message.dispatch",
-          commandId,
-          threadId: launched.threadId,
-          messageId: MessageId.make(`${scenario.name}:message`),
-          createdBy: "user",
-          creationSource: "web",
-          text: scenario.next,
-          attachments: [],
-          dispatchMode: { type: scenario.mode, targetRunId: targetRun.id },
-        });
+        const dispatch = threads.dispatch(
+          commands.messageDispatch({
+            commandId,
+            threadId: launched.threadId,
+            messageId: MessageId.make(`${scenario.name}:message`),
+            text: scenario.next,
+            dispatchMode: { type: scenario.mode, targetRunId: targetRun.id },
+          }),
+        );
         if (scenario.mode === "steer_active") {
           yield* dispatch;
           const queued = (yield* threads.getThreadProjection(launched.threadId)).runs[1];
@@ -905,20 +902,15 @@ it.effect("a rejected initial message leaves no title change and no new thread",
       const threads = yield* ThreadManagement.ThreadManagementService;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const threadId = ThreadId.make("thread:launch:reused-title-failure");
-      yield* threads.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("command:launch:reused-title-failure:create"),
-        threadId,
-        projectId,
-        title: "Original title",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* threads.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("command:launch:reused-title-failure:create"),
+          threadId,
+          projectId,
+          title: "Original title",
+          modelSelection,
+        }),
+      );
 
       const commandId = CommandId.make("command:launch:reused-title-failure");
       const failed = yield* launches
@@ -1829,31 +1821,30 @@ it.effect.each(["existing strategy", "reserved replay"] as const)(
           message: "Review the admitted commit",
           workspace: workspaceStrategy,
         });
-        yield* threads.dispatch({
-          type: "thread.create",
-          commandId: input.commandId,
-          threadId: input.threadId,
-          projectId: input.projectId,
-          title: input.title,
-          modelSelection: input.modelSelection,
-          runtimeMode: input.runtimeMode,
-          interactionMode: input.interactionMode,
-          branch: null,
-          worktreePath: null,
-          createdBy: input.createdBy,
-          creationSource: input.creationSource,
-        });
-        yield* threads.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("command:prepare-wave:message"),
-          threadId: input.threadId,
-          messageId: MessageId.make("message:prepare-wave"),
-          text: "Review the admitted commit",
-          attachments: [],
-          dispatchMode: { type: "defer_start", workspaceStrategy },
-          createdBy: input.createdBy,
-          creationSource: input.creationSource,
-        });
+        yield* threads.dispatch(
+          commands.threadCreate({
+            commandId: input.commandId,
+            threadId: input.threadId,
+            projectId: input.projectId,
+            title: input.title,
+            modelSelection: input.modelSelection,
+            runtimeMode: input.runtimeMode,
+            interactionMode: input.interactionMode,
+            createdBy: input.createdBy,
+            creationSource: input.creationSource,
+          }),
+        );
+        yield* threads.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:prepare-wave:message"),
+            threadId: input.threadId,
+            messageId: MessageId.make("message:prepare-wave"),
+            text: "Review the admitted commit",
+            dispatchMode: { type: "defer_start", workspaceStrategy },
+            createdBy: input.createdBy,
+            creationSource: input.creationSource,
+          }),
+        );
         const { runs } = yield* threads.getThreadRecords(input.threadId, ["runs"]);
         const run = runs[0]!;
         const preparing = yield* Effect.forkScoped(
@@ -2062,17 +2053,17 @@ it.effect.each(["failed", "interrupted"] as const)(
         creationSource: "web",
       });
       assert.equal(sentAfter.delivery, "queued");
-      yield* threads.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`command:launch:late-queued-follow-up-${ending}:wake`),
-        threadId: launched.threadId,
-        messageId: MessageId.make(`message:launch:late-queued-follow-up-${ending}:wake`),
-        text: "Background task completed.",
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "provider",
-      });
+      yield* threads.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`command:launch:late-queued-follow-up-${ending}:wake`),
+          threadId: launched.threadId,
+          messageId: MessageId.make(`message:launch:late-queued-follow-up-${ending}:wake`),
+          text: "Background task completed.",
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "provider",
+        }),
+      );
       const wake = (yield* threads.getThreadProjection(launched.threadId)).runs.at(-1)!;
       assert.equal(wake.status, "queued");
       assert.isTrue(wake.queueHeld);
@@ -2419,20 +2410,15 @@ it.effect("does not treat an unrelated accepted command receipt as a launch", ()
     const launches = yield* ThreadLaunch.ThreadLaunchService;
     const threads = yield* ThreadManagement.ThreadManagementService;
     const threadId = ThreadId.make("thread:launch:unrelated-receipt");
-    yield* threads.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("command:launch:unrelated-receipt:create"),
-      threadId,
-      projectId,
-      title: "Existing",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* threads.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("command:launch:unrelated-receipt:create"),
+        threadId,
+        projectId,
+        title: "Existing",
+        modelSelection,
+      }),
+    );
     yield* threads.dispatch({
       type: "thread.metadata.update",
       commandId: CommandId.make("command:launch:unrelated-receipt"),
@@ -2608,20 +2594,19 @@ it.effect(
           thread: "thread:launch:claimed-only",
           message: "Counted once",
         });
-        yield* threads.dispatch({
-          type: "thread.create",
-          commandId: input.commandId,
-          threadId: input.threadId,
-          projectId: input.projectId,
-          title: input.title,
-          modelSelection: input.modelSelection,
-          runtimeMode: input.runtimeMode,
-          interactionMode: input.interactionMode,
-          branch: null,
-          worktreePath: null,
-          createdBy: input.createdBy,
-          creationSource: input.creationSource,
-        });
+        yield* threads.dispatch(
+          commands.threadCreate({
+            commandId: input.commandId,
+            threadId: input.threadId,
+            projectId: input.projectId,
+            title: input.title,
+            modelSelection: input.modelSelection,
+            runtimeMode: input.runtimeMode,
+            interactionMode: input.interactionMode,
+            createdBy: input.createdBy,
+            creationSource: input.creationSource,
+          }),
+        );
         const retried = yield* launches.launch(input);
         assert.isFalse(retried.resumed);
         assert.isTrue((yield* launches.launch(input)).resumed);
@@ -2660,35 +2645,34 @@ it.effect(
         });
         const messageId = MessageId.make("message:launch:accepted-before-fork");
 
-        yield* threads.dispatch({
-          type: "thread.create",
-          commandId: input.commandId,
-          threadId: input.threadId,
-          projectId: input.projectId,
-          title: input.title,
-          modelSelection: input.modelSelection,
-          runtimeMode: input.runtimeMode,
-          interactionMode: input.interactionMode,
-          branch: null,
-          worktreePath: null,
-          createdBy: input.createdBy,
-          creationSource: input.creationSource,
-        });
-        yield* threads.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${input.commandId}:initial-message`),
-          threadId: input.threadId,
-          messageId,
-          text: "Resume preparation",
-          attachments: [],
-          modelSelection: input.modelSelection,
-          dispatchMode: {
-            type: "defer_start",
-            workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
-          },
-          createdBy: input.createdBy,
-          creationSource: input.creationSource,
-        });
+        yield* threads.dispatch(
+          commands.threadCreate({
+            commandId: input.commandId,
+            threadId: input.threadId,
+            projectId: input.projectId,
+            title: input.title,
+            modelSelection: input.modelSelection,
+            runtimeMode: input.runtimeMode,
+            interactionMode: input.interactionMode,
+            createdBy: input.createdBy,
+            creationSource: input.creationSource,
+          }),
+        );
+        yield* threads.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${input.commandId}:initial-message`),
+            threadId: input.threadId,
+            messageId,
+            text: "Resume preparation",
+            modelSelection: input.modelSelection,
+            dispatchMode: {
+              type: "defer_start",
+              workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
+            },
+            createdBy: input.createdBy,
+            creationSource: input.creationSource,
+          }),
+        );
         const preparing = yield* threads.getThreadProjection(input.threadId);
         assert.equal(preparing.runs[0]?.status, "preparing");
 
@@ -2932,31 +2916,28 @@ it.effect(
       }).pipe(Effect.flip);
       assert.equal(missingProject._tag, "ThreadLaunchError");
       assert.equal((yield* claimedFiles).length, 1);
-      const missingThread = yield* dispatchIntakeCommand({
-        type: "message.dispatch",
-        commandId: CommandId.make("intake-no-thread"),
-        threadId: ThreadId.make("missing-thread"),
-        messageId: MessageId.make("intake-missing"),
-        text: "Missing",
-        attachments: [attachment],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      }).pipe(Effect.flip);
+      const missingThread = yield* dispatchIntakeCommand(
+        commands.messageDispatch({
+          commandId: CommandId.make("intake-no-thread"),
+          threadId: ThreadId.make("missing-thread"),
+          messageId: MessageId.make("intake-missing"),
+          text: "Missing",
+          attachments: [attachment],
+        }),
+      ).pipe(Effect.flip);
       assert.equal(missingThread._tag, "OrchestratorProjectionError");
       assert.equal((yield* claimedFiles).length, 1);
 
-      const dispatch = dispatchIntakeCommand({
-        type: "message.dispatch",
-        commandId: CommandId.make("intake-dispatch"),
-        threadId: input.threadId,
-        messageId: MessageId.make("intake-second"),
-        text: "Second",
-        attachments: [attachment],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      const dispatch = dispatchIntakeCommand(
+        commands.messageDispatch({
+          commandId: CommandId.make("intake-dispatch"),
+          threadId: input.threadId,
+          messageId: MessageId.make("intake-second"),
+          text: "Second",
+          attachments: [attachment],
+          dispatchMode: { type: "queue_after_active" },
+        }),
+      );
       yield* dispatch;
       yield* dispatch;
       const queuedProjection = yield* threads.getThreadProjection(input.threadId);

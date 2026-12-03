@@ -23,6 +23,7 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { applyToProjection, emptyProjection } from "./ProjectionStore.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
+import { messageFixture, subagentFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const threadId = ThreadId.make("thread:delete-plan");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -43,29 +44,16 @@ function makeProjection(): OrchestrationV2ThreadProjection {
     type: "thread.created",
     threadId,
     occurredAt: createdAt,
-    payload: {
+    payload: threadFixture({
       id: threadId,
-      createdBy: "user",
-      creationSource: "web",
       projectId: ProjectId.make("project:delete-plan"),
       title: "Delete the thread",
       providerInstanceId,
       modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
       branch: "feature",
       worktreePath: "/workspace/feature",
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
       createdAt,
-      updatedAt: createdAt,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
+    }),
   });
   const runs: Array<OrchestrationV2Run> = (
     ["preparing", "queued", "starting", "running", "waiting", "completed"] as const
@@ -155,7 +143,7 @@ it.effect("cancels active work without reviving a run while disposing delegated 
           : run,
       ),
       subagents: [
-        {
+        subagentFixture({
           id: taskId,
           threadId,
           runId: parentRun.id,
@@ -164,19 +152,14 @@ it.effect("cancels active work without reviving a run while disposing delegated 
           createdBy: "agent",
           driver,
           providerInstanceId,
-          providerThreadId: null,
-          childThreadId: null,
-          nativeTaskRef: null,
           prompt: "Inspect the project",
-          title: null,
-          model: null,
           completionDelivery: { state: "claimed", observedByRunId: null },
           status: "completed",
           result: "done",
           startedAt: createdAt,
           completedAt: createdAt,
           updatedAt: createdAt,
-        },
+        }),
       ],
     };
     const plan = yield* planThreadDeletion({
@@ -248,28 +231,23 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
         updatedAt: createdAt,
         lastError: null,
       })),
-      messages: [0, 1].map((index) => ({
-        id: MessageId.make(`message:attachment:${index}`),
-        threadId,
-        createdBy: "user",
-        creationSource: "web",
-        runId: null,
-        nodeId: null,
-        role: "user",
-        text: "Inspect this file",
-        attachments: [
-          {
-            type: "file",
-            id: "shared_file",
-            name: "input.txt",
-            mimeType: "text/plain",
-            sizeBytes: 10,
-          },
-        ],
-        streaming: false,
-        createdAt,
-        updatedAt: createdAt,
-      })),
+      messages: [0, 1].map((index) =>
+        messageFixture({
+          id: MessageId.make(`message:attachment:${index}`),
+          threadId,
+          text: "Inspect this file",
+          attachments: [
+            {
+              type: "file",
+              id: "shared_file",
+              name: "input.txt",
+              mimeType: "text/plain",
+              sizeBytes: 10,
+            },
+          ],
+          createdAt,
+        }),
+      ),
     };
     const plan = yield* planThreadDeletion({
       command,

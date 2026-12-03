@@ -18,6 +18,7 @@ import {
 } from "./MarkdownContent.tsx";
 import { MermaidDiagram, sanitizeDiagramSvg } from "./MermaidDiagram.tsx";
 import { UnifiedDiffView, parseUnifiedDiffLines } from "./UnifiedDiffView.tsx";
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 const XSS_POCS: ReadonlyArray<{ readonly name: string; readonly markdown: string }> = [
   {
@@ -903,5 +904,63 @@ describe("MarkdownContent XSS and link hardening", () => {
     });
     expect(container.querySelector("[data-code-block] span[style]")).not.toBeNull();
     expect(container.textContent).toContain("export const beta = 2;");
+  });
+});
+
+describe("MermaidDiagram in MarkdownContent", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  it("MermaidDiagram renders lazy sanitized SVG in MarkdownContent and toggles Source cleanly", async () => {
+    const markdown = ["```mermaid", "flowchart LR", "  A[Orchestrator] --> B[Fleet]", "```"].join(
+      "\n",
+    );
+
+    act(() => {
+      root.render(<MarkdownContent markdown={markdown} />);
+    });
+
+    await act(async () => {
+      await loadWordsMarkdown();
+      const pele = await import("pele/lazy");
+      await pele.load("flowchart");
+      for (let step = 0; step < 8; step += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    expect(container.textContent).toContain("mermaid");
+    const diagramHost = container.querySelector<HTMLDivElement>('[data-mermaid-diagram="true"]');
+    expect(diagramHost).not.toBeNull();
+    const svg = diagramHost?.querySelector("svg");
+    expect(svg).not.toBeNull();
+    expect(diagramHost?.querySelector("script")).toBeNull();
+    expect(diagramHost?.querySelector("a")).toBeNull();
+
+    const toggleBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show Mermaid source"]',
+    );
+    expect(toggleBtn).not.toBeNull();
+    act(() => {
+      toggleBtn!.click();
+    });
+    expect(container.textContent).toContain("flowchart LR");
+    expect(container.textContent).toContain("A[Orchestrator] --> B[Fleet]");
+
+    // Standalone MermaidDiagram handles parse failures gracefully without throwing.
+    act(() => {
+      root.render(<MermaidDiagram source="unknownDiagramType %%%" />);
+    });
+    await act(async () => {
+      await import("pele/lazy");
+      for (let step = 0; step < 8; step += 1) {
+        await Promise.resolve();
+      }
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Mermaid render failed",
+    );
+    expect(container.textContent).toContain("unknownDiagramType %%%");
   });
 });

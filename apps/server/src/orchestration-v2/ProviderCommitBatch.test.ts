@@ -12,6 +12,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
+import { messageFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const driver = ProviderDriverKind.make("codex");
 function event(index: number, text = `delta:${index}`): ProviderAdapter.ProviderAdapterV2Event {
@@ -20,20 +21,16 @@ function event(index: number, text = `delta:${index}`): ProviderAdapter.Provider
   return {
     type: "message.updated",
     driver,
-    message: {
+    message: messageFixture({
       id: MessageId.make(`message:${index}`),
       threadId,
-      runId: null,
-      nodeId: null,
       createdBy: "agent",
       creationSource: "provider",
       role: "assistant",
       text,
-      attachments: [],
       streaming: true,
       createdAt: now,
-      updatedAt: now,
-    },
+    }),
   };
 }
 function snapshot(id: string, text: string, threadId = "single-thread") {

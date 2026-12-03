@@ -79,6 +79,10 @@ import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  commands as testCommands,
+  providerThreadFixture,
+} from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 const encodeCapabilities = Schema.encodeEffect(OrchestratorMcpCapabilitiesResult);
@@ -3989,31 +3993,23 @@ describe("OrchestratorMcpService provider resolution", () => {
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("parent:create"),
-            threadId: parentThreadId,
-            projectId,
-            title: "MCP parent",
-            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("parent:start"),
-            threadId: parentThreadId,
-            messageId: MessageId.make("parent:message"),
-            text: "Delegate a review and wait for it.",
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-          });
+          yield* orchestrator.dispatch(
+            testCommands.threadCreate({
+              commandId: CommandId.make("parent:create"),
+              threadId: parentThreadId,
+              projectId,
+              title: "MCP parent",
+              modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+            }),
+          );
+          yield* orchestrator.dispatch(
+            testCommands.messageDispatch({
+              commandId: CommandId.make("parent:start"),
+              threadId: parentThreadId,
+              messageId: MessageId.make("parent:message"),
+              text: "Delegate a review and wait for it.",
+            }),
+          );
           const grouped = exit !== "ordinary interrupt";
           const call = yield* service
             .delegateTask(scope, {
@@ -5521,23 +5517,18 @@ describe("OrchestratorMcpService thread stop", () => {
           },
           events: Stream.fromQueue(events),
           ensureThread: ({ threadId: appThreadId }) =>
-            Effect.succeed({
-              id: ProviderThreadId.make(`provider-thread:${appThreadId}`),
-              driver,
-              providerInstanceId: instanceId,
-              providerSessionId: input.providerSessionId,
-              appThreadId,
-              ownerNodeId: null,
-              nativeThreadRef: { driver, nativeId: `native:${appThreadId}`, strength: "strong" },
-              nativeConversationHeadRef: null,
-              status: "idle",
-              firstRunOrdinal: null,
-              lastRunOrdinal: null,
-              handoffIds: [],
-              forkedFrom: null,
-              createdAt: now,
-              updatedAt: now,
-            }),
+            Effect.succeed(
+              providerThreadFixture({
+                id: ProviderThreadId.make(`provider-thread:${appThreadId}`),
+                driver,
+                providerInstanceId: instanceId,
+                providerSessionId: input.providerSessionId,
+                appThreadId,
+                nativeThreadRef: { driver, nativeId: `native:${appThreadId}`, strength: "strong" },
+                status: "idle",
+                createdAt: now,
+              }),
+            ),
           resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
           startTurn: (turn) =>
             Queue.offer(events, {
@@ -5610,31 +5601,25 @@ describe("OrchestratorMcpService thread stop", () => {
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const send = (text: string, type: "start_immediately" | "queue_after_active") =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`send:${text}`),
+          orchestrator.dispatch(
+            testCommands.messageDispatch({
+              commandId: CommandId.make(`send:${text}`),
+              threadId,
+              messageId: MessageId.make(`message:${text}`),
+              text,
+              dispatchMode: { type },
+            }),
+          );
+        yield* orchestrator.dispatch(
+          testCommands.threadCreate({
+            commandId: CommandId.make("create"),
             threadId,
-            messageId: MessageId.make(`message:${text}`),
-            text,
-            attachments: [],
-            dispatchMode: { type },
-            createdBy: "user",
-            creationSource: "web",
-          });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("create"),
-          threadId,
-          projectId: ProjectId.make("project:mcp-stop"),
-          title: "Stop",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-          createdBy: "user",
-          creationSource: "web",
-        });
+            projectId: ProjectId.make("project:mcp-stop"),
+            title: "Stop",
+            modelSelection,
+            worktreePath: cwd,
+          }),
+        );
         const running = yield* orchestrator.streamDomainEvents.pipe(
           Stream.filter(
             (event) => event.type === "provider-turn.updated" && event.payload.status === "running",

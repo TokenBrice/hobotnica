@@ -103,6 +103,14 @@ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  commands,
+  events as testEvents,
+  messageFixture,
+  runFixture,
+  subagentFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const layerPlatformTest = Layer.mergeAll(
   DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
@@ -469,20 +477,15 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           path.join(config.attachmentsDir, `${file.id}.png`);
         yield* fileSystem.writeFileString(filePath(shared), "bytes");
         yield* fileSystem.writeFileString(filePath(dropped), "bytes");
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${key}:create`),
-          createdBy: "user",
-          creationSource: "web",
-          threadId,
-          projectId: ProjectId.make("queued-edit-shared-file-project"),
-          title: "Shared file",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${key}:create`),
+            threadId,
+            projectId: ProjectId.make("queued-edit-shared-file-project"),
+            title: "Shared file",
+            modelSelection,
+          }),
+        );
         const writeRun = Effect.fn("test.writeQueuedEditRun")(function* (input: {
           readonly name: string;
           readonly ordinal: number;
@@ -495,50 +498,35 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           const completed = input.status === "completed";
           yield* eventSink.write({
             events: [
-              {
-                id: EventId.make(`${key}:${input.name}:run`),
-                type: "run.created",
-                threadId,
+              testEvents.runCreated({
+                id: `${key}:${input.name}:run`,
                 runId,
                 occurredAt: now,
-                payload: {
+                payload: runFixture({
                   id: runId,
                   threadId,
                   ordinal: input.ordinal,
-                  providerInstanceId: modelSelection.instanceId,
                   modelSelection,
-                  providerThreadId: null,
                   userMessageId: messageId,
-                  rootNodeId: null,
-                  activeAttemptId: null,
                   status: input.status,
                   requestedAt: now,
                   startedAt: completed ? now : null,
                   completedAt: completed ? now : null,
-                  contextHandoffId: null,
-                },
-              },
-              {
-                id: EventId.make(`${key}:${input.name}:message`),
-                type: "message.updated",
-                threadId,
+                }),
+              }),
+              testEvents.messageUpdated({
+                id: `${key}:${input.name}:message`,
                 runId,
                 occurredAt: now,
-                payload: {
+                payload: messageFixture({
                   id: messageId,
                   threadId,
                   runId,
-                  nodeId: null,
-                  role: "user",
                   text: `Send ${input.name} work`,
                   attachments: input.attachments,
-                  streaming: false,
-                  createdBy: "user",
-                  creationSource: "web",
                   createdAt: now,
-                  updatedAt: now,
-                },
-              },
+                }),
+              }),
             ],
           });
           return runId;
@@ -633,20 +621,15 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         title: "Concurrent deletion",
         workspaceRoot: "/work/concurrent-deletion",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("runtime-thread-delete-concurrent-create"),
-        createdBy: "user",
-        creationSource: "web",
-        threadId,
-        projectId,
-        title: "Original title",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-thread-delete-concurrent-create"),
+          threadId,
+          projectId,
+          title: "Original title",
+          modelSelection,
+        }),
+      );
 
       const updateReady = yield* Deferred.make<void>();
       const releaseUpdate = yield* Deferred.make<void>();
@@ -738,34 +721,24 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           title: "Side chat deletion",
           workspaceRoot: "/work/side-chat-deletion",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("runtime-side-chat-delete-create"),
-          createdBy: "user",
-          creationSource: "web",
-          threadId: parentId,
-          projectId,
-          title: "Parent",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("runtime-side-chat-delete-side-chat"),
-          createdBy: "user",
-          creationSource: "web",
-          threadId: sideChatId,
-          projectId,
-          title: "Side chat",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("runtime-side-chat-delete-create"),
+            threadId: parentId,
+            projectId,
+            title: "Parent",
+            modelSelection,
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("runtime-side-chat-delete-side-chat"),
+            threadId: sideChatId,
+            projectId,
+            title: "Side chat",
+            modelSelection,
+          }),
+        );
         yield* markHistoricalSideChat(sideChatId, parentId);
 
         const updateReady = yield* Deferred.make<void>();
@@ -857,34 +830,24 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         title: "Side chat lock order",
         workspaceRoot: "/work/side-chat-lock-order",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("runtime-side-chat-lock-order-create"),
-        createdBy: "user",
-        creationSource: "web",
-        threadId: parentId,
-        projectId,
-        title: "Parent",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("runtime-side-chat-lock-order-side-chat"),
-        createdBy: "user",
-        creationSource: "web",
-        threadId: sideChatId,
-        projectId,
-        title: "Side chat",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-side-chat-lock-order-create"),
+          threadId: parentId,
+          projectId,
+          title: "Parent",
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-side-chat-lock-order-side-chat"),
+          threadId: sideChatId,
+          projectId,
+          title: "Side chat",
+          modelSelection,
+        }),
+      );
       yield* markHistoricalSideChat(sideChatId, parentId);
 
       const deleteHoldsParent = yield* Deferred.make<void>();
@@ -960,20 +923,15 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         title: "Page family",
         workspaceRoot: "/work/html-fork",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("html-fork-create"),
-        threadId: sourceThreadId,
-        projectId,
-        title: "Page source",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("html-fork-create"),
+          threadId: sourceThreadId,
+          projectId,
+          title: "Page source",
+          modelSelection,
+        }),
+      );
       const inherited = yield* writeHtmlRenderRun({
         threadId: sourceThreadId,
         key: "inherited",
@@ -1157,31 +1115,24 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const threadId = ThreadId.make("runtime-delivery-intent");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-delivery-intent-create"),
-        threadId,
-        projectId: ProjectId.make("runtime-delivery-intent-project"),
-        title: "Delivery intent",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-delivery-intent-first"),
-        threadId,
-        messageId: MessageId.make("runtime-delivery-intent-first"),
-        text: "Start work.",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-delivery-intent-create"),
+          threadId,
+          projectId: ProjectId.make("runtime-delivery-intent-project"),
+          title: "Delivery intent",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-delivery-intent-first"),
+          threadId,
+          messageId: MessageId.make("runtime-delivery-intent-first"),
+          text: "Start work.",
+        }),
+      );
       const initial = yield* orchestrator.getThreadProjection(threadId);
       const run = initial.runs[0]!;
       const providerThread = initial.providerThreads[0]!;
@@ -1212,14 +1163,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* eventSink.write({
         commandId: CommandId.make("runtime-delivery-intent-running"),
         events: [
-          {
-            id: EventId.make("runtime-delivery-intent-run-event"),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: "runtime-delivery-intent-run-event",
             threadId,
             runId: run.id,
             occurredAt: now,
             payload: { ...run, status: "running", startedAt: now },
-          },
+          }),
           {
             id: EventId.make("runtime-delivery-intent-session-event"),
             type: "provider-session.attached",
@@ -1227,14 +1177,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             occurredAt: now,
             payload: providerSession,
           },
-          {
-            id: EventId.make("runtime-delivery-intent-turn-event"),
-            type: "provider-turn.updated",
+          testEvents.providerTurnUpdated({
+            id: "runtime-delivery-intent-turn-event",
             threadId,
             runId: run.id,
             occurredAt: now,
             payload: providerTurn,
-          },
+          }),
         ],
       });
       const sessionSpy = vi.spyOn(sessions, "get").mockReturnValue(
@@ -1246,18 +1195,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
 
       const steerCommandId = CommandId.make("runtime-delivery-intent-auto");
       const steerMessageId = MessageId.make("runtime-delivery-intent-auto");
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: steerCommandId,
-        threadId,
-        messageId: steerMessageId,
-        text: "Include this in the active work.",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        deliveryIntent: "auto",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: steerCommandId,
+          threadId,
+          messageId: steerMessageId,
+          text: "Include this in the active work.",
+          deliveryIntent: "auto",
+        }),
+      );
       const steered = yield* orchestrator.getThreadProjection(threadId);
       assert.lengthOf(steered.runs, 1);
       assert.equal(
@@ -1282,37 +1228,32 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* eventSink.write({
         commandId: CommandId.make("runtime-delivery-intent-completed"),
         events: [
-          {
-            id: EventId.make("runtime-delivery-intent-run-completed"),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: "runtime-delivery-intent-run-completed",
             threadId,
             runId: run.id,
             occurredAt: now,
             payload: { ...run, status: "completed", startedAt: now, completedAt: now },
-          },
-          {
-            id: EventId.make("runtime-delivery-intent-turn-completed"),
-            type: "provider-turn.updated",
+          }),
+          testEvents.providerTurnUpdated({
+            id: "runtime-delivery-intent-turn-completed",
             threadId,
             runId: run.id,
             occurredAt: now,
             payload: { ...providerTurn, status: "completed", completedAt: now },
-          },
+          }),
         ],
       });
       const nextCommandId = CommandId.make("runtime-delivery-intent-next");
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: nextCommandId,
-        threadId,
-        messageId: MessageId.make("runtime-delivery-intent-next"),
-        text: "The previous run finished before this arrived.",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        deliveryIntent: "restart",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: nextCommandId,
+          threadId,
+          messageId: MessageId.make("runtime-delivery-intent-next"),
+          text: "The previous run finished before this arrived.",
+          deliveryIntent: "restart",
+        }),
+      );
       const restarted = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(
         restarted.runs.map((candidate) => candidate.status),
@@ -1333,43 +1274,35 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const now = yield* DateTime.now;
       const startRun = Effect.fnUntraced(function* (threadId: ThreadId) {
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make("runtime-run-end-isolation-project"),
-          title: threadId,
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:first`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:first`),
-          text: "Start work.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make("runtime-run-end-isolation-project"),
+            title: threadId,
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:first`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:first`),
+            text: "Start work.",
+          }),
+        );
         const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
         yield* eventSink.write({
           commandId: CommandId.make(`${threadId}:running`),
           events: [
-            {
-              id: EventId.make(`${threadId}:running-event`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${threadId}:running-event`,
               threadId,
               runId: run.id,
               occurredAt: now,
               payload: { ...run, status: "running", startedAt: now },
-            },
+            }),
           ],
         });
         return run;
@@ -1378,31 +1311,28 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         eventSink.write({
           commandId: CommandId.make(`${run.threadId}:completed`),
           events: [
-            {
-              id: EventId.make(`${run.threadId}:completed-event`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${run.threadId}:completed-event`,
               threadId: run.threadId,
               runId: run.id,
               occurredAt: now,
               payload: { ...run, status: "completed", startedAt: now, completedAt: now },
-            },
+            }),
           ],
         });
       const busyThreadId = ThreadId.make("runtime-run-end-isolation-busy");
       const idleThreadId = ThreadId.make("runtime-run-end-isolation-idle");
       const busyRun = yield* startRun(busyThreadId);
       const idleRun = yield* startRun(idleThreadId);
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${idleThreadId}:queue`),
-        threadId: idleThreadId,
-        messageId: MessageId.make(`${idleThreadId}:queued`),
-        text: "Run this after the current turn.",
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${idleThreadId}:queue`),
+          threadId: idleThreadId,
+          messageId: MessageId.make(`${idleThreadId}:queued`),
+          text: "Run this after the current turn.",
+          dispatchMode: { type: "queue_after_active" },
+        }),
+      );
       const queuedRun = (yield* orchestrator.getThreadProjection(idleThreadId)).runs.find(
         (run) => run.status === "queued",
       );
@@ -1452,31 +1382,24 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const now = yield* DateTime.now;
       const delegate = Effect.fnUntraced(function* (parentThreadId: ThreadId) {
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${parentThreadId}:create`),
-          threadId: parentThreadId,
-          projectId: ProjectId.make("runtime-question-wake-project"),
-          title: parentThreadId,
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${parentThreadId}:first`),
-          threadId: parentThreadId,
-          messageId: MessageId.make(`${parentThreadId}:first`),
-          text: "Delegate the research.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${parentThreadId}:create`),
+            threadId: parentThreadId,
+            projectId: ProjectId.make("runtime-question-wake-project"),
+            title: parentThreadId,
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${parentThreadId}:first`),
+            threadId: parentThreadId,
+            messageId: MessageId.make(`${parentThreadId}:first`),
+            text: "Delegate the research.",
+          }),
+        );
         const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
         yield* orchestrator.dispatch({
           type: "delegated_task.request",
@@ -1502,9 +1425,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           ),
           ask: eventSink.write({
             events: [
-              {
-                id: EventId.make(`${childThreadId}:question-event`),
-                type: "runtime-request.updated",
+              testEvents.runtimeRequestUpdated({
+                id: `${childThreadId}:question-event`,
                 threadId: childThreadId,
                 runId: childRun.id,
                 occurredAt: now,
@@ -1519,26 +1441,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                   createdAt: now,
                   resolvedAt: null,
                 },
-              },
-              {
-                id: EventId.make(`${childThreadId}:question-item-event`),
-                type: "turn-item.updated",
-                threadId: childThreadId,
+              }),
+              testEvents.turnItemUpdated({
+                id: `${childThreadId}:question-item-event`,
                 runId: childRun.id,
                 occurredAt: now,
-                payload: {
+                payload: turnItemFixture({
                   id: TurnItemId.make(`${childThreadId}:question-item`),
                   type: "user_input_request",
                   threadId: childThreadId,
                   runId: childRun.id,
                   nodeId: childRun.rootNodeId!,
-                  providerThreadId: null,
-                  providerTurnId: null,
-                  nativeItemRef: null,
-                  parentItemId: null,
                   ordinal: 1,
                   status: "waiting",
-                  title: null,
                   startedAt: now,
                   completedAt: null,
                   updatedAt: now,
@@ -1557,8 +1472,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                       options: [],
                     })),
                   ],
-                },
-              },
+                }),
+              }),
             ],
           }),
         };
@@ -1631,10 +1546,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     yield* eventSink.write({
       commandId: CommandId.make(`${threadId}:seed`),
       events: [
-        {
-          id: EventId.make(`${threadId}:node-event`),
-          type: "node.updated",
-          threadId,
+        testEvents.nodeUpdated({
+          id: `${threadId}:node-event`,
           nodeId,
           occurredAt: now,
           payload: {
@@ -1654,10 +1567,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             startedAt: now,
             completedAt: null,
           },
-        },
-        {
-          id: EventId.make(`${threadId}:request-event`),
-          type: "runtime-request.updated",
+        }),
+        testEvents.runtimeRequestUpdated({
+          id: `${threadId}:request-event`,
           threadId,
           nodeId,
           occurredAt: now,
@@ -1672,26 +1584,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             createdAt: now,
             resolvedAt: null,
           },
-        },
-        {
-          id: EventId.make(`${threadId}:item-event`),
-          type: "turn-item.updated",
-          threadId,
+        }),
+        testEvents.turnItemUpdated({
+          id: `${threadId}:item-event`,
           nodeId,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: itemId,
             type: "user_input_request",
             threadId,
             runId,
             nodeId,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 0,
             status: "waiting",
-            title: null,
             startedAt: now,
             completedAt: null,
             updatedAt: now,
@@ -1722,8 +1627,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                 attachmentsAllowedInMessage: true,
               },
             ],
-          },
-        },
+          }),
+        }),
       ],
     });
     return { requestId, nodeId, itemId };
@@ -1740,32 +1645,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         const eventSink = yield* EventSink.EventSinkV2;
         const now = yield* DateTime.now;
         const threadId = ThreadId.make(`runtime-recovered-question-${trigger}-${scope}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`runtime-recovered-question-create-${trigger}-${scope}`),
-          createdBy: "user",
-          creationSource: "web",
-          threadId,
-          projectId: ProjectId.make(`runtime-recovered-question-project-${trigger}-${scope}`),
-          title: "Async question",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        if (scope === "run") {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`${threadId}:run`),
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`runtime-recovered-question-create-${trigger}-${scope}`),
             threadId,
-            messageId: MessageId.make(`${threadId}:message`),
-            text: "Ask me a question",
-            attachments: [],
-            createdBy: "user",
-            creationSource: "web",
-            dispatchMode: { type: "start_immediately" },
-          });
+            projectId: ProjectId.make(`runtime-recovered-question-project-${trigger}-${scope}`),
+            title: "Async question",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        if (scope === "run") {
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`${threadId}:run`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:message`),
+              text: "Ask me a question",
+            }),
+          );
         }
         const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]?.id ?? null;
         const { requestId, nodeId, itemId } = yield* seedPendingQuestion(threadId, runId, {
@@ -1786,23 +1684,20 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         );
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`recovery-approval-${trigger}-${scope}`),
-              type: "runtime-request.updated",
+            testEvents.runtimeRequestUpdated({
+              id: `recovery-approval-${trigger}-${scope}`,
               threadId,
               occurredAt: now,
               payload: { ...request, id: approvalId, kind: "command" },
-            },
-            {
-              id: EventId.make(`recovery-missing-text-${trigger}-${scope}`),
-              type: "runtime-request.updated",
+            }),
+            testEvents.runtimeRequestUpdated({
+              id: `recovery-missing-text-${trigger}-${scope}`,
               threadId,
               occurredAt: now,
               payload: { ...request, id: missingTextId },
-            },
-            {
-              id: EventId.make(`recovery-native-thread-${trigger}-${scope}`),
-              type: "thread.created",
+            }),
+            testEvents.threadCreated({
+              id: `recovery-native-thread-${trigger}-${scope}`,
               threadId: nativeThreadId,
               occurredAt: now,
               payload: {
@@ -1815,17 +1710,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                   relationshipToParent: "subagent",
                 },
               },
-            },
-            {
-              id: EventId.make(`recovery-native-request-${trigger}-${scope}`),
-              type: "runtime-request.updated",
+            }),
+            testEvents.runtimeRequestUpdated({
+              id: `recovery-native-request-${trigger}-${scope}`,
               threadId: nativeThreadId,
               occurredAt: now,
               payload: { ...request, id: nativeRequestId },
-            },
-            {
-              id: EventId.make(`recovery-native-item-${trigger}-${scope}`),
-              type: "turn-item.updated",
+            }),
+            testEvents.turnItemUpdated({
+              id: `recovery-native-item-${trigger}-${scope}`,
               threadId: nativeThreadId,
               occurredAt: now,
               payload: {
@@ -1839,7 +1732,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                   { id: "color", header: "Color", question: "Which color?", options: [] },
                 ],
               },
-            },
+            }),
           ],
         });
         yield* recovery.reconcile(trigger);
@@ -1950,20 +1843,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make("runtime-async-question");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("runtime-async-question-create"),
-        createdBy: "user",
-        creationSource: "web",
-        threadId,
-        projectId: ProjectId.make("runtime-async-question-project"),
-        title: "Async question",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-async-question-create"),
+          threadId,
+          projectId: ProjectId.make("runtime-async-question-project"),
+          title: "Async question",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
       const { requestId, nodeId, itemId } = yield* seedPendingQuestion(threadId, null, {
         type: "message",
       });
@@ -2054,20 +1943,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const { attachmentsDir } = yield* ServerConfig.ServerConfig;
         const threadId = ThreadId.make(`runtime-async-question-files-${instanceId}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}-create`),
-          createdBy: "user",
-          creationSource: "web",
-          threadId,
-          projectId: ProjectId.make("runtime-async-question-files-project"),
-          title: "Async question with files",
-          modelSelection: { ...modelSelection, instanceId },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}-create`),
+            threadId,
+            projectId: ProjectId.make("runtime-async-question-files-project"),
+            title: "Async question with files",
+            modelSelection: { ...modelSelection, instanceId },
+            worktreePath: process.cwd(),
+          }),
+        );
         const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
         const screenshot = {
           type: "image" as const,
@@ -2191,20 +2076,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         const threadId = ThreadId.make("runtime-live-claude-question");
         const providerSessionId = ProviderSessionId.make("runtime-live-claude-question-session");
         const selection = { ...modelSelection, instanceId: claudeInstanceId };
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("runtime-live-claude-question-create"),
-          createdBy: "user",
-          creationSource: "web",
-          threadId,
-          projectId: ProjectId.make("runtime-live-claude-question-project"),
-          title: "Live attachment question",
-          modelSelection: selection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("runtime-live-claude-question-create"),
+            threadId,
+            projectId: ProjectId.make("runtime-live-claude-question-project"),
+            title: "Live attachment question",
+            modelSelection: selection,
+            worktreePath: process.cwd(),
+          }),
+        );
         const providerSession = {
           id: providerSessionId,
           driver: claudeDriver,
@@ -2371,20 +2252,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const providerSessionId = ProviderSessionId.make("runtime-lost-answer-session");
       const requestId = RuntimeRequestId.make("runtime-lost-answer-request");
       const nodeId = NodeId.make("runtime-lost-answer-node");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("runtime-lost-answer-create"),
-        createdBy: "user",
-        creationSource: "web",
-        threadId,
-        projectId: ProjectId.make("runtime-lost-answer-project"),
-        title: "Lost answer",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-lost-answer-create"),
+          threadId,
+          projectId: ProjectId.make("runtime-lost-answer-project"),
+          title: "Lost answer",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
       yield* eventSink.write({
         commandId: CommandId.make("runtime-lost-answer-seed"),
         events: [
@@ -2407,10 +2284,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               lastError: null,
             },
           },
-          {
-            id: EventId.make("runtime-lost-answer-node-event"),
-            type: "node.updated",
-            threadId,
+          testEvents.nodeUpdated({
+            id: "runtime-lost-answer-node-event",
             nodeId,
             occurredAt: now,
             payload: {
@@ -2430,10 +2305,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               startedAt: now,
               completedAt: null,
             },
-          },
-          {
-            id: EventId.make("runtime-lost-answer-request-event"),
-            type: "runtime-request.updated",
+          }),
+          testEvents.runtimeRequestUpdated({
+            id: "runtime-lost-answer-request-event",
             threadId,
             nodeId,
             occurredAt: now,
@@ -2448,7 +2322,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               createdAt: now,
               resolvedAt: null,
             },
-          },
+          }),
         ],
       });
       const commandId = CommandId.make("runtime-lost-answer-answer");
@@ -2500,27 +2374,21 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         const nodeId = NodeId.make(`${name}-node`);
         const itemId = TurnItemId.make(`${name}-item`);
         const now = yield* DateTime.now;
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${name}-create`),
-          createdBy: "user",
-          creationSource: "web",
-          threadId,
-          projectId: ProjectId.make(`${name}-project`),
-          title: "Dismissible question",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${name}-create`),
+            threadId,
+            projectId: ProjectId.make(`${name}-project`),
+            title: "Dismissible question",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
         yield* eventSink.write({
           commandId: CommandId.make(`${name}-seed`),
           events: [
-            {
-              id: EventId.make(`${name}-node-event`),
-              type: "node.updated",
-              threadId,
+            testEvents.nodeUpdated({
+              id: `${name}-node-event`,
               nodeId,
               occurredAt: now,
               payload: {
@@ -2540,10 +2408,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                 startedAt: now,
                 completedAt: null,
               },
-            },
-            {
-              id: EventId.make(`${name}-request-event`),
-              type: "runtime-request.updated",
+            }),
+            testEvents.runtimeRequestUpdated({
+              id: `${name}-request-event`,
               threadId,
               nodeId,
               occurredAt: now,
@@ -2558,34 +2425,27 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                 createdAt: now,
                 resolvedAt: null,
               },
-            },
-            {
-              id: EventId.make(`${name}-item-event`),
-              type: "turn-item.updated",
-              threadId,
+            }),
+            testEvents.turnItemUpdated({
+              id: `${name}-item-event`,
               nodeId,
               occurredAt: now,
-              payload: {
+              payload: turnItemFixture({
                 id: itemId,
                 type: "user_input_request",
                 threadId,
                 runId: null,
                 nodeId,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 0,
                 status: "waiting",
-                title: null,
                 startedAt: now,
                 completedAt: null,
                 updatedAt: now,
                 requestId,
                 responseMode: "message",
                 questions: [{ id: "choice", header: "Choice", question: "Continue?", options: [] }],
-              },
-            },
+              }),
+            }),
           ],
         });
         return { threadId, requestId, nodeId, itemId };
@@ -2650,69 +2510,46 @@ const writeHtmlRenderRun = Effect.fn("test.writeHtmlRenderRun")(function* (input
   yield* fileSystem.writeFileString(pagePath, "<p>Page</p>");
   yield* eventSink.write({
     events: [
-      {
-        id: EventId.make(`html-fork-run:${input.key}`),
-        type: "run.created",
-        threadId: input.threadId,
+      testEvents.runCreated({
+        id: `html-fork-run:${input.key}`,
         runId,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId: input.threadId,
           ordinal: input.ordinal,
-          providerInstanceId: modelSelection.instanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: messageId,
-          rootNodeId: null,
-          activeAttemptId: null,
           status: "completed",
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
-      },
-      {
-        id: EventId.make(`html-fork-message:${input.key}`),
-        type: "message.updated",
-        threadId: input.threadId,
+        }),
+      }),
+      testEvents.messageUpdated({
+        id: `html-fork-message:${input.key}`,
         runId,
         occurredAt: now,
-        payload: {
+        payload: messageFixture({
           id: messageId,
           threadId: input.threadId,
           runId,
-          nodeId: null,
-          role: "user",
           text: "Publish a page",
-          attachments: [],
-          streaming: false,
-          createdBy: "user",
-          creationSource: "web",
           createdAt: now,
-          updatedAt: now,
-        },
-      },
-      {
-        id: EventId.make(`html-fork-item:${input.key}`),
-        type: "turn-item.updated",
-        threadId: input.threadId,
+        }),
+      }),
+      testEvents.turnItemUpdated({
+        id: `html-fork-item:${input.key}`,
         runId,
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           id: TurnItemId.make(`html-fork-item:${input.key}`),
           type: "dynamic_tool",
           threadId: input.threadId,
           runId,
           nodeId: null,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 0,
           status: "completed",
-          title: null,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -2724,8 +2561,8 @@ const writeHtmlRenderRun = Effect.fn("test.writeHtmlRenderRun")(function* (input
               text: JSON.stringify({ htmlRender: { attachmentId, title: "Page", height: 300 } }),
             },
           ],
-        },
-      },
+        }),
+      }),
     ],
   });
   return { runId, pagePath };
@@ -2745,8 +2582,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         createdAt: "2026-09-07T00:00:00.000Z",
       } as const;
       yield* seedProject(project);
-      const create = {
-        type: "thread.create" as const,
+      const create = commands.threadCreate({
         createdBy: "user" as const,
         creationSource: "web" as const,
         commandId: CommandId.make("runtime-layer-lifecycle-create"),
@@ -2756,9 +2592,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         modelSelection,
         runtimeMode: "full-access" as const,
         interactionMode: "default" as const,
-        branch: null,
-        worktreePath: null,
-      };
+      });
 
       const firstCreate = yield* orchestrator.dispatch(create);
       const retriedCreate = yield* orchestrator.dispatch(create);
@@ -3051,20 +2885,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-09-17T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("branch-pr-create"),
-        threadId,
-        projectId,
-        title: "PR links",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: "feature/pr-links",
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("branch-pr-create"),
+          threadId,
+          projectId,
+          title: "PR links",
+          modelSelection,
+          branch: "feature/pr-links",
+        }),
+      );
       const snapshot = yield* orchestrator.getShellSnapshot();
       yield* orchestrator.dispatch({
         type: "thread.pull-request.sync",
@@ -3166,20 +2996,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         created: { readonly repository: string; readonly number: number },
       ) {
         const threadId = ThreadId.make(id);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${id}-create`),
-          threadId,
-          projectId,
-          title: "PR links",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: "feature/pr-links",
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${id}-create`),
+            threadId,
+            projectId,
+            title: "PR links",
+            modelSelection,
+            branch: "feature/pr-links",
+          }),
+        );
         const snapshot = yield* orchestrator.getShellSnapshot();
         yield* orchestrator.dispatch({
           type: "thread.pull-request.sync",
@@ -3232,20 +3058,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const maintenance = yield* ProjectionReplay.ProjectionReplay;
       const threadId = ThreadId.make("runtime-multiple-pull-requests");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("multi-pr-create"),
-        threadId,
-        projectId: ProjectId.make("multi-pr-project"),
-        title: "Stack",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("multi-pr-create"),
+          threadId,
+          projectId: ProjectId.make("multi-pr-project"),
+          title: "Stack",
+          modelSelection,
+        }),
+      );
       const key = { host: "GitHub.com", repository: "Pingdotgg/T3code" };
       for (const number of [1, 2]) {
         yield* orchestrator.dispatch({
@@ -3324,20 +3145,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const threadId = ThreadId.make("runtime-issue-links");
       const projectId = ProjectId.make("issue-link-project");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("issue-link-create"),
-        threadId,
-        projectId,
-        title: "Issue links",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("issue-link-create"),
+          threadId,
+          projectId,
+          title: "Issue links",
+          modelSelection,
+        }),
+      );
       const key = {
         tracker: IssueTrackerKind.make("github"),
         host: "GitHub.com",
@@ -3408,20 +3224,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const sql = yield* SqlClient.SqlClient;
       const threadId = ThreadId.make("runtime-issue-aliases");
       const projectId = ProjectId.make("issue-alias-project");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("issue-alias-create"),
-        threadId,
-        projectId,
-        title: "Issue aliases",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("issue-alias-create"),
+          threadId,
+          projectId,
+          title: "Issue aliases",
+          modelSelection,
+        }),
+      );
       const key = {
         tracker: IssueTrackerKind.make("github"),
         host: "github.com",
@@ -3475,20 +3286,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const maintenance = yield* ProjectionReplay.ProjectionReplay;
       const threadId = ThreadId.make("runtime-pull-request-watch");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-create"),
-        threadId,
-        projectId: ProjectId.make("pr-watch-project"),
-        title: "Watch",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-create"),
+          threadId,
+          projectId: ProjectId.make("pr-watch-project"),
+          title: "Watch",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
       const url = "https://github.com/pingdotgg/t3code/pull/7";
       const watchOf = Effect.map(
@@ -3594,20 +3400,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const maintenance = yield* ProjectionReplay.ProjectionReplay;
       const threadId = ThreadId.make("runtime-pull-request-watch-until-merged");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-until-create"),
-        threadId,
-        projectId: ProjectId.make("pr-watch-project"),
-        title: "Watch until merged",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-until-create"),
+          threadId,
+          projectId: ProjectId.make("pr-watch-project"),
+          title: "Watch until merged",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
       const watchOf = Effect.map(
         orchestrator.getThreadShell(threadId),
@@ -3661,20 +3462,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const maintenance = yield* ProjectionReplay.ProjectionReplay;
       const threadId = ThreadId.make(`pr-watch-settle-${mode}`);
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`pr-watch-settle-create-${mode}`),
-        threadId,
-        projectId: ProjectId.make("pr-watch-settle-project"),
-        title: "Settle watched PRs",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`pr-watch-settle-create-${mode}`),
+          threadId,
+          projectId: ProjectId.make("pr-watch-settle-project"),
+          title: "Settle watched PRs",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code" };
       for (const number of [7, 8]) {
         yield* orchestrator.dispatch({
@@ -3766,20 +3562,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make(`${prefix}-auto-settle`);
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${prefix}-create`),
-        threadId,
-        projectId: ProjectId.make(`${prefix}-project`),
-        title: "Queued watch wake",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${prefix}-create`),
+          threadId,
+          projectId: ProjectId.make(`${prefix}-project`),
+          title: "Queued watch wake",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
@@ -3791,18 +3583,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       const started = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
       assert.isDefined(started);
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${prefix}-active`),
-        threadId,
-        messageId: MessageId.make(`${prefix}-active`),
-        text: "Merge it",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${prefix}-active`),
+          threadId,
+          messageId: MessageId.make(`${prefix}-active`),
+          text: "Merge it",
+          modelSelection,
+        }),
+      );
       const wakeMessageId = MessageId.make(prefix);
       yield* orchestrator.dispatch({
         type: "thread.pull-request-watch.sync",
@@ -3838,20 +3627,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* eventSink.write({
         commandId: CommandId.make("command:runtime-reconcile:pr-watch-held-wake"),
         events: [
-          {
-            id: EventId.make("pr-watch-held-wake-completed"),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: "pr-watch-held-wake-completed",
             threadId,
             occurredAt: now,
             payload: { ...activeRun, status: "completed", completedAt: now },
-          },
-          {
-            id: EventId.make("pr-watch-held-wake-hold"),
-            type: "run.updated",
+          }),
+          testEvents.runUpdated({
+            id: "pr-watch-held-wake-hold",
             threadId,
             occurredAt: now,
             payload: { ...wakeRun, queueHeld: true },
-          },
+          }),
         ],
       });
       const autoSettle = (commandId: string) =>
@@ -3878,20 +3665,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("runtime-pull-request-watch-delete");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-delete-create"),
-        threadId,
-        projectId: ProjectId.make("pr-watch-delete-project"),
-        title: "Delete watched PR",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-delete-create"),
+          threadId,
+          projectId: ProjectId.make("pr-watch-delete-project"),
+          title: "Delete watched PR",
+          modelSelection,
+        }),
+      );
       const watch = {
         type: "thread.pull-request.watch" as const,
         threadId,
@@ -3947,20 +3729,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           defaultModelSelection: null,
           createdAt: "2026-10-01T00:00:00.000Z",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`pr-watch-unreadable-create-${reason}-${activityFails}`),
-          threadId,
-          projectId,
-          title: "Watch unreadable",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`pr-watch-unreadable-create-${reason}-${activityFails}`),
+            threadId,
+            projectId,
+            title: "Watch unreadable",
+            modelSelection,
+          }),
+        );
         yield* orchestrator.dispatch({
           type: "thread.pull-request.watch",
           commandId: CommandId.make(`pr-watch-unreadable-start-${reason}-${activityFails}`),
@@ -4110,20 +3887,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-merged-create"),
-        threadId,
-        projectId,
-        title: "Watch merged",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-merged-create"),
+          threadId,
+          projectId,
+          title: "Watch merged",
+          modelSelection,
+        }),
+      );
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
         commandId: CommandId.make("pr-watch-merged-start"),
@@ -4215,20 +3987,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           defaultModelSelection: null,
           createdAt: "2026-10-01T00:00:00.000Z",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`pr-watch-own-merge-${key}-create`),
-          threadId,
-          projectId,
-          title: "Watch own merge",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`pr-watch-own-merge-${key}-create`),
+            threadId,
+            projectId,
+            title: "Watch own merge",
+            modelSelection,
+          }),
+        );
         for (const number of [19, 20]) {
           yield* orchestrator.dispatch({
             type: "thread.pull-request.watch",
@@ -4298,32 +4065,33 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         );
         const runId = RunId.make(`run:${threadId}:1`);
         const command = (status: "running" | typeof ended) =>
-          Effect.map(DateTime.now, (at): OrchestrationV2DomainEvent => ({
-            type: "turn-item.updated",
-            id: EventId.make(`event:${threadId}:merge-${status}`),
-            threadId,
-            runId,
-            occurredAt: at,
-            payload: {
-              id: TurnItemId.make(`item:${threadId}:merge`),
+          Effect.map(DateTime.now, (at): OrchestrationV2DomainEvent =>
+            testEvents.turnItemUpdated({
+              id: `event:${threadId}:merge-${status}`,
               threadId,
               runId,
-              nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 1,
-              status,
-              title: null,
-              startedAt: at,
-              completedAt: status === "completed" ? at : null,
-              updatedAt: at,
-              type: "command_execution",
-              input: "gh pr merge 19 --squash",
-              ...(status === "running" ? {} : result),
-            },
-          }));
+              occurredAt: at,
+              payload: {
+                id: TurnItemId.make(`item:${threadId}:merge`),
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status,
+                title: null,
+                startedAt: at,
+                completedAt: status === "completed" ? at : null,
+                updatedAt: at,
+                type: "command_execution",
+                input: "gh pr merge 19 --squash",
+                ...(status === "running" ? {} : result),
+              },
+            }),
+          );
         const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         yield* reactor.start();
@@ -4365,20 +4133,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-reopened-create"),
-        threadId,
-        projectId,
-        title: "Watch reopened",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-reopened-create"),
+          threadId,
+          projectId,
+          title: "Watch reopened",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code", number: 16 };
       const watch = (id: string) =>
         orchestrator.dispatch({
@@ -4490,20 +4253,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           ThreadId.make(`runtime-pull-request-watch-merged-unreadable-${name}-${which}`),
         ) as [ThreadId, ThreadId];
         for (const threadId of [merged, unsynced]) {
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`${threadId}-create`),
-            threadId,
-            projectId,
-            title: "Watch merged unreadable",
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make(`${threadId}-create`),
+              threadId,
+              projectId,
+              title: "Watch merged unreadable",
+              modelSelection,
+            }),
+          );
           yield* orchestrator.dispatch({
             type: "thread.pull-request.watch",
             commandId: CommandId.make(`${threadId}-start`),
@@ -4592,20 +4350,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-closed-unreadable-create"),
-        threadId,
-        projectId,
-        title: "Watch closed unreadable",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-closed-unreadable-create"),
+          threadId,
+          projectId,
+          title: "Watch closed unreadable",
+          modelSelection,
+        }),
+      );
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
         commandId: CommandId.make("pr-watch-closed-unreadable-start"),
@@ -4694,20 +4447,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           defaultModelSelection: null,
           createdAt: "2026-10-01T00:00:00.000Z",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`pr-watch-start-create-${label}`),
-          threadId,
-          projectId,
-          title: "Watch start",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`pr-watch-start-create-${label}`),
+            threadId,
+            projectId,
+            title: "Watch start",
+            modelSelection,
+          }),
+        );
         const key = { host: "github.com", repository: "pingdotgg/t3code", number: 13 };
         yield* orchestrator.dispatch({
           type: "thread.pull-request.link",
@@ -4812,20 +4560,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-told-create"),
-        threadId,
-        projectId,
-        title: "Watch told",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-told-create"),
+          threadId,
+          projectId,
+          title: "Watch told",
+          modelSelection,
+        }),
+      );
       const watch = (on: boolean, id: string) =>
         orchestrator.dispatch({
           type: "thread.pull-request.watch",
@@ -4931,20 +4674,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           defaultModelSelection: null,
           createdAt: "2026-10-01T00:00:00.000Z",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`pr-watch-pass-create-${busy}`),
-          threadId,
-          projectId,
-          title: "Watch pass",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`pr-watch-pass-create-${busy}`),
+            threadId,
+            projectId,
+            title: "Watch pass",
+            modelSelection,
+          }),
+        );
         const numbers = [12, 13, 14];
         for (const number of numbers) {
           yield* orchestrator.dispatch({
@@ -4959,18 +4697,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           });
         }
         if (busy) {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("pr-watch-pass-busy"),
-            threadId,
-            messageId: MessageId.make("pr-watch-pass-busy"),
-            text: "Keep this run active.",
-            attachments: [],
-            modelSelection,
-            dispatchMode: { type: "start_immediately" },
-          });
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("pr-watch-pass-busy"),
+              threadId,
+              messageId: MessageId.make("pr-watch-pass-busy"),
+              text: "Keep this run active.",
+              modelSelection,
+            }),
+          );
         }
         let status: "pending" | "failure" = "pending";
         const host = Layer.mergeAll(
@@ -5058,20 +4793,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           defaultModelSelection: null,
           createdAt: "2026-10-01T00:00:00.000Z",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("pr-watch-quiet-create"),
-          threadId,
-          projectId,
-          title: "Watch quiet",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("pr-watch-quiet-create"),
+            threadId,
+            projectId,
+            title: "Watch quiet",
+            modelSelection,
+          }),
+        );
         // Two watches, as with a stack, so news on both wakes the thread once for both.
         for (const number of [17, 18]) {
           yield* orchestrator.dispatch({
@@ -5204,20 +4934,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`pr-watch-owed-create-${initialStatus}`),
-        threadId,
-        projectId,
-        title: "Watch owed",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`pr-watch-owed-create-${initialStatus}`),
+          threadId,
+          projectId,
+          title: "Watch owed",
+          modelSelection,
+        }),
+      );
       const watch = (on: boolean, id: string) =>
         orchestrator.dispatch({
           type: "thread.pull-request.watch",
@@ -5337,20 +5062,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-limit-create"),
-        threadId,
-        projectId,
-        title: "Watch limit",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-limit-create"),
+          threadId,
+          projectId,
+          title: "Watch limit",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code", number: 13 };
       const watch = (id: string) =>
         orchestrator.dispatch({
@@ -5460,20 +5180,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-no-checks-create"),
-        threadId,
-        projectId,
-        title: "Watch no checks",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-no-checks-create"),
+          threadId,
+          projectId,
+          title: "Watch no checks",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code", number: 14 };
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
@@ -5567,20 +5282,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           defaultModelSelection: null,
           createdAt: "2026-10-01T00:00:00.000Z",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("pr-watch-host-event-create"),
-          threadId,
-          projectId,
-          title: "Watch host events",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("pr-watch-host-event-create"),
+            threadId,
+            projectId,
+            title: "Watch host events",
+            modelSelection,
+          }),
+        );
         const key = { host: "github.com", repository: "pingdotgg/t3code", number: 15 };
         yield* orchestrator.dispatch({
           type: "thread.pull-request.watch",
@@ -5687,20 +5397,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           defaultModelSelection: null,
           createdAt: "2026-10-01T00:00:00.000Z",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("pr-watch-start-read-create"),
-          threadId,
-          projectId,
-          title: "Watch start read",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("pr-watch-start-read-create"),
+            threadId,
+            projectId,
+            title: "Watch start read",
+            modelSelection,
+          }),
+        );
 
         let checks: PullRequestDetail["checks"] = [
           { name: "lint", status: "pending", description: null, url: null, required: true },
@@ -5803,20 +5508,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-late-checks-create"),
-        threadId,
-        projectId,
-        title: "Watch late checks",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-late-checks-create"),
+          threadId,
+          projectId,
+          title: "Watch late checks",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code", number: 14 };
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
@@ -5923,20 +5623,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           defaultModelSelection: null,
           createdAt: "2026-10-01T00:00:00.000Z",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`pr-watch-due-create-${fingerprinted}`),
-          threadId,
-          projectId,
-          title: "Watch no-checks deadline",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`pr-watch-due-create-${fingerprinted}`),
+            threadId,
+            projectId,
+            title: "Watch no-checks deadline",
+            modelSelection,
+          }),
+        );
         const key = { host: "github.com", repository: "pingdotgg/t3code", number: 14 };
         yield* orchestrator.dispatch({
           type: "thread.pull-request.watch",
@@ -6031,20 +5726,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           defaultModelSelection: null,
           createdAt: "2026-10-01T00:00:00.000Z",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`pr-watch-covers-create-${coversDetail}`),
-          threadId,
-          projectId,
-          title: "Watch pending checks",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`pr-watch-covers-create-${coversDetail}`),
+            threadId,
+            projectId,
+            title: "Watch pending checks",
+            modelSelection,
+          }),
+        );
         const key = { host: "gitlab.com", repository: "acme/web", number: 15 };
         yield* orchestrator.dispatch({
           type: "thread.pull-request.watch",
@@ -6125,20 +5815,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("runtime-pull-request-watch-dismissed");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("pr-watch-dismissed-create"),
-        threadId,
-        projectId: ProjectId.make("pr-watch-dismissed-project"),
-        title: "Watch dismissed",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-dismissed-create"),
+          threadId,
+          projectId: ProjectId.make("pr-watch-dismissed-project"),
+          title: "Watch dismissed",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code", number: 14 };
       const url = "https://github.com/pingdotgg/t3code/pull/14";
       const watchOf = Effect.map(
@@ -6201,20 +5886,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("queue-removal-create"),
-        threadId,
-        projectId,
-        title: "Queue removal",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("queue-removal-create"),
+          threadId,
+          projectId,
+          title: "Queue removal",
+          modelSelection,
+        }),
+      );
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
         commandId: CommandId.make("queue-removal-start"),
@@ -6306,20 +5986,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         defaultModelSelection: null,
         createdAt: "2026-10-01T00:00:00.000Z",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`pr-watch-wake-create-${mode}`),
-        threadId,
-        projectId,
-        title: "Watch wake",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`pr-watch-wake-create-${mode}`),
+          threadId,
+          projectId,
+          title: "Watch wake",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
       const url = "https://github.com/pingdotgg/t3code/pull/7";
       yield* orchestrator.dispatch({
@@ -6479,20 +6154,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   const createWatchedThread = Effect.fnUntraced(function* (name: string, reopened = false) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make(`pr-wake-${name}`);
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      createdBy: "user",
-      creationSource: "web",
-      commandId: CommandId.make(`${threadId}-create`),
-      threadId,
-      projectId: ProjectId.make(`${threadId}-project`),
-      title: "Watch wake",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: process.cwd(),
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make(`${threadId}-create`),
+        threadId,
+        projectId: ProjectId.make(`${threadId}-project`),
+        title: "Watch wake",
+        modelSelection,
+        worktreePath: process.cwd(),
+      }),
+    );
     const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
     yield* orchestrator.dispatch({
       type: "thread.pull-request.watch",
@@ -6559,18 +6230,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         mode === "reopened" ||
         mode === "comments then newer head" ||
         mode === "comment limit";
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}-active`),
-        threadId,
-        messageId: MessageId.make(`${threadId}-active`),
-        text: "Active work",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${threadId}-active`),
+          threadId,
+          messageId: MessageId.make(`${threadId}-active`),
+          text: "Active work",
+          modelSelection,
+        }),
+      );
       const wakeMessageId = MessageId.make(`${threadId}-wake`);
       const recordedWatch = { ...watch, headSha: "abc123", wakes: 1 };
       yield* orchestrator.dispatch({
@@ -6594,18 +6262,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         },
       });
       const userMessageId = MessageId.make(`${threadId}-user`);
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}-user`),
-        threadId,
-        messageId: userMessageId,
-        text: "User follow-up",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "queue_after_active" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${threadId}-user`),
+          threadId,
+          messageId: userMessageId,
+          text: "User follow-up",
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        }),
+      );
       const before = yield* orchestrator.getThreadProjection(threadId);
       const activeRun = before.runs.find((run) => run.status === "starting");
       const wakeRun = before.runs.find((run) => run.userMessageId === wakeMessageId);
@@ -6840,20 +6506,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       for (const number of [21, 22]) {
         const threadId = ThreadId.make(`runtime-pull-request-watch-pipeline-${number}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`pr-watch-pipeline-create-${number}`),
-          threadId,
-          projectId,
-          title: "Watch pipeline",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`pr-watch-pipeline-create-${number}`),
+            threadId,
+            projectId,
+            title: "Watch pipeline",
+            modelSelection,
+          }),
+        );
         yield* orchestrator.dispatch({
           type: "thread.pull-request.watch",
           commandId: CommandId.make(`pr-watch-pipeline-start-${number}`),
@@ -6926,32 +6587,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
         const threadId = ThreadId.make("runtime-layer-restart-continuation");
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("restart-create"),
-          threadId,
-          projectId: ProjectId.make("restart-project"),
-          title: "Restart",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: "/tmp/runtime-layer-restart",
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("restart-user-message"),
-          threadId,
-          messageId: MessageId.make("restart-user-message"),
-          text: "Original work",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("restart-create"),
+            threadId,
+            projectId: ProjectId.make("restart-project"),
+            title: "Restart",
+            modelSelection,
+            worktreePath: "/tmp/runtime-layer-restart",
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("restart-user-message"),
+            threadId,
+            messageId: MessageId.make("restart-user-message"),
+            text: "Original work",
+            modelSelection,
+          }),
+        );
         const original = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
         const now = yield* DateTime.now;
         yield* eventSink.commitCommand({
@@ -6960,17 +6614,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           commandType: "provider-runtime.reconcile",
           acceptedAt: now,
           events: [
-            {
-              id: EventId.make("restart-cancel-event"),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: "restart-cancel-event",
               threadId,
               runId: original.id,
               occurredAt: now,
               payload: { ...original, status: "cancelled", completedAt: now },
-            },
-            {
-              id: EventId.make("restart-cut-wake-event"),
-              type: "run.created",
+            }),
+            testEvents.runCreated({
+              id: "restart-cut-wake-event",
               threadId,
               runId: RunId.make("restart-cut-wake"),
               occurredAt: now,
@@ -6982,12 +6634,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 startedAt: null,
                 completedAt: now,
               },
-            },
+            }),
           ],
           effects: [],
         });
-        const command = {
-          type: "message.dispatch" as const,
+        const command = commands.messageDispatch({
           createdBy: "agent" as const,
           creationSource: "server" as const,
           commandId: CommandId.make("restart-automatic-message"),
@@ -7000,11 +6651,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             summary: "T3 Code restarted and resumed this turn",
             detail: "Continue where you left off.",
           },
-          attachments: [],
           modelSelection,
           dispatchMode: { type: "start_immediately" as const },
           restartContinuationOfRunId: original.id,
-        };
+        });
         yield* orchestrator.dispatch(command);
         yield* orchestrator.dispatch(command);
         const admitted = yield* orchestrator.getThreadProjection(threadId);
@@ -7048,32 +6698,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
         const threadId = ThreadId.make(`runtime-layer-restart-${status}-${kind}-source`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`restart-${status}-${kind}-create`),
-          threadId,
-          projectId: ProjectId.make("restart-project"),
-          title: "Restart",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: "/tmp/runtime-layer-restart-failed",
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`restart-${status}-${kind}-user-message`),
-          threadId,
-          messageId: MessageId.make(`restart-${status}-${kind}-user-message`),
-          text: "Original work",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`restart-${status}-${kind}-create`),
+            threadId,
+            projectId: ProjectId.make("restart-project"),
+            title: "Restart",
+            modelSelection,
+            worktreePath: "/tmp/runtime-layer-restart-failed",
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`restart-${status}-${kind}-user-message`),
+            threadId,
+            messageId: MessageId.make(`restart-${status}-${kind}-user-message`),
+            text: "Original work",
+            modelSelection,
+          }),
+        );
         const original = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
         const now = yield* DateTime.now;
         yield* eventSink.commitCommand({
@@ -7082,14 +6725,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           commandType: "provider-runtime.reconcile",
           acceptedAt: now,
           events: [
-            {
-              id: EventId.make(`restart-${status}-${kind}-run`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `restart-${status}-${kind}-run`,
               threadId,
               runId: original.id,
               occurredAt: now,
               payload: { ...original, status, completedAt: now },
-            },
+            }),
             {
               id: EventId.make(`restart-${status}-${kind}-work`),
               type: "run.background-work-cancelled",
@@ -7112,19 +6754,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           ],
           effects: [],
         });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "agent",
-          creationSource: "server",
-          commandId: CommandId.make(`restart-${status}-${kind}-continuation`),
-          threadId,
-          messageId: MessageId.make(`restart-${status}-${kind}-continuation`),
-          text: "Note: the T3 server restarted.",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-          restartContinuationOfRunId: original.id,
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            createdBy: "agent",
+            creationSource: "server",
+            commandId: CommandId.make(`restart-${status}-${kind}-continuation`),
+            threadId,
+            messageId: MessageId.make(`restart-${status}-${kind}-continuation`),
+            text: "Note: the T3 server restarted.",
+            modelSelection,
+            restartContinuationOfRunId: original.id,
+          }),
+        );
         const projection = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(projection.runs[0]?.status, status);
         assert.deepEqual(
@@ -7139,37 +6780,30 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("runtime-layer-active-settle-thread");
 
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-active-settle-create"),
-        threadId,
-        projectId: ProjectId.make("runtime-layer-active-settle-project"),
-        title: "Active settle",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: "/tmp/runtime-layer-active-settle",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-active-settle-create"),
+          threadId,
+          projectId: ProjectId.make("runtime-layer-active-settle-project"),
+          title: "Active settle",
+          modelSelection,
+          worktreePath: "/tmp/runtime-layer-active-settle",
+        }),
+      );
       yield* orchestrator.dispatch({
         type: "thread.settle",
         commandId: CommandId.make("runtime-layer-active-settle-initial"),
         threadId,
       });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-active-settle-message"),
-        threadId,
-        messageId: MessageId.make("runtime-layer-active-settle-message"),
-        text: "Keep this run active.",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-layer-active-settle-message"),
+          threadId,
+          messageId: MessageId.make("runtime-layer-active-settle-message"),
+          text: "Keep this run active.",
+          modelSelection,
+        }),
+      );
 
       const nonEmptyClaim = yield* orchestrator
         .dispatch({
@@ -7209,37 +6843,33 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         threadId: ThreadId.make("linked-sending-agent"),
         title: "Linked sending agent",
       };
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-linked-sender-create"),
-        threadId,
-        projectId: ProjectId.make("runtime-layer-linked-sender-project"),
-        title: "Linked sender",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: "/tmp/runtime-layer-linked-sender",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-linked-sender-create"),
+          threadId,
+          projectId: ProjectId.make("runtime-layer-linked-sender-project"),
+          title: "Linked sender",
+          modelSelection,
+          worktreePath: "/tmp/runtime-layer-linked-sender",
+        }),
+      );
       for (const [suffix, type] of [
         ["started", "start_immediately"],
         ["queued", "queue_after_active"],
       ] as const) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "agent",
-          creationSource: "mcp",
-          linkedSender,
-          commandId: CommandId.make(`runtime-layer-linked-sender-${suffix}`),
-          threadId,
-          messageId: MessageId.make(`runtime-layer-linked-sender-${suffix}`),
-          text: `Linked ${suffix} message`,
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkedSender,
+            commandId: CommandId.make(`runtime-layer-linked-sender-${suffix}`),
+            threadId,
+            messageId: MessageId.make(`runtime-layer-linked-sender-${suffix}`),
+            text: `Linked ${suffix} message`,
+            modelSelection,
+            dispatchMode: { type },
+          }),
+        );
       }
 
       const projection = yield* orchestrator.getThreadProjection(threadId);
@@ -7269,32 +6899,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const projectId = ProjectId.make("runtime-layer-settle-after-run-project");
       const threadId = ThreadId.make("runtime-layer-settle-after-run-thread");
 
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-settle-after-run-create"),
-        threadId,
-        projectId,
-        title: "Settle after run",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: "/tmp/runtime-layer-settle-after-run",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-settle-after-run-message"),
-        threadId,
-        messageId: MessageId.make("runtime-layer-settle-after-run-message"),
-        text: "Fix it and then settle this thread.",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-settle-after-run-create"),
+          threadId,
+          projectId,
+          title: "Settle after run",
+          modelSelection,
+          worktreePath: "/tmp/runtime-layer-settle-after-run",
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-layer-settle-after-run-message"),
+          threadId,
+          messageId: MessageId.make("runtime-layer-settle-after-run-message"),
+          text: "Fix it and then settle this thread.",
+          modelSelection,
+        }),
+      );
       const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
       if (run === undefined) return yield* Effect.die(new Error("Run missing."));
 
@@ -7312,14 +6935,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* eventSink.write({
         commandId: CommandId.make("runtime-layer-settle-after-run-completed"),
         events: [
-          {
-            id: EventId.make("runtime-layer-settle-after-run-completed"),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: "runtime-layer-settle-after-run-completed",
             threadId,
             runId: run.id,
             occurredAt: now,
             payload: { ...run, status: "completed", startedAt: now, completedAt: now },
-          },
+          }),
         ],
       });
       yield* Fiber.join(settled);
@@ -7337,32 +6959,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const projectId = ProjectId.make("runtime-layer-settle-then-watch-project");
       const threadId = ThreadId.make("runtime-layer-settle-then-watch-thread");
 
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-settle-then-watch-create"),
-        threadId,
-        projectId,
-        title: "Settle then watch",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: "/tmp/runtime-layer-settle-then-watch",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-settle-then-watch-message"),
-        threadId,
-        messageId: MessageId.make("runtime-layer-settle-then-watch-message"),
-        text: "Settle this thread, then watch the pull request.",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-settle-then-watch-create"),
+          threadId,
+          projectId,
+          title: "Settle then watch",
+          modelSelection,
+          worktreePath: "/tmp/runtime-layer-settle-then-watch",
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-layer-settle-then-watch-message"),
+          threadId,
+          messageId: MessageId.make("runtime-layer-settle-then-watch-message"),
+          text: "Settle this thread, then watch the pull request.",
+          modelSelection,
+        }),
+      );
       const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
       if (run === undefined) return yield* Effect.die(new Error("Run missing."));
 
@@ -7386,14 +7001,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* eventSink.write({
         commandId: CommandId.make("runtime-layer-settle-then-watch-completed"),
         events: [
-          {
-            id: EventId.make("runtime-layer-settle-then-watch-completed"),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: "runtime-layer-settle-then-watch-completed",
             threadId,
             runId: run.id,
             occurredAt: now,
             payload: { ...run, status: "completed", startedAt: now, completedAt: now },
-          },
+          }),
         ],
       });
       yield* Fiber.join(settleRequest);
@@ -7420,32 +7034,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const eventSink = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make(`runtime-layer-settle-background-${work}`);
 
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        title: "Settle with background work",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: `/tmp/${threadId}`,
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:message`),
-        threadId,
-        messageId: MessageId.make(`${threadId}:message`),
-        text: "Start the work in the background.",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Settle with background work",
+          modelSelection,
+          worktreePath: `/tmp/${threadId}`,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${threadId}:message`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message`),
+          text: "Start the work in the background.",
+          modelSelection,
+        }),
+      );
       const before = yield* orchestrator.getThreadProjection(threadId);
       const run = before.runs[0];
       const providerThread = before.providerThreads[0];
@@ -7510,14 +7117,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             : work === "delegated"
               ? subagentItem("app_owned")
               : roster(work === "awaited-command"),
-          {
-            id: EventId.make(`${threadId}:completed`),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: `${threadId}:completed`,
             threadId,
             runId: run.id,
             occurredAt: now,
             payload: { ...run, status: "completed", startedAt: now, completedAt: now },
-          },
+          }),
         ],
       });
 
@@ -7549,32 +7155,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const eventSink = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make("runtime-layer-settle-automatic-queued");
 
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("settle-automatic-create"),
-        threadId,
-        projectId: ProjectId.make("settle-automatic-project"),
-        title: "Settle automatic queued",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: "/tmp/runtime-layer-settle-automatic",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("settle-automatic-active"),
-        threadId,
-        messageId: MessageId.make("settle-automatic-active"),
-        text: "Active",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("settle-automatic-create"),
+          threadId,
+          projectId: ProjectId.make("settle-automatic-project"),
+          title: "Settle automatic queued",
+          modelSelection,
+          worktreePath: "/tmp/runtime-layer-settle-automatic",
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("settle-automatic-active"),
+          threadId,
+          messageId: MessageId.make("settle-automatic-active"),
+          text: "Active",
+          modelSelection,
+        }),
+      );
       const queueMessage = (id: string, sender: "notification" | "agent" | "scheduled" | "user") =>
         orchestrator.dispatch({
           type: "message.dispatch",
@@ -7625,17 +7224,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             acceptedAt: now,
             events: projection.runs
               .filter((run) => run.status === "starting" || run.status === "queued")
-              .map((run) => ({
-                id: EventId.make(`${commandId}:${run.id}`),
-                type: "run.updated" as const,
-                threadId,
-                runId: run.id,
-                occurredAt: now,
-                payload:
-                  run.status === "queued"
-                    ? { ...run, queueHeld: true }
-                    : { ...run, status: "cancelled" as const, completedAt: now },
-              })),
+              .map((run) =>
+                testEvents.runUpdated({
+                  id: `${commandId}:${run.id}`,
+                  threadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload:
+                    run.status === "queued"
+                      ? { ...run, queueHeld: true }
+                      : { ...run, status: "cancelled" as const, completedAt: now },
+                }),
+              ),
             effects: [],
           });
         });
@@ -7674,18 +7274,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         threadId,
         reason: "user",
       });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("settle-automatic-active-2"),
-        threadId,
-        messageId: MessageId.make("settle-automatic-active-2"),
-        text: "Active again",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("settle-automatic-active-2"),
+          threadId,
+          messageId: MessageId.make("settle-automatic-active-2"),
+          text: "Active again",
+          modelSelection,
+        }),
+      );
       yield* queueMessage("settle-automatic-user-queued", "user");
       yield* queueMessage("settle-automatic-agent-queued-2", "agent");
       yield* holdQueueAfterRestart("settle-automatic-restart-2");
@@ -7718,32 +7315,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const eventSink = yield* EventSink.EventSinkV2;
         const threadId = ThreadId.make(`runtime-layer-serialized-queue-thread-${automatic}`);
 
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`runtime-layer-serialized-queue-create-${automatic}`),
-          threadId,
-          projectId: ProjectId.make(`runtime-layer-serialized-queue-project-${automatic}`),
-          title: "Serialized queue",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`runtime-layer-serialized-queue-active-${automatic}`),
-          threadId,
-          messageId: MessageId.make(`runtime-layer-serialized-queue-active-${automatic}`),
-          text: "Active",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`runtime-layer-serialized-queue-create-${automatic}`),
+            threadId,
+            projectId: ProjectId.make(`runtime-layer-serialized-queue-project-${automatic}`),
+            title: "Serialized queue",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`runtime-layer-serialized-queue-active-${automatic}`),
+            threadId,
+            messageId: MessageId.make(`runtime-layer-serialized-queue-active-${automatic}`),
+            text: "Active",
+            modelSelection,
+          }),
+        );
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           createdBy: automatic ? "agent" : "user",
@@ -7766,18 +7356,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           modelSelection,
           dispatchMode: { type: "queue_after_active" },
         });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`runtime-layer-serialized-queue-second-${automatic}`),
-          threadId,
-          messageId: MessageId.make(`runtime-layer-serialized-queue-second-${automatic}`),
-          text: "Second queued",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "queue_after_active" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`runtime-layer-serialized-queue-second-${automatic}`),
+            threadId,
+            messageId: MessageId.make(`runtime-layer-serialized-queue-second-${automatic}`),
+            text: "Second queued",
+            modelSelection,
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
 
         const before = yield* orchestrator.getThreadProjection(threadId);
         const activeRun = before.runs.find((run) => run.status === "starting");
@@ -7918,20 +7506,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const threadId = ThreadId.make("runtime-layer-wake-work-start-thread");
       const messageId = (key: string) => MessageId.make(`runtime-layer-wake-work-start-${key}`);
 
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-wake-work-start-create"),
-        threadId,
-        projectId: ProjectId.make("runtime-layer-wake-work-start-project"),
-        title: "Wake work start",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-wake-work-start-create"),
+          threadId,
+          projectId: ProjectId.make("runtime-layer-wake-work-start-project"),
+          title: "Wake work start",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
       const dispatch = (key: string, wake: boolean) =>
         orchestrator.dispatch({
           type: "message.dispatch",
@@ -8048,32 +7632,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const threadId = ThreadId.make(`work-clock-${origin}-${delivery}`);
         const originalMessageId = MessageId.make(`${threadId}-original`);
         const followUpMessageId = MessageId.make(`${threadId}-follow-up`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}-create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}-project`),
-          title: "Agent message work clock",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}-original`),
-          threadId,
-          messageId: originalMessageId,
-          text: "Original user work",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}-create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}-project`),
+            title: "Agent message work clock",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}-original`),
+            threadId,
+            messageId: originalMessageId,
+            text: "Original user work",
+            modelSelection,
+          }),
+        );
         const dispatchFollowUp = orchestrator.dispatch({
           type: "message.dispatch",
           createdBy: origin === "user" ? "user" : "agent",
@@ -8111,13 +7688,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           assert.isNotNull(original.rootNodeId);
           yield* eventSink.write({
             events: [
-              {
-                id: EventId.make(`${threadId}-child`),
-                type: "subagent.updated",
-                threadId,
+              testEvents.subagentUpdated({
+                id: `${threadId}-child`,
                 runId: original.id,
                 occurredAt: original.requestedAt,
-                payload: {
+                payload: subagentFixture({
                   id: NodeId.make(`${threadId}-child`),
                   threadId,
                   runId: original.id,
@@ -8126,19 +7701,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                   createdBy: "agent",
                   driver,
                   providerInstanceId: original.providerInstanceId,
-                  providerThreadId: null,
                   childThreadId: ThreadId.make("sending-agent"),
-                  nativeTaskRef: null,
                   prompt: "Delegated work",
-                  title: null,
-                  model: null,
                   status: "completed",
                   result: "Done",
                   startedAt: original.requestedAt,
                   completedAt: original.requestedAt,
                   updatedAt: original.requestedAt,
-                },
-              },
+                }),
+              }),
             ],
           });
         }
@@ -8149,29 +7720,22 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           assert.isDefined(queued);
           yield* eventSink.write({
             events: [
-              {
-                id: EventId.make(`${threadId}-hold`),
-                type: "run.updated",
+              testEvents.runUpdated({
+                id: `${threadId}-hold`,
                 threadId,
                 occurredAt: original.requestedAt,
                 payload: { ...queued, queueHeld: true },
-              },
-              {
-                id: EventId.make(`${threadId}-interrupt-request`),
-                type: "turn-item.updated",
-                threadId,
+              }),
+              testEvents.turnItemUpdated({
+                id: `${threadId}-interrupt-request`,
                 runId: original.id,
                 occurredAt: original.requestedAt,
-                payload: {
+                payload: turnItemFixture({
                   id: TurnItemId.make(`${threadId}-interrupt-request`),
                   type: "run_interrupt_request",
                   threadId,
                   runId: original.id,
                   nodeId: original.rootNodeId,
-                  providerThreadId: null,
-                  providerTurnId: null,
-                  nativeItemRef: null,
-                  parentItemId: null,
                   ordinal: 90,
                   status: "completed",
                   title: "Interrupt requested",
@@ -8179,8 +7743,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                   completedAt: original.requestedAt,
                   updatedAt: original.requestedAt,
                   message: "Stopped by user",
-                },
-              },
+                }),
+              }),
             ],
           });
         }
@@ -8252,33 +7816,27 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const eventSink = yield* EventSink.EventSinkV2;
         const threadId = ThreadId.make(`runtime-layer-failed-queue-${failureClass}`);
 
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          title: "Failed queue",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        for (const index of [0, 1]) {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`${threadId}:message:${index}`),
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
             threadId,
-            messageId: MessageId.make(`${threadId}:message:${index}`),
-            text: index === 0 ? "Active" : "Queued",
-            attachments: [],
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Failed queue",
             modelSelection,
-            dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
-          });
+            worktreePath: process.cwd(),
+          }),
+        );
+        for (const index of [0, 1]) {
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`${threadId}:message:${index}`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:message:${index}`),
+              text: index === 0 ? "Active" : "Queued",
+              modelSelection,
+              dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
+            }),
+          );
         }
 
         const before = yield* orchestrator.getThreadProjection(threadId);
@@ -8308,24 +7866,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const now = yield* DateTime.now;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:error`),
-              type: "turn-item.updated",
-              threadId,
+            testEvents.turnItemUpdated({
+              id: `${threadId}:error`,
               runId: activeRun.id,
               nodeId: activeRun.rootNodeId,
               providerInstanceId: activeRun.providerInstanceId,
               occurredAt: now,
-              payload: {
+              payload: turnItemFixture({
                 id: TurnItemId.make(`${threadId}:error`),
                 type: "error",
                 threadId,
                 runId: activeRun.id,
                 nodeId: activeRun.rootNodeId,
                 providerThreadId: activeRun.providerThreadId,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 2,
                 status: "failed",
                 title: "Provider failure",
@@ -8341,18 +7894,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                     ? { resetAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })) }
                     : {}),
                 },
-              },
-            },
-            {
-              id: EventId.make(`${threadId}:failed`),
-              type: "run.updated",
+              }),
+            }),
+            testEvents.runUpdated({
+              id: `${threadId}:failed`,
               threadId,
               runId: activeRun.id,
               nodeId: activeRun.rootNodeId,
               providerInstanceId: activeRun.providerInstanceId,
               occurredAt: now,
               payload: { ...activeRun, status: "failed", completedAt: now },
-            },
+            }),
           ],
         });
 
@@ -8400,33 +7952,29 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        title: "Dispatcher",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      const send = (key: string, createdBy: "user" | "agent", start: boolean) =>
-        orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy,
-          creationSource: createdBy === "user" ? "web" : "server",
-          commandId: CommandId.make(`${threadId}:message:${key}`),
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
           threadId,
-          messageId: MessageId.make(`${threadId}:message:${key}`),
-          text: key,
-          attachments: [],
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Dispatcher",
           modelSelection,
-          dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
-        });
+          worktreePath: process.cwd(),
+        }),
+      );
+      const send = (key: string, createdBy: "user" | "agent", start: boolean) =>
+        orchestrator.dispatch(
+          commands.messageDispatch({
+            createdBy,
+            creationSource: createdBy === "user" ? "web" : "server",
+            commandId: CommandId.make(`${threadId}:message:${key}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message:${key}`),
+            text: key,
+            modelSelection,
+            dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
+          }),
+        );
       const runFor = (key: string) =>
         Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) => {
           const run = runs.find(
@@ -8510,16 +8058,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                     },
                   ]
                 : []),
-              {
-                id: EventId.make(`${threadId}:${key}:${status}${revision}`),
-                type: "run.updated",
+              testEvents.runUpdated({
+                id: `${threadId}:${key}:${status}${revision}`,
                 threadId,
                 runId: run.id,
                 nodeId: run.rootNodeId,
                 providerInstanceId: run.providerInstanceId,
                 occurredAt: now,
                 payload: { ...run, status, startedAt: now, completedAt: now, ...patch },
-              },
+              }),
             ],
           });
         });
@@ -8575,24 +8122,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const now = yield* DateTime.now;
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make(`${threadId}:issue:interrupt-request`),
-            type: "turn-item.updated",
-            threadId,
+          testEvents.turnItemUpdated({
+            id: `${threadId}:issue:interrupt-request`,
             runId: issue.id,
             nodeId: issue.rootNodeId,
             providerInstanceId: issue.providerInstanceId,
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`${threadId}:issue:interrupt-request`),
               type: "run_interrupt_request",
               threadId,
               runId: issue.id,
               nodeId: issue.rootNodeId,
               providerThreadId: issue.providerThreadId,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 2,
               status: "completed",
               title: "Interrupt requested",
@@ -8600,8 +8142,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               completedAt: now,
               updatedAt: now,
               message: "Stopped by user",
-            },
-          },
+            }),
+          }),
         ],
       });
       yield* end("issue", "completed");
@@ -8679,21 +8221,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           createdAt: "2026-01-01T00:00:00.000Z",
         });
         const { send, runFor, end, awaitHeld } = yield* queueTestThread(threadId);
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:message:first`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:message:first`),
-          text: "first",
-          attachments: [],
-          modelSelection,
-          dispatchMode: {
-            type: "defer_start",
-            workspaceStrategy: { type: "worktree", baseRef: "main" },
-          },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:message:first`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message:first`),
+            text: "first",
+            modelSelection,
+            dispatchMode: {
+              type: "defer_start",
+              workspaceStrategy: { type: "worktree", baseRef: "main" },
+            },
+          }),
+        );
         const first = yield* runFor("first");
         yield* orchestrator.dispatch({
           type: "prepared-run.release",
@@ -8743,34 +8283,28 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         model: "gpt-5.5",
         options: [{ id: "reasoningEffort", value: "high" }],
       };
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        createdBy: "user",
-        creationSource: "web",
-        projectId: ProjectId.make(`${threadId}:project`),
-        title: "Limited queue",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Limited queue",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
       const selections = [modelSelection, modelSelection, queuedSelection];
       for (const [index, selection] of selections.entries()) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:${index}`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:${index}`),
-          text: `Prompt ${index}`,
-          attachments: [],
-          createdBy: "user",
-          creationSource: "web",
-          modelSelection: selection,
-          dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:${index}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:${index}`),
+            text: `Prompt ${index}`,
+            modelSelection: selection,
+            dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
+          }),
+        );
       }
       const [active, limited, available] = (yield* orchestrator.getThreadProjection(threadId)).runs;
       assert.isDefined(active);
@@ -8779,24 +8313,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const now = yield* DateTime.now;
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make(`${threadId}:error`),
-            type: "turn-item.updated",
-            threadId,
+          testEvents.turnItemUpdated({
+            id: `${threadId}:error`,
             runId: active.id,
             nodeId: active.rootNodeId!,
             providerInstanceId: active.providerInstanceId,
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`${threadId}:error`),
               type: "error",
               threadId,
               runId: active.id,
               nodeId: active.rootNodeId!,
               providerThreadId: active.providerThreadId,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 2,
               status: "failed",
               title: "Usage limit",
@@ -8809,17 +8338,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 code: "usage_limit",
                 retryable: null,
               },
-            },
-          },
-          {
-            id: EventId.make(`${threadId}:failed`),
-            type: "run.updated",
+            }),
+          }),
+          testEvents.runUpdated({
+            id: `${threadId}:failed`,
             threadId,
             runId: active.id,
             providerInstanceId: active.providerInstanceId,
             occurredAt: now,
             payload: { ...active, status: "failed", completedAt: now },
-          },
+          }),
           {
             id: EventId.make(`${threadId}:other-session`),
             type: "provider-session.attached",
@@ -8873,14 +8401,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make(`${threadId}:hold-available`),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: `${threadId}:hold-available`,
             threadId,
             runId: available.id,
             occurredAt: now,
             payload: { ...available, queueHeld: true },
-          },
+          }),
         ],
       });
       yield* orchestrator.dispatch({
@@ -8905,37 +8432,31 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const eventSink = yield* EventSink.EventSinkV2;
         const threadId = ThreadId.make(`runtime-layer-queue-limit-switch-${release}`);
         const switchedSelection = { instanceId: alternateInstanceId, model: "gpt-5.5" };
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          createdBy: "user",
-          creationSource: "web",
-          projectId: ProjectId.make(`${threadId}:project`),
-          title: "Limit switch",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Limit switch",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
         const send = (
           name: string,
           selection: typeof modelSelection | typeof switchedSelection,
           type: "start_immediately" | "queue_after_active",
         ) =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`${threadId}:${name}`),
-            threadId,
-            messageId: MessageId.make(`${threadId}:${name}`),
-            text: name,
-            attachments: [],
-            createdBy: "user",
-            creationSource: "web",
-            modelSelection: selection,
-            dispatchMode: { type },
-          });
+          orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`${threadId}:${name}`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:${name}`),
+              text: name,
+              modelSelection: selection,
+              dispatchMode: { type },
+            }),
+          );
         yield* send("limited", modelSelection, "start_immediately");
         yield* send("queued", modelSelection, "queue_after_active");
         const [limited, queued] = (yield* orchestrator.getThreadProjection(threadId)).runs;
@@ -8944,24 +8465,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const now = yield* DateTime.now;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:error`),
-              type: "turn-item.updated",
-              threadId,
+            testEvents.turnItemUpdated({
+              id: `${threadId}:error`,
               runId: limited.id,
               nodeId: limited.rootNodeId!,
               providerInstanceId: limited.providerInstanceId,
               occurredAt: now,
-              payload: {
+              payload: turnItemFixture({
                 id: TurnItemId.make(`${threadId}:error`),
                 type: "error",
                 threadId,
                 runId: limited.id,
                 nodeId: limited.rootNodeId!,
                 providerThreadId: limited.providerThreadId,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 2,
                 status: "failed",
                 title: "Usage limit",
@@ -8975,17 +8491,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                   retryable: null,
                   resetAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
                 },
-              },
-            },
-            {
-              id: EventId.make(`${threadId}:failed`),
-              type: "run.updated",
+              }),
+            }),
+            testEvents.runUpdated({
+              id: `${threadId}:failed`,
               threadId,
               runId: limited.id,
               providerInstanceId: limited.providerInstanceId,
               occurredAt: now,
               payload: { ...limited, status: "failed", completedAt: now },
-            },
+            }),
           ],
         });
 
@@ -8998,15 +8513,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         assert.equal(switched?.status, "starting");
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:switch:completed`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${threadId}:switch:completed`,
               threadId,
               runId: switched!.id,
               providerInstanceId: switched!.providerInstanceId,
               occurredAt: now,
               payload: { ...switched!, status: "completed", completedAt: now },
-            },
+            }),
           ],
         });
 
@@ -9043,20 +8557,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const threadId = ThreadId.make(
           `runtime-layer-queue-current-conversation-${creationSource}-${currentSelection.instanceId}`,
         );
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          createdBy: "user",
-          creationSource: "web",
-          title: "Current conversation",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Current conversation",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
         for (const type of ["start_immediately", "queue_after_active"] as const) {
           yield* orchestrator.dispatch({
             type: "message.dispatch",
@@ -9097,21 +8607,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:completed`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${threadId}:completed`,
               threadId,
               runId: active.id,
               occurredAt: now,
               payload: { ...active, status: "completed", completedAt: now },
-            },
-            {
-              id: EventId.make(`${threadId}:conversation`),
-              type: "provider-thread.updated",
+            }),
+            testEvents.providerThreadUpdated({
+              id: `${threadId}:conversation`,
               threadId,
               occurredAt: now,
               payload: current,
-            },
+            }),
           ],
         });
         const expectedThreadId =
@@ -9157,39 +8665,31 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         );
         const taskId = NodeId.make(`${threadId}:task`);
         const completionMessageId = MessageId.make(`${threadId}:completion`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          createdBy: "user",
-          creationSource: "web",
-          title: "Delegated completion selection",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:active`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:active`),
-          text: "Delegate a task",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Delegated completion selection",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:active`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:active`),
+            text: "Delegate a task",
+            modelSelection,
+          }),
+        );
         const active = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
         const now = yield* DateTime.now;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:cohort`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${threadId}:cohort`,
               threadId,
               runId: active.id,
               occurredAt: now,
@@ -9201,21 +8701,21 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                   delivery: { messageId: completionMessageId, generation: 1, taskIds: [taskId] },
                 },
               },
-            },
+            }),
           ],
         });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:completion`),
-          threadId,
-          messageId: completionMessageId,
-          text: "Delegated task finished",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "agent",
-          creationSource: "server",
-          delegatedCompletion: { parentRunId: active.id, generation: 1, taskIds: [taskId] },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:completion`),
+            threadId,
+            messageId: completionMessageId,
+            text: "Delegated task finished",
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+            delegatedCompletion: { parentRunId: active.id, generation: 1, taskIds: [taskId] },
+          }),
+        );
         yield* orchestrator.dispatch({
           type: "thread.model-selection.set",
           commandId: CommandId.make(`${threadId}:select-newer`),
@@ -9225,9 +8725,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const waiting = yield* orchestrator.getThreadProjection(threadId);
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:completed`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${threadId}:completed`,
               threadId,
               runId: active.id,
               occurredAt: now,
@@ -9236,7 +8735,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 status: "completed",
                 completedAt: now,
               },
-            },
+            }),
           ],
         });
         yield* orchestrator.resumeQueuedRuns;
@@ -9259,49 +8758,43 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const eventSink = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make("runtime-layer-queued-agent-message-model-pick");
       const pickedSelection = { ...modelSelection, model: "gpt-5.5" };
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        createdBy: "user",
-        creationSource: "web",
-        title: "Queued model pick",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Queued model pick",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
       for (const [key, selection] of [
         ["active", modelSelection],
         ["picked", pickedSelection],
       ] as const) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:${key}`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:${key}`),
-          text: key,
-          attachments: [],
-          modelSelection: selection,
-          dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:${key}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:${key}`),
+            text: key,
+            modelSelection: selection,
+            dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
+          }),
+        );
       }
       // What t3_thread_send dispatches: no model of its own.
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`${threadId}:agent`),
-        threadId,
-        messageId: MessageId.make(`${threadId}:agent`),
-        text: "Message from another thread",
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "mcp",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${threadId}:agent`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:agent`),
+          text: "Message from another thread",
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        }),
+      );
       const [active, picked, agent] = (yield* orchestrator.getThreadProjection(threadId)).runs;
       assert.isDefined(active);
       assert.isDefined(picked);
@@ -9311,9 +8804,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const current = yield* orchestrator.getThreadProjection(threadId);
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${runId}:completed`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${runId}:completed`,
               threadId,
               runId,
               occurredAt: now,
@@ -9322,7 +8814,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 status: "completed",
                 completedAt: now,
               },
-            },
+            }),
           ],
         });
         yield* orchestrator.resumeQueuedRuns;
@@ -9343,43 +8835,36 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const eventSink = yield* EventSink.EventSinkV2;
         const threadId = ThreadId.make("runtime-layer-queued-agent-message-later-pick");
         const pickedSelection = { ...modelSelection, model: "gpt-5.5" };
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          createdBy: "user",
-          creationSource: "web",
-          title: "Pick while an agent message waits",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:active`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:active`),
-          text: "active",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:agent`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:agent`),
-          text: "Message from another thread",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "agent",
-          creationSource: "mcp",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Pick while an agent message waits",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:active`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:active`),
+            text: "active",
+            modelSelection,
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:agent`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:agent`),
+            text: "Message from another thread",
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+        );
         yield* orchestrator.dispatch({
           type: "thread.model-selection.set",
           commandId: CommandId.make(`${threadId}:pick`),
@@ -9393,9 +8878,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const current = yield* orchestrator.getThreadProjection(threadId);
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${active.id}:completed`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${active.id}:completed`,
               threadId,
               runId: active.id,
               occurredAt: now,
@@ -9404,7 +8888,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 status: "completed",
                 completedAt: now,
               },
-            },
+            }),
           ],
         });
         yield* orchestrator.resumeQueuedRuns;
@@ -9420,53 +8904,47 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("runtime-layer-buffered-wake-behind-queued-pick");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        createdBy: "user",
-        creationSource: "web",
-        title: "Buffered wake behind a pick",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Buffered wake behind a pick",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
       for (const [key, selection] of [
         ["active", modelSelection],
         ["picked", { ...modelSelection, instanceId: alternateInstanceId }],
       ] as const) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:${key}`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:${key}`),
-          text: key,
-          attachments: [],
-          modelSelection: selection,
-          dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:${key}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:${key}`),
+            text: key,
+            modelSelection: selection,
+            dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
+          }),
+        );
       }
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`${threadId}:wake`),
-        threadId,
-        messageId: MessageId.make(`${threadId}:wake`),
-        text: "Background activity updated",
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "provider",
-        notification: {
-          source: { kind: "background_task" },
-          outcome: "updated",
-          summary: "Background activity updated",
-        },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${threadId}:wake`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:wake`),
+          text: "Background activity updated",
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "provider",
+          notification: {
+            source: { kind: "background_task" },
+            outcome: "updated",
+            summary: "Background activity updated",
+          },
+        }),
+      );
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const active = projection.runs.find(
         (run) => run.userMessageId === MessageId.make(`${threadId}:active`),
@@ -9485,33 +8963,26 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const threadId = ThreadId.make(`antigravity-goal-control-${control}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          createdBy: "user",
-          creationSource: "web",
-          title: "Native goal",
-          modelSelection: { ...modelSelection, instanceId: antigravityInstanceId },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Native goal",
+            modelSelection: { ...modelSelection, instanceId: antigravityInstanceId },
+            worktreePath: process.cwd(),
+          }),
+        );
         const sequence = yield* orchestrator.getThreadEventSequence(threadId);
         const refused = yield* Effect.flip(
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`${threadId}:goal`),
-            threadId,
-            messageId: MessageId.make(`${threadId}:goal`),
-            text: `/goal ${control}`,
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-            createdBy: "user",
-            creationSource: "web",
-          }),
+          orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`${threadId}:goal`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:goal`),
+              text: `/goal ${control}`,
+            }),
+          ),
         );
         assert.instanceOf(refused, Orchestrator.OrchestratorDispatchError);
         assert.equal(
@@ -9527,36 +8998,30 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("runtime-layer-goal-pause-behind-queued-pick");
       const claudeSelection = { ...modelSelection, instanceId: claudeInstanceId };
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        createdBy: "user",
-        creationSource: "web",
-        title: "Goal pause behind a pick",
-        modelSelection: claudeSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Goal pause behind a pick",
+          modelSelection: claudeSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
       for (const [key, selection] of [
         ["active", claudeSelection],
         ["picked", modelSelection],
       ] as const) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:${key}`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:${key}`),
-          text: key,
-          attachments: [],
-          modelSelection: selection,
-          dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:${key}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:${key}`),
+            text: key,
+            modelSelection: selection,
+            dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
+          }),
+        );
       }
       const sendGoal = (key: string, text: string, deliveryIntent?: "auto") =>
         orchestrator.dispatch({
@@ -9603,46 +9068,37 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           `runtime-layer-queued-scheduled-selection-${newerSelection.instanceId}-${"options" in newerSelection}`,
         );
         const scheduledMessageId = MessageId.make(`${threadId}:scheduled`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          createdBy: "user",
-          creationSource: "web",
-          title: "Scheduled delivery selection",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:active`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:active`),
-          text: "Busy",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Scheduled delivery selection",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:active`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:active`),
+            text: "Busy",
+            modelSelection,
+          }),
+        );
         const active = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
         // Bound scheduled tasks send like ScheduledTaskService: no model of their own.
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:scheduled`),
-          threadId,
-          messageId: scheduledMessageId,
-          scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
-          text: "Scheduled prompt",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:scheduled`),
+            threadId,
+            messageId: scheduledMessageId,
+            scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
+            text: "Scheduled prompt",
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
           (run) => run.userMessageId === scheduledMessageId,
         )!;
@@ -9690,47 +9146,38 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const threadId = ThreadId.make("runtime-layer-queued-scheduled-pinned-selection");
         const scheduledMessageId = MessageId.make(`${threadId}:scheduled`);
         const pinnedSelection = { instanceId: modelSelection.instanceId, model: "gpt-5.5" };
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          createdBy: "user",
-          creationSource: "web",
-          title: "Pinned scheduled selection",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:active`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:active`),
-          text: "Busy",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Pinned scheduled selection",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:active`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:active`),
+            text: "Busy",
+            modelSelection,
+          }),
+        );
         const active = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
         // A task that pins a model names it on the delivery, as a fresh-thread launch seeds it.
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:scheduled`),
-          threadId,
-          messageId: scheduledMessageId,
-          scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
-          modelSelection: pinnedSelection,
-          text: "Pinned scheduled prompt",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:scheduled`),
+            threadId,
+            messageId: scheduledMessageId,
+            scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
+            modelSelection: pinnedSelection,
+            text: "Pinned scheduled prompt",
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
           (run) => run.userMessageId === scheduledMessageId,
         )!;
@@ -9781,46 +9228,37 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const threadId = ThreadId.make("runtime-layer-fresh-scheduled-provider-thread");
         const switchedSelection = { instanceId: alternateInstanceId, model: "gpt-5.5" };
         const scheduledMessageId = MessageId.make(`${threadId}:scheduled`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          createdBy: "user",
-          creationSource: "web",
-          title: "Fresh scheduled provider thread",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:active`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:active`),
-          text: "Busy",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Fresh scheduled provider thread",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:active`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:active`),
+            text: "Busy",
+            modelSelection,
+          }),
+        );
         const active = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:scheduled`),
-          threadId,
-          messageId: scheduledMessageId,
-          scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
-          text: "Scheduled prompt",
-          attachments: [],
-          freshContext: true,
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:scheduled`),
+            threadId,
+            messageId: scheduledMessageId,
+            scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
+            text: "Scheduled prompt",
+            freshContext: true,
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const queuedProjection = yield* orchestrator.getThreadProjection(threadId);
         const queued = queuedProjection.runs.find(
           (run) => run.userMessageId === scheduledMessageId,
@@ -9879,32 +9317,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const switchedSelection = { instanceId: alternateInstanceId, model: "gpt-5.5" };
       const deferredMessageId = MessageId.make(`${threadId}:deferred`);
       const workspaceStrategy = { type: "worktree" as const, baseRef: "main" };
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        createdBy: "user",
-        creationSource: "web",
-        title: "Deferred provider switch",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`${threadId}:first`),
-        threadId,
-        messageId: MessageId.make(`${threadId}:first`),
-        text: "First",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Deferred provider switch",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${threadId}:first`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:first`),
+          text: "First",
+          modelSelection,
+        }),
+      );
       const first = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
       yield* orchestrator.dispatch({
         type: "run.interrupt",
@@ -9920,18 +9351,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       // The thread's provider thread belongs to the old instance, so this start takes the
       // provider-switch handoff path rather than the direct start path.
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`${threadId}:deferred`),
-        threadId,
-        messageId: deferredMessageId,
-        scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
-        text: "Deferred prompt",
-        attachments: [],
-        dispatchMode: { type: "defer_start", workspaceStrategy },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${threadId}:deferred`),
+          threadId,
+          messageId: deferredMessageId,
+          scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
+          text: "Deferred prompt",
+          dispatchMode: { type: "defer_start", workspaceStrategy },
+        }),
+      );
 
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const deferred = projection.runs.find((run) => run.userMessageId === deferredMessageId)!;
@@ -9993,18 +9422,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const { send, end } = yield* queueTestThread(threadId);
         yield* send("active", "user", true);
         const deferredMessageId = MessageId.make(`${threadId}:deferred`);
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`${threadId}:deferred`),
-          threadId,
-          messageId: deferredMessageId,
-          text: "Deferred prompt",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "defer_start", workspaceStrategy },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:deferred`),
+            threadId,
+            messageId: deferredMessageId,
+            text: "Deferred prompt",
+            modelSelection,
+            dispatchMode: { type: "defer_start", workspaceStrategy },
+          }),
+        );
         const deferredRun = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
           runs.find((run) => run.userMessageId === deferredMessageId)!,
         );
@@ -10046,33 +9473,27 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("runtime-layer-interrupted-queue");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        title: "Interrupted queue",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      for (const [index, text] of ["Active", "Queued"].entries()) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:message:${index}`),
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
           threadId,
-          messageId: MessageId.make(`${threadId}:message:${index}`),
-          text,
-          attachments: [],
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Interrupted queue",
           modelSelection,
-          dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
-        });
+          worktreePath: process.cwd(),
+        }),
+      );
+      for (const [index, text] of ["Active", "Queued"].entries()) {
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:message:${index}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message:${index}`),
+            text,
+            modelSelection,
+            dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
+          }),
+        );
       }
       const before = yield* orchestrator.getThreadProjection(threadId);
       const activeRun = before.runs[0]!;
@@ -10100,33 +9521,27 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const eventSink = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make("runtime-layer-continuation-before-queue");
       const messageId = (key: string) => MessageId.make(`${threadId}:${key}`);
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        title: "Continuation before queue",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      const dispatch = (key: string, start: boolean) =>
-        orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:message:${key}`),
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
           threadId,
-          messageId: messageId(key),
-          text: key,
-          attachments: [],
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Continuation before queue",
           modelSelection,
-          dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
-        });
+          worktreePath: process.cwd(),
+        }),
+      );
+      const dispatch = (key: string, start: boolean) =>
+        orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:message:${key}`),
+            threadId,
+            messageId: messageId(key),
+            text: key,
+            modelSelection,
+            dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
+          }),
+        );
       const runFor = (key: string) =>
         Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) => {
           const run = runs.find((candidate) => candidate.userMessageId === messageId(key));
@@ -10211,33 +9626,29 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
         const threadId = ThreadId.make(`runtime-layer-send-after-run-end-${worktreeFailed}`);
         const messageId = (key: string) => MessageId.make(`${threadId}:${key}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          title: "Send after run end",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        const dispatch = (key: string, start: boolean) =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "agent",
-            creationSource: "server",
-            commandId: CommandId.make(`${threadId}:message:${key}`),
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
             threadId,
-            messageId: messageId(key),
-            text: key,
-            attachments: [],
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Send after run end",
             modelSelection,
-            dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
-          });
+            worktreePath: process.cwd(),
+          }),
+        );
+        const dispatch = (key: string, start: boolean) =>
+          orchestrator.dispatch(
+            commands.messageDispatch({
+              createdBy: "agent",
+              creationSource: "server",
+              commandId: CommandId.make(`${threadId}:message:${key}`),
+              threadId,
+              messageId: messageId(key),
+              text: key,
+              modelSelection,
+              dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
+            }),
+          );
         const runFor = (key: string) =>
           Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) => {
             const run = runs.find((candidate) => candidate.userMessageId === messageId(key));
@@ -10343,20 +9754,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const threadId = ThreadId.make(`runtime-layer-continuation-start-retry-${stopped}`);
         const messageId = (key: string) => MessageId.make(`${threadId}:${key}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          title: "Continuation start retry",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Continuation start retry",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
         const runFor = (key: string) =>
           Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
             runs.find((candidate) => candidate.userMessageId === messageId(key)),
@@ -10371,30 +9778,26 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             yield* eventSink.write({
               events: [
                 ...extra,
-                {
-                  id: EventId.make(`${threadId}:${key}`),
-                  type: "run.updated",
+                testEvents.runUpdated({
+                  id: `${threadId}:${key}`,
                   threadId,
                   runId: payload.id,
                   providerInstanceId: payload.providerInstanceId,
                   occurredAt: now,
                   payload: { ...payload, startedAt: now, completedAt: now },
-                },
+                }),
               ],
             });
           });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:message:cut`),
-          threadId,
-          messageId: messageId("cut"),
-          text: "Work that the restart cut",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:message:cut`),
+            threadId,
+            messageId: messageId("cut"),
+            text: "Work that the restart cut",
+            modelSelection,
+          }),
+        );
         const cut = (yield* runFor("cut"))!;
         yield* write("cut:cancelled", { ...cut, status: "cancelled" });
         yield* eventSink.writeWithEffects({
@@ -10412,31 +9815,28 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             },
           ],
         });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "agent",
-          creationSource: "server",
-          commandId: CommandId.make(`${threadId}:message:continuation`),
-          threadId,
-          messageId: messageId("continuation"),
-          text: "Continue where you left off.",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-          restartContinuationOfRunId: cut.id,
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:message:queued`),
-          threadId,
-          messageId: messageId("queued"),
-          text: "Queued behind the continuation",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "queue_after_active" },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            createdBy: "agent",
+            creationSource: "server",
+            commandId: CommandId.make(`${threadId}:message:continuation`),
+            threadId,
+            messageId: messageId("continuation"),
+            text: "Continue where you left off.",
+            modelSelection,
+            restartContinuationOfRunId: cut.id,
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:message:queued`),
+            threadId,
+            messageId: messageId("queued"),
+            text: "Queued behind the continuation",
+            modelSelection,
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const continuation = (yield* runFor("continuation"))!;
         assert.isNotNull(continuation.rootNodeId);
         const queued = (yield* runFor("queued"))!;
@@ -10456,24 +9856,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* Effect.yieldNow;
         const now = yield* DateTime.now;
         yield* write("continuation:failed", { ...continuation, status: "failed" }, [
-          {
-            id: EventId.make(`${threadId}:continuation:error`),
-            type: "turn-item.updated",
-            threadId,
+          testEvents.turnItemUpdated({
+            id: `${threadId}:continuation:error`,
             runId: continuation.id,
             nodeId: continuation.rootNodeId,
             providerInstanceId: continuation.providerInstanceId,
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`${threadId}:continuation:error`),
               type: "error",
               threadId,
               runId: continuation.id,
               nodeId: continuation.rootNodeId,
               providerThreadId: continuation.providerThreadId,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 2,
               status: "failed",
               title: "Provider failure",
@@ -10486,8 +9881,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 code: null,
                 retryable: null,
               },
-            },
-          },
+            }),
+          }),
         ]);
         yield* Fiber.join(held);
         const retriesOf = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
@@ -10528,49 +9923,41 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
         const threadId = ThreadId.make(`queue-hold-${trigger}-${started}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: ProjectId.make(`${threadId}:project`),
-          title: "Recover queue",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        for (const [index, text] of ["Active", "First queued", "Second queued"].entries()) {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`${threadId}:message:${index}`),
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}:create`),
             threadId,
-            messageId: MessageId.make(`${threadId}:message:${index}`),
-            text,
-            attachments: [],
+            projectId: ProjectId.make(`${threadId}:project`),
+            title: "Recover queue",
             modelSelection,
-            dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
-          });
+            worktreePath: process.cwd(),
+          }),
+        );
+        for (const [index, text] of ["Active", "First queued", "Second queued"].entries()) {
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`${threadId}:message:${index}`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:message:${index}`),
+              text,
+              modelSelection,
+              dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
+            }),
+          );
         }
         const before = yield* orchestrator.getThreadProjection(threadId);
         const source = before.runs[0]!;
         if (started) {
           yield* (yield* EventSink.EventSinkV2).write({
             events: [
-              {
-                id: EventId.make(`${threadId}:started`),
-                type: "run.updated",
+              testEvents.runUpdated({
+                id: `${threadId}:started`,
                 threadId,
                 occurredAt: yield* DateTime.now,
                 payload: { ...source, status: "running", startedAt: yield* DateTime.now },
-              },
-              {
-                id: EventId.make(`${threadId}:accepted`),
-                type: "provider-turn.updated",
+              }),
+              testEvents.providerTurnUpdated({
+                id: `${threadId}:accepted`,
                 threadId,
                 runId: source.id,
                 occurredAt: yield* DateTime.now,
@@ -10585,7 +9972,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                   startedAt: yield* DateTime.now,
                   completedAt: null,
                 },
-              },
+              }),
             ],
           });
         }
@@ -10717,32 +10104,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const sql = yield* SqlClient.SqlClient;
         const sink = yield* EventSink.EventSinkV2;
         const parentThreadId = ThreadId.make(`delegate-resend-${trigger}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${parentThreadId}:create`),
-          threadId: parentThreadId,
-          projectId: ProjectId.make(`${parentThreadId}:project`),
-          title: "Delegating parent",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${parentThreadId}:message`),
-          threadId: parentThreadId,
-          messageId: MessageId.make(`${parentThreadId}:message`),
-          text: "Delegate a review",
-          attachments: [],
-          modelSelection,
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${parentThreadId}:create`),
+            threadId: parentThreadId,
+            projectId: ProjectId.make(`${parentThreadId}:project`),
+            title: "Delegating parent",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${parentThreadId}:message`),
+            threadId: parentThreadId,
+            messageId: MessageId.make(`${parentThreadId}:message`),
+            text: "Delegate a review",
+            modelSelection,
+          }),
+        );
         const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
         yield* orchestrator.dispatch({
           type: "delegated_task.request",
@@ -10768,14 +10148,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const startedAt = yield* DateTime.now;
         yield* sink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:running:run`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${threadId}:running:run`,
               threadId,
               runId: run.id,
               occurredAt: startedAt,
               payload: { ...run, status: "running", startedAt },
-            },
+            }),
             {
               id: EventId.make(`${threadId}:running:attempt`),
               type: "run-attempt.updated",
@@ -10785,15 +10164,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               occurredAt: startedAt,
               payload: { ...attempt, status: "running", startedAt },
             },
-            {
-              id: EventId.make(`${threadId}:running:node`),
-              type: "node.updated",
+            testEvents.nodeUpdated({
+              id: `${threadId}:running:node`,
               threadId,
               runId: run.id,
               nodeId: rootNode.id,
               occurredAt: startedAt,
               payload: { ...rootNode, status: "running", startedAt },
-            },
+            }),
           ],
         });
         const ledger = sql`SELECT * FROM orchestration_v2_run_ledger WHERE run_id = ${run.id}`;
@@ -10827,17 +10205,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const acceptedAt = yield* DateTime.now;
         yield* sink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:resend:running`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${threadId}:resend:running`,
               threadId,
               runId: run.id,
               occurredAt: acceptedAt,
               payload: { ...run, status: "running", startedAt: acceptedAt },
-            },
-            {
-              id: EventId.make(`${threadId}:resend:accepted`),
-              type: "provider-turn.updated",
+            }),
+            testEvents.providerTurnUpdated({
+              id: `${threadId}:resend:accepted`,
               threadId,
               runId: run.id,
               occurredAt: acceptedAt,
@@ -10852,7 +10228,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 startedAt: acceptedAt,
                 completedAt: null,
               },
-            },
+            }),
           ],
         });
         assert.lengthOf(yield* ledger, 1);
@@ -10869,33 +10245,29 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
       const events = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make("queue-hold-provider-wake");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        title: "Wake beside a held queue",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      const send = (index: number, text: string, source: "web" | "provider" | "server" = "web") =>
-        orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: source === "web" ? "user" : "agent",
-          creationSource: source,
-          commandId: CommandId.make(`${threadId}:message:${index}`),
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
           threadId,
-          messageId: MessageId.make(`${threadId}:message:${index}`),
-          text,
-          attachments: [],
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Wake beside a held queue",
           modelSelection,
-          dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
-        });
+          worktreePath: process.cwd(),
+        }),
+      );
+      const send = (index: number, text: string, source: "web" | "provider" | "server" = "web") =>
+        orchestrator.dispatch(
+          commands.messageDispatch({
+            createdBy: source === "web" ? "user" : "agent",
+            creationSource: source,
+            commandId: CommandId.make(`${threadId}:message:${index}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message:${index}`),
+            text,
+            modelSelection,
+            dispatchMode: { type: index === 0 ? "start_immediately" : "queue_after_active" },
+          }),
+        );
       yield* send(0, "Active");
       yield* send(1, "Queued before the restart");
       yield* recovery.reconcile("startup");
@@ -10913,14 +10285,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const now = yield* DateTime.now;
       yield* events.write({
         events: [
-          {
-            id: EventId.make(`${threadId}:active-done`),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: `${threadId}:active-done`,
             threadId,
             runId: active.id,
             occurredAt: now,
             payload: { ...active, status: "completed", completedAt: now },
-          },
+          }),
         ],
       });
       yield* orchestrator.resumeQueuedRuns;
@@ -10944,62 +10315,53 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const eventSink = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make("queue-hold-provider-wake-after-failure");
       const messageId = (key: string) => MessageId.make(`${threadId}:${key}`);
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        title: "Wake behind a failed run",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:message:active`),
-        threadId,
-        messageId: messageId("active"),
-        text: "Active",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:message:queued`),
-        threadId,
-        messageId: messageId("queued"),
-        text: "Queued by the user",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "queue_after_active" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Wake behind a failed run",
+          modelSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${threadId}:message:active`),
+          threadId,
+          messageId: messageId("active"),
+          text: "Active",
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`${threadId}:message:queued`),
+          threadId,
+          messageId: messageId("queued"),
+          text: "Queued by the user",
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        }),
+      );
       // The CLI started this execution itself as the active turn ended.
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "agent",
-        creationSource: "provider",
-        commandId: CommandId.make(`${threadId}:message:wake`),
-        threadId,
-        messageId: messageId("wake"),
-        text: "Background task completed.",
-        notification: {
-          source: { kind: "background_task" },
-          outcome: "updated",
-          summary: "Background activity updated",
-        },
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "queue_after_active" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          createdBy: "agent",
+          creationSource: "provider",
+          commandId: CommandId.make(`${threadId}:message:wake`),
+          threadId,
+          messageId: messageId("wake"),
+          text: "Background task completed.",
+          notification: {
+            source: { kind: "background_task" },
+            outcome: "updated",
+            summary: "Background activity updated",
+          },
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        }),
+      );
       const { runs } = yield* orchestrator.getThreadProjection(threadId);
       const runFor = (key: string) => runs.find((run) => run.userMessageId === messageId(key))!;
       const [active, wake, queued] = [runFor("active"), runFor("wake"), runFor("queued")];
@@ -11019,24 +10381,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const now = yield* DateTime.now;
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make(`${threadId}:active:error`),
-            type: "turn-item.updated",
-            threadId,
+          testEvents.turnItemUpdated({
+            id: `${threadId}:active:error`,
             runId: active.id,
             nodeId: active.rootNodeId!,
             providerInstanceId: active.providerInstanceId,
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`${threadId}:active:error`),
               type: "error",
               threadId,
               runId: active.id,
               nodeId: active.rootNodeId,
               providerThreadId: active.providerThreadId,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 2,
               status: "failed",
               title: "Provider failure",
@@ -11049,17 +10406,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 code: null,
                 retryable: null,
               },
-            },
-          },
-          {
-            id: EventId.make(`${threadId}:active:failed`),
-            type: "run.updated",
+            }),
+          }),
+          testEvents.runUpdated({
+            id: `${threadId}:active:failed`,
             threadId,
             runId: active.id,
             providerInstanceId: active.providerInstanceId,
             occurredAt: now,
             payload: { ...active, status: "failed", startedAt: now, completedAt: now },
-          },
+          }),
         ],
       });
       const queuedEvent = Option.getOrUndefined(yield* Fiber.join(queuedUpdate))?.event;
@@ -11085,38 +10441,32 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const sink = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make("queued-edit-model");
       const claudeSelection = { instanceId: claudeInstanceId, model: "claude-test" };
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        title: "Queued model",
-        modelSelection: claudeSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Queued model",
+          modelSelection: claudeSelection,
+          worktreePath: process.cwd(),
+        }),
+      );
       // Both queued runs reserve rows on codex, which has no conversation on this thread yet.
       for (const [name, type, selection] of [
         ["active", "start_immediately", claudeSelection],
         ["edited", "queue_after_active", modelSelection],
         ["next", "queue_after_active", modelSelection],
       ] as const) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:${name}`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:${name}`),
-          text: name,
-          attachments: [],
-          modelSelection: selection,
-          dispatchMode: { type },
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`${threadId}:${name}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:${name}`),
+            text: name,
+            modelSelection: selection,
+            dispatchMode: { type },
+          }),
+        );
       }
       const before = yield* orchestrator.getThreadProjection(threadId);
       const [active, queued, next] = before.runs;
@@ -11139,14 +10489,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const now = yield* DateTime.now;
       yield* sink.write({
         events: [
-          {
-            id: EventId.make(`${threadId}:completed`),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: `${threadId}:completed`,
             threadId,
             runId: active!.id,
             occurredAt: now,
             payload: { ...active!, status: "completed", completedAt: now },
-          },
+          }),
         ],
       });
       yield* orchestrator.resumeQueuedRuns;
@@ -11190,44 +10539,36 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           effects.map((effect) => effect.request),
         );
 
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-queued-edit-create"),
-        threadId,
-        projectId: ProjectId.make("runtime-layer-queued-edit-project"),
-        title: "Edit queued work",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: "/tmp/runtime-layer-queued-edit",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-queued-edit-active-message"),
-        threadId,
-        messageId: MessageId.make("runtime-layer-queued-edit-active-message"),
-        text: "Keep the provider occupied.",
-        attachments: [shared],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-queued-edit-queued-message"),
-        threadId,
-        messageId: MessageId.make("runtime-layer-queued-edit-queued-message"),
-        text: "Original queued text.",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "queue_after_active" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-queued-edit-create"),
+          threadId,
+          projectId: ProjectId.make("runtime-layer-queued-edit-project"),
+          title: "Edit queued work",
+          modelSelection,
+          worktreePath: "/tmp/runtime-layer-queued-edit",
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-layer-queued-edit-active-message"),
+          threadId,
+          messageId: MessageId.make("runtime-layer-queued-edit-active-message"),
+          text: "Keep the provider occupied.",
+          attachments: [shared],
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-layer-queued-edit-queued-message"),
+          threadId,
+          messageId: MessageId.make("runtime-layer-queued-edit-queued-message"),
+          text: "Original queued text.",
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        }),
+      );
 
       const before = yield* orchestrator.getThreadProjection(threadId);
       const queuedRun = before.runs.find((run) => run.status === "queued");
@@ -11386,32 +10727,24 @@ it.layer(layerSharedApplicationDataPlaneTest)("pending provider interruption", (
         title: "Pending interrupt project",
         workspaceRoot: "/tmp/runtime-layer-pending-interrupt-project",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-pending-interrupt-create"),
-        threadId,
-        projectId,
-        title: "Pending interrupt",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-pending-interrupt-message"),
-        threadId,
-        messageId: MessageId.make("runtime-layer-pending-interrupt-message"),
-        text: "Do not reach the provider.",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-pending-interrupt-create"),
+          threadId,
+          projectId,
+          title: "Pending interrupt",
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-layer-pending-interrupt-message"),
+          threadId,
+          messageId: MessageId.make("runtime-layer-pending-interrupt-message"),
+          text: "Do not reach the provider.",
+          modelSelection,
+        }),
+      );
 
       const starting = yield* orchestrator.getThreadProjection(threadId);
       const run = starting.runs[0];
@@ -11457,36 +10790,29 @@ it.layer(layerSharedApplicationDataPlaneTest)("pending provider interruption", (
         title: "Queued interrupt project",
         workspaceRoot: "/tmp/runtime-layer-queued-interrupt-project",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-queued-interrupt-create"),
-        threadId,
-        projectId,
-        title: "Queued interrupt",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-queued-interrupt-create"),
+          threadId,
+          projectId,
+          title: "Queued interrupt",
+          modelSelection,
+        }),
+      );
       for (const [key, dispatchMode] of [
         ["active", { type: "start_immediately" }],
         ["queued", { type: "queue_after_active" }],
       ] as const) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`runtime-layer-queued-interrupt-${key}`),
-          threadId,
-          messageId: MessageId.make(`runtime-layer-queued-interrupt-${key}`),
-          text: key,
-          attachments: [],
-          modelSelection,
-          dispatchMode,
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`runtime-layer-queued-interrupt-${key}`),
+            threadId,
+            messageId: MessageId.make(`runtime-layer-queued-interrupt-${key}`),
+            text: key,
+            modelSelection,
+            dispatchMode,
+          }),
+        );
       }
       const [active, queued] = (yield* orchestrator.getThreadProjection(threadId)).runs;
       assert.equal(queued?.status, "queued");
@@ -11523,20 +10849,15 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
         title: "Owed output project",
         workspaceRoot: "/tmp/runtime-layer-owed-output-project",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-owed-output-create"),
-        threadId,
-        projectId,
-        title: "Owed output",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-owed-output-create"),
+          threadId,
+          projectId,
+          title: "Owed output",
+          modelSelection,
+        }),
+      );
       const send = (
         key: string,
         outputSchema?: { readonly type: "object" },
@@ -11567,14 +10888,13 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
         const run = yield* runOf(key);
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}-${key}-completed`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `${threadId}-${key}-completed`,
               threadId,
               runId: run.id,
               occurredAt: run.requestedAt,
               payload: { ...run, status: "completed", completedAt: run.requestedAt },
-            },
+            }),
           ],
         });
       });
@@ -11635,34 +10955,26 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
         title: "Command output project",
         workspaceRoot: "/tmp/runtime-layer-command-output-project",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-command-output-create"),
-        threadId,
-        projectId,
-        title: "Command output",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      const rejected = yield* orchestrator
-        .dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("runtime-layer-command-output-message"),
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-command-output-create"),
           threadId,
-          messageId: MessageId.make("runtime-layer-command-output-message"),
-          text: "/goal Review the changes",
-          attachments: [],
+          projectId,
+          title: "Command output",
           modelSelection,
-          outputSchema: { type: "object" },
-          dispatchMode: { type: "start_immediately" },
-        })
+        }),
+      );
+      const rejected = yield* orchestrator
+        .dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("runtime-layer-command-output-message"),
+            threadId,
+            messageId: MessageId.make("runtime-layer-command-output-message"),
+            text: "/goal Review the changes",
+            modelSelection,
+            outputSchema: { type: "object" },
+          }),
+        )
         .pipe(Effect.flip);
       assert.include(String(rejected.cause), "cannot be asked for a result");
       assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs, []);
@@ -11717,54 +11029,40 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
         title: "Stopped output project",
         workspaceRoot: "/tmp/runtime-layer-stopped-output-project",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-stopped-output-create"),
-        threadId,
-        projectId,
-        title: "Stopped output",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-stopped-output-message"),
-        threadId,
-        messageId: MessageId.make("runtime-layer-stopped-output-message"),
-        text: "Return a verdict.",
-        attachments: [],
-        modelSelection,
-        outputSchema: { type: "object" },
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-stopped-output-create"),
+          threadId,
+          projectId,
+          title: "Stopped output",
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-layer-stopped-output-message"),
+          threadId,
+          messageId: MessageId.make("runtime-layer-stopped-output-message"),
+          text: "Return a verdict.",
+          modelSelection,
+          outputSchema: { type: "object" },
+        }),
+      );
       const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
       // The stop is asked for while the provider has not settled it, so the run is still active.
       const at = run.requestedAt;
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make(`${threadId}-interrupt-request`),
-            type: "turn-item.updated",
-            threadId,
+          testEvents.turnItemUpdated({
+            id: `${threadId}-interrupt-request`,
             runId: run.id,
             occurredAt: at,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`${threadId}-interrupt-request`),
               type: "run_interrupt_request",
               threadId,
               runId: run.id,
               nodeId: run.rootNodeId,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 90,
               status: "completed",
               title: "Interrupt requested",
@@ -11772,8 +11070,8 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
               completedAt: at,
               updatedAt: at,
               message: "Stopped by user",
-            },
-          },
+            }),
+          }),
         ],
       });
 
@@ -11808,20 +11106,15 @@ it.layer(layerSharedApplicationDataPlaneTest)("thread shell projection", (it) =>
           title: "Legacy shell projection",
           workspaceRoot: "/tmp/runtime-layer-legacy-project",
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("runtime-layer-legacy-thread-create"),
-          threadId,
-          projectId,
-          title: "Legacy thread",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("runtime-layer-legacy-thread-create"),
+            threadId,
+            projectId,
+            title: "Legacy thread",
+            modelSelection,
+          }),
+        );
         const now = DateTime.formatIso(yield* DateTime.now);
         yield* sql`UPDATE orchestration_v2_projection_threads
         SET payload_json = json_set(payload_json, '$.snoozedUntil', '2099-07-25T09:00:00.000Z', '$.snoozedAt', ${now}, '$.pinnedAt', ${now}, '$.pinOrderKey', 'a')
@@ -11858,39 +11151,31 @@ it.layer(layerSharedApplicationDataPlaneTest)("thread shell projection", (it) =>
         title: "Settled shell projection",
         workspaceRoot: "/tmp/runtime-layer-settled-project",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-settled-thread-create"),
-        threadId,
-        projectId,
-        title: "New thread",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-settled-thread-create"),
+          threadId,
+          projectId,
+          title: "New thread",
+          modelSelection,
+        }),
+      );
       yield* orchestrator.dispatch({
         type: "thread.settle",
         commandId: CommandId.make("runtime-layer-settled-thread-settle"),
         threadId,
       });
 
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-settled-message"),
-        threadId,
-        messageId: MessageId.make("runtime-layer-settled-message"),
-        text: "Wake this thread.",
-        titleSeed: "Woken thread",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-layer-settled-message"),
+          threadId,
+          messageId: MessageId.make("runtime-layer-settled-message"),
+          text: "Wake this thread.",
+          titleSeed: "Woken thread",
+          modelSelection,
+        }),
+      );
 
       const awakened = yield* orchestrator.getThreadProjection(threadId);
       assert.isNull(awakened.thread.settledOverride);
@@ -11924,20 +11209,16 @@ it.layer(layerSharedApplicationDataPlaneTest)("thread shell projection", (it) =>
           workspaceRoot,
         });
       const createThread = (threadId: ThreadId) =>
-        orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}-create`),
-          threadId,
-          projectId: scratchProjectId,
-          title: "Scratch work",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: folder,
-        });
+        orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}-create`),
+            threadId,
+            projectId: scratchProjectId,
+            title: "Scratch work",
+            modelSelection,
+            worktreePath: folder,
+          }),
+        );
       const adopt = (threadId: ThreadId, projectId: ProjectId, suffix: string) =>
         orchestrator.dispatch({
           type: "thread.project.adopt-folder",
@@ -11952,18 +11233,15 @@ it.layer(layerSharedApplicationDataPlaneTest)("thread shell projection", (it) =>
       const busyThreadId = ThreadId.make("runtime-layer-adopt-busy");
       yield* createThread(idleThreadId);
       yield* createThread(busyThreadId);
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-adopt-busy-message"),
-        threadId: busyThreadId,
-        messageId: MessageId.make("runtime-layer-adopt-busy-message"),
-        text: "Keep this run active.",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "start_immediately" },
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("runtime-layer-adopt-busy-message"),
+          threadId: busyThreadId,
+          messageId: MessageId.make("runtime-layer-adopt-busy-message"),
+          text: "Keep this run active.",
+          modelSelection,
+        }),
+      );
 
       const otherFolder = yield* adopt(idleThreadId, otherProjectId, "other").pipe(Effect.flip);
       assert.equal(
@@ -12006,20 +11284,15 @@ it.layer(layerSharedApplicationDataPlaneTest)("visited projection", (it) => {
         title: "Visited shell projection",
         workspaceRoot: "/tmp/runtime-layer-visited-project",
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-visited-thread-create"),
-        threadId,
-        projectId,
-        title: "Visited thread",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-visited-thread-create"),
+          threadId,
+          projectId,
+          title: "Visited thread",
+          modelSelection,
+        }),
+      );
       const created = yield* orchestrator.getThreadProjection(threadId);
       assert.isNull(created.thread.lastVisitedAt);
       const createdUpdatedAt = created.thread.updatedAt;
@@ -12111,20 +11384,15 @@ it.layer(layerSharedApplicationDataPlaneTest)("visited projection", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("runtime-layer-mark-unread-compacted");
       const turnCompletedAt = DateTime.makeUnsafe("2026-07-24T10:00:00.000Z");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`${threadId}:create`),
-        threadId,
-        projectId: ProjectId.make(`${threadId}:project`),
-        title: "Compacted thread",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Compacted thread",
+          modelSelection,
+        }),
+      );
       const runs = [
         { text: "Continue", at: turnCompletedAt },
         {
@@ -12139,9 +11407,8 @@ it.layer(layerSharedApplicationDataPlaneTest)("visited projection", (it) => {
           const runId = RunId.make(`${threadId}:run-${index}`);
           const messageId = MessageId.make(`${threadId}:message-${index}`);
           return [
-            {
-              id: EventId.make(`${messageId}:event`),
-              type: "message.updated" as const,
+            testEvents.messageUpdated({
+              id: `${messageId}:event`,
               threadId,
               occurredAt: at,
               payload: {
@@ -12158,32 +11425,26 @@ it.layer(layerSharedApplicationDataPlaneTest)("visited projection", (it) => {
                 createdAt: at,
                 updatedAt: at,
               },
-            },
-            {
-              id: EventId.make(`${runId}:event`),
-              type: "run.created" as const,
+            }),
+            testEvents.runCreated({
+              id: `${runId}:event`,
               threadId,
               runId,
               providerInstanceId: modelSelection.instanceId,
               occurredAt: at,
-              payload: {
+              payload: runFixture({
                 id: runId,
                 threadId,
                 ordinal: index + 1,
-                providerInstanceId: modelSelection.instanceId,
                 modelSelection,
-                providerThreadId: null,
                 userMessageId: messageId,
-                rootNodeId: null,
-                activeAttemptId: null,
                 status: "completed" as const,
                 queuePosition: null,
                 requestedAt: at,
                 startedAt: at,
                 completedAt: at,
-                contextHandoffId: null,
-              },
-            },
+              }),
+            }),
           ];
         }),
       });
@@ -12221,20 +11482,15 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("thread opens", (it) 
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const threadId = ThreadId.make("runtime-layer-opened-thread");
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("runtime-layer-opened-thread-create"),
-          threadId,
-          projectId: ProjectId.make("runtime-layer-opened-project"),
-          title: "Opened thread",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("runtime-layer-opened-thread-create"),
+            threadId,
+            projectId: ProjectId.make("runtime-layer-opened-project"),
+            title: "Opened thread",
+            modelSelection,
+          }),
+        );
         let visits = 0;
         const visit = (input: { readonly opened?: boolean; readonly searchQuery?: string }) =>
           orchestrator.dispatch({
@@ -12291,20 +11547,15 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("PR link events", (it
       const maintenance = yield* ProjectionReplay.ProjectionReplay;
       const sql = yield* SqlClient.SqlClient;
       const threadId = ThreadId.make("compact-pr-sync");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("compact-pr-create"),
-        threadId,
-        projectId: ProjectId.make("compact-pr-project"),
-        title: "PR sync",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("compact-pr-create"),
+          threadId,
+          projectId: ProjectId.make("compact-pr-project"),
+          title: "PR sync",
+          modelSelection,
+        }),
+      );
       const key = { host: "github.com", repository: "pingdotgg/t3code" };
       const repositoryWebUrl = "https://github.com/pingdotgg/t3code/pull/2";
       for (const number of [1, 2]) {
@@ -12421,20 +11672,15 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
       const projectEvent = yield* Queue.take(delivered);
       assert.isTrue("aggregateKind" in projectEvent && projectEvent.aggregateId === projectId);
 
-      const threadResult = yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-shared-thread-create"),
-        threadId,
-        projectId,
-        title: "Shared thread",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
+      const threadResult = yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("runtime-layer-shared-thread-create"),
+          threadId,
+          projectId,
+          title: "Shared thread",
+          modelSelection,
+        }),
+      );
       const threadEvent = yield* Queue.take(delivered);
 
       assert.equal(threadEvent.sequence, threadResult.sequence);
@@ -12603,20 +11849,16 @@ describe("mid-thread quota switch", () => {
       defaultModelSelection: selection,
       createdAt: DateTime.formatIso(now),
     });
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make(`${threadId}:create`),
-      threadId,
-      projectId,
-      title: "Quota failover",
-      modelSelection: selection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: cwd,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: "Quota failover",
+        modelSelection: selection,
+        worktreePath: cwd,
+      }),
+    );
     const send = (key: string, queue: boolean) =>
       orchestrator.dispatch({
         type: "message.dispatch",
@@ -12644,20 +11886,15 @@ describe("mid-thread quota switch", () => {
         const at = yield* DateTime.now;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${run.id}:quota-error`),
-              type: "turn-item.updated",
-              threadId,
+            testEvents.turnItemUpdated({
+              id: `${run.id}:quota-error`,
               occurredAt: at,
-              payload: {
+              payload: turnItemFixture({
                 id: TurnItemId.make(`${run.id}:quota-error`),
                 threadId,
                 runId: run.id,
                 nodeId: run.rootNodeId,
                 providerThreadId: run.providerThreadId,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 0,
                 status: "failed",
                 title: "Usage limit",
@@ -12672,11 +11909,10 @@ describe("mid-thread quota switch", () => {
                   retryable: null,
                   ...(resetAt === undefined ? {} : { resetAt }),
                 },
-              },
-            },
-            {
-              id: EventId.make(`${run.id}:quota-failed`),
-              type: "run.updated",
+              }),
+            }),
+            testEvents.runUpdated({
+              id: `${run.id}:quota-failed`,
               threadId,
               occurredAt: at,
               payload: {
@@ -12685,15 +11921,14 @@ describe("mid-thread quota switch", () => {
                 startedAt: run.startedAt ?? at,
                 completedAt: at,
               },
-            },
+            }),
           ],
         });
       });
     yield* eventSink.write({
       events: [
-        {
-          id: EventId.make(`${threadId}:native`),
-          type: "provider-thread.updated",
+        testEvents.providerThreadUpdated({
+          id: `${threadId}:native`,
           threadId,
           occurredAt: now,
           payload: {
@@ -12705,7 +11940,7 @@ describe("mid-thread quota switch", () => {
             },
             status: queue ? "active" : "idle",
           },
-        },
+        }),
         {
           id: EventId.make(`${threadId}:attempt`),
           type: "run-attempt.updated",
@@ -12764,9 +11999,8 @@ describe("mid-thread quota switch", () => {
       assert.isFalse(yield* orchestrator.autoSwitchLimitRecovery(observed));
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make(`${threadId}:confirmed`),
-            type: "provider-turn.updated",
+          testEvents.providerTurnUpdated({
+            id: `${threadId}:confirmed`,
             threadId,
             runId: source.id,
             occurredAt: now,
@@ -12782,7 +12016,7 @@ describe("mid-thread quota switch", () => {
               completedAt: now,
               quotaPolicyConfirmed: true,
             },
-          },
+          }),
         ],
       });
       assert.isTrue(yield* orchestrator.autoSwitchLimitRecovery(observed));
@@ -13130,11 +12364,10 @@ describe("mid-thread quota switch", () => {
       } else if (reason === "approval") {
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:approval`),
+            testEvents.runtimeRequestUpdated({
+              id: `${threadId}:approval`,
               threadId,
               occurredAt: now,
-              type: "runtime-request.updated",
               payload: {
                 id: RuntimeRequestId.make(`${threadId}:approval`),
                 nodeId: source.rootNodeId!,
@@ -13149,22 +12382,21 @@ describe("mid-thread quota switch", () => {
                   providerSessionId: providerThread.providerSessionId!,
                 },
               },
-            },
+            }),
           ],
         });
       } else if (reason === "background") {
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make(`${threadId}:background`),
+            testEvents.providerThreadUpdated({
+              id: `${threadId}:background`,
               threadId,
               occurredAt: now,
-              type: "provider-thread.updated",
               payload: {
                 ...providerThread,
                 pendingBackgroundTasks: [{ taskId: "background", kind: "command" }],
               },
-            },
+            }),
           ],
         });
       }
@@ -13205,42 +12437,33 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           defaultModelSelection: modelSelection,
           createdAt,
         });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`manual-resume:create:${reason}`),
-          threadId,
-          projectId,
-          title: "Interrupted thread",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          createdBy: "user",
-          creationSource: "web",
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`manual-resume:start:${reason}`),
-          threadId,
-          messageId: MessageId.make(`manual-resume:start:${reason}`),
-          text: "Start work.",
-          attachments: [],
-          dispatchMode: { type: "defer_start" },
-          createdBy: "user",
-          creationSource: "web",
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`manual-resume:queue:${reason}`),
-          threadId,
-          messageId: MessageId.make(`manual-resume:queue:${reason}`),
-          text: "Follow up.",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`manual-resume:create:${reason}`),
+            threadId,
+            projectId,
+            title: "Interrupted thread",
+            modelSelection,
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`manual-resume:start:${reason}`),
+            threadId,
+            messageId: MessageId.make(`manual-resume:start:${reason}`),
+            text: "Start work.",
+            dispatchMode: { type: "defer_start" },
+          }),
+        );
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`manual-resume:queue:${reason}`),
+            threadId,
+            messageId: MessageId.make(`manual-resume:queue:${reason}`),
+            text: "Follow up.",
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const [source, queued] = (yield* orchestrator.getThreadProjection(threadId)).runs as [
           OrchestrationV2Run,
           OrchestrationV2Run,
@@ -13248,16 +12471,14 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         // Hold the queue like user Stop so the terminal worker cannot start it before explicit resume.
         yield* events.write({
           events: [
-            {
-              id: EventId.make(`manual-resume:hold:${reason}`),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: `manual-resume:hold:${reason}`,
               threadId,
               occurredAt: now,
               payload: { ...queued, queueHeld: true },
-            },
-            {
-              id: EventId.make(`manual-resume:stop:${reason}`),
-              type: "run.updated",
+            }),
+            testEvents.runUpdated({
+              id: `manual-resume:stop:${reason}`,
               threadId,
               occurredAt: now,
               payload: {
@@ -13265,7 +12486,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
                 status: reason === "interrupted" ? "interrupted" : "failed",
                 completedAt: now,
               },
-            },
+            }),
           ],
         });
         let scheduledResume: ReturnType<typeof limitRecoveryCommand> = null;
@@ -13273,21 +12494,15 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
           yield* events.write({
             events: [
-              {
-                id: EventId.make(`manual-resume:error:${reason}`),
-                type: "turn-item.updated",
-                threadId,
+              testEvents.turnItemUpdated({
+                id: `manual-resume:error:${reason}`,
                 occurredAt: now,
-                payload: {
+                payload: turnItemFixture({
                   id: TurnItemId.make(`manual-resume:error:${reason}`),
                   type: "error",
                   threadId,
                   runId: source.id,
                   nodeId: source.rootNodeId,
-                  providerThreadId: null,
-                  providerTurnId: null,
-                  nativeItemRef: null,
-                  parentItemId: null,
                   ordinal: 2,
                   status: "failed",
                   title: "Usage limit reached",
@@ -13301,8 +12516,8 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
                     retryable: null,
                     resetAt,
                   },
-                },
-              },
+                }),
+              }),
             ],
           });
           const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
@@ -13317,18 +12532,17 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           scheduledResume = limitRecoveryCommand(armed, true, Date.parse(resetAt));
           assert.isNotNull(scheduledResume);
         }
-        const resume = (suffix: string) => ({
-          type: "message.dispatch" as const,
-          commandId: CommandId.make(`manual-resume:${suffix}:${reason}`),
-          threadId,
-          messageId: MessageId.make(`manual-resume:${suffix}:${reason}`),
-          manualContinuationOfRunId: source.id,
-          text: "Continue where you left off.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" as const },
-          createdBy: "user" as const,
-          creationSource: "web" as const,
-        });
+        const resume = (suffix: string) =>
+          commands.messageDispatch({
+            commandId: CommandId.make(`manual-resume:${suffix}:${reason}`),
+            threadId,
+            messageId: MessageId.make(`manual-resume:${suffix}:${reason}`),
+            manualContinuationOfRunId: source.id,
+            text: "Continue where you left off.",
+            dispatchMode: { type: "start_immediately" as const },
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+          });
         yield* orchestrator.dispatch(resume("first"));
         const after = yield* orchestrator.getThreadProjection(threadId);
         assert.lengthOf(after.runs, 3);
@@ -13383,43 +12597,34 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         defaultModelSelection: modelSelection,
         createdAt: DateTime.formatIso(yield* DateTime.now),
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`recovery:create:${scenario}`),
-        threadId,
-        projectId,
-        title: "Limited thread",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`recovery:message:${scenario}`),
-        threadId,
-        messageId: MessageId.make(`recovery:message:${scenario}`),
-        text: "Work on this.",
-        attachments: [],
-        dispatchMode: { type: "defer_start" },
-        createdBy: "user",
-        creationSource: "web",
-      });
-      if (scenario === "queued-resume") {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`recovery:queued:${scenario}`),
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`recovery:create:${scenario}`),
           threadId,
-          messageId: MessageId.make(`recovery:queued:${scenario}`),
-          text: "Run after recovery.",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+          projectId,
+          title: "Limited thread",
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`recovery:message:${scenario}`),
+          threadId,
+          messageId: MessageId.make(`recovery:message:${scenario}`),
+          text: "Work on this.",
+          dispatchMode: { type: "defer_start" },
+        }),
+      );
+      if (scenario === "queued-resume") {
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(`recovery:queued:${scenario}`),
+            threadId,
+            messageId: MessageId.make(`recovery:queued:${scenario}`),
+            text: "Run after recovery.",
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
       }
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const run = projection.runs[0]!;
@@ -13431,28 +12636,21 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       yield* events.write({
         commandId: CommandId.make(`recovery:failure:${scenario}`),
         events: [
-          {
-            id: EventId.make(`recovery:run:${scenario}`),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: `recovery:run:${scenario}`,
             threadId,
             occurredAt: now,
             payload: { ...run, status: "failed", completedAt: now },
-          },
-          {
-            id: EventId.make(`recovery:error:${scenario}`),
-            type: "turn-item.updated",
-            threadId,
+          }),
+          testEvents.turnItemUpdated({
+            id: `recovery:error:${scenario}`,
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`recovery:error:${scenario}`),
               type: "error",
               threadId,
               runId: run.id,
               nodeId: run.rootNodeId,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 2,
               status: "failed",
               title: "Usage limit reached",
@@ -13466,22 +12664,21 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
                 retryable: null,
                 resetAt,
               },
-            },
-          },
+            }),
+          }),
         ],
       });
       if (scenario === "queued-resume") {
         const queuedRun = projection.runs[1]!;
         yield* events.write({
           events: [
-            {
-              id: EventId.make("recovery:held:queued-resume"),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: "recovery:held:queued-resume",
               threadId,
               runId: queuedRun.id,
               occurredAt: now,
               payload: { ...queuedRun, queueHeld: true },
-            },
+            }),
           ],
         });
         const resumeHeldQueue = yield* orchestrator
@@ -13620,18 +12817,16 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         assert.isTrue(armedShell.limitRecovery!.autoResume);
       }
       assert.isNull(limitRecoveryCommand(armedShell, true, DateTime.toEpochMillis(now)));
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`recovery:early:${scenario}`),
-        messageId: MessageId.make(`recovery:early:${scenario}`),
-        threadId,
-        usageLimitContinuationOfRunId: run.id,
-        text: "Continue where you left off.",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "server",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`recovery:early:${scenario}`),
+          messageId: MessageId.make(`recovery:early:${scenario}`),
+          threadId,
+          usageLimitContinuationOfRunId: run.id,
+          text: "Continue where you left off.",
+          creationSource: "server",
+        }),
+      );
       assert.lengthOf(
         (yield* orchestrator.getThreadProjection(threadId)).runs,
         scenario === "queued-resume" ? 2 : 1,
@@ -13675,9 +12870,8 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         yield* events.write({
           commandId: CommandId.make(`recovery:replacement:${scenario}`),
           events: [
-            {
-              id: EventId.make(`recovery:replacement:${scenario}`),
-              type: "turn-item.updated",
+            testEvents.turnItemUpdated({
+              id: `recovery:replacement:${scenario}`,
               threadId,
               occurredAt: yield* DateTime.now,
               payload: {
@@ -13688,7 +12882,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
                   message: "A replacement failure.",
                 },
               },
-            },
+            }),
           ],
         });
       }
@@ -13738,17 +12932,15 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           const startedAt = yield* DateTime.now;
           yield* events.write({
             events: [
-              {
-                id: EventId.make("recovery:continuation-started:resume-started"),
-                type: "run.updated",
+              testEvents.runUpdated({
+                id: "recovery:continuation-started:resume-started",
                 threadId,
                 runId: continuation.id,
                 occurredAt: startedAt,
                 payload: { ...continuation, status: "running", startedAt },
-              },
-              {
-                id: EventId.make("recovery:continuation-accepted:resume-started"),
-                type: "provider-turn.updated",
+              }),
+              testEvents.providerTurnUpdated({
+                id: "recovery:continuation-accepted:resume-started",
                 threadId,
                 runId: continuation.id,
                 occurredAt: startedAt,
@@ -13763,7 +12955,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
                   startedAt,
                   completedAt: null,
                 },
-              },
+              }),
             ],
           });
         }
@@ -13772,14 +12964,13 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           const { usageLimitContinuationOfRunId: _, ...untagged } = continuation;
           yield* events.write({
             events: [
-              {
-                id: EventId.make("recovery:continuation-untagged"),
-                type: "run.updated",
+              testEvents.runUpdated({
+                id: "recovery:continuation-untagged",
                 threadId,
                 runId: continuation.id,
                 occurredAt: yield* DateTime.now,
                 payload: untagged,
-              },
+              }),
             ],
           });
         }
@@ -13888,14 +13079,13 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         const completedAt = yield* DateTime.now;
         yield* events.write({
           events: [
-            {
-              id: EventId.make("recovery:continuation-completed:queued-resume"),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: "recovery:continuation-completed:queued-resume",
               threadId,
               runId: continuation.id,
               occurredAt: completedAt,
               payload: { ...continuation, status: "completed", completedAt },
-            },
+            }),
           ],
         });
         yield* orchestrator.dispatch({
@@ -13965,43 +13155,34 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
             model: "gpt-5.5",
           } satisfies ModelSelection;
 
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`${threadId}:create`),
-            threadId,
-            projectId: queueResumeDisabledInstanceProjectId,
-            title: "Queue resume disabled instance",
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`${threadId}:message:active`),
-            threadId,
-            messageId: MessageId.make(`${threadId}:message:active`),
-            text: "Active",
-            attachments: [],
-            dispatchMode: { type: "defer_start" },
-          });
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make(`${threadId}:message:queued`),
-            threadId,
-            messageId: MessageId.make(`${threadId}:message:queued`),
-            text: "Queued",
-            attachments: [],
-            modelSelection: queuedModelSelection,
-            dispatchMode: { type: "queue_after_active" },
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make(`${threadId}:create`),
+              threadId,
+              projectId: queueResumeDisabledInstanceProjectId,
+              title: "Queue resume disabled instance",
+              modelSelection,
+            }),
+          );
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`${threadId}:message:active`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:message:active`),
+              text: "Active",
+              dispatchMode: { type: "defer_start" },
+            }),
+          );
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`${threadId}:message:queued`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:message:queued`),
+              text: "Queued",
+              modelSelection: queuedModelSelection,
+              dispatchMode: { type: "queue_after_active" },
+            }),
+          );
 
           const before = yield* orchestrator.getThreadProjection(threadId);
           const activeRun = before.runs.find((run) => run.status !== "queued")!;
@@ -14009,14 +13190,13 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
           const now = yield* DateTime.now;
           yield* events.write({
             events: [
-              {
-                id: EventId.make(`${threadId}:active-completed`),
-                type: "run.updated",
+              testEvents.runUpdated({
+                id: `${threadId}:active-completed`,
                 threadId,
                 runId: activeRun.id,
                 occurredAt: now,
                 payload: { ...activeRun, status: "completed", completedAt: now },
-              },
+              }),
             ],
           });
 

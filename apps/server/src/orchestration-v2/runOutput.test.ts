@@ -16,6 +16,7 @@ import {
   WAVE_PAGE_HINT,
 } from "./runOutput.ts";
 import { waveSeatCommandId } from "./WaveCoordinator.ts";
+import { runFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const open = { type: "object", properties: { verdict: { type: "string" } }, required: ["verdict"] };
 const closed = { ...open, additionalProperties: false };
@@ -210,24 +211,19 @@ it("ignores the output request of a rolled-back delegate run", () => {
   const now = DateTime.makeUnsafe(0);
   assert.deepEqual(
     delegatedStructuredResult(taskId, [
-      {
+      runFixture({
         id: RunId.make("rewound-result-run"),
         threadId: ThreadId.make("delegate"),
         providerInstanceId,
         modelSelection: { instanceId: providerInstanceId, model: "test" },
         userMessageId: MessageId.make("delegate-input"),
-        ordinal: 1,
-        providerThreadId: null,
-        rootNodeId: null,
-        activeAttemptId: null,
         status: "rolled_back",
         requestedAt: now,
         startedAt: now,
         completedAt: now,
-        contextHandoffId: null,
         delegatedTaskId: taskId,
         outputSchema: open,
-      },
+      }),
     ]),
     { status: "not_requested", sourceRunId: null },
   );

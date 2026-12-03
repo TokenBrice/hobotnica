@@ -60,6 +60,14 @@ import {
   routeProviderEvent,
   selectInheritedBackgroundTurnItems,
 } from "./RunExecutionService.ts";
+import {
+  events as testEvents,
+  messageFixture,
+  providerThreadFixture,
+  subagentFixture,
+  threadFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const layerTestDatabase = SqlitePersistence.layerMemory;
 const layerTestStores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
@@ -191,43 +199,23 @@ function threadCreatedEvent(
       driver: CODEX_DRIVER,
       nativeThreadId: "native-thread",
     });
-    const thread: OrchestrationV2AppThread = {
-      createdBy: "user",
-      creationSource: "web",
+    const thread: OrchestrationV2AppThread = threadFixture({
       id: threadId,
       projectId,
       title: "Provider event ingestor",
-      providerInstanceId: modelSelection.instanceId,
       modelSelection: modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
       branchPullRequest: null,
       activeOrderKey: null,
       activeProviderThreadId: providerThreadId,
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: threadId,
-      },
-      forkedFrom: null,
       createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    };
+    });
 
-    return {
+    return testEvents.threadCreated({
       id: yield* idAllocator.allocate.event({ threadId }),
-      type: "thread.created",
       threadId,
       occurredAt: now,
       payload: thread,
-    };
+    });
   });
 }
 
@@ -411,7 +399,7 @@ layer("ProviderEventIngestorV2", (it) => {
         providerInstanceId: modelSelection.instanceId,
         threadId: threadEvent.threadId,
       });
-      const providerThread: OrchestrationV2ProviderThread = {
+      const providerThread: OrchestrationV2ProviderThread = providerThreadFixture({
         id: idAllocator.derive.providerThread({
           driver: CODEX_DRIVER,
           nativeThreadId: "native-thread",
@@ -420,21 +408,14 @@ layer("ProviderEventIngestorV2", (it) => {
         providerInstanceId: modelSelection.instanceId,
         providerSessionId,
         appThreadId: threadEvent.threadId,
-        ownerNodeId: null,
         nativeThreadRef: {
           driver: CODEX_DRIVER,
           nativeId: "native-thread",
           strength: "strong",
         },
-        nativeConversationHeadRef: null,
         status: "idle",
-        firstRunOrdinal: null,
-        lastRunOrdinal: null,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-      };
+      });
 
       yield* eventSink.write({ events: [threadEvent] });
       const storedEvents = yield* ingestor.ingestNormalized({
@@ -527,13 +508,12 @@ layer("ProviderEventIngestorV2", (it) => {
       );
       yield* eventSink.write({
         events: [
-          {
+          testEvents.nodeUpdated({
             id: yield* idAllocator.allocate.event({ threadId }),
-            type: "node.updated",
             threadId,
             occurredAt: now,
             payload: { ...node, status: "completed", completedAt: now },
-          },
+          }),
         ],
       });
       assert.lengthOf(yield* ingestNode(node), 1);
@@ -1089,15 +1069,13 @@ layer("ProviderEventIngestorV2", (it) => {
           startedAt: now,
           completedAt: null,
         };
-        const item: OrchestrationV2TurnItem = {
+        const item: OrchestrationV2TurnItem = turnItemFixture({
           id: TurnItemId.make(`${threadId}:question`),
           threadId,
           runId: null,
           nodeId,
           providerThreadId,
           providerTurnId,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 1,
           status: "waiting",
           title: "Which option?",
@@ -1107,7 +1085,7 @@ layer("ProviderEventIngestorV2", (it) => {
           type: "user_input_request",
           requestId: request.id,
           questions: [],
-        };
+        });
         const seedEvents: Array<OrchestrationV2DomainEvent> = [threadEvent];
         for (const payload of [
           { type: "runtime-request.updated" as const, payload: request },
@@ -1303,26 +1281,23 @@ layer("ProviderEventIngestorV2", (it) => {
         ordinal: number,
         toolName: string,
         output: unknown,
-      ): OrchestrationV2TurnItem => ({
-        id: TurnItemId.make(id),
-        threadId: threadEvent.threadId,
-        runId: null,
-        nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal,
-        status: "completed",
-        title: toolName,
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-        type: "dynamic_tool",
-        toolName,
-        input: {},
-        output,
-      });
+      ): OrchestrationV2TurnItem =>
+        turnItemFixture({
+          id: TurnItemId.make(id),
+          threadId: threadEvent.threadId,
+          runId: null,
+          nodeId: null,
+          ordinal,
+          status: "completed",
+          title: toolName,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "dynamic_tool",
+          toolName,
+          input: {},
+          output,
+        });
       const read = toolItem("turn-item:read-image", 1, "Read", {
         type: "image",
         file: { base64: readBase64, type: "image/png", originalSize: 30_000 },
@@ -1401,18 +1376,13 @@ layer("ProviderEventIngestorV2", (it) => {
       });
       const runId = RunId.make("run:steer-read");
       const messageId = MessageId.make("message:steer-read");
-      const steer: OrchestrationV2TurnItem = {
+      const steer: OrchestrationV2TurnItem = turnItemFixture({
         id: idAllocator.derive.userTurnItem({ messageId }),
         threadId: threadEvent.threadId,
         runId,
         nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 1,
         status: "completed",
-        title: null,
         startedAt: now,
         completedAt: now,
         updatedAt: now,
@@ -1423,7 +1393,7 @@ layer("ProviderEventIngestorV2", (it) => {
         inputIntent: "steer",
         text: "Steer behind a command",
         attachments: [],
-      };
+      });
       yield* eventSink.write({ events: [threadEvent] });
       const ingest = (event: ProviderAdapter.ProviderAdapterV2Event) =>
         ingestor.ingestNormalized({
@@ -1467,29 +1437,21 @@ layer("ProviderEventIngestorV2", (it) => {
         threadId: threadEvent.threadId,
       });
       const largeDiff = `@@ -0,0 +1 @@\n${"+generated line\n".repeat(150_000)}`;
-      const fileChange = (
-        id: string,
-        ordinal: number,
-        diffStr: string,
-      ): OrchestrationV2TurnItem => ({
-        id: TurnItemId.make(id),
-        threadId: threadEvent.threadId,
-        runId: null,
-        nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal,
-        status: "completed",
-        title: null,
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-        type: "file_change",
-        fileName: "src/generated.ts",
-        diffStr,
-      });
+      const fileChange = (id: string, ordinal: number, diffStr: string): OrchestrationV2TurnItem =>
+        turnItemFixture({
+          id: TurnItemId.make(id),
+          threadId: threadEvent.threadId,
+          runId: null,
+          nodeId: null,
+          ordinal,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "file_change",
+          fileName: "src/generated.ts",
+          diffStr,
+        });
       const large = fileChange("turn-item:large-diff", 1, largeDiff);
       const small = fileChange("turn-item:small-diff", 2, "@@ -1 +1 @@\n-old\n+new\n");
 
@@ -1599,20 +1561,16 @@ layer("ProviderEventIngestorV2", (it) => {
         event: {
           type: "message.updated",
           driver: CODEX_DRIVER,
-          message: {
+          message: messageFixture({
             createdBy: "agent",
             creationSource: "provider",
             id: MessageId.make("message:subagent-response"),
             threadId: childThreadId,
-            runId: null,
             nodeId: childRootNodeId,
             role: "assistant",
             text: "Subagent result",
-            attachments: [],
-            streaming: false,
             createdAt: now,
-            updatedAt: now,
-          },
+          }),
         },
       });
 
@@ -2123,7 +2081,7 @@ layer("ProviderEventIngestorV2", (it) => {
             },
           },
         });
-        const launched = {
+        const launched = subagentFixture({
           id: NodeId.make("node:antigravity-image-generator"),
           threadId: rootEvent.threadId,
           runId: null,
@@ -2132,18 +2090,14 @@ layer("ProviderEventIngestorV2", (it) => {
           createdBy: "agent" as const,
           driver,
           providerInstanceId: modelSelection.instanceId,
-          providerThreadId: null,
           childThreadId,
-          nativeTaskRef: null,
           prompt: "Draw the meme",
           title: "Meme Illustrator",
           model: testCase.requested,
           status: "running" as const,
-          result: null,
           startedAt: now,
-          completedAt: null,
           updatedAt: now,
-        };
+        });
         yield* ingest({ type: "subagent.updated", driver, subagent: launched });
 
         const renamed = {
@@ -2261,7 +2215,7 @@ layer("ProviderEventIngestorV2", (it) => {
       const subagentUpdated = {
         type: "subagent.updated",
         driver: CODEX_DRIVER,
-        subagent: {
+        subagent: subagentFixture({
           id: NodeId.make("node:late-model-subagent"),
           threadId: rootEvent.threadId,
           runId: null,
@@ -2270,18 +2224,14 @@ layer("ProviderEventIngestorV2", (it) => {
           createdBy: "agent",
           driver: CODEX_DRIVER,
           providerInstanceId: modelSelection.instanceId,
-          providerThreadId: null,
           childThreadId,
-          nativeTaskRef: null,
           prompt: "Review the design",
           title: "review design",
           model: "gpt-6.1-sol",
           status: "running",
-          result: null,
           startedAt: now,
-          completedAt: null,
           updatedAt: now,
-        },
+        }),
       } satisfies ProviderEventIngestor.ProviderEventIngestInput["event"];
 
       const first = yield* ingest(subagentUpdated);

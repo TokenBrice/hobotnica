@@ -31,6 +31,13 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import * as SubagentActivityHub from "./SubagentActivityHub.ts";
 import { planProgressFromSteps } from "./subagentDiagnostics.ts";
+import {
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+  threadFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
@@ -90,28 +97,23 @@ describe("SubagentActivityHub", () => {
           event: {
             type: "provider_thread.updated",
             driver: CODEX_DRIVER,
-            providerThread: {
+            providerThread: providerThreadFixture({
               id: ProviderThreadId.make("pt-parent"),
               driver: CODEX_DRIVER,
               providerInstanceId: CODEX_INSTANCE,
               providerSessionId: SESSION_1,
               appThreadId: parentId,
-              ownerNodeId: null,
               nativeThreadRef: {
                 driver: CODEX_DRIVER,
                 nativeId: "native-parent-session",
                 strength: "strong",
               },
-              nativeConversationHeadRef: null,
               status: "idle",
               firstRunOrdinal: 1,
               lastRunOrdinal: 1,
-              handoffIds: [],
               contextUsage: null,
-              forkedFrom: null,
               createdAt: now,
-              updatedAt: now,
-            },
+            }),
           },
         });
 
@@ -157,15 +159,11 @@ describe("SubagentActivityHub", () => {
           event: {
             type: "turn_item.updated",
             driver: CLAUDE_DRIVER,
-            turnItem: {
+            turnItem: turnItemFixture({
               id: TurnItemId.make("item-native-edit"),
               threadId: parentId,
               runId: RunId.make("run-1"),
               nodeId: nativeSubId,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 1,
               status: "running",
               title: "Edit hub",
@@ -174,7 +172,7 @@ describe("SubagentActivityHub", () => {
               updatedAt: now,
               type: "file_change",
               fileName: "/workspace/src/app.ts",
-            },
+            }),
           },
         });
 
@@ -254,20 +252,17 @@ describe("SubagentActivityHub", () => {
           event: {
             type: "message.updated",
             driver: CLAUDE_DRIVER,
-            message: {
+            message: messageFixture({
               id: MessageId.make("msg-native-child"),
               threadId: parentId,
               runId,
               nodeId: NodeId.make("sub-w1-a"),
               role: "assistant",
               text: "Child intermediate note",
-              attachments: [],
-              streaming: false,
               createdBy: "agent",
               creationSource: "provider",
               createdAt: now,
-              updatedAt: now,
-            },
+            }),
           },
         });
 
@@ -298,20 +293,17 @@ describe("SubagentActivityHub", () => {
           event: {
             type: "message.updated",
             driver: CODEX_DRIVER,
-            message: {
+            message: messageFixture({
               id: MessageId.make("msg-parent-between-waves"),
               threadId: parentId,
               runId,
               nodeId: NodeId.make("node-root"),
               role: "assistant",
               text: "Synthesizing wave 1 findings, launching verification wave.",
-              attachments: [],
-              streaming: false,
               createdBy: "agent",
               creationSource: "provider",
               createdAt: now,
-              updatedAt: now,
-            },
+            }),
           },
         });
 
@@ -512,18 +504,13 @@ describe("SubagentActivityHub", () => {
           event: {
             type: "turn_item.updated",
             driver: CLAUDE_DRIVER,
-            turnItem: {
+            turnItem: turnItemFixture({
               id: TurnItemId.make("item-secret-1"),
               threadId: parentId,
               runId: RunId.make("run-1"),
               nodeId: subId,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 2,
               status: "waiting",
-              title: null,
               startedAt: now,
               completedAt: null,
               updatedAt: now,
@@ -532,7 +519,7 @@ describe("SubagentActivityHub", () => {
               reason: "Needed for integration call",
               placeholder: "sk-live-secret-placeholder",
               secretStatus: "pending",
-            },
+            }),
           },
         });
         yield* TestClock.adjust(0);
@@ -583,33 +570,14 @@ describe("SubagentActivityHub", () => {
           type: "thread.created",
           threadId,
           occurredAt: now,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: threadFixture({
             id: threadId,
             projectId,
             title: "Parent thread",
             providerInstanceId: CODEX_INSTANCE,
             modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
-            lineage: {
-              parentThreadId: null,
-              relationshipToParent: null,
-              rootThreadId: threadId,
-            },
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         });
 
         yield* store.apply({
@@ -618,22 +586,17 @@ describe("SubagentActivityHub", () => {
           threadId,
           runId,
           occurredAt: now,
-          payload: {
+          payload: runFixture({
             id: runId,
             threadId,
-            ordinal: 1,
             providerInstanceId: CODEX_INSTANCE,
             modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
-            providerThreadId: null,
             userMessageId: MessageId.make("msg-1"),
             rootNodeId: NodeId.make("node-root"),
-            activeAttemptId: null,
             status: "running",
             requestedAt: now,
             startedAt: now,
-            completedAt: null,
-            contextHandoffId: null,
-          },
+          }),
         });
 
         // 2 active subagents + 1 completed subagent
@@ -684,18 +647,13 @@ describe("SubagentActivityHub", () => {
           threadId,
           runId,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("item-secret-op-1"),
             threadId,
             runId,
             nodeId: NodeId.make("node-root"),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             status: "waiting",
-            title: null,
             startedAt: now,
             completedAt: null,
             updatedAt: now,
@@ -703,7 +661,7 @@ describe("SubagentActivityHub", () => {
             label: "Deploy token",
             reason: "Push image",
             secretStatus: "pending",
-          },
+          }),
         });
 
         const snapshot = yield* store.getShellSnapshot();
@@ -797,15 +755,11 @@ describe("SubagentActivityHub", () => {
           event: {
             type: "turn_item.updated",
             driver: CLAUDE_DRIVER,
-            turnItem: {
+            turnItem: turnItemFixture({
               id: TurnItemId.make("item-parent-a-tool"),
               threadId: parentA,
               runId: runA,
               nodeId: sharedSubId,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 1,
               status: "running",
               title: "Run tests",
@@ -814,7 +768,7 @@ describe("SubagentActivityHub", () => {
               updatedAt: now,
               type: "command_execution",
               input: "vp test run",
-            },
+            }),
           },
         });
 
@@ -875,7 +829,7 @@ describe("SubagentActivityHub", () => {
         // Create and rename 300 idle threads with no runs.
         for (let i = 0; i < 300; i += 1) {
           const threadId = ThreadId.make(`thread-idle-${i}`);
-          const baseThread = {
+          const baseThread = threadFixture({
             createdBy: "user" as const,
             creationSource: "web" as const,
             id: threadId,
@@ -885,23 +839,9 @@ describe("SubagentActivityHub", () => {
             modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
             runtimeMode: "full-access" as const,
             interactionMode: "default" as const,
-            branch: null,
             worktreePath: `/workspace/dynamic/wt-${i}`,
-            activeProviderThreadId: null,
-            lineage: {
-              parentThreadId: null,
-              relationshipToParent: null,
-              rootThreadId: threadId,
-            },
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          };
+          });
           yield* hub.ingestDomainEvent({
             id: EventId.make(`evt-idle-create-${i}`),
             type: "thread.created",
@@ -929,22 +869,17 @@ describe("SubagentActivityHub", () => {
           threadId: activeThreadId,
           runId: RunId.make("run-299"),
           occurredAt: now,
-          payload: {
+          payload: runFixture({
             id: RunId.make("run-299"),
             threadId: activeThreadId,
-            ordinal: 1,
             providerInstanceId: CODEX_INSTANCE,
             modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
-            providerThreadId: null,
             userMessageId: MessageId.make("msg-299"),
             rootNodeId: NodeId.make("node-root-299"),
-            activeAttemptId: null,
             status: "running",
             requestedAt: now,
             startedAt: now,
-            completedAt: null,
-            contextHandoffId: null,
-          },
+          }),
         });
 
         const waveTime = DateTime.makeUnsafe(DateTime.toEpochMillis(now) + 1_000);
@@ -1142,18 +1077,13 @@ describe("SubagentActivityHub", () => {
           event: {
             type: "turn_item.updated",
             driver: CLAUDE_DRIVER,
-            turnItem: {
+            turnItem: turnItemFixture({
               id: TurnItemId.make("item-nonfatal-error"),
               threadId: childId,
               runId: RunId.make("run-1"),
               nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 1,
               status: "failed",
-              title: null,
               startedAt: later,
               completedAt: later,
               updatedAt: later,
@@ -1164,7 +1094,7 @@ describe("SubagentActivityHub", () => {
                 code: null,
                 retryable: true,
               },
-            },
+            }),
           },
         });
 
@@ -1220,33 +1150,14 @@ describe("SubagentActivityHub", () => {
           type: "thread.created",
           threadId,
           occurredAt: now,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: threadFixture({
             id: threadId,
             projectId,
             title: "Wave parity thread",
             providerInstanceId: CODEX_INSTANCE,
             modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
-            lineage: {
-              parentThreadId: null,
-              relationshipToParent: null,
-              rootThreadId: threadId,
-            },
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         });
 
         for (const [runId, ordinal, status] of [
@@ -1259,22 +1170,19 @@ describe("SubagentActivityHub", () => {
             threadId,
             runId,
             occurredAt: now,
-            payload: {
+            payload: runFixture({
               id: runId,
               threadId,
               ordinal,
               providerInstanceId: CODEX_INSTANCE,
               modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
-              providerThreadId: null,
               userMessageId: MessageId.make(`msg-wp-${ordinal}`),
               rootNodeId: NodeId.make(`node-wp-root-${ordinal}`),
-              activeAttemptId: null,
               status,
               requestedAt: now,
               startedAt: now,
               completedAt: status === "rolled_back" ? now : null,
-              contextHandoffId: null,
-            },
+            }),
           });
         }
 
@@ -1318,15 +1226,11 @@ describe("SubagentActivityHub", () => {
             threadId,
             runId: spec.runId,
             occurredAt: ts,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`item-wp-${spec.id}`),
               threadId,
               runId: spec.runId,
               nodeId: NodeId.make(spec.id),
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: spec.ordinal,
               status: spec.status,
               title: spec.id,
@@ -1341,7 +1245,7 @@ describe("SubagentActivityHub", () => {
               childThreadId: null,
               prompt: "Do task",
               result: null,
-            },
+            }),
           });
         }
 
@@ -1352,18 +1256,13 @@ describe("SubagentActivityHub", () => {
           threadId,
           runId: runLive,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("item-wp-child-msg"),
             threadId,
             runId: runLive,
             nodeId: NodeId.make("sub-wp-1"),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 3,
             status: "completed",
-            title: null,
             startedAt: now,
             completedAt: now,
             updatedAt: now,
@@ -1371,7 +1270,7 @@ describe("SubagentActivityHub", () => {
             messageId: MessageId.make("msg-wp-child"),
             text: "Child intermediate note",
             streaming: false,
-          },
+          }),
         });
 
         // Parent assistant_message at ordinal 4 (nodeId = node-wp-root-1) DOES split wave 1 -> wave 2
@@ -1381,18 +1280,13 @@ describe("SubagentActivityHub", () => {
           threadId,
           runId: runLive,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("item-wp-parent-msg"),
             threadId,
             runId: runLive,
             nodeId: NodeId.make("node-wp-root-1"),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 4,
             status: "completed",
-            title: null,
             startedAt: now,
             completedAt: now,
             updatedAt: now,
@@ -1400,7 +1294,7 @@ describe("SubagentActivityHub", () => {
             messageId: MessageId.make("msg-wp-parent"),
             text: "Synthesizing wave 1 and starting wave 2.",
             streaming: false,
-          },
+          }),
         });
 
         // Deterministic waveId survives across pagination without live hub!
@@ -1471,15 +1365,11 @@ describe("SubagentActivityHub", () => {
               event: {
                 type: "turn_item.updated",
                 driver: CLAUDE_DRIVER,
-                turnItem: {
+                turnItem: turnItemFixture({
                   id: itemId,
                   threadId: childId,
                   runId: RunId.make("run-1"),
                   nodeId: null,
-                  providerThreadId: null,
-                  providerTurnId: null,
-                  nativeItemRef: null,
-                  parentItemId: null,
                   ordinal: i,
                   status,
                   title: `Edit file ${i}`,
@@ -1488,7 +1378,7 @@ describe("SubagentActivityHub", () => {
                   updatedAt: now,
                   type: "file_change",
                   fileName: `/workspace/file-${i}.ts`,
-                },
+                }),
               },
             });
           }
@@ -1712,7 +1602,7 @@ describe("SubagentActivityHub", () => {
           event: {
             type: "app_thread.created",
             driver,
-            appThread: {
+            appThread: threadFixture({
               createdBy: "agent",
               creationSource: "provider",
               id: childId,
@@ -1720,25 +1610,13 @@ describe("SubagentActivityHub", () => {
               title: "Meme Illustrator",
               providerInstanceId: instanceId,
               modelSelection: { instanceId, ...modelSelection },
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              branch: null,
-              worktreePath: null,
-              activeProviderThreadId: null,
               lineage: {
                 parentThreadId: parentId,
                 relationshipToParent: "subagent",
                 rootThreadId: parentId,
               },
-              forkedFrom: null,
               createdAt: now,
-              updatedAt: now,
-              archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
-              lastVisitedAt: null,
-              deletedAt: null,
-            },
+            }),
           },
         });
       const subagent = (executed?: { readonly model: string; readonly level: string }) =>
@@ -1814,7 +1692,7 @@ describe("SubagentActivityHub", () => {
             type: "thread.created",
             threadId: id,
             occurredAt: now,
-            payload: {
+            payload: threadFixture({
               createdBy: parentThreadId === null ? "user" : "agent",
               creationSource: parentThreadId === null ? "web" : "mcp",
               id,
@@ -1826,25 +1704,13 @@ describe("SubagentActivityHub", () => {
                 model: "gpt-5.4",
                 ...(options === undefined ? {} : { options }),
               },
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              branch: null,
-              worktreePath: null,
-              activeProviderThreadId: null,
               lineage: {
                 parentThreadId,
                 relationshipToParent: parentThreadId === null ? null : "subagent",
                 rootThreadId: parentId,
               },
-              forkedFrom: null,
               createdAt: now,
-              updatedAt: now,
-              archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
-              lastVisitedAt: null,
-              deletedAt: null,
-            },
+            }),
           });
 
         yield* createThread(parentId, null);
@@ -1877,24 +1743,19 @@ describe("SubagentActivityHub", () => {
             threadId: childId,
             runId: RunId.make("run-child-1"),
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`ti-pd-tool-${i}`),
               threadId: childId,
               runId: RunId.make("run-child-1"),
               nodeId: NodeId.make("node-child-root"),
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: i,
               status: "completed",
-              title: null,
               startedAt: now,
               completedAt: now,
               updatedAt: now,
               type: "command_execution",
               input: `echo ${i}`,
-            },
+            }),
           });
         }
 
@@ -1905,18 +1766,13 @@ describe("SubagentActivityHub", () => {
           threadId: childId,
           runId: RunId.make("run-child-1"),
           occurredAt: earlier,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("ti-pd-err-old"),
             threadId: childId,
             runId: RunId.make("run-child-1"),
             nodeId: NodeId.make("node-child-root"),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 3,
             status: "failed",
-            title: null,
             startedAt: earlier,
             completedAt: earlier,
             updatedAt: earlier,
@@ -1927,7 +1783,7 @@ describe("SubagentActivityHub", () => {
               code: "502",
               retryable: true,
             },
-          },
+          }),
         });
 
         yield* store.apply({
@@ -1936,18 +1792,13 @@ describe("SubagentActivityHub", () => {
           threadId: childId,
           runId: RunId.make("run-child-1"),
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("ti-pd-err"),
             threadId: childId,
             runId: RunId.make("run-child-1"),
             nodeId: NodeId.make("node-child-root"),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 4,
             status: "failed",
-            title: null,
             startedAt: now,
             completedAt: now,
             updatedAt: now,
@@ -1958,7 +1809,7 @@ describe("SubagentActivityHub", () => {
               code: "429",
               retryable: true,
             },
-          },
+          }),
         });
 
         yield* store.apply({
@@ -2095,7 +1946,7 @@ describe("SubagentActivityHub", () => {
             type: "thread.created",
             threadId: id,
             occurredAt: now,
-            payload: {
+            payload: threadFixture({
               createdBy: parentThreadId === null ? "user" : "agent",
               creationSource: parentThreadId === null ? "web" : "mcp",
               id,
@@ -2108,24 +1959,13 @@ describe("SubagentActivityHub", () => {
                 options: [{ id: "thought_level", value: "high" }],
               },
               runtimeMode: "approval-required",
-              interactionMode: "default",
-              branch: null,
-              worktreePath: null,
-              activeProviderThreadId: null,
               lineage: {
                 parentThreadId,
                 relationshipToParent: parentThreadId === null ? null : "subagent",
                 rootThreadId,
               },
-              forkedFrom: null,
               createdAt: now,
-              updatedAt: now,
-              archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
-              lastVisitedAt: null,
-              deletedAt: null,
-            },
+            }),
           });
 
         const createRun = (threadId: ThreadId, runId: RunId) =>
@@ -2135,22 +1975,17 @@ describe("SubagentActivityHub", () => {
             threadId,
             runId,
             occurredAt: now,
-            payload: {
+            payload: runFixture({
               id: runId,
               threadId,
-              ordinal: 1,
               providerInstanceId: CODEX_INSTANCE,
               modelSelection: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
-              providerThreadId: null,
               userMessageId: MessageId.make(`msg-${runId}`),
               rootNodeId: NodeId.make(`node-${runId}`),
-              activeAttemptId: null,
               status: "running",
               requestedAt: now,
               startedAt: now,
-              completedAt: null,
-              contextHandoffId: null,
-            },
+            }),
           });
 
         yield* createThread(rootThreadId, null);
@@ -2166,18 +2001,13 @@ describe("SubagentActivityHub", () => {
           threadId: rootThreadId,
           runId: rootRunId,
           occurredAt: sTs,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("ti-root-secret"),
             threadId: rootThreadId,
             runId: rootRunId,
             nodeId: NodeId.make(`node-${rootRunId}`),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             status: "waiting",
-            title: null,
             startedAt: sTs,
             completedAt: null,
             updatedAt: sTs,
@@ -2186,7 +2016,7 @@ describe("SubagentActivityHub", () => {
             reason: "Publish package",
             placeholder: "npm_secret_placeholder",
             secretStatus: "pending",
-          },
+          }),
         });
         yield* store.apply({
           id: EventId.make("evt-ti-root-secret-saved"),
@@ -2194,18 +2024,13 @@ describe("SubagentActivityHub", () => {
           threadId: rootThreadId,
           runId: rootRunId,
           occurredAt: sTs,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("ti-root-secret-saved"),
             threadId: rootThreadId,
             runId: rootRunId,
             nodeId: NodeId.make(`node-${rootRunId}`),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 2,
             status: "waiting",
-            title: null,
             startedAt: sTs,
             completedAt: null,
             updatedAt: sTs,
@@ -2213,7 +2038,7 @@ describe("SubagentActivityHub", () => {
             label: "ALREADY_SAVED",
             reason: "Already handled",
             secretStatus: "saved",
-          },
+          }),
         });
         const qTs = DateTime.makeUnsafe("2026-11-28T01:00:02.000Z");
         yield* store.apply({
@@ -2240,18 +2065,13 @@ describe("SubagentActivityHub", () => {
           threadId: rootThreadId,
           runId: rootRunId,
           occurredAt: qTs,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("ti-root-q"),
             threadId: rootThreadId,
             runId: rootRunId,
             nodeId: NodeId.make(`node-${rootRunId}`),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 3,
             status: "waiting",
-            title: null,
             startedAt: qTs,
             completedAt: null,
             updatedAt: qTs,
@@ -2260,7 +2080,7 @@ describe("SubagentActivityHub", () => {
             questions: [
               { id: "q1", header: "Target env", question: "Staging or prod?", options: [] },
             ],
-          },
+          }),
         });
         for (let i = 1; i <= 6; i += 1) {
           const ts = DateTime.makeUnsafe(`2026-11-28T01:00:${String(i + 2).padStart(2, "0")}.000Z`);
@@ -2289,18 +2109,13 @@ describe("SubagentActivityHub", () => {
             threadId: rootThreadId,
             runId: rootRunId,
             occurredAt: ts,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`ti-appr-${i}`),
               threadId: rootThreadId,
               runId: rootRunId,
               nodeId: NodeId.make(`node-${rootRunId}`),
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: i + 3,
               status: "waiting",
-              title: null,
               startedAt: ts,
               completedAt: null,
               updatedAt: ts,
@@ -2308,7 +2123,7 @@ describe("SubagentActivityHub", () => {
               requestId: reqId,
               requestKind: "command",
               prompt: i === 1 ? `Run ${"long-command-".repeat(20)}` : `Approve command ${i}`,
-            },
+            }),
           });
         }
         for (let q = 2; q <= 3; q += 1) {

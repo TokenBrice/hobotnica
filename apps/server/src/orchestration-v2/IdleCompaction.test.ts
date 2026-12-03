@@ -41,6 +41,14 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 
 import { idleCompactionWindow, type IdleCompactionRecords } from "./IdleCompaction.ts";
+import {
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+  subagentFixture,
+  threadFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const attemptId = RunAttemptId.make("idle-attempt-1");
 const NOW_MS = Date.parse("2026-10-19T12:00:00.000Z");
@@ -59,34 +67,22 @@ function records(
   const messageId = MessageId.make("message-1");
   const nodeId = NodeId.make("root-node");
   return {
-    thread: {
+    thread: threadFixture({
       id: threadId,
       projectId: ProjectId.make("project"),
       title: "Idle thread",
-      createdBy: "user",
-      creationSource: "web",
       providerInstanceId: instanceId,
       modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
       activeProviderThreadId: providerThreadId,
       lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
-      forkedFrom: null,
       createdAt: at(-MINUTE_MS),
       updatedAt: at(),
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: at(),
-      deletedAt: null,
-    },
+    }),
     runs: [
-      {
+      runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId: instanceId,
         modelSelection,
         providerThreadId,
@@ -97,27 +93,20 @@ function records(
         requestedAt: at(-MINUTE_MS),
         startedAt: at(-MINUTE_MS),
         completedAt: at(),
-        contextHandoffId: null,
-      },
+      }),
     ],
     messages: [
-      {
+      messageFixture({
         id: messageId,
         threadId,
         runId,
         nodeId,
-        role: "user",
         text: "Explain this code",
-        attachments: [],
-        streaming: false,
-        createdBy: "user",
-        creationSource: "web",
         createdAt: at(-MINUTE_MS),
-        updatedAt: at(-MINUTE_MS),
-      },
+      }),
     ],
     providerThreads: [
-      {
+      providerThreadFixture({
         id: providerThreadId,
         driver: ProviderDriverKind.make("claudeAgent"),
         providerInstanceId: instanceId,
@@ -129,16 +118,13 @@ function records(
           nativeId: "native-claude-1",
           strength: "strong",
         },
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         pendingBackgroundTasks: [],
         createdAt: at(-MINUTE_MS),
         updatedAt: at(),
-      },
+      }),
     ],
     providerTurns: [
       {
@@ -218,15 +204,12 @@ describe("idleCompactionWindow", () => {
   it("still compacts while a delegated child thread runs on its own", () => {
     const delegating = records({ cacheExpiresInMs: 60 * MINUTE_MS });
     delegating.turnItems = [
-      {
+      turnItemFixture({
         id: TurnItemId.make("delegate-item"),
         threadId,
         runId,
         nodeId: NodeId.make("delegate-node"),
         providerThreadId,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 1,
         status: "running",
         title: "Implement the feature",
@@ -241,7 +224,7 @@ describe("idleCompactionWindow", () => {
         childThreadId: ThreadId.make("delegate-child"),
         prompt: "Implement the feature",
         result: null,
-      },
+      }),
     ];
     expect(idleCompactionWindow(delegating, NOW_MS)?.runId).toBe(runId);
   });
@@ -621,29 +604,28 @@ it.effect.each([
                   : []),
               ]
             : [
-                forParent("subagent.updated", "idle-group-member", {
-                  id: NodeId.make("idle-group-task"),
-                  runId: parentRunId,
-                  threadId,
-                  parentNodeId,
-                  origin: "app_owned",
-                  createdBy: "agent",
-                  driver: claude.driver,
-                  providerInstanceId: instanceId,
-                  providerThreadId,
-                  childThreadId: null,
-                  nativeTaskRef: null,
-                  prompt: "Work",
-                  title: null,
-                  model: null,
-                  wakeGroup,
-                  completionWake: "group_barrier",
-                  status: owed ? "completed" : "running",
-                  result: null,
-                  startedAt: at(),
-                  completedAt: owed ? at() : null,
-                  updatedAt: at(),
-                }),
+                forParent(
+                  "subagent.updated",
+                  "idle-group-member",
+                  subagentFixture({
+                    id: NodeId.make("idle-group-task"),
+                    runId: parentRunId,
+                    threadId,
+                    parentNodeId,
+                    origin: "app_owned",
+                    createdBy: "agent",
+                    driver: claude.driver,
+                    providerInstanceId: instanceId,
+                    providerThreadId,
+                    prompt: "Work",
+                    wakeGroup,
+                    completionWake: "group_barrier",
+                    status: owed ? "completed" : "running",
+                    startedAt: at(),
+                    completedAt: owed ? at() : null,
+                    updatedAt: at(),
+                  }),
+                ),
                 ...(owed
                   ? [
                       forParent("wake-group.updated", "idle-group-owed", {

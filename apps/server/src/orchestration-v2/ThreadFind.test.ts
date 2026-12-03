@@ -40,6 +40,12 @@ import {
   THREAD_HISTORY_PAGE_POLICY,
 } from "./threadHistoryPaging.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
+import {
+  events as testEvents,
+  messageFixture,
+  runFixture,
+  threadFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 vi.mock("@hobotnica/shared/threadFindText", { spy: true });
 
@@ -79,36 +85,22 @@ const thread = (
   threadId: ThreadId,
   projectId: ProjectId,
   overrides: { readonly archivedAt?: DateTime.Utc; readonly deletedAt?: DateTime.Utc } = {},
-): OrchestrationV2DomainEvent => ({
-  id: EventId.make(`created:${threadId}`),
-  type: "thread.created",
-  threadId,
-  providerInstanceId,
-  occurredAt: at(0),
-  payload: {
-    createdBy: "user",
-    creationSource: "web",
-    id: threadId,
-    projectId,
-    title: threadId,
+): OrchestrationV2DomainEvent =>
+  testEvents.threadCreated({
+    id: `created:${threadId}`,
     providerInstanceId,
-    modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-    forkedFrom: null,
-    createdAt: at(0),
-    updatedAt: at(0),
-    archivedAt: overrides.archivedAt ?? null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: overrides.deletedAt ?? null,
-  },
-});
+    occurredAt: at(0),
+    payload: threadFixture({
+      id: threadId,
+      projectId,
+      title: threadId,
+      providerInstanceId,
+      modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+      createdAt: at(0),
+      archivedAt: overrides.archivedAt ?? null,
+      deletedAt: overrides.deletedAt ?? null,
+    }),
+  });
 
 const threadId = ThreadId.make("thread:find");
 const projectId = ProjectId.make("project:find");
@@ -162,28 +154,22 @@ function run(
   ordinal = 1,
   status: OrchestrationV2Run["status"] = "completed",
 ): Extract<OrchestrationV2DomainEvent, { type: "run.created" }> {
-  return {
-    id: EventId.make(`run:${owner}:${id}:${status}`),
-    threadId: owner,
+  return testEvents.runCreated({
+    id: `run:${owner}:${id}:${status}`,
     occurredAt: at(1),
-    type: "run.created",
-    payload: {
+    payload: runFixture({
       id,
       threadId: owner,
       ordinal,
       providerInstanceId,
       modelSelection: { instanceId: providerInstanceId, model: "gpt-6" },
-      providerThreadId: null,
       userMessageId: MessageId.make("prompt"),
-      rootNodeId: null,
-      activeAttemptId: null,
       status,
       requestedAt: at(1),
       startedAt: at(1),
       completedAt: at(2),
-      contextHandoffId: null,
-    },
-  };
+    }),
+  });
 }
 
 const commit = Effect.fn("ThreadFindTest.commit")(function* (
@@ -196,13 +182,14 @@ const commit = Effect.fn("ThreadFindTest.commit")(function* (
 });
 const putItems = (items: readonly OrchestrationV2TurnItem[], version = "initial") =>
   commit(
-    items.map((payload) => ({
-      id: EventId.make(`${payload.threadId}:${payload.id}:${version}`),
-      threadId: payload.threadId,
-      occurredAt: at(1),
-      type: "turn-item.updated" as const,
-      payload,
-    })),
+    items.map((payload) =>
+      testEvents.turnItemUpdated({
+        id: `${payload.threadId}:${payload.id}:${version}`,
+        threadId: payload.threadId,
+        occurredAt: at(1),
+        payload,
+      }),
+    ),
   );
 const setup = Effect.gen(function* () {
   yield* createProject(projectId);
@@ -1024,26 +1011,16 @@ describe("V2 thread find", () => {
           answer,
           question,
         ]);
-        const event: OrchestrationV2DomainEvent = {
-          id: EventId.make("undispatched"),
-          threadId,
+        const event: OrchestrationV2DomainEvent = testEvents.messageUpdated({
+          id: "undispatched",
           occurredAt: at(2),
-          type: "message.updated",
-          payload: {
+          payload: messageFixture({
             id: MessageId.make("undispatched"),
             threadId,
-            runId: null,
-            nodeId: null,
-            role: "user",
             text: "needle",
-            attachments: [],
-            streaming: false,
-            createdBy: "user",
-            creationSource: "web",
             createdAt: at(2),
-            updatedAt: at(2),
-          },
-        };
+          }),
+        });
         yield* commit([event]);
         const result = yield* projection.searchThread({ threadId, query: "needle" });
         assert.equal(result.totalMatches, 0);
@@ -1080,13 +1057,14 @@ describe("V2 thread find", () => {
         { ...item(`async-answer:${requestId}`, 3, "needle", "user_message"), runId: answerRun },
       ];
       yield* commit(
-        items.map((payload) => ({
-          id: EventId.make(`${payload.id}:initial`),
-          threadId,
-          occurredAt: at(1),
-          type: "turn-item.updated" as const,
-          payload,
-        })),
+        items.map((payload) =>
+          testEvents.turnItemUpdated({
+            id: `${payload.id}:initial`,
+            threadId,
+            occurredAt: at(1),
+            payload,
+          }),
+        ),
       );
       const result = yield* projection.searchThread({ threadId, query: "needle" });
       assert.equal(result.totalMatches, 1);

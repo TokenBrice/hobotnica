@@ -1,0 +1,1051 @@
+import type {
+  WireOrchestrationV2AssistantMessageTurnItem,
+  WireOrchestrationV2CommandExecutionTurnItem,
+  WireOrchestrationV2NativeChildWork,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { act } from "react";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import { LiveChildInspector } from "./LiveChildInspector.tsx";
+import {
+  T0,
+  T0_MS,
+  findButtonByText,
+  flushMarkdownRender,
+  makeActiveRun,
+  makeCodexProjection,
+  makeFleetTelemetry,
+  setNativeValue,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
+import type { Root } from "react-dom/client";
+
+describe("LiveChildInspector", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+
+  it("LiveChildInspector renders app_owned tabs + Direct Steer dispatch AND provider_native snapshot refresh without extra thread subscriptions", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 22 });
+    const refreshNativeChildWork = vi.fn().mockResolvedValue(undefined);
+    const inspectSubagentSpy = vi.fn();
+
+    const commandItem: WireOrchestrationV2CommandExecutionTurnItem = {
+      type: "command_execution",
+      id: "item-cmd-1",
+      threadId: "child-1",
+      runId: "child-run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      input: "vp test run src/state/fleetReducer.test.ts",
+      title: "Run fleet tests",
+      output: "All tests passed",
+      exitCode: 0,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    };
+
+    const assistantItem: WireOrchestrationV2AssistantMessageTurnItem = {
+      type: "assistant_message",
+      id: "item-asst-1",
+      threadId: "child-1",
+      runId: "child-run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 2,
+      status: "completed",
+      title: null,
+      messageId: "msg-asst-1",
+      text: "## Summary\nAll checks are green.",
+      streaming: false,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    };
+
+    const childProjection = makeCodexProjection("child-1", {
+      runs: [makeActiveRun("child-1", "child-run-1")],
+      turnItems: [commandItem, assistantItem],
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "child-1",
+          sourceItemId: commandItem.id,
+          item: commandItem,
+        },
+        {
+          position: 1,
+          visibility: "local",
+          sourceThreadId: "child-1",
+          sourceItemId: assistantItem.id,
+          item: assistantItem,
+        },
+      ],
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      subagentTelemetryByKey: {
+        "child-1": makeFleetTelemetry({
+          key: "child-1",
+          subagentId: "sub-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-1",
+          waveId: "run-1:wave-0",
+          title: "App-Owned Worker",
+          providerDriver: "codex",
+          providerInstanceId: "codex",
+          model: "gpt-6.2-astra",
+          phase: "tool_running",
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-1",
+          synchronized: true,
+          projection: childProjection,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      dispatchCommand,
+      refreshNativeChildWork,
+      inspectSubagent: inspectSubagentSpy,
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+    await flushMarkdownRender();
+
+    expect(container.textContent).toContain("App-Owned Worker");
+    expect(container.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe(
+      "Running tool",
+    );
+    expect(container.textContent).not.toContain("live stream");
+    expect(container.textContent).toContain("Run fleet tests");
+    expect(container.textContent).toContain("All checks are green.");
+
+    // Switch to Tools tab -> shows command item, hides assistant prose.
+    const toolsTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent?.includes("Tools"),
+    );
+    act(() => {
+      toolsTab!.click();
+    });
+    expect(container.textContent).toContain("Run fleet tests");
+    expect(container.textContent).not.toContain("All checks are green.");
+
+    // Switch to Latest message tab (active child) -> shows assistant markdown.
+    const finalTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent?.includes("Latest message"),
+    );
+    expect(finalTab).toBeDefined();
+    act(() => {
+      finalTab!.click();
+    });
+    await flushMarkdownRender();
+    expect(container.textContent).toContain("All checks are green.");
+
+    // Direct Steer footer: Ctrl+Enter steers active run; Enter queues after active run.
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    );
+    expect(textarea).not.toBeNull();
+
+    act(() => {
+      setNativeValue(textarea!, "Focus on the auth edge case");
+    });
+    await act(async () => {
+      textarea!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: "child-1",
+        text: "Focus on the auth edge case",
+        deliveryIntent: "steer",
+        dispatchMode: { type: "steer_active", targetRunId: "child-run-1" },
+      }),
+    );
+
+    act(() => {
+      setNativeValue(textarea!, "Then run typecheck");
+    });
+    await act(async () => {
+      textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: "child-1",
+        text: "Then run typecheck",
+        explicitQueue: true,
+        dispatchMode: { type: "queue_after_active" },
+      }),
+    );
+
+    // Switch to provider_native snapshot mode.
+    const nativeWork: WireOrchestrationV2NativeChildWork = {
+      conversationId: "native-conv-9",
+      role: "auditor",
+      prompt: "Audit SQL queries",
+      steps: [
+        {
+          index: 0,
+          type: "assistant",
+          status: "completed",
+          text: "Checked parameterized bindings.",
+          toolCalls: [{ name: "grep_search", input: '{"pattern":"SELECT"}' }],
+        },
+      ],
+      truncated: false,
+    };
+
+    act(() => {
+      useCockpitStore.setState({
+        inspectorTab: "all",
+        subagentTelemetryByKey: {
+          "native-sub-9": makeFleetTelemetry({
+            key: "native-sub-9",
+            subagentId: "native-sub-9",
+            owningThreadId: "thread-1",
+            childThreadId: null,
+            origin: "provider_native",
+            nativeSessionId: "native-conv-9",
+            title: "Native Auditor",
+            providerDriver: "claudeAgent",
+            providerInstanceId: "claudeAgent",
+            model: "opus-5.5",
+            phase: "completed",
+            completedAtMs: T0_MS + 9_000,
+          }),
+        },
+        inspectedChild: {
+          target: {
+            key: "native-sub-9",
+            owningThreadId: "thread-1",
+            subagentId: "native-sub-9",
+            childThreadId: null,
+            origin: "provider_native",
+          },
+          activeThread: createInitialActiveThreadState(),
+          nativeWork,
+          nativeLoading: false,
+          nativeError: null,
+          nativeRefreshedAtMs: T0_MS + 9_000,
+        },
+      });
+    });
+    await flushMarkdownRender();
+
+    expect(container.textContent).toContain("Native Auditor");
+    expect(container.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe(
+      "Completed",
+    );
+    expect(container.textContent).toContain("Snapshot");
+    expect(container.textContent).not.toContain("Snapshot · provider_native");
+    expect(container.textContent).toContain("Checked parameterized bindings.");
+    expect(container.textContent).toContain("grep_search");
+    expect(container.textContent).toContain(
+      "Provider-native subagent · managed by parent session (read-only)",
+    );
+    // Completed child labels Tab 3 "Result".
+    expect(
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).some((tab) =>
+        tab.textContent?.includes("Result"),
+      ),
+    ).toBe(true);
+    // No Direct Steer composer for provider_native children.
+    expect(
+      container.querySelector('textarea[aria-label="Direct steer or follow-up message"]'),
+    ).toBeNull();
+
+    const refreshButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh native child snapshot"]',
+    );
+    expect(refreshButton).not.toBeNull();
+    await act(async () => {
+      refreshButton!.click();
+      await Promise.resolve();
+    });
+    expect(refreshNativeChildWork).toHaveBeenCalledTimes(1);
+    expect(inspectSubagentSpy).not.toHaveBeenCalled();
+  });
+
+  it("LiveChildInspector routes Stop through unified stopSubagent, preserves steer draft across late childThreadId key resolution, and renders live timeline for provider_native with childThreadId without Direct Steer", async () => {
+    const stopSubagent = vi.fn().mockResolvedValue(undefined);
+    const nativeCmdItem: WireOrchestrationV2CommandExecutionTurnItem = {
+      type: "command_execution",
+      id: "item-native-cmd-1",
+      threadId: "child-native-1",
+      runId: "run-native-1",
+      nodeId: "node-n1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      input: "rg sanitizeDiagramSvg",
+      title: "Search sanitizer",
+      output: "found",
+      exitCode: 0,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    };
+
+    const nativeChildProjection = makeCodexProjection("child-native-1", {
+      runs: [makeActiveRun("child-native-1", "run-native-1")],
+      turnItems: [nativeCmdItem],
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "child-native-1",
+          sourceItemId: nativeCmdItem.id,
+          item: nativeCmdItem,
+        },
+      ],
+    });
+
+    // 1. Start inspecting an app_owned child whose key updates on late childThreadId resolution.
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      subagentTelemetryByKey: {
+        "sub-late-1": makeFleetTelemetry({
+          key: "sub-late-1",
+          subagentId: "sub-late-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-late-1",
+          waveId: "run-9:wave-0",
+          title: "Late Bound Worker",
+          phase: "thinking",
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "sub-late-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-late-1",
+          childThreadId: "child-late-1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-late-1",
+          synchronized: true,
+          projection: makeCodexProjection("child-late-1"),
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      stopSubagent,
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+
+    const steerBox = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    act(() => {
+      setNativeValue(steerBox, "Keep this draft intact");
+    });
+    expect(steerBox.value).toBe("Keep this draft intact");
+
+    // Simulate late key transition from subagentId -> childThreadId while subagentId stays unchanged.
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        inspectedChild: {
+          ...state.inspectedChild,
+          target: {
+            ...state.inspectedChild.target!,
+            key: "child-late-1",
+          },
+        },
+      }));
+    });
+    const steerBoxAfter = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    expect(steerBoxAfter.value).toBe("Keep this draft intact");
+
+    // Stop button invokes unified stopSubagent.
+    const stopBtn = findButtonByText(container, "Stop")!;
+    await act(async () => {
+      stopBtn.click();
+      await Promise.resolve();
+    });
+    expect(stopSubagent).toHaveBeenCalledWith("thread-1", {
+      subagentId: "sub-late-1",
+      childThreadId: "child-late-1",
+      runId: "run-9",
+    });
+
+    // 2. Claude/Codex provider_native child WITH childThreadId renders live timeline WITHOUT Direct Steer.
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          "child-native-1": makeFleetTelemetry({
+            key: "child-native-1",
+            subagentId: "sub-native-live",
+            owningThreadId: "thread-1",
+            childThreadId: "child-native-1",
+            origin: "provider_native",
+            title: "Claude Native Live Child",
+            providerDriver: "claudeAgent",
+            providerInstanceId: "claudeAgent",
+            phase: "tool_running",
+          }),
+        },
+        inspectedChild: {
+          target: {
+            key: "child-native-1",
+            owningThreadId: "thread-1",
+            subagentId: "sub-native-live",
+            childThreadId: "child-native-1",
+            origin: "provider_native",
+          },
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId: "child-native-1",
+            synchronized: true,
+            projection: nativeChildProjection,
+          },
+          nativeWork: null,
+          nativeLoading: false,
+          nativeError: null,
+          nativeRefreshedAtMs: null,
+        },
+      });
+    });
+
+    expect(container.textContent).toContain("Claude Native Live Child");
+    expect(container.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe(
+      "Running tool",
+    );
+    expect(container.textContent).not.toContain("live stream");
+    expect(container.textContent).not.toContain("Snapshot");
+    expect(container.textContent).toContain("Search sanitizer");
+    expect(container.textContent).toContain(
+      "Provider-native subagent · managed by parent session (read-only)",
+    );
+    expect(
+      container.querySelector('textarea[aria-label="Direct steer or follow-up message"]'),
+    ).toBeNull();
+  });
+
+  it("LiveChildInspector persists steer drafts across child A -> child B -> child A, targets Review in Needs You with { childKey, requestId }, and exposes quarter-tile Nav Rail + Back controls", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 900,
+      configurable: true,
+      writable: true,
+    });
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 31 });
+    const childProjectionA = makeCodexProjection("child-a", {
+      runs: [makeActiveRun("child-a", "run-child-a")],
+      runtimeRequests: [
+        {
+          id: "req-child-a",
+          nodeId: "node-a",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-a" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+      ],
+    });
+    const childProjectionB = makeCodexProjection("child-b", {
+      runs: [makeActiveRun("child-b", "run-child-b")],
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      halfTileMode: "inspect",
+      subagentTelemetryByKey: {
+        "child-a": makeFleetTelemetry({
+          key: "child-a",
+          subagentId: "sub-a",
+          owningThreadId: "thread-1",
+          childThreadId: "child-a",
+          title: "Worker Alpha",
+          providerDriver: "codex",
+          providerInstanceId: "codex",
+          phase: "awaiting_approval",
+          pendingActions: [
+            {
+              kind: "approval",
+              targetThreadId: "child-a",
+              requestId: "req-child-a",
+              audience: "operator",
+              summary: "Approve command",
+              awaitingSinceMs: T0_MS + 1_000,
+            },
+          ],
+        }),
+        "child-b": makeFleetTelemetry({
+          key: "child-b",
+          subagentId: "sub-b",
+          owningThreadId: "thread-1",
+          childThreadId: "child-b",
+          title: "Worker Beta",
+          providerDriver: "claudeAgent",
+          providerInstanceId: "claudeAgent",
+          phase: "thinking",
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-a",
+          owningThreadId: "thread-1",
+          subagentId: "sub-a",
+          childThreadId: "child-a",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-a",
+          synchronized: true,
+          projection: childProjectionA,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      dispatchCommand,
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+
+    // Quarter-tile Nav Rail button + Back button appear in narrow inspector header.
+    const navToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open navigation rail (Alt+1)"]',
+    );
+    expect(navToggle).not.toBeNull();
+    act(() => {
+      navToggle!.click();
+    });
+    expect(useCockpitStore.getState().navOverlayOpen).toBe(true);
+
+    // Type steer draft on Child A.
+    const textareaA = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    act(() => {
+      setNativeValue(textareaA, "Keep auth tokens scoped");
+    });
+    expect(useCockpitStore.getState().inspectorSteerDraftsByChildKey["child-a"]).toBe(
+      "Keep auth tokens scoped",
+    );
+
+    // Switch to Child B -> starts empty, type separate draft.
+    act(() => {
+      useCockpitStore.setState({
+        inspectedChild: {
+          target: {
+            key: "child-b",
+            owningThreadId: "thread-1",
+            subagentId: "sub-b",
+            childThreadId: "child-b",
+            origin: "app_owned",
+          },
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId: "child-b",
+            synchronized: true,
+            projection: childProjectionB,
+          },
+          nativeWork: null,
+          nativeLoading: false,
+          nativeError: null,
+          nativeRefreshedAtMs: null,
+        },
+      });
+    });
+
+    const textareaB = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    expect(textareaB.value).toBe("");
+    act(() => {
+      setNativeValue(textareaB, "Check migration indexes");
+    });
+
+    // Switch back to Child A -> draft survives intact!
+    act(() => {
+      useCockpitStore.setState({
+        inspectedChild: {
+          target: {
+            key: "child-a",
+            owningThreadId: "thread-1",
+            subagentId: "sub-a",
+            childThreadId: "child-a",
+            origin: "app_owned",
+          },
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId: "child-a",
+            synchronized: true,
+            projection: childProjectionA,
+          },
+          nativeWork: null,
+          nativeLoading: false,
+          nativeError: null,
+          nativeRefreshedAtMs: null,
+        },
+      });
+    });
+
+    const textareaAAgain = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    expect(textareaAAgain.value).toBe("Keep auth tokens scoped");
+
+    // Successful steer clears Child A's draft while preserving Child B's draft.
+    const steerBtn = findButtonByText(container, "Steer")!;
+    await act(async () => {
+      steerBtn.click();
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().inspectorSteerDraftsByChildKey["child-a"]).toBeUndefined();
+    expect(useCockpitStore.getState().inspectorSteerDraftsByChildKey["child-b"]).toBe(
+      "Check migration indexes",
+    );
+
+    // "Review in Needs You" targets { childKey, requestId } and switches quarter-tile mode back to orchestrate.
+    const reviewInNeedsYouBtn = findButtonByText(container, "Review in Needs You");
+    expect(reviewInNeedsYouBtn).toBeDefined();
+    const prevNonce = useCockpitStore.getState().focusNeedsYouNonce;
+    act(() => {
+      reviewInNeedsYouBtn!.click();
+    });
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toEqual({
+      nonce: prevNonce + 1,
+      childKey: "child-a",
+      requestId: "req-child-a",
+    });
+    expect(useCockpitStore.getState().halfTileMode).toBe("orchestrate");
+  });
+
+  it("LiveChildInspector renders sibling switcher, pinned child plan, clickable working set chips, collapsed brief, grouped tools in All tab, and More menu", async () => {
+    const inspectSubagent = vi.fn();
+    const selectThread = vi.fn();
+    const openInEditor = vi.fn().mockResolvedValue(undefined);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const longBrief = `${"Detailed specification line.\n".repeat(6)}${"x".repeat(220)}`;
+    const briefItem = {
+      type: "user_message" as const,
+      id: "item-user-1",
+      threadId: "child-1",
+      runId: "run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: null,
+      createdBy: "agent" as const,
+      creationSource: "mcp" as const,
+      messageId: "msg-brief",
+      inputIntent: "turn_start" as const,
+      text: longBrief,
+      attachments: [],
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    };
+    const makeCmd = (id: string, ordinal: number, title: string) => ({
+      type: "command_execution" as const,
+      id,
+      threadId: "child-1",
+      runId: "run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed" as const,
+      input: `echo ${ordinal}`,
+      title,
+      output: "ok",
+      exitCode: 0,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    });
+    const cmd1 = makeCmd("cmd-1", 2, "Check lint");
+    const cmd2 = makeCmd("cmd-2", 3, "Run tests");
+
+    const childProjection = makeCodexProjection("child-1", {
+      turnItems: [briefItem, cmd1, cmd2],
+      visibleTurnItems: [briefItem, cmd1, cmd2].map((item, position) => ({
+        position,
+        visibility: "local" as const,
+        sourceThreadId: "child-1",
+        sourceItemId: item.id,
+        item,
+      })),
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      subagentTelemetryByKey: {
+        "child-1": makeFleetTelemetry({
+          key: "child-1",
+          subagentId: "sub-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-1",
+          title: "Seat One",
+          phase: "completed",
+          completedAtMs: T0_MS + 10_000,
+          tokenUsage: { totalTokens: 9_200 },
+          toolCallCount: 2,
+          planProgress: {
+            completed: 1,
+            total: 2,
+            currentStep: "Verify output",
+            steps: [
+              { text: "Inspect code", status: "completed" },
+              { text: "Verify output", status: "running" },
+            ],
+          },
+          workingSet: [{ path: "src/app.ts", op: "edit", at: T0_MS + 3_000, source: "push" }],
+        }),
+        "child-2": makeFleetTelemetry({
+          key: "child-2",
+          subagentId: "sub-2",
+          owningThreadId: "thread-1",
+          childThreadId: "child-2",
+          title: "Seat Two",
+          phase: "thinking",
+          startedAtMs: T0_MS + 1_000,
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-1",
+          synchronized: true,
+          projection: childProjection,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      inspectSubagent,
+      selectThread,
+      openInEditor,
+    });
+
+    act(() => {
+      root.render(<LiveChildInspector onBack={vi.fn()} backLabel="Fleet" />);
+    });
+
+    // Accurate Completed pill + token telemetry + compact Sibling switcher (1/2) in 2 header bars.
+    expect(container.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe(
+      "Completed",
+    );
+    expect(container.textContent).toContain("9.2k tok");
+    const header = container.querySelector("aside > header")!;
+    expect(header.children).toHaveLength(2);
+    const switcher = header.querySelector('[data-inspector-sibling-switcher="true"]')!;
+    expect(switcher.textContent).toBe("1/2");
+    expect(header.querySelector('[role="tablist"]')).not.toBeNull();
+    expect(header.querySelector('[data-inspector-status-pill="true"]')).not.toBeNull();
+    // Plan and working set scroll inside the stream body instead of pinning extra header bars.
+    const scroller = container.querySelector("[data-inspector-scroller]")!;
+    expect(scroller.querySelector('[data-inspector-plan-bar="true"]')).not.toBeNull();
+    expect(scroller.querySelector('[data-inspector-working-set="true"]')).not.toBeNull();
+    expect(header.querySelector('[data-inspector-plan-bar="true"]')).toBeNull();
+
+    // Long initial brief collapses behind "Brief · Show full prompt".
+    expect(container.querySelector('[data-delegation-brief-card="true"]')?.textContent).toContain(
+      "Brief · Show full prompt",
+    );
+
+    // Consecutive completed tool rows group into "Ran 2 actions" in All tab, ungrouped in Tools tab.
+    expect(container.querySelector('[data-inspector-tool-group="true"]')?.textContent).toContain(
+      "Ran 2 actions",
+    );
+    const toolsTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent?.includes("Tools"),
+    )!;
+    act(() => {
+      toolsTab.click();
+    });
+    expect(container.textContent).toContain("Check lint");
+    expect(container.textContent).toContain("Run tests");
+
+    // Pinned child plan expands checklist; Working set expands file chip and calls openInEditor.
+    const planBarBtn = container.querySelector<HTMLButtonElement>(
+      '[data-inspector-plan-bar="true"] button',
+    )!;
+    act(() => {
+      planBarBtn.click();
+    });
+    expect(container.textContent).toContain("Inspect code");
+
+    const wsBtn = container.querySelector<HTMLButtonElement>(
+      '[data-inspector-working-set="true"] button',
+    )!;
+    act(() => {
+      wsBtn.click();
+    });
+    const fileChip = findButtonByText(
+      container.querySelector('[data-inspector-working-set="true"]')!,
+      "src/app.ts",
+    )!;
+    act(() => {
+      fileChip.click();
+    });
+    expect(openInEditor).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo/src/app.ts" }));
+
+    // More menu exposes Open as full thread + Copy subagent ID.
+    const moreBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Inspector actions"]',
+    )!;
+    act(() => {
+      moreBtn.click();
+    });
+    const openFullThread = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+    ).find((btn) => (btn.textContent ?? "").includes("Open as full thread"))!;
+    act(() => {
+      openFullThread.click();
+    });
+    expect(selectThread).toHaveBeenCalledWith("child-1");
+
+    // Pressing j on inspector cycles to next sibling.
+    const aside = container.querySelector("aside")!;
+    act(() => {
+      aside.focus();
+      aside.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    });
+    expect(inspectSubagent).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "child-2", subagentId: "sub-2" }),
+    );
+  });
+
+  it("LiveChildInspector wires tabs to a tabpanel, anchors Load earlier prepends, and stops following when an inline section expands", async () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const makeRow = (id: string, ordinal: number) => {
+      const item = {
+        type: "assistant_message" as const,
+        id,
+        threadId: "child-1",
+        runId: "run-1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed" as const,
+        title: null,
+        messageId: `msg-${id}`,
+        text: `Reply ${id}`,
+        streaming: false,
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+      } satisfies WireOrchestrationV2AssistantMessageTurnItem;
+      return {
+        position: ordinal,
+        visibility: "local" as const,
+        sourceThreadId: "child-1",
+        sourceItemId: id,
+        item,
+      };
+    };
+    const projectionWith = (rows: ReadonlyArray<ReturnType<typeof makeRow>>) =>
+      makeCodexProjection("child-1", {
+        turnItems: rows.map((row) => row.item),
+        visibleTurnItems: rows,
+      });
+    const initialRows = [makeRow("a-10", 10), makeRow("a-11", 11)];
+
+    let currentScrollHeight = 300;
+    let currentScrollTop = 0;
+    const loadInspectedChildOlderHistory = vi.fn(async () => {
+      await Promise.resolve();
+      currentScrollHeight = 1450;
+      useCockpitStore.setState((state) => ({
+        inspectedChild: {
+          ...state.inspectedChild,
+          activeThread: {
+            ...state.inspectedChild.activeThread,
+            hasMoreHistory: false,
+            projection: projectionWith([makeRow("a-8", 8), makeRow("a-9", 9), ...initialRows]),
+          },
+        },
+      }));
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      subagentTelemetryByKey: {
+        "child-1": makeFleetTelemetry({
+          key: "child-1",
+          subagentId: "sub-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-1",
+          planProgress: {
+            completed: 1,
+            total: 2,
+            currentStep: "Verify output",
+            steps: [
+              { text: "Inspect code", status: "completed" },
+              { text: "Verify output", status: "running" },
+            ],
+          },
+        }),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-1",
+          synchronized: true,
+          hasMoreHistory: true,
+          projection: projectionWith(initialRows),
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      loadInspectedChildOlderHistory,
+    });
+
+    try {
+      act(() => {
+        root.render(<LiveChildInspector onBack={vi.fn()} backLabel="Fleet" />);
+      });
+
+      const scroller = container.querySelector<HTMLDivElement>("[data-inspector-scroller]")!;
+      const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      expect(scroller.getAttribute("role")).toBe("tabpanel");
+      expect(scroller.id).not.toBe("");
+      for (const tab of tabs) {
+        expect(tab.getAttribute("aria-controls")).toBe(scroller.id);
+      }
+      expect(scroller.getAttribute("aria-labelledby")).toBe(tabs[0]!.id);
+      act(() => tabs[1]!.click());
+      expect(scroller.getAttribute("aria-labelledby")).toBe(tabs[1]!.id);
+      act(() => tabs[0]!.click());
+
+      Object.defineProperty(scroller, "scrollHeight", {
+        get: () => currentScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+      Object.defineProperty(scroller, "scrollTop", {
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = value;
+        },
+        configurable: true,
+      });
+
+      // Expanding the inline plan while following must not pin the expanded checklist out of view.
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>('[data-inspector-plan-bar="true"] button')!
+          .click();
+      });
+      expect(container.textContent).toContain("Inspect code");
+      currentScrollHeight = 900;
+      act(() => resizeCallback!([], {} as ResizeObserver));
+      expect(scroller.scrollTop).toBe(0);
+
+      // Load earlier keeps the rows under the viewport in place after older rows land above them.
+      act(() => {
+        scroller.scrollTop = 120;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      const loadEarlier = findButtonByText(container, "Load earlier")!;
+      await act(async () => {
+        loadEarlier.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(loadInspectedChildOlderHistory).toHaveBeenCalledTimes(1);
+      expect(container.textContent).toContain("Reply a-8");
+      expect(scroller.scrollTop).toBe(120 + (1450 - 900));
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+});

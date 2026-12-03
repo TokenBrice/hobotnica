@@ -43,7 +43,6 @@ const emitInterleavedAssistantToolCalls =
 const emitV2Fidelity = process.env.T3_ACP_EMIT_V2_FIDELITY === "1";
 const emitNotice = process.env.T3_ACP_EMIT_NOTICE === "1";
 const hangCloseSession = process.env.T3_ACP_HANG_CLOSE_SESSION === "1";
-const vibeRetryOutcome = process.env.T3_ACP_VIBE_RETRY_OUTCOME;
 const emitGenericToolPlaceholders = process.env.T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS === "1";
 const emitInTurnTaskOutputThenLateDuplicate =
   process.env.T3_ACP_EMIT_IN_TURN_TASKOUTPUT_THEN_LATE_DUPLICATE === "1";
@@ -57,10 +56,7 @@ const decodeElicitationSchema = Schema.decodeUnknownSync(
   Schema.fromJsonString(AcpSchema.ElicitationSchema),
 );
 const elicitationResponseLogPath = process.env.T3_ACP_ELICITATION_RESPONSE_LOG_PATH;
-const grokKillTaskShape = process.env.T3_ACP_GROK_KILL_TASK_SHAPE;
-const emitGrokBackgroundTaskPoll = process.env.T3_ACP_GROK_BACKGROUND_TASK_COMPLETION === "poll";
 const emitForeignSessionUpdates = process.env.T3_ACP_EMIT_FOREIGN_SESSION_UPDATES === "1";
-const omitInitializeModelState = process.env.T3_ACP_OMIT_INITIALIZE_MODEL_STATE === "1";
 const completeFirstPromptOnCancel = process.env.T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL === "1";
 const floodStderr = process.env.T3_ACP_FLOOD_STDERR === "1";
 const hangPromptForever = process.env.T3_ACP_HANG_PROMPT_FOREVER === "1";
@@ -79,7 +75,6 @@ const editUpdatesThenRequest =
 const clientFsProbePath = process.env.T3_ACP_CLIENT_FS_PROBE_PATH;
 const clientFsProbeLogPath = process.env.T3_ACP_CLIENT_FS_PROBE_LOG_PATH;
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-const emitEmptySuccessfulBash = process.env.T3_ACP_EMIT_EMPTY_SUCCESSFUL_BASH === "1";
 const emitEmptySuccessfulBashThenHang =
   process.env.T3_ACP_EMIT_EMPTY_SUCCESSFUL_BASH_THEN_HANG === "1";
 const failLoadSession = process.env.T3_ACP_FAIL_LOAD_SESSION === "1";
@@ -151,17 +146,6 @@ let promptCount = 0;
 const cancelledSessions = new Set<string>();
 const sessionsLoading = new Set<string>();
 let configuredProvider: AcpSchema.ProviderCurrentConfig | null = null;
-
-function promptIdFromRequestMeta(
-  request: Pick<AcpSchema.PromptRequest, "_meta">,
-): string | undefined {
-  const meta = request._meta;
-  if (meta === null || typeof meta !== "object") {
-    return undefined;
-  }
-  const promptId = meta.promptId ?? meta.requestId;
-  return typeof promptId === "string" && promptId.length > 0 ? promptId : undefined;
-}
 
 function writeJsonRpcNotification(method: string, params: unknown): void {
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
@@ -485,71 +469,6 @@ function modelState(): AcpCompat.SessionModelState {
   };
 }
 
-function emitGrokKillTaskScenario(
-  sessionId: string,
-  promptId: string | undefined,
-  shape: string,
-): void {
-  const taskId = "call-fb9d0000-0000-0000-0000-000000000026-29";
-  const outcome =
-    shape === "already_exited" || shape === "known_failure" ? "already_exited" : "killed";
-  writeJsonRpcNotification("session/update", {
-    sessionId,
-    update: {
-      sessionUpdate: "tool_call_update",
-      toolCallId: "kill-target-command",
-      title: "run_terminal_command",
-      kind: "execute",
-      status: "in_progress",
-      rawInput: { command: "sleep 40" },
-    },
-  });
-  writeJsonRpcNotification("session/update", {
-    sessionId,
-    update: {
-      sessionUpdate: "tool_call_update",
-      toolCallId: "kill-target-command",
-      status: "completed",
-      rawOutput: {
-        type: "BackgroundTaskStarted",
-        task_id: taskId,
-        task_type: "bash",
-        command: "sleep 40",
-      },
-    },
-  });
-  if (shape === "known_failure") {
-    writeJsonRpcNotification("_x.ai/task_completed", {
-      sessionId,
-      update: {
-        sessionUpdate: "task_completed",
-        task_snapshot: { task_id: taskId, kind: "bash", exit_code: 7, output: "known failure\n" },
-      },
-    });
-  }
-  writeJsonRpcNotification("session/update", {
-    sessionId,
-    update: {
-      sessionUpdate: "tool_call_update",
-      toolCallId: "kill-command",
-      title: `kill ${taskId} (${outcome})`,
-      kind: "other",
-      status: "completed",
-      rawInput: {
-        task_id: taskId,
-        ...(shape === "output_only" ? {} : { variant: "KillTask" }),
-      },
-      ...(shape === "variant_only" ? {} : { rawOutput: { type: "KillTask", outcome } }),
-    },
-  });
-  writeJsonRpcNotification("_x.ai/session/prompt_complete", {
-    sessionId,
-    promptId,
-    stopReason: "end_turn",
-    agentResult: null,
-  });
-}
-
 const runMultiSession = Effect.fn("acpMockAgent.runMultiSession")(function* (
   agent: EffectAcpAgent.AcpAgent["Service"],
 ) {
@@ -594,14 +513,9 @@ const runMultiSession = Effect.fn("acpMockAgent.runMultiSession")(function* (
   yield* agent.handleResumeSession(({ sessionId }) => open(sessionId).pipe(Effect.as({})));
   yield* agent.handleCloseSession(({ sessionId }) =>
     Effect.gen(function* () {
-      const delay = Number(environment.T3_ACP_MOCK_CLOSE_DELAY_MS ?? "0");
-      if (delay > 0) yield* Effect.sleep(delay);
       const session = sessions.get(sessionId);
       if (session !== undefined) yield* Deferred.succeed(session.cancelled, undefined);
       sessions.delete(sessionId);
-      if (environment.T3_ACP_MOCK_CLOSE_ERROR === sessionId) {
-        return yield* AcpError.AcpRequestError.internalError("Mock session close failed");
-      }
       return {};
     }),
   );
@@ -708,7 +622,7 @@ const program = Effect.gen(function* () {
       return {
         protocolVersion: 2,
         info: { name: "t3-acp-mock-agent", version: agentVersion },
-        ...(omitInitializeModelState ? {} : { _meta: { modelState: modelState() } }),
+        _meta: { modelState: modelState() },
         capabilities: {
           ...(supportsSystemPromptAppend
             ? { _meta: { antigravity: { systemPrompt: { append: true } } } }
@@ -1256,69 +1170,6 @@ const program = Effect.gen(function* () {
         }
       }
 
-      if (vibeRetryOutcome !== undefined) {
-        if (vibeRetryOutcome === "recovered") {
-          yield* Effect.sync(() =>
-            writeJsonRpcNotification("session/update", {
-              sessionId: requestedSessionId,
-              update: {
-                sessionUpdate: "tool_call",
-                toolCallId: "tool-before-retry",
-                title: "Read file",
-                kind: "read",
-                status: "in_progress",
-              },
-            }),
-          );
-        }
-        for (const [index, noticeSessionId] of [
-          "unrelated-session",
-          requestedSessionId,
-          requestedSessionId,
-        ].entries()) {
-          if (index === 2 && vibeRetryOutcome === "recovered") {
-            yield* Effect.sync(() =>
-              writeJsonRpcNotification("session/update", {
-                sessionId: requestedSessionId,
-                update: {
-                  sessionUpdate: "tool_call_update",
-                  toolCallId: "tool-before-retry",
-                  status: "in_progress",
-                  rawOutput: { progress: "still reading" },
-                },
-              }),
-            );
-          }
-          yield* Effect.sync(() =>
-            writeJsonRpcNotification("_session/retrying", {
-              sessionId: noticeSessionId,
-              category: "rate_limited",
-              detail: "Rate limit reached. Retrying. api_key=private-key",
-            }),
-          );
-        }
-        if (vibeRetryOutcome === "failed") {
-          return yield* new AcpError.AcpRequestError({
-            code: -31001,
-            errorMessage: "Rate limit exceeded for mistral (model: mistral-vibe-cli-latest).",
-          });
-        }
-        if (vibeRetryOutcome === "completed") {
-          return yield* finishPrompt(requestedSessionId, "end_turn");
-        }
-        if (vibeRetryOutcome === "cancelled") {
-          return yield* finishPrompt(requestedSessionId, "cancelled");
-        }
-        yield* agent.client.sessionUpdate({
-          sessionId: requestedSessionId,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: "Recovered answer" },
-          },
-        });
-        return yield* finishPrompt(requestedSessionId, "end_turn");
-      }
-
       if (terminalOutputBytes > 0) {
         const terminalId = "long-output";
         yield* agent.client.sessionUpdate({
@@ -1821,17 +1672,7 @@ const program = Effect.gen(function* () {
         return yield* Effect.never;
       }
 
-      if (grokKillTaskShape !== undefined) {
-        emitGrokKillTaskScenario(
-          requestedSessionId,
-          promptIdFromRequestMeta(request),
-          grokKillTaskShape,
-        );
-        // Keep the prompt RPC and peer alive after the kill result.
-        return yield* Effect.never;
-      }
-
-      if (emitEmptySuccessfulBash || (emitEmptySuccessfulBashThenHang && promptCount === 1)) {
+      if (emitEmptySuccessfulBashThenHang && promptCount === 1) {
         const update = {
           sessionId: requestedSessionId,
           update: {
@@ -1848,75 +1689,6 @@ const program = Effect.gen(function* () {
         yield* Effect.sleep("25 millis");
         yield* agent.client.sessionUpdate(update);
         return yield* finishPrompt(requestedSessionId, "end_turn");
-      }
-
-      if (emitGrokBackgroundTaskPoll) {
-        const toolCallId = "call-fb9d0000-0000-0000-0000-000000000026-29";
-        const command = "sleep 40; echo done-a";
-        writeJsonRpcNotification("session/update", {
-          sessionId: requestedSessionId,
-          update: {
-            sessionUpdate: "tool_call_update",
-            toolCallId,
-            title: "run_terminal_command",
-            kind: "execute",
-            status: "in_progress",
-            rawInput: { command },
-          },
-        });
-        writeJsonRpcNotification("session/update", {
-          sessionId: requestedSessionId,
-          update: {
-            sessionUpdate: "tool_call_update",
-            toolCallId,
-            status: "completed",
-            rawOutput: {
-              type: "BackgroundTaskStarted",
-              task_id: toolCallId,
-              task_type: "bash",
-              status: "running",
-              command,
-            },
-          },
-        });
-        writeJsonRpcNotification("session/update", {
-          sessionId: requestedSessionId,
-          update: {
-            sessionUpdate: "tool_call_update",
-            toolCallId: "call-background-poll",
-            title: "get_command_or_subagent_output",
-            kind: "other",
-            status: "completed",
-            rawOutput: {
-              type: "TaskOutput",
-              Result: {
-                task_id: toolCallId,
-                command,
-                status: "completed",
-                exit_code: 0,
-                output: "done-a",
-              },
-            },
-          },
-        });
-
-        yield* agent.client.sessionUpdate({
-          sessionId: requestedSessionId,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: "The background command finished." },
-          },
-        });
-        writeJsonRpcNotification("_x.ai/session/update", {
-          sessionId: requestedSessionId,
-          update: {
-            sessionUpdate: "turn_completed",
-            prompt_id: promptIdFromRequestMeta(request),
-            stop_reason: "end_turn",
-          },
-        });
-        // Neither the prompt RPC nor the process ends, matching the Grok incident.
-        return yield* Effect.never;
       }
 
       if (emitBackgroundToolDuringAnswer) {

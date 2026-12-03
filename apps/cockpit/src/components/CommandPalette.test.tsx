@@ -2,6 +2,7 @@ import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
+  WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,6 +12,20 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
+import {
+  T0 as FIXTURE_T0,
+  T1,
+  makeProject as fixtureMakeProject,
+  makeTelemetryEntry,
+  makeThreadShell as fixtureMakeThreadShell,
+  setNativeValue,
+  setWindowWidth,
+  useCockpitTestRoot,
+  makeAutoProjection,
+  makeAutoShell,
+  makeProjection,
+} from "../testUtils/cockpitFixtures.ts";
+import { StreamHeader } from "./StreamHeader.tsx";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
@@ -30,74 +45,11 @@ function makeThreadShell(
   id: string,
   overrides: Partial<WireOrchestrationV2ThreadShell> = {},
 ): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: "proj-1",
-    title: `Thread ${id}`,
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: "feat/cockpit",
-    worktreePath: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-    ...overrides,
-  };
+  return fixtureMakeThreadShell(id, { ...overrides });
 }
 
 function makeProjectionWithPlan(threadId: string): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-1",
-      title: `Thread ${threadId}`,
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: "feat/cockpit",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
+  return makeProjection(threadId, {
     plans: [
       {
         id: "plan-1",
@@ -109,13 +61,7 @@ function makeProjectionWithPlan(threadId: string): WireOrchestrationV2ThreadProj
         steps: [{ id: "s1", text: "Write tests", status: "pending" }],
       },
     ],
-    turnItems: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-  };
+  });
 }
 
 function findOption(container: HTMLElement, label: string): HTMLButtonElement | undefined {
@@ -362,5 +308,364 @@ describe("CommandPalette thread actions and combobox semantics", () => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(onStartDraft).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CommandPalette search and routing", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  it("CommandPalette filters quick actions, debounces orchestration.searchThreads for settled threads, and selects on Enter", async () => {
+    vi.useFakeTimers();
+    const selectThread = vi.fn();
+    const setCommandPaletteOpen = vi.fn();
+    const onStartDraft = vi.fn();
+    const searchThreads = vi.fn().mockResolvedValue({
+      matches: [
+        {
+          threadId: "thread-settled-99",
+          projectId: "proj-1",
+          source: "assistant",
+          snippet: "Migrated <script>alert(1)</script> settled auth pipeline",
+          messageCreatedAt: FIXTURE_T0,
+        },
+      ],
+      threads: [
+        fixtureMakeThreadShell("thread-settled-99", {
+          title: "Auth migration archive",
+          settledAt: FIXTURE_T0,
+          updatedAt: FIXTURE_T0,
+        }),
+      ],
+    });
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": fixtureMakeProject() },
+      threadsById: {
+        "thread-active-1": fixtureMakeThreadShell("thread-active-1", {
+          title: "Active feature build",
+          updatedAt: T1,
+        }),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "thread-active-1",
+      commandPaletteOpen: true,
+      selectThread,
+      setCommandPaletteOpen,
+      searchThreads,
+    });
+
+    act(() => {
+      root.render(<CommandPalette onStartDraft={onStartDraft} />);
+    });
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search commands and threads"]',
+    );
+    expect(input).not.toBeNull();
+    expect(container.textContent).toContain("Toggle Fleet Rail");
+    expect(container.textContent).toContain("New thread");
+
+    // Filter to a quick action and verify live filtering.
+    act(() => {
+      setNativeValue(input!, "Council");
+    });
+    expect(container.textContent).toContain("Toggle Council Compare");
+    expect(container.textContent).not.toContain("Refresh Providers");
+
+    // Query for a settled thread not present in local active shell state.
+    act(() => {
+      setNativeValue(input!, "migration");
+    });
+    expect(searchThreads).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(160);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(searchThreads).toHaveBeenCalledWith({ query: "migration", limit: 25 });
+    expect(container.textContent).toContain("Auth migration archive");
+    expect(container.textContent).toContain("settled");
+    expect(container.querySelector("script")).toBeNull();
+
+    // Press Enter to select the matched settled thread.
+    const dialogHost = container.firstElementChild as HTMLElement;
+    act(() => {
+      dialogHost.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+
+    expect(selectThread).toHaveBeenCalledWith("thread-settled-99");
+    expect(setCommandPaletteOpen).toHaveBeenCalledWith(false);
+  });
+
+  it("CommandPalette enforces [2..200] remote query bounds, forwards olderSettledBefore, and prevents stale remote results from executing on Enter", async () => {
+    vi.useFakeTimers();
+    const selectThread = vi.fn();
+    const setCommandPaletteOpen = vi.fn();
+    const searchThreads = vi.fn().mockResolvedValue({
+      matches: [
+        {
+          threadId: "thread-stale-remote",
+          projectId: "proj-1",
+          source: "assistant",
+          snippet: "Matched old query alpha",
+          messageCreatedAt: FIXTURE_T0,
+        },
+      ],
+      threads: [
+        fixtureMakeThreadShell("thread-stale-remote", {
+          title: "Alpha remote match",
+          settledAt: FIXTURE_T0,
+          updatedAt: FIXTURE_T0,
+        }),
+      ],
+    });
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": fixtureMakeProject() },
+      olderSettled: {
+        asOfSequence: 1,
+        before: FIXTURE_T0,
+        counts: [{ projectId: "proj-1", count: 5 }],
+      },
+      threadsById: {},
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: null,
+      commandPaletteOpen: true,
+      selectThread,
+      setCommandPaletteOpen,
+      searchThreads,
+    });
+
+    act(() => {
+      root.render(<CommandPalette onStartDraft={vi.fn()} />);
+    });
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search commands and threads"]',
+    )!;
+
+    // 1-char query must NOT trigger remote searchThreads.
+    act(() => {
+      setNativeValue(input, "a");
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(searchThreads).not.toHaveBeenCalled();
+
+    // 250-char query is capped to 200 chars and forwards olderSettledBefore.
+    const longQuery = "q".repeat(250);
+    act(() => {
+      setNativeValue(input, longQuery);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(160);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchThreads).toHaveBeenCalledTimes(1);
+    expect(searchThreads).toHaveBeenCalledWith({
+      query: "q".repeat(200),
+      limit: 25,
+      olderSettledBefore: FIXTURE_T0,
+    });
+    expect(container.textContent).toContain("Alpha remote match");
+
+    // Typing a new query immediately hides stale remote matches so pressing Enter NEVER opens them.
+    act(() => {
+      setNativeValue(input, "zzzz-no-match");
+    });
+    expect(container.textContent).not.toContain("Alpha remote match");
+    const dialogHost = container.firstElementChild as HTMLElement;
+    act(() => {
+      dialogHost.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(selectThread).not.toHaveBeenCalled();
+  });
+
+  it("CommandPalette routes settings/project actions, passes selectedProjectFilterId on New thread, avoids half-tile double-toggle, and restores focus", () => {
+    const onStartDraft = vi.fn();
+    const openAddProjectModal = vi.fn();
+    const openSettingsModal = vi.fn();
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-scoped": fixtureMakeProject({ id: "proj-scoped", title: "Scoped Project" }),
+      },
+      threadsById: {
+        "thread-1": fixtureMakeThreadShell("thread-1", { projectId: "proj-scoped" }),
+      },
+    };
+    const subagentTelemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-1": makeTelemetryEntry(
+        {
+          key: "child-1",
+          subagentId: "sub-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-1",
+        },
+        1_700_000_000_000,
+      ),
+    };
+
+    const launcher = document.createElement("button");
+    launcher.textContent = "Launcher";
+    document.body.appendChild(launcher);
+    launcher.focus();
+    expect(document.activeElement).toBe(launcher);
+
+    try {
+      setWindowWidth(1250);
+      useCockpitStore.setState({
+        shell,
+        activeThreadId: "thread-1",
+        selectedProjectFilterId: "proj-scoped",
+        subagentTelemetryByKey,
+        halfTileMode: "orchestrate",
+        commandPaletteOpen: true,
+        openAddProjectModal,
+        openSettingsModal,
+      });
+
+      act(() => {
+        root.render(<CommandPalette onStartDraft={onStartDraft} />);
+      });
+
+      const clickAction = (label: string) => {
+        const option = Array.from(container.querySelectorAll('[role="option"]')).find((el) =>
+          el.textContent?.includes(label),
+        ) as HTMLButtonElement | undefined;
+        expect(option, `expected palette action ${label}`).toBeDefined();
+        act(() => {
+          option!.click();
+        });
+      };
+
+      clickAction("New thread");
+      expect(onStartDraft).toHaveBeenCalledWith("proj-scoped");
+
+      clickAction("Add project");
+      expect(openAddProjectModal).toHaveBeenCalledTimes(1);
+
+      clickAction("Open Settings");
+      expect(openSettingsModal).toHaveBeenCalledWith("general");
+      clickAction("Configure Providers");
+      expect(openSettingsModal).toHaveBeenCalledWith("providers");
+      clickAction("Keyboard Shortcuts");
+      expect(openSettingsModal).toHaveBeenCalledWith("keybindings");
+      clickAction("ClaudeVille Bridge");
+      expect(openSettingsModal).toHaveBeenCalledWith("bridge");
+
+      // Wave 2C double-toggle regression: at 1250px with no inspected child, Toggle Half-Tile Split enters inspect cleanly.
+      expect(useCockpitStore.getState().inspectedChild.target).toBeNull();
+      clickAction("Toggle Half-Tile Split");
+      expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("child-1");
+      expect(useCockpitStore.getState().halfTileMode).toBe("inspect");
+
+      // Unmounting CommandPalette restores focus back to the launcher.
+      act(() => {
+        root.render(null);
+      });
+      expect(document.activeElement).toBe(launcher);
+    } finally {
+      launcher.remove();
+    }
+  });
+});
+
+describe("CommandPalette Fleet toggle", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  it("at 900px with active children and explicit fleet state undefined, CommandPalette Toggle Fleet Rail opens Fleet on the VERY FIRST press and StreamHeader toggles via setFleetRailOpen", () => {
+    const threadId = "thread-toggle-900";
+    const setFleetRailOpen = vi.fn();
+    const setCommandPaletteOpen = vi.fn();
+
+    setWindowWidth(900);
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      fleetOpenByThreadId: {},
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": fixtureMakeProject() },
+        threadsById: {
+          [threadId]: makeAutoShell(threadId, { activeSubagentCount: 2 }),
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeAutoProjection(threadId),
+      },
+      subagentTelemetryByKey: {
+        "child-a": makeTelemetryEntry({
+          key: "child-a",
+          subagentId: "sub-a",
+          owningThreadId: threadId,
+        }),
+        "child-b": makeTelemetryEntry({
+          key: "child-b",
+          subagentId: "sub-b",
+          owningThreadId: threadId,
+        }),
+      },
+      setFleetRailOpen,
+      setCommandPaletteOpen,
+    });
+
+    act(() => {
+      root.render(<CommandPalette onStartDraft={vi.fn()} />);
+    });
+
+    const toggleFleetOption = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="option"]'),
+    ).find((btn) => btn.textContent?.includes("Toggle Fleet Rail"));
+    expect(toggleFleetOption).toBeDefined();
+
+    act(() => {
+      toggleFleetOption!.click();
+    });
+
+    expect(setFleetRailOpen).toHaveBeenCalledTimes(1);
+    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
+    expect(setCommandPaletteOpen).toHaveBeenCalledWith(false);
+
+    // StreamHeader standalone (no fleetVisible prop) uses the exact same shared helper at 900px.
+    setFleetRailOpen.mockClear();
+    act(() => {
+      root.render(<StreamHeader />);
+    });
+    const headerFleetBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle Fleet Rail (Alt+3)"]',
+    )!;
+    expect(headerFleetBtn.getAttribute("aria-pressed")).toBe("false");
+    act(() => {
+      headerFleetBtn.click();
+    });
+    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
   });
 });

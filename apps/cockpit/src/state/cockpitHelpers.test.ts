@@ -39,6 +39,7 @@ import { handleModalFocusTrap } from "./modalFocusTrap.ts";
 import { pickDefaultModelSelection } from "./modelSelection.ts";
 import { resolveEffectiveDefaultRuntimeMode } from "./providerOptions.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
+import { makeThreadShell } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
@@ -47,38 +48,13 @@ function makeThread(
   pendingOperatorActionCount: number,
   updatedAt: string,
 ): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: "proj-1",
-    title: `Thread ${id}`,
+  return makeThreadShell(id, {
     providerInstanceId: "codex",
     modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
     branch: "main",
-    worktreePath: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
     pendingOperatorActionCount,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: T0,
     updatedAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 describe("cockpitHelpers", () => {

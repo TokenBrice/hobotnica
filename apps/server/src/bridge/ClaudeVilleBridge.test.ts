@@ -47,6 +47,7 @@ import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts
 import * as ClaudeVilleBridge from "./ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
 import * as HyprlandFocus from "./HyprlandFocus.ts";
+import { subagentFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 function makeEntry(
   index: number,
@@ -2579,7 +2580,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           event: {
             type: "subagent.updated",
             driver: ProviderDriverKind.make("claudeAgent"),
-            subagent: {
+            subagent: subagentFixture({
               id: NodeId.make("sub-evict"),
               threadId: ThreadId.make("th-evict"),
               runId: RunId.make("run-evict"),
@@ -2588,18 +2589,14 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
               createdBy: "agent",
               driver: ProviderDriverKind.make("claudeAgent"),
               providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-              providerThreadId: null,
               childThreadId: ThreadId.make("th-evict-child"),
-              nativeTaskRef: null,
               prompt: "Evict fallback test",
               title: "Evict Worker",
               model: "claude-sonnet-4-5",
               status: "running",
-              result: null,
               startedAt: DateTime.makeUnsafe("2026-11-28T00:00:00.000Z"),
-              completedAt: null,
               updatedAt: DateTime.makeUnsafe("2026-11-28T00:00:00.000Z"),
-            },
+            }),
           },
         });
         // Advance only 100ms (well below the 5s fallback TTL) so eviction MUST come from postIngest.

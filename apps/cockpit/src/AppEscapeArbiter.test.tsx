@@ -14,6 +14,7 @@ import { useCockpitStore } from "./state/cockpitStore.ts";
 import { getContextMenuState, openContextMenu } from "./state/contextMenu.ts";
 import { createInitialShellState } from "./state/shellReducer.ts";
 import { createInitialActiveThreadState } from "./state/threadSync.ts";
+import { makeThreadShell, makeProjection } from "./testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:05:00.000Z";
@@ -28,37 +29,11 @@ const project: WireOrchestrationProjectShell = {
   updatedAt: T0,
 };
 
-const threadShell: WireOrchestrationV2ThreadShell = {
-  createdBy: "user",
-  creationSource: "web",
-  id: "thread-1",
-  projectId: "proj-1",
+const threadShell: WireOrchestrationV2ThreadShell = makeThreadShell("thread-1", {
   title: "Escape Thread",
-  providerInstanceId: "claudeAgent",
-  modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
   runtimeMode: "auto",
-  interactionMode: "default",
   branch: "main",
-  worktreePath: null,
-  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
-  forkedFrom: null,
-  activeProviderThreadId: null,
-  latestRunId: null,
-  activeRunId: null,
-  status: "idle",
-  pendingRuntimeRequest: null,
-  latestVisibleMessage: null,
-  latestUserMessageAt: null,
-  hasActionableProposedPlan: false,
-  itemCount: 0,
-  visibleItemCount: 0,
-  createdAt: T0,
-  updatedAt: T0,
-  archivedAt: null,
-  settledOverride: null,
-  settledAt: null,
-  deletedAt: null,
-};
+});
 
 const imageRow: WireOrchestrationV2ProjectedTurnItem = {
   position: 1,
@@ -98,47 +73,11 @@ const imageRow: WireOrchestrationV2ProjectedTurnItem = {
   },
 };
 
-const projection: WireOrchestrationV2ThreadProjection = {
-  thread: {
-    createdBy: "user",
-    creationSource: "web",
-    id: "thread-1",
-    projectId: "proj-1",
-    title: "Escape Thread",
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    runtimeMode: "auto",
-    interactionMode: "default",
-    branch: "main",
-    worktreePath: null,
-    activeProviderThreadId: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
-    forkedFrom: null,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  },
-  runs: [],
-  attempts: [],
-  nodes: [],
-  subagents: [],
-  providerSessions: [],
-  providerThreads: [],
-  providerTurns: [],
-  runtimeRequests: [],
-  messages: [],
-  plans: [],
-  turnItems: [imageRow.item],
-  checkpointScopes: [],
-  contextHandoffs: [],
-  contextTransfers: [],
-  visibleTurnItems: [imageRow],
-  updatedAt: T0,
-};
+const projection: WireOrchestrationV2ThreadProjection = makeProjection(
+  "thread-1",
+  { turnItems: [imageRow.item], visibleTurnItems: [imageRow] },
+  { title: "Escape Thread", runtimeMode: "auto", branch: "main" },
+);
 
 function pressEscape(): void {
   act(() => {

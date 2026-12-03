@@ -1,10 +1,27 @@
-import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireProviderStatus,
+  WireOrchestrationProjectShell,
+  WireServerSettings,
+  WireRunLedgerRollup,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
+import { createInitialShellState } from "../state/shellReducer.ts";
+import { NewThreadDraft } from "./NewThreadDraft.tsx";
+import { SettingsModal } from "./SettingsModal.tsx";
+import {
+  findButton,
+  makeProvider,
+  makeRepoProject,
+  setNativeValue,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
+import { formatRunLedger } from "../state/subagentFormat.ts";
+import { ContextBreakdownPopover } from "./ContextBreakdownPopover.tsx";
 
 const provider: WireProviderStatus = {
   instanceId: "claudeAgent",
@@ -146,5 +163,238 @@ describe("Composer unsupported draft attachments", () => {
       attachments: [{ type: "image", id: "att-image" }],
       intent: "send",
     });
+  });
+});
+
+describe("default interaction mode", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+    currentRoot: () => root,
+  });
+
+  async function launchFromDraft(
+    settings: Partial<WireServerSettings>,
+    options: {
+      readonly toggle?: boolean;
+      readonly project?: Partial<WireOrchestrationProjectShell>;
+    } = {},
+  ) {
+    const launchThread = vi.fn().mockResolvedValue({ sequence: 1, threadId: "t", runId: "r" });
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeRepoProject(options.project) },
+      },
+      providers: [makeProvider()],
+      settings: { defaultRuntimeMode: "auto", ...settings } as unknown as WireServerSettings,
+      launchThread,
+    });
+    const textareaRef = createRef<HTMLTextAreaElement>();
+    act(() => {
+      root.render(<NewThreadDraft preferredProjectId="proj-1" composerTextareaRef={textareaRef} />);
+    });
+    const planToggle = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Plan mode active, click to switch to Default"], button[aria-label="Plan mode"]',
+      );
+    const initiallyPressed = planToggle()?.getAttribute("aria-pressed") === "true";
+    if (options.toggle) {
+      act(() => {
+        planToggle()!.click();
+      });
+    }
+    const planPill = container.querySelector(
+      'button[aria-label="Plan mode active, click to switch to Default"]',
+    );
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      setNativeValue(textarea, "Plan the migration");
+    });
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(launchThread).toHaveBeenCalledTimes(1);
+    return {
+      initiallyPressed,
+      planPill,
+      payload: launchThread.mock.calls[0]![0] as Record<string, unknown>,
+    };
+  }
+
+  it("shows the global default and leaves project-file resolution to the server", async () => {
+    const { planPill, payload } = await launchFromDraft({ defaultInteractionMode: "plan" });
+    expect(planPill?.getAttribute("aria-pressed")).toBe("true");
+    expect("interactionMode" in payload).toBe(false);
+  });
+
+  it("shows a project-file default over a conflicting global default", async () => {
+    const fileDefault = await launchFromDraft(
+      { defaultInteractionMode: "plan" },
+      { project: { fileDefaultInteractionMode: "default" } },
+    );
+    expect(fileDefault.planPill).toBeNull();
+    expect("interactionMode" in fileDefault.payload).toBe(false);
+
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    const filePlan = await launchFromDraft(
+      { defaultInteractionMode: "default" },
+      { project: { fileDefaultInteractionMode: "plan" } },
+    );
+    expect(filePlan.planPill?.getAttribute("aria-pressed")).toBe("true");
+    expect("interactionMode" in filePlan.payload).toBe(false);
+  });
+
+  it("sends an explicit Plan pick even when the global default is already Plan", async () => {
+    const { initiallyPressed, planPill, payload } = await launchFromDraft(
+      { defaultInteractionMode: "plan" },
+      { project: { fileDefaultInteractionMode: "default" }, toggle: true },
+    );
+    expect(initiallyPressed).toBe(false);
+    expect(planPill).not.toBeNull();
+    expect(payload.interactionMode).toBe("plan");
+  });
+
+  it("lets a saved project override beat the project-file and global defaults", async () => {
+    const { planPill, payload } = await launchFromDraft(
+      {
+        defaultInteractionMode: "default",
+        projectSettingsOverrides: { "proj-1": { defaultInteractionMode: "plan" } },
+      },
+      { project: { fileDefaultInteractionMode: "default" } },
+    );
+    expect(planPill).not.toBeNull();
+    expect(payload.interactionMode).toBe("plan");
+  });
+
+  it("keeps an explicit pick over every default", async () => {
+    const { planPill, payload } = await launchFromDraft(
+      {
+        defaultInteractionMode: "plan",
+        projectSettingsOverrides: { "proj-1": { defaultInteractionMode: "plan" } },
+      },
+      { project: { fileDefaultInteractionMode: "plan" }, toggle: true },
+    );
+    expect(planPill).toBeNull();
+    expect(payload.interactionMode).toBe("default");
+  });
+
+  it("renders an icon-only ghost Plan toggle when Plan mode is off and the Plan pill when on", () => {
+    const onChangeInteractionMode = vi.fn();
+    const textareaRef = createRef<HTMLTextAreaElement>();
+    const renderComposer = (interactionMode: "default" | "plan") =>
+      act(() => {
+        root.render(
+          <Composer
+            draftKey="thread-1"
+            threadId="thread-1"
+            providers={[makeProvider()]}
+            modelSelection={{ instanceId: "codex", model: "gpt-6.2-astra" }}
+            interactionMode={interactionMode}
+            hasActiveRun={false}
+            textareaRef={textareaRef}
+            onChangeModelSelection={vi.fn()}
+            onChangeInteractionMode={onChangeInteractionMode}
+            onSubmitMessage={vi.fn()}
+          />,
+        );
+      });
+
+    renderComposer("default");
+    const ghost = container.querySelector<HTMLButtonElement>('button[aria-label="Plan mode"]')!;
+    expect(ghost.getAttribute("aria-pressed")).toBe("false");
+    expect(ghost.getAttribute("title")).toBe("Plan mode");
+    expect(ghost.textContent).toBe("");
+    expect(ghost.closest("[class*='@container/composer']")).not.toBeNull();
+    act(() => {
+      ghost.click();
+    });
+    expect(onChangeInteractionMode).toHaveBeenCalledWith("plan");
+
+    renderComposer("plan");
+    expect(container.querySelector('button[aria-label="Plan mode"]')).toBeNull();
+    const pill = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Plan mode active, click to switch to Default"]',
+    )!;
+    expect(pill.getAttribute("aria-pressed")).toBe("true");
+    expect(pill.textContent).toBe("Plan");
+  });
+
+  it("saves Default interaction mode from Settings General", async () => {
+    const updateSettings = vi.fn().mockResolvedValue({});
+    useCockpitStore.setState({
+      settings: { defaultInteractionMode: "default" } as unknown as WireServerSettings,
+      updateSettings,
+    });
+    act(() => {
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+    expect(container.textContent).toContain("Default interaction mode");
+    expect(findButton(container, "Default")?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+      findButton(container, "Plan")!.click();
+      await Promise.resolve();
+    });
+    expect(updateSettings).toHaveBeenCalledWith({ patch: { defaultInteractionMode: "plan" } });
+  });
+});
+
+describe("run ledger metadata", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+
+  const base: WireRunLedgerRollup = {
+    runs: 1,
+    wallMs: 9_400,
+    turnCount: null,
+    inputTokens: 800,
+    cachedInputTokens: null,
+    outputTokens: 100,
+    usageStatus: "complete",
+    pausedCount: 0,
+    ackRuns: 0,
+  };
+
+  it("formats complete, partial and unknown usage without em-dashes", () => {
+    expect(formatRunLedger(base)).toBe("1 run · 9s · 900 tok");
+    expect(formatRunLedger({ ...base, runs: 3, usageStatus: "partial" })).toBe(
+      "3 runs · 9s · 900 tok (partial)",
+    );
+    expect(formatRunLedger({ ...base, usageStatus: "unknown" })).toBe("1 run · 9s");
+    expect(formatRunLedger({ ...base, inputTokens: null, outputTokens: null })).toBe("1 run · 9s");
+    expect(formatRunLedger({ ...base, runs: 0 })).toBeNull();
+    expect(formatRunLedger(undefined)).toBeNull();
+  });
+
+  it("ContextBreakdownPopover shows the thread run ledger only when present", () => {
+    const usage = { usedTokens: 1_000, maxTokens: 10_000, percent: 10 };
+    act(() => {
+      root.render(
+        <ContextBreakdownPopover
+          usage={usage}
+          runLedger={{ ...base, usageStatus: "partial", pausedCount: 2 }}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    expect(container.querySelector("[data-run-ledger]")?.textContent).toBe(
+      "1 run · 9s · 900 tok (partial) · 2 paused",
+    );
+    act(() => {
+      root.render(<ContextBreakdownPopover usage={usage} onClose={vi.fn()} />);
+    });
+    expect(container.querySelector("[data-run-ledger]")).toBeNull();
   });
 });

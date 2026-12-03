@@ -48,6 +48,11 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import {
+  commands,
+  providerThreadFixture,
+  subagentFixture,
+} from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(layerTestSubagentActivity),
@@ -121,23 +126,18 @@ const cancelBackgroundOnlyTask = (
               },
               events: Stream.fromQueue(events),
               ensureThread: ({ threadId }) =>
-                Effect.succeed({
-                  id: ProviderThreadId.make(`provider-thread:${threadId}`),
-                  driver,
-                  providerInstanceId: instanceId,
-                  providerSessionId: input.providerSessionId,
-                  appThreadId: threadId,
-                  ownerNodeId: null,
-                  nativeThreadRef: { driver, nativeId: `native:${threadId}`, strength: "strong" },
-                  nativeConversationHeadRef: null,
-                  status: "idle",
-                  firstRunOrdinal: null,
-                  lastRunOrdinal: null,
-                  handoffIds: [],
-                  forkedFrom: null,
-                  createdAt: now,
-                  updatedAt: now,
-                }),
+                Effect.succeed(
+                  providerThreadFixture({
+                    id: ProviderThreadId.make(`provider-thread:${threadId}`),
+                    driver,
+                    providerInstanceId: instanceId,
+                    providerSessionId: input.providerSessionId,
+                    appThreadId: threadId,
+                    nativeThreadRef: { driver, nativeId: `native:${threadId}`, strength: "strong" },
+                    status: "idle",
+                    createdAt: now,
+                  }),
+                ),
               resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
               startTurn: (turn) =>
                 Effect.gen(function* () {
@@ -267,32 +267,25 @@ const cancelBackgroundOnlyTask = (
           watch(
             (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
           );
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("create-parent"),
-          threadId: parentThreadId,
-          projectId: ProjectId.make("project:task-cancel"),
-          title: "Parent",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("create-parent"),
+            threadId: parentThreadId,
+            projectId: ProjectId.make("project:task-cancel"),
+            title: "Parent",
+            modelSelection,
+            worktreePath: cwd,
+          }),
+        );
         const parentRunning = yield* turnRunning();
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("start-parent"),
-          threadId: parentThreadId,
-          messageId: MessageId.make("message:start-parent"),
-          text: "Delegate a review",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("start-parent"),
+            threadId: parentThreadId,
+            messageId: MessageId.make("message:start-parent"),
+            text: "Delegate a review",
+          }),
+        );
         yield* worker.drain();
         yield* Fiber.join(parentRunning);
 
@@ -512,7 +505,7 @@ const cancelBackgroundOnlyTask = (
                 ...at,
                 id: EventId.make("event:remote-descendant-task"),
                 type: "subagent.updated",
-                payload: {
+                payload: subagentFixture({
                   id: remoteTaskId,
                   threadId: task.childThreadId!,
                   runId: child.turn.runId,
@@ -521,24 +514,18 @@ const cancelBackgroundOnlyTask = (
                   createdBy: "agent",
                   driver,
                   providerInstanceId: instanceId,
-                  providerThreadId: null,
-                  childThreadId: null,
                   remoteChild: {
                     environmentId: EnvironmentId.make("environment:remote-descendant"),
                     threadId: ThreadId.make("thread:remote-descendant"),
                     label: "Remote",
                   },
-                  nativeTaskRef: null,
                   prompt: "Work in a linked environment",
-                  title: null,
                   model: modelSelection.model,
                   modelSelection,
                   status: "running",
-                  result: null,
                   startedAt: now,
-                  completedAt: null,
                   updatedAt: now,
-                },
+                }),
               },
             ],
           });

@@ -18,6 +18,7 @@ import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { QueueTray } from "./QueueTray.tsx";
+import { makeProjection, makeThreadShell } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
@@ -64,47 +65,11 @@ function makeProject(
 }
 
 function makeBaseProjection(threadId = "thread-1"): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-a",
-      title: "Root Thread",
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-      runtimeMode: "auto",
-      interactionMode: "default",
-      branch: "main",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-  };
+  return makeProjection(
+    threadId,
+    {},
+    { title: "Root Thread", projectId: "proj-a", runtimeMode: "auto", branch: "main" },
+  );
 }
 
 function makeRootShellThread(threadId: string): WireOrchestrationV2ThreadShell {
@@ -128,25 +93,13 @@ function makeChildPendingThread(
   requestId: string,
   createdAt: string,
 ): WireOrchestrationV2ThreadShell {
-  return {
+  return makeThreadShell(childThreadId, {
+    title: title,
     createdBy: "agent",
     creationSource: "provider",
-    id: childThreadId,
     projectId: "proj-a",
-    title,
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
     runtimeMode: "approval-required",
-    interactionMode: "default",
     branch: "main",
-    worktreePath: null,
-    lineage: {
-      parentThreadId: "thread-1",
-      relationshipToParent: "subagent",
-      rootThreadId: "thread-1",
-    },
-    forkedFrom: null,
-    activeProviderThreadId: null,
     latestRunId: `run-${childThreadId}`,
     activeRunId: `run-${childThreadId}`,
     status: "waiting",
@@ -155,18 +108,16 @@ function makeChildPendingThread(
       kind: "command",
       createdAt,
     },
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
     itemCount: 1,
     visibleItemCount: 1,
     createdAt,
     updatedAt: createdAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-  };
+    lineage: {
+      parentThreadId: "thread-1",
+      relationshipToParent: "subagent",
+      rootThreadId: "thread-1",
+    },
+  });
 }
 
 function makeProjectThread(
@@ -175,41 +126,16 @@ function makeProjectThread(
   title: string,
   updatedAt: string,
 ): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
+  return makeThreadShell(id, {
+    title: title,
     projectId,
-    title,
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
     runtimeMode: "auto",
-    interactionMode: "default",
     branch: "main",
-    worktreePath: null,
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: id,
-    },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
     itemCount: 1,
     visibleItemCount: 1,
     createdAt: updatedAt,
     updatedAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 function setNativeInputValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {

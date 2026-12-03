@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import type { NewThreadDraftProps } from "./NewThreadDraft.tsx";
+import { makeThreadShell } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
@@ -223,37 +224,18 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
     const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
     const openSettingsModal = vi.fn();
 
-    const recentWorkingThread: WireOrchestrationV2ThreadShell = {
-      createdBy: "user",
-      creationSource: "web",
-      id: "t-working",
-      projectId: "proj-a",
+    const recentWorkingThread: WireOrchestrationV2ThreadShell = makeThreadShell("t-working", {
       title: "Build context popover",
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      projectId: "proj-a",
       runtimeMode: "auto",
-      interactionMode: "default",
       branch: "main",
-      worktreePath: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "t-working" },
-      forkedFrom: null,
-      activeProviderThreadId: null,
       latestRunId: "run-1",
       activeRunId: "run-1",
       status: "running",
       pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: T0 },
-      latestVisibleMessage: null,
-      latestUserMessageAt: null,
-      hasActionableProposedPlan: false,
       itemCount: 1,
       visibleItemCount: 1,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      deletedAt: null,
-    };
+    });
 
     useCockpitStore.setState({
       shell: {

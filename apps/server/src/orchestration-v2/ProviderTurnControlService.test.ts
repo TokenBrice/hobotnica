@@ -3,7 +3,6 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { assert, it } from "@effect/vitest";
 import {
-  EventId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -40,6 +39,11 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
+import {
+  events as testEvents,
+  providerThreadFixture,
+  threadFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -58,33 +62,16 @@ function makeProjection(input: {
   const runId = RunId.make("run:restart-session");
   const nodeId = NodeId.make("node:restart-session");
   return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
+    thread: threadFixture({
       id: input.threadId,
       projectId: ProjectId.make("project:restart-session"),
       title: "Restart session",
       providerInstanceId,
       modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
       worktreePath: "/workspace",
       activeProviderThreadId: input.providerThread.id,
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: input.threadId,
-      },
-      forkedFrom: null,
       createdAt: input.now,
-      updatedAt: input.now,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
+    }),
     runs: [],
     attempts: [
       {
@@ -257,27 +244,22 @@ it.effect.each(["terminal event", "timeout"] as const)(
       const providerThreadId = ProviderThreadId.make("provider-thread:restart-session");
       const providerTurnId = ProviderTurnId.make("provider-turn:restart-session");
       const attemptId = RunAttemptId.make("run-attempt:restart-session");
-      const providerThread: OrchestrationV2ProviderThread = {
+      const providerThread: OrchestrationV2ProviderThread = providerThreadFixture({
         id: providerThreadId,
         driver,
         providerInstanceId,
         providerSessionId: replacementSessionId,
         appThreadId: threadId,
-        ownerNodeId: null,
         nativeThreadRef: {
           driver,
           nativeId: "native-thread:restart-session",
           strength: "strong",
         },
-        nativeConversationHeadRef: null,
         status: "not_loaded",
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-      };
+      });
       const projection = yield* Ref.make(
         makeProjection({ now, threadId, providerThread, providerTurnId, attemptId }),
       );
@@ -410,13 +392,12 @@ it.effect.each(["terminal event", "timeout"] as const)(
       yield* Queue.offer(events, {
         sequence: 11,
         commandId: null,
-        event: {
-          id: EventId.make("event:restart-interrupted"),
-          type: "provider-turn.updated",
+        event: testEvents.providerTurnUpdated({
+          id: "event:restart-interrupted",
           threadId,
           occurredAt: now,
           payload: updated.providerTurns[0]!,
-        },
+        }),
       });
       assert.isTrue(Result.isSuccess(yield* Fiber.join(waiting)));
       assert.equal(yield* Ref.get(controlReads), 3);

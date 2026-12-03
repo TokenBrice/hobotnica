@@ -57,6 +57,13 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
+import {
+  commands as testCommands,
+  events,
+  runFixture,
+  threadFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1_000;
@@ -782,29 +789,17 @@ const appThread = (
   worktreePath: string | null = null,
 ): OrchestrationV2AppThread => {
   const threadId = ThreadId.make(id);
-  return {
-    createdBy: "user",
-    creationSource: "web",
+  return threadFixture({
     id: threadId,
     projectId: PROJECT_ID,
     title: id,
     providerInstanceId: ProviderInstanceId.make("codex"),
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
     worktreePath,
-    activeProviderThreadId: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-    forkedFrom: null,
     createdAt: DateTime.makeUnsafe(NOW),
-    updatedAt: DateTime.makeUnsafe(NOW),
-    archivedAt: null,
     settledOverride,
     settledAt: settledOverride === "settled" ? DateTime.makeUnsafe(NOW) : null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
 };
 const settledEvent = (thread: OrchestrationV2AppThread): OrchestrationV2DomainEvent => ({
   type: "thread.settled",
@@ -837,20 +832,19 @@ const runSettlementCleanup = Effect.fn("runSettlementCleanup")(function* (
 
 const createSettlementThread = (thread: OrchestrationV2AppThread) =>
   Orchestrator.OrchestratorV2.use((orchestrator) =>
-    orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make(`create:${thread.id}`),
-      threadId: thread.id,
-      projectId: thread.projectId,
-      title: thread.title,
-      modelSelection: thread.modelSelection,
-      runtimeMode: thread.runtimeMode,
-      interactionMode: thread.interactionMode,
-      branch: thread.branch,
-      worktreePath: thread.worktreePath,
-      createdBy: "user",
-      creationSource: "web",
-    }),
+    orchestrator.dispatch(
+      testCommands.threadCreate({
+        commandId: CommandId.make(`create:${thread.id}`),
+        threadId: thread.id,
+        projectId: thread.projectId,
+        title: thread.title,
+        modelSelection: thread.modelSelection,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        branch: thread.branch,
+        worktreePath: thread.worktreePath,
+      }),
+    ),
   );
 
 const makeSettlementReplayLayer = (
@@ -1295,22 +1289,18 @@ describe("ThreadSettlementServiceV2 worker", () => {
             payload: thread,
           });
         }
-        const run = (threadId: ThreadId, status: "running" | "completed"): OrchestrationV2Run => ({
-          id: RunId.make(`run:${threadId}`),
-          threadId,
-          ordinal: 1,
-          providerInstanceId: parent.providerInstanceId,
-          modelSelection: parent.modelSelection,
-          providerThreadId: null,
-          userMessageId: MessageId.make(`message:${threadId}`),
-          rootNodeId: null,
-          activeAttemptId: null,
-          status,
-          requestedAt: DateTime.makeUnsafe(NOW),
-          startedAt: DateTime.makeUnsafe(NOW),
-          completedAt: status === "completed" ? DateTime.makeUnsafe(NOW) : null,
-          contextHandoffId: null,
-        });
+        const run = (threadId: ThreadId, status: "running" | "completed"): OrchestrationV2Run =>
+          runFixture({
+            id: RunId.make(`run:${threadId}`),
+            threadId,
+            providerInstanceId: parent.providerInstanceId,
+            modelSelection: parent.modelSelection,
+            userMessageId: MessageId.make(`message:${threadId}`),
+            status,
+            requestedAt: DateTime.makeUnsafe(NOW),
+            startedAt: DateTime.makeUnsafe(NOW),
+            completedAt: status === "completed" ? DateTime.makeUnsafe(NOW) : null,
+          });
         for (const payload of [run(recent.id, "completed"), run(busy.id, "running")]) {
           yield* store.apply({
             type: "run.created",
@@ -1352,13 +1342,12 @@ describe("ThreadSettlementServiceV2 worker", () => {
             expect(command.observedSequence).toBe(13);
             expect(command.settledAt).toBeUndefined();
           }
-          const finished: OrchestrationV2DomainEvent = {
-            type: "run.updated",
-            id: EventId.make("busy:completed"),
+          const finished: OrchestrationV2DomainEvent = events.runUpdated({
+            id: "busy:completed",
             threadId: busy.id,
             occurredAt: DateTime.makeUnsafe(NOW),
             payload: run(busy.id, "completed"),
-          };
+          });
           yield* store.apply(finished);
           yield* fixture.publishEvent(finished);
           yield* Queue.take(fixture.snapshotReads);
@@ -1396,22 +1385,17 @@ describe("ThreadSettlementServiceV2 worker", () => {
           payload: thread,
         });
       }
-      const run: OrchestrationV2Run = {
+      const run: OrchestrationV2Run = runFixture({
         id: RunId.make(`run:${child.id}`),
         threadId: child.id,
-        ordinal: 1,
         providerInstanceId: parent.providerInstanceId,
         modelSelection: parent.modelSelection,
-        providerThreadId: null,
         userMessageId: MessageId.make(`message:${child.id}`),
-        rootNodeId: null,
-        activeAttemptId: null,
         status: "completed",
         requestedAt: DateTime.makeUnsafe(NOW),
         startedAt: DateTime.makeUnsafe(NOW),
         completedAt: DateTime.makeUnsafe(NOW),
-        contextHandoffId: null,
-      };
+      });
       yield* store.apply({
         type: "run.created",
         id: EventId.make(`created:${run.id}`),
@@ -2062,24 +2046,19 @@ describe("ThreadSettlementServiceV2 worker", () => {
           threadId: thread.id,
           runId,
           occurredAt: at,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("item:shell-merged:command"),
             threadId: thread.id,
             runId,
             nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             status: "completed",
-            title: null,
             startedAt: at,
             completedAt: at,
             updatedAt: at,
             type: "command_execution",
             input: "gh pr merge 42 --squash",
-          },
+          }),
         });
         yield* Queue.take(fixture.snapshotReads);
         yield* reactor.drain;

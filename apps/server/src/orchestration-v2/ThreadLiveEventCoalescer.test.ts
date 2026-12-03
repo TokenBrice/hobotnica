@@ -1,5 +1,4 @@
 import {
-  EventId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
@@ -28,6 +27,11 @@ import {
 } from "./ThreadLiveEventCoalescer.ts";
 
 import { applyOrchestrationV2ProjectionEvent } from "../../../../apps/cockpit/src/state/orchestrationV2Projection.ts";
+import {
+  events as testEvents,
+  messageFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 type ThreadEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>;
 const threadId = ThreadId.make("thread-coalescer-test");
@@ -50,22 +54,16 @@ function makeToolActivity(
   return {
     kind: "event",
     sequence,
-    event: {
-      id: EventId.make(`event-${sequence}`),
-      type: "turn-item.updated",
-      threadId,
+    event: testEvents.turnItemUpdated({
+      id: `event-${sequence}`,
       runId: itemRunId,
       occurredAt: now,
-      payload: {
+      payload: turnItemFixture({
         id: TurnItemId.make(options.toolCallId ?? "call-edit"),
         type: "command_execution",
         threadId,
         runId: itemRunId,
         nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 0,
         status,
         title: "Editing app.ts",
@@ -74,8 +72,8 @@ function makeToolActivity(
         updatedAt: now,
         input: "echo app.ts",
         output: options.output ?? `output-${sequence}`,
-      },
-    },
+      }),
+    }),
   };
 }
 
@@ -83,27 +81,21 @@ function makeMessage(sequence: number, text = "Still working"): ThreadEvent {
   return {
     kind: "event",
     sequence,
-    event: {
-      id: EventId.make(`event-${sequence}`),
-      type: "message.updated",
-      threadId,
+    event: testEvents.messageUpdated({
+      id: `event-${sequence}`,
       runId,
       occurredAt: now,
-      payload: {
+      payload: messageFixture({
         id: MessageId.make(`message-${sequence}`),
         threadId,
         runId,
-        nodeId: null,
         createdBy: "agent",
         creationSource: "provider",
         role: "assistant",
         text,
-        attachments: [],
-        streaming: false,
         createdAt: now,
-        updatedAt: now,
-      },
-    },
+      }),
+    }),
   };
 }
 

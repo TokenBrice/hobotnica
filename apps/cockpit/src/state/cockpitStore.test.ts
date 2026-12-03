@@ -25,6 +25,10 @@ import {
   type StorageLike,
 } from "./localPersistence.ts";
 import { resetThemeSyncForTest } from "./themeSync.ts";
+import {
+  makeThreadShell as baseMakeThreadShell,
+  makeProjection as baseMakeProjection,
+} from "../testUtils/cockpitFixtures.ts";
 
 class FakeWebSocket implements WebSocketLike {
   readyState = 0;
@@ -122,93 +126,38 @@ function makeThreadShell(
   id: string,
   overrides: Partial<WireOrchestrationV2ThreadShell> = {},
 ): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: "proj-1",
-    title: `Thread ${id}`,
+  return baseMakeThreadShell(id, {
     providerInstanceId: "codex",
     modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
     branch: "main",
-    worktreePath: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
     activeSubagentCount: 0,
     pendingOperatorActionCount: 0,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
     ...overrides,
-  };
+  });
 }
 
 function makeProjection(
   threadId: string,
   items: ReadonlyArray<WireOrchestrationV2CommandExecutionTurnItem> = [],
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-1",
-      title: `Thread ${threadId}`,
+  return baseMakeProjection(
+    threadId,
+    {
+      turnItems: items,
+      visibleTurnItems: items.map((item, position) => ({
+        position,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: item.id,
+        item,
+      })),
+    },
+    {
       providerInstanceId: "codex",
       modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
       branch: "main",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
     },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: items,
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: items.map((item, position) => ({
-      position,
-      visibility: "local",
-      sourceThreadId: threadId,
-      sourceItemId: item.id,
-      item,
-    })),
-    updatedAt: T0,
-  };
+  );
 }
 
 function makeCmd(

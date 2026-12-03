@@ -15,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { messageFixture, runFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const layerDatabase = Layer.mergeAll(
   SqlitePersistence.layerMemory,
@@ -31,45 +32,23 @@ it.effect.each(["sqlite"] as const)(
       const runId = RunId.make("run:completion-reads");
       const messageId = MessageId.make("message:completion-reads");
       const instanceId = ProviderInstanceId.make("codex");
-      const thread: OrchestrationV2AppThread = {
+      const thread: OrchestrationV2AppThread = threadFixture({
         id: threadId,
         projectId: ProjectId.make("project:completion-reads"),
         title: "Completion controls",
         providerInstanceId: instanceId,
         modelSelection: { instanceId, model: "test" },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-        forkedFrom: null,
-        createdBy: "user",
-        creationSource: "web",
         createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      };
-      const run: OrchestrationV2Run = {
+      });
+      const run: OrchestrationV2Run = runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId: instanceId,
         modelSelection: thread.modelSelection,
-        providerThreadId: null,
         userMessageId: messageId,
-        rootNodeId: null,
-        activeAttemptId: null,
         status: "queued",
         requestedAt: now,
-        startedAt: null,
-        completedAt: null,
-        contextHandoffId: null,
-      };
+      });
       const putThread = (value: OrchestrationV2AppThread) =>
         store.apply({
           id: EventId.make(`event:thread:${value.id}`),
@@ -89,21 +68,17 @@ it.effect.each(["sqlite"] as const)(
         });
       yield* putThread(thread);
       yield* putRun(run);
-      const message = {
+      const message = messageFixture({
         id: messageId,
         threadId,
         runId,
-        nodeId: null,
         role: "user" as const,
         text: "Continue",
-        attachments: [],
-        streaming: false,
         createdBy: "agent" as const,
         creationSource: "server" as const,
         createdAt: now,
-        updatedAt: now,
         delegatedCompletion: { parentRunId: RunId.make("parent-run"), generation: 1, taskIds: [] },
-      };
+      });
       yield* store.apply({
         id: EventId.make("event:input"),
         type: "message.updated",

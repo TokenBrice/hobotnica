@@ -18,6 +18,12 @@ import { applyThreadStreamItem, createInitialActiveThreadState } from "../state/
 import { CommandRow } from "./CommandRow.tsx";
 import { Timeline } from "./Timeline.tsx";
 import { FleetRail } from "./FleetRail.tsx";
+import {
+  T0 as FIXTURE_T0,
+  makeProjection as fixtureMakeProjection,
+  useCockpitTestRoot,
+  makeAutoProjection,
+} from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:01:00.000Z";
@@ -27,47 +33,11 @@ function makeProjection(
   visibleTurnItems: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
   updatedAt = T0,
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-1",
-      title: "Timeline Test",
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: "main",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: visibleTurnItems.map((row) => row.item),
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems,
-    updatedAt,
-  };
+  return fixtureMakeProjection(
+    threadId,
+    { turnItems: visibleTurnItems.map((row) => row.item), visibleTurnItems, updatedAt },
+    { title: "Timeline Test", branch: "main", updatedAt },
+  );
 }
 
 function makeUserRow(threadId: string, id: string, ordinal: number, text: string) {
@@ -2926,5 +2896,220 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     });
     expect(container.querySelector('[data-stream-status="true"]')).toBeNull();
     expect(container.textContent).not.toContain("Working");
+  });
+});
+
+describe("Timeline wave collapsing", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  it("Timeline collapses consecutive subagent turn items of the same wave into a single DelegationWaveCard", async () => {
+    await import("./DelegationWaveCard.tsx");
+    const subRow1: WireOrchestrationV2ProjectedTurnItem = {
+      position: 0,
+      visibility: "local",
+      sourceThreadId: "thread-wave",
+      sourceItemId: "item-sub-1",
+      item: {
+        id: "item-sub-1",
+        type: "subagent",
+        threadId: "thread-wave",
+        runId: "run-w1",
+        nodeId: "node-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: "Reviewer A",
+        startedAt: FIXTURE_T0,
+        completedAt: null,
+        updatedAt: FIXTURE_T0,
+        subagentId: "sub-a",
+        childThreadId: "child-a",
+        origin: "app_owned",
+        providerInstanceId: "codex",
+        driver: "codex",
+        prompt: "Review security",
+        progress: "Scanning files",
+        result: null,
+      },
+    };
+    const subRow2: WireOrchestrationV2ProjectedTurnItem = {
+      position: 1,
+      visibility: "local",
+      sourceThreadId: "thread-wave",
+      sourceItemId: "item-sub-2",
+      item: {
+        id: "item-sub-2",
+        type: "subagent",
+        threadId: "thread-wave",
+        runId: "run-w1",
+        nodeId: "node-2",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "running",
+        title: "Reviewer B",
+        startedAt: FIXTURE_T0,
+        completedAt: null,
+        updatedAt: FIXTURE_T0,
+        subagentId: "sub-b",
+        childThreadId: "child-b",
+        origin: "app_owned",
+        providerInstanceId: "claudeAgent",
+        driver: "claudeAgent",
+        prompt: "Review performance",
+        progress: "Checking loops",
+        result: null,
+      },
+    };
+
+    const projection = fixtureMakeProjection("thread-wave", {
+      visibleTurnItems: [subRow1, subRow2],
+      turnItems: [subRow1.item, subRow2.item],
+    });
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-wave",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-wave",
+        projection,
+      },
+    });
+
+    await act(async () => {
+      root.render(<Timeline threadId="thread-wave" fleetVisible={true} onOpenImage={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Two consecutive subagent rows in run-w1:wave-0 collapse into exactly ONE wave anchor.
+    const timelineItems = container.querySelectorAll(".timeline-item");
+    expect(timelineItems.length).toBe(1);
+    expect(container.textContent).toContain("Wave 1");
+  });
+});
+
+describe("Timeline lazy DelegationWaveCard errors", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  it("isolates a rejected DelegationWaveCard lazy import inside Timeline's PanelErrorBoundary while keeping surrounding messages mounted", async () => {
+    vi.resetModules();
+    vi.doMock("./DelegationWaveCard.tsx", () => ({
+      get DelegationWaveCard() {
+        throw new Error("DelegationWaveCard chunk failed");
+      },
+    }));
+
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const [
+        { Timeline: IsolatedTimeline },
+        { useCockpitStore: isolatedStore },
+        { createInitialActiveThreadState: makeActiveThread },
+      ] = await Promise.all([
+        import("./Timeline.tsx"),
+        import("../state/cockpitStore.ts"),
+        import("../state/threadSync.ts"),
+      ]);
+
+      const threadId = "thread-wave-boundary";
+      const userRow: WireOrchestrationV2ProjectedTurnItem = {
+        position: 0,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: "item-user-1",
+        item: {
+          id: "item-user-1",
+          type: "user_message",
+          threadId,
+          runId: "run-1",
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: FIXTURE_T0,
+          completedAt: FIXTURE_T0,
+          updatedAt: FIXTURE_T0,
+          createdBy: "user",
+          creationSource: "web",
+          messageId: "msg-1",
+          inputIntent: "turn_start",
+          text: "Keep this user prompt visible",
+          attachments: [],
+        },
+      };
+      const subRow: WireOrchestrationV2ProjectedTurnItem = {
+        position: 1,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: "item-sub-1",
+        item: {
+          id: "item-sub-1",
+          type: "subagent",
+          threadId,
+          runId: "run-1",
+          nodeId: "node-1",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "running",
+          title: "Reviewer A",
+          startedAt: FIXTURE_T0,
+          completedAt: null,
+          updatedAt: FIXTURE_T0,
+          subagentId: "sub-a",
+          childThreadId: "child-a",
+          origin: "app_owned",
+          providerInstanceId: "codex",
+          driver: "codex",
+          prompt: "Review",
+          progress: "Working",
+          result: null,
+        },
+      };
+
+      isolatedStore.setState({
+        activeThreadId: threadId,
+        activeThread: {
+          ...makeActiveThread(),
+          threadId,
+          projection: makeAutoProjection(threadId, {
+            visibleTurnItems: [userRow, subRow],
+            turnItems: [userRow.item, subRow.item],
+          }),
+        },
+      });
+
+      await act(async () => {
+        root.render(<IsolatedTimeline threadId={threadId} onOpenImage={vi.fn()} />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(container.textContent).toContain("Keep this user prompt visible");
+      const alert = container.querySelector('[role="alert"]');
+      expect(alert).not.toBeNull();
+      expect(alert?.textContent).toContain("Delegation Wave");
+      expect(alert?.textContent).toContain("DelegationWaveCard chunk failed");
+    } finally {
+      consoleErrorSpy.mockRestore();
+      vi.doUnmock("./DelegationWaveCard.tsx");
+      vi.resetModules();
+    }
   });
 });

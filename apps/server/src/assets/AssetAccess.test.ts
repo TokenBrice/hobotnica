@@ -72,6 +72,7 @@ import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { sourceControlMediaResponse } from "./sourceControlMediaResponse.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { threadFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
@@ -486,29 +487,16 @@ describe("AssetAccess", () => {
           type: "thread.created",
           threadId: ownerId,
           occurredAt: now,
-          payload: {
+          payload: threadFixture({
             id: ownerId,
             projectId,
             title: "Owner",
             providerInstanceId,
             modelSelection: { instanceId: providerInstanceId, model: "test" },
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
             worktreePath: workspace,
-            activeProviderThreadId: null,
             lineage: { rootThreadId: ownerId, parentThreadId: null, relationshipToParent: null },
-            forkedFrom: null,
-            createdBy: "user",
-            creationSource: "web",
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         });
         const mint = (id: MessageId, paths: ReadonlyArray<string>, delegatedText?: string) =>
           issueMarkdownMediaUrls({ threadId: forkId, messageId: id, paths }).pipe(

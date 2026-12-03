@@ -4,6 +4,7 @@ import type {
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
+  WireVcsListRefsResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -16,6 +17,20 @@ import { closeContextMenu, useContextMenuState } from "../state/contextMenu.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { ContextMenu } from "./ContextMenu.tsx";
 import { StreamHeader } from "./StreamHeader.tsx";
+import {
+  makeAutoProjection,
+  makeAutoShell,
+  makeProject as fixtureMakeProject,
+  makeTelemetryEntry,
+  setWindowWidth as fixtureSetWindowWidth,
+  useCockpitTestRoot,
+  PARENT_THREAD_ID,
+  makeLaunchShell,
+  makeRepoProject,
+  refsResult,
+  makeThreadShell as baseMakeThreadShell,
+  makeProjection as baseMakeProjection,
+} from "../testUtils/cockpitFixtures.ts";
 
 function StreamHeaderWithContextMenu() {
   const menu = useContextMenuState();
@@ -49,111 +64,56 @@ function makeThreadShell(
   id: string,
   overrides: Partial<WireOrchestrationV2ThreadShell> = {},
 ): WireOrchestrationV2ThreadShell {
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: "proj-1",
+  return baseMakeThreadShell(id, {
     title: "Implement single-row stream header",
-    providerInstanceId: "claudeAgent",
-    modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
     branch: "feat/single-row-header",
     worktreePath: "/workspace/hobotnica-wt",
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-    forkedFrom: null,
-    activeProviderThreadId: null,
-    latestRunId: null,
-    activeRunId: null,
-    status: "idle",
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: null,
-    hasActionableProposedPlan: false,
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt: T0,
-    updatedAt: T0,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
     ...overrides,
-  };
+  });
 }
 
 function makeProjection(
   threadId: string,
   overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: threadId,
-      projectId: "proj-1",
+  return baseMakeProjection(
+    threadId,
+    {
+      providerThreads: [
+        {
+          id: "pt-1",
+          driver: "claudeAgent",
+          providerInstanceId: "claudeAgent",
+          providerSessionId: null,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "active",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: T0,
+          updatedAt: T0,
+          contextUsage: {
+            usedTokens: 35_000,
+            maxTokens: 475_000,
+            inputTokens: 30_000,
+            outputTokens: 5_000,
+            cachedInputTokens: 12_000,
+          },
+        },
+      ],
+      ...overrides,
+    },
+    {
       title: "Implement single-row stream header",
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
       branch: "feat/single-row-header",
       worktreePath: "/workspace/hobotnica-wt",
       activeProviderThreadId: "pt-1",
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
     },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [
-      {
-        id: "pt-1",
-        driver: "claudeAgent",
-        providerInstanceId: "claudeAgent",
-        providerSessionId: null,
-        appThreadId: threadId,
-        ownerNodeId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
-        status: "active",
-        firstRunOrdinal: 1,
-        lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
-        createdAt: T0,
-        updatedAt: T0,
-        contextUsage: {
-          usedTokens: 35_000,
-          maxTokens: 475_000,
-          inputTokens: 30_000,
-          outputTokens: 5_000,
-          cachedInputTokens: 12_000,
-        },
-      },
-    ],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-    ...overrides,
-  };
+  );
 }
 
 function makeActiveRun(threadId: string, runId = "run-active-1"): WireOrchestrationV2Run {
@@ -1103,5 +1063,275 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(warnBadge).not.toBeNull();
     expect(warnBadge?.textContent?.trim()).toBe("165k");
     expect(warnBadge?.querySelector("svg")).not.toBeNull();
+  });
+});
+
+describe("StreamHeader lastError and overlay drawers", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  it("renders lastError below StreamHeader with expand toggle, wires Alt+T and 3-zone Alt+3, and keeps overlay drawers accessible outside inert workspace", async () => {
+    await Promise.all([import("./FleetRail.tsx"), import("./LiveChildInspector.tsx")]);
+
+    const threadId = "thread-wave3d";
+    const childThreadId = "child-wave3d";
+    const initialize = vi.fn().mockResolvedValue({ authenticated: true });
+
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": fixtureMakeProject() },
+      threadsById: {
+        [threadId]: makeAutoShell(threadId, {
+          title: "Wave 3D Shell",
+          activeSubagentCount: 1,
+        }),
+        [childThreadId]: makeAutoShell(childThreadId, {
+          createdBy: "agent",
+          creationSource: "provider",
+          title: "Inspector Worker",
+          lineage: {
+            parentThreadId: threadId,
+            relationshipToParent: "subagent",
+            rootThreadId: threadId,
+          },
+        }),
+      },
+    };
+
+    const subagentTelemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      [childThreadId]: makeTelemetryEntry({
+        key: childThreadId,
+        subagentId: "sub-wave3d",
+        owningThreadId: threadId,
+        childThreadId,
+        title: "Inspector Worker",
+      }),
+    };
+
+    fixtureSetWindowWidth(1280);
+    useCockpitStore.setState({
+      authStatus: "authenticated",
+      connectionState: "connected",
+      initialize,
+      shell,
+      activeThreadId: threadId,
+      lastError: "Long provider error message that can be expanded cleanly",
+      fleetOpenByThreadId: { [threadId]: true },
+      subagentTelemetryByKey,
+      inspectedChild: {
+        ...useCockpitStore.getState().inspectedChild,
+        target: {
+          key: childThreadId,
+          owningThreadId: threadId,
+          subagentId: "sub-wave3d",
+          childThreadId,
+          origin: "app_owned",
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeAutoProjection(threadId, {
+          plans: [
+            {
+              id: "plan-wave3d",
+              threadId,
+              runId: null,
+              nodeId: "node-wave3d",
+              status: "active",
+              kind: "todo_list",
+              steps: [{ id: "step-1", text: "Review diff", status: "pending" }],
+            },
+          ],
+        }),
+      },
+    });
+
+    await act(async () => {
+      root.render(<App />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 1. Error banner renders BELOW StreamHeader with role="alert", status-failed-surface, and click-to-expand.
+    const main = container.querySelector("main")!;
+    const header = main.querySelector("header")!;
+    const alert = main.querySelector<HTMLElement>('[role="alert"]')!;
+    expect(header).not.toBeNull();
+    expect(alert).not.toBeNull();
+    expect(header.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(alert.className).toContain("bg-[var(--status-failed-surface)]");
+    const expandBtn = alert.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(expandBtn.className).toContain("line-clamp-2");
+    act(() => {
+      expandBtn.click();
+    });
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(expandBtn.className).not.toContain("line-clamp-2");
+
+    // 2. Alt+T toggles runControlBarExpandedByThreadId for the active thread.
+    expect(useCockpitStore.getState().runControlBarExpandedByThreadId[threadId]).toBeUndefined();
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyT", key: "t", altKey: true, cancelable: true }),
+      );
+    });
+    expect(useCockpitStore.getState().runControlBarExpandedByThreadId[threadId]).toBe(true);
+
+    // 3. In 3-zone inspect mode (1280px: !showFleet && showInspector), Alt+3 closes Inspector and opens Fleet!
+    expect(useCockpitStore.getState().inspectedChild.target).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "Digit3", key: "3", altKey: true, cancelable: true }),
+      );
+    });
+    expect(useCockpitStore.getState().inspectedChild.target).toBeNull();
+    expect(useCockpitStore.getState().fleetOpenByThreadId[threadId]).toBe(true);
+
+    // 4. At 900px, Fleet overlay drawer sits OUTSIDE the inert workspace grid and uses dialog semantics + scrim.
+    await act(async () => {
+      fixtureSetWindowWidth(900);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const workspaceGrid = container.querySelector<HTMLElement>("[data-spatial-preset]")!;
+    const fleetOverlay = container.querySelector<HTMLElement>(
+      '[data-right-panel-overlay="fleet"]',
+    )!;
+    expect(workspaceGrid.hasAttribute("inert")).toBe(true);
+    expect(workspaceGrid.contains(fleetOverlay)).toBe(false);
+    expect(fleetOverlay.className).toContain("bg-[var(--surface-scrim)]");
+    expect(fleetOverlay.className).toContain("z-[var(--z-drawer)]");
+    expect(fleetOverlay.querySelector('[role="dialog"][aria-modal="true"]')).not.toBeNull();
+  });
+});
+
+describe("StreamHeader destination and checkout drift", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+    currentRoot: () => root,
+  });
+
+  async function renderHeader(
+    listVcsRefs: (cwd: string) => Promise<WireVcsListRefsResult>,
+    shellOverrides: Partial<WireOrchestrationV2ThreadShell> = {},
+  ) {
+    useCockpitStore.setState({
+      connectionState: "connected",
+      activeThreadId: PARENT_THREAD_ID,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeRepoProject() },
+        threadsById: { [PARENT_THREAD_ID]: makeLaunchShell(PARENT_THREAD_ID, shellOverrides) },
+      },
+      listVcsRefs,
+    });
+    await act(async () => {
+      root.render(<StreamHeader fleetVisible={false} />);
+      await Promise.resolve();
+    });
+    return container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open thread workspace in editor"]',
+    );
+  }
+
+  it("keeps project name and branch chip visible at every header width and stays calm when the checkout matches", async () => {
+    const listVcsRefs = vi.fn().mockResolvedValue(
+      refsResult({
+        refs: [{ name: "feat/launch", current: true, isDefault: false, worktreePath: "/repo" }],
+      }),
+    );
+    const chip = await renderHeader(listVcsRefs);
+    expect(listVcsRefs).toHaveBeenCalledWith("/repo", { refKind: "local", limit: 1 });
+    expect(chip?.className).toContain("inline-flex");
+    expect(chip?.className).not.toContain("hidden");
+    expect(chip?.className).not.toContain("@[640px]/header");
+    expect(chip?.textContent).toBe("feat/launch");
+    expect(chip?.hasAttribute("data-checkout-drift")).toBe(false);
+    const projectName = Array.from(container.querySelectorAll("header span")).find(
+      (span) => span.textContent === "Hobotnica",
+    );
+    expect(projectName?.className).not.toContain("hidden");
+  });
+
+  it("shows an amber drift indicator when the live checkout moved to another branch", async () => {
+    const chip = await renderHeader(
+      vi.fn().mockResolvedValue(
+        refsResult({
+          refs: [{ name: "main", current: true, isDefault: true, worktreePath: "/repo" }],
+        }),
+      ),
+    );
+    expect(chip?.getAttribute("data-checkout-drift")).toBe("true");
+    expect(chip?.getAttribute("title")).toBe("Launched on feat/launch");
+    expect(chip?.className).toContain("text-[var(--status-needs-you)]");
+    expect(chip?.textContent).toBe("main");
+  });
+
+  it("reports detached HEAD as drift and labels an unrecorded detached checkout", async () => {
+    const detached = vi.fn().mockResolvedValue(
+      refsResult({
+        refs: [{ name: "main", current: false, isDefault: true, worktreePath: null }],
+      }),
+    );
+    const chip = await renderHeader(detached);
+    expect(chip?.getAttribute("title")).toBe("Launched on feat/launch");
+    expect(chip?.textContent).toBe("detached HEAD");
+
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    const unrecorded = await renderHeader(detached, { branch: null });
+    expect(unrecorded?.textContent).toBe("detached HEAD");
+    expect(unrecorded?.hasAttribute("data-checkout-drift")).toBe(false);
+  });
+
+  it("drops a stale observed branch when a later read lists no refs", async () => {
+    const listVcsRefs = vi
+      .fn()
+      .mockResolvedValueOnce(
+        refsResult({
+          refs: [{ name: "main", current: true, isDefault: true, worktreePath: "/repo" }],
+        }),
+      )
+      .mockResolvedValue(refsResult({ refs: [] }));
+    const drifted = await renderHeader(listVcsRefs);
+    expect(drifted?.getAttribute("data-checkout-drift")).toBe("true");
+
+    await act(async () => {
+      useCockpitStore.setState({ connectionState: "reconnecting" });
+    });
+    await act(async () => {
+      useCockpitStore.setState({ connectionState: "connected" });
+      await Promise.resolve();
+    });
+    expect(listVcsRefs).toHaveBeenCalledTimes(2);
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open thread workspace in editor"]',
+    );
+    expect(chip?.hasAttribute("data-checkout-drift")).toBe(false);
+    expect(chip?.textContent).toBe("feat/launch");
+  });
+
+  it("never flags drift for non-Git projects and hides the chip when nothing was recorded", async () => {
+    const nonGit = vi
+      .fn()
+      .mockResolvedValue(refsResult({ isRepo: false, hasPrimaryRemote: false }));
+    const chip = await renderHeader(nonGit);
+    expect(chip?.textContent).toBe("feat/launch");
+    expect(chip?.hasAttribute("data-checkout-drift")).toBe(false);
+
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    expect(await renderHeader(nonGit, { branch: null })).toBeNull();
   });
 });

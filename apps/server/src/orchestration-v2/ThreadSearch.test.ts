@@ -35,6 +35,13 @@ import { rebuildMessageSearch } from "./messageSearchIndex.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ThreadSearch from "./ThreadSearch.ts";
+import {
+  events as testEvents,
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const layerTest = Layer.mergeAll(
   ThreadSearch.layer,
@@ -86,65 +93,65 @@ const thread = (
     readonly linkedPullRequest?: ThreadLinkedPullRequest;
     readonly branchPullRequest?: ThreadLinkedPullRequest;
   } = {},
-): OrchestrationV2DomainEvent => ({
-  id: EventId.make(`created:${threadId}`),
-  type: "thread.created",
-  threadId,
-  providerInstanceId,
-  occurredAt: at(0),
-  payload: {
-    createdBy: "user",
-    creationSource: "web",
-    id: threadId,
-    projectId,
-    title: overrides.title ?? threadId,
+): OrchestrationV2DomainEvent =>
+  testEvents.threadCreated({
+    id: `created:${threadId}`,
+    threadId,
     providerInstanceId,
-    modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    linkedPullRequest: overrides.linkedPullRequest ?? null,
-    branchPullRequest: overrides.branchPullRequest ?? null,
-    activeProviderThreadId: null,
-    lineage: overrides.subagentOf
-      ? {
-          parentThreadId: overrides.subagentOf,
-          relationshipToParent: "subagent",
-          rootThreadId: overrides.subagentOf,
-        }
-      : overrides.sideChatOf
+    occurredAt: at(0),
+    payload: {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId,
+      title: overrides.title ?? threadId,
+      providerInstanceId,
+      modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      linkedPullRequest: overrides.linkedPullRequest ?? null,
+      branchPullRequest: overrides.branchPullRequest ?? null,
+      activeProviderThreadId: null,
+      lineage: overrides.subagentOf
         ? {
-            parentThreadId: overrides.sideChatOf,
-            relationshipToParent: "fork",
-            rootThreadId: overrides.sideChatOf,
-            sideChat: true,
+            parentThreadId: overrides.subagentOf,
+            relationshipToParent: "subagent",
+            rootThreadId: overrides.subagentOf,
           }
-        : {
-            parentThreadId: null,
-            relationshipToParent: null,
-            rootThreadId: threadId,
-            ...(overrides.workflowStep === true ? { workflowStep: true } : {}),
-          },
-    ...(overrides.delegated === true
-      ? {
-          delegatedFrom: {
-            environmentId: EnvironmentId.make("env:remote"),
-            threadId: ThreadId.make("thread:remote-parent"),
-            title: "Remote parent",
-          },
-        }
-      : {}),
-    forkedFrom: overrides.forkRun === undefined ? null : { type: "run", ...overrides.forkRun },
-    createdAt: at(0),
-    updatedAt: at(0),
-    archivedAt: overrides.archivedAt ?? null,
-    settledOverride: overrides.settledAt === undefined ? null : "settled",
-    settledAt: overrides.settledAt ?? null,
-    lastVisitedAt: null,
-    deletedAt: overrides.deletedAt ?? null,
-  },
-});
+        : overrides.sideChatOf
+          ? {
+              parentThreadId: overrides.sideChatOf,
+              relationshipToParent: "fork",
+              rootThreadId: overrides.sideChatOf,
+              sideChat: true,
+            }
+          : {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+              ...(overrides.workflowStep === true ? { workflowStep: true } : {}),
+            },
+      ...(overrides.delegated === true
+        ? {
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("env:remote"),
+              threadId: ThreadId.make("thread:remote-parent"),
+              title: "Remote parent",
+            },
+          }
+        : {}),
+      forkedFrom: overrides.forkRun === undefined ? null : { type: "run", ...overrides.forkRun },
+      createdAt: at(0),
+      updatedAt: at(0),
+      archivedAt: overrides.archivedAt ?? null,
+      settledOverride: overrides.settledAt === undefined ? null : "settled",
+      settledAt: overrides.settledAt ?? null,
+      lastVisitedAt: null,
+      deletedAt: overrides.deletedAt ?? null,
+    },
+  });
 
 const message = (
   threadId: ThreadId,
@@ -157,27 +164,23 @@ const message = (
     readonly createdBy?: "user" | "agent";
     readonly runId?: RunId;
   } = {},
-): OrchestrationV2DomainEvent => ({
-  id: EventId.make(`message:${id}`),
-  type: "message.updated",
-  threadId,
-  providerInstanceId,
-  occurredAt: at(options.minute ?? 1),
-  payload: {
-    createdBy: options.createdBy ?? (role === "user" ? "user" : "agent"),
-    creationSource: role === "user" ? "web" : "provider",
-    id: MessageId.make(id),
-    threadId,
-    runId: options.runId ?? null,
-    nodeId: null,
-    role,
-    text,
-    attachments: [],
-    streaming: options.streaming ?? false,
-    createdAt: at(options.minute ?? 1),
-    updatedAt: at(options.minute ?? 1),
-  },
-});
+): OrchestrationV2DomainEvent =>
+  testEvents.messageUpdated({
+    id: `message:${id}`,
+    providerInstanceId,
+    occurredAt: at(options.minute ?? 1),
+    payload: messageFixture({
+      createdBy: options.createdBy ?? (role === "user" ? "user" : "agent"),
+      creationSource: role === "user" ? "web" : "provider",
+      id: MessageId.make(id),
+      threadId,
+      runId: options.runId ?? null,
+      role,
+      text,
+      streaming: options.streaming ?? false,
+      createdAt: at(options.minute ?? 1),
+    }),
+  });
 
 // The prefix and suffix are hidden selection context, not text the reader sees.
 const quote = serializeAssistantCitation({
@@ -852,22 +855,18 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
           nodeId: NodeId.make(`node:${owner}`),
           providerInstanceId,
           occurredAt: at(2),
-          payload: {
+          payload: runFixture({
             id: RunId.make(`run:${owner}`),
             threadId: owner,
-            ordinal: 1,
             providerInstanceId,
             modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
-            providerThreadId: null,
             userMessageId: MessageId.make(`${owner}:prompt`),
             rootNodeId: NodeId.make(`node:${owner}`),
-            activeAttemptId: null,
             status,
             requestedAt: at(1),
             startedAt: started ? at(1) : null,
             completedAt: at(2),
-            contextHandoffId: null,
-          },
+          }),
         }) satisfies OrchestrationV2DomainEvent;
       const shown = (owner: ThreadId, id: string, as: "turn_start" | "queued_turn" | "reply") =>
         ({
@@ -1803,15 +1802,11 @@ it.layer(layerTest)("MCP extended history search", (it) => {
             type: "turn-item.updated",
             threadId,
             occurredAt: at(2),
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(item),
               threadId,
               runId,
               nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 1,
               status: "completed",
               title: "private title",
@@ -1821,7 +1816,7 @@ it.layer(layerTest)("MCP extended history search", (it) => {
               type: "file_change",
               fileName: `${stem} ${item}.ts`,
               diffStr: "private diff",
-            },
+            }),
           });
         yield* createProject(project);
         for (const event of [
@@ -1915,23 +1910,18 @@ it.layer(layerTest)("MCP extended history search", (it) => {
             threadId: parent,
             providerInstanceId,
             occurredAt: at(3),
-            payload: {
+            payload: providerThreadFixture({
               id: providerThreadId,
               driver,
               providerInstanceId,
-              providerSessionId: null,
               appThreadId: parent,
-              ownerNodeId: null,
               nativeThreadRef: { driver, nativeId, strength: "strong" },
-              nativeConversationHeadRef: null,
               status: "active",
               firstRunOrdinal: 1,
               lastRunOrdinal: 1,
-              handoffIds: [],
-              forkedFrom: null,
               createdAt: at(1),
               updatedAt: at(3),
-            },
+            }),
           });
         }
         const canonical = yield* search.searchExtended(owner);
@@ -2136,18 +2126,13 @@ it.layer(layerTest)("MCP extended history search", (it) => {
         type: "turn-item.updated",
         threadId: child,
         occurredAt: at(1),
-        payload: {
+        payload: turnItemFixture({
           id: TurnItemId.make("markdown-plan"),
           threadId: child,
           runId: null,
           nodeId: null,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 1,
           status: "completed",
-          title: null,
           startedAt: at(1),
           completedAt: at(1),
           updatedAt: at(1),
@@ -2155,7 +2140,7 @@ it.layer(layerTest)("MCP extended history search", (it) => {
           planId: PlanId.make("markdown-plan"),
           markdown,
           streaming: false,
-        },
+        }),
       });
       const query = (term: string, scope: "activity" | "subagents") =>
         search.searchExtended({

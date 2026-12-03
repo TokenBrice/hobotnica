@@ -51,6 +51,14 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  commands,
+  events as testEvents,
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 declare module "node:sqlite" {
   interface StatementSync {
@@ -101,20 +109,15 @@ it.effect.each(
     const runId = RunId.make("run:instance-switch");
     const nodeId = NodeId.make("node:instance-switch");
     const attemptId = RunAttemptId.make("attempt:instance-switch");
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-instance-switch"),
-      threadId,
-      projectId: ProjectId.make("project:instance-switch"),
-      title: "Instance switch",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-instance-switch"),
+        threadId,
+        projectId: ProjectId.make("project:instance-switch"),
+        title: "Instance switch",
+        modelSelection,
+      }),
+    );
     yield* projections.apply({
       id: EventId.make("instance-switch:session"),
       type: "provider-session.attached",
@@ -138,27 +141,22 @@ it.effect.each(
       type: "provider-thread.updated",
       threadId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: providerThreadId,
         driver: adapter.driver,
         providerInstanceId: instanceId,
         providerSessionId: sessionId,
         appThreadId: threadId,
-        ownerNodeId: null,
         nativeThreadRef: {
           driver: adapter.driver,
           nativeId: "native:instance-switch",
           strength: "strong",
         },
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-      },
+      }),
     });
     if (active) {
       yield* projections.apply({
@@ -166,10 +164,9 @@ it.effect.each(
         type: "run.created",
         threadId,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
-          ordinal: 1,
           providerInstanceId: instanceId,
           modelSelection,
           providerThreadId,
@@ -179,9 +176,7 @@ it.effect.each(
           status: "running",
           requestedAt: now,
           startedAt: now,
-          completedAt: null,
-          contextHandoffId: null,
-        },
+        }),
       });
       yield* projections.apply({
         id: EventId.make("instance-switch:turn"),
@@ -277,20 +272,15 @@ it.effect(
       const threadId = ThreadId.make("thread:approval-feedback");
       const sessionId = ProviderSessionId.make("session:approval-feedback");
       const now = yield* DateTime.now;
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create-approval-feedback"),
-        threadId,
-        projectId: ProjectId.make("project:approval-feedback"),
-        title: "Parent",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create-approval-feedback"),
+          threadId,
+          projectId: ProjectId.make("project:approval-feedback"),
+          title: "Parent",
+          modelSelection,
+        }),
+      );
       yield* projections.apply({
         id: EventId.make("session:approval-feedback"),
         type: "provider-session.attached",
@@ -408,33 +398,28 @@ it.effect("marks a never-visited thread's first completion unread", () =>
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const threadId = ThreadId.make("thread:completion-watermark");
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-completion-watermark"),
-      threadId,
-      projectId: ProjectId.make("project:completion-watermark"),
-      title: "Background task",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-completion-watermark"),
+        threadId,
+        projectId: ProjectId.make("project:completion-watermark"),
+        title: "Background task",
+        modelSelection,
+      }),
+    );
     assert.isNull((yield* projections.getThreadShell(threadId))?.lastVisitedAt);
     const dispatch = (id: string) =>
-      orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(id),
-        threadId,
-        messageId: MessageId.make(id),
-        text: "Run in the background",
-        attachments: [],
-        dispatchMode: { type: "defer_start" },
-        createdBy: "agent",
-        creationSource: "mcp",
-      });
+      orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(id),
+          threadId,
+          messageId: MessageId.make(id),
+          text: "Run in the background",
+          dispatchMode: { type: "defer_start" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        }),
+      );
     yield* TestClock.adjust("1 second");
     const dispatchedAt = yield* DateTime.now;
     yield* dispatch("first-completion-watermark");
@@ -469,31 +454,26 @@ const completeThread = Effect.fn("test.completeThread")(function* (name: string)
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threadId = ThreadId.make(`thread:${name}`);
-  yield* orchestrator.dispatch({
-    type: "thread.create",
-    commandId: CommandId.make(`create-${name}`),
-    threadId,
-    projectId: ProjectId.make(`project:${name}`),
-    title: "Completed in the background",
-    modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    createdBy: "user",
-    creationSource: "web",
-  });
-  yield* orchestrator.dispatch({
-    type: "message.dispatch",
-    commandId: CommandId.make(`dispatch-${name}`),
-    threadId,
-    messageId: MessageId.make(`dispatch-${name}`),
-    text: "Run in the background",
-    attachments: [],
-    dispatchMode: { type: "defer_start" },
-    createdBy: "agent",
-    creationSource: "mcp",
-  });
+  yield* orchestrator.dispatch(
+    commands.threadCreate({
+      commandId: CommandId.make(`create-${name}`),
+      threadId,
+      projectId: ProjectId.make(`project:${name}`),
+      title: "Completed in the background",
+      modelSelection,
+    }),
+  );
+  yield* orchestrator.dispatch(
+    commands.messageDispatch({
+      commandId: CommandId.make(`dispatch-${name}`),
+      threadId,
+      messageId: MessageId.make(`dispatch-${name}`),
+      text: "Run in the background",
+      dispatchMode: { type: "defer_start" },
+      createdBy: "agent",
+      creationSource: "mcp",
+    }),
+  );
   yield* orchestrator.dispatch({
     type: "run.interrupt",
     commandId: CommandId.make(`interrupt-${name}`),
@@ -541,20 +521,15 @@ it.effect(
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const threadId = ThreadId.make("thread:control-dispatch");
       const now = yield* DateTime.now;
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create-control"),
-        threadId,
-        projectId: ProjectId.make("project:control-dispatch"),
-        title: "Before",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create-control"),
+          threadId,
+          projectId: ProjectId.make("project:control-dispatch"),
+          title: "Before",
+          modelSelection,
+        }),
+      );
       for (const enabled of [false, true]) {
         yield* orchestrator.dispatch({
           type: "thread.auto-settle.set",
@@ -665,25 +640,20 @@ it.effect(
           type: "turn-item.updated",
           threadId,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make(`item:${mode}`),
             threadId,
             runId: null,
             nodeId,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: mode === "live" ? 1 : 2,
             status: "waiting",
-            title: null,
             startedAt: now,
             completedAt: null,
             updatedAt: now,
             type: "user_input_request",
             requestId,
             questions: [],
-          },
+          }),
         });
         const answers = { text: "Blue", list: ["Red"], codex: { answers: ["Green"] } };
         const normalizedAnswers = { ...answers, codex: ["Green"] };
@@ -816,17 +786,15 @@ it.effect(
         (provider_thread_id, thread_id, provider, status, updated_at, payload_json)
         VALUES ('obsolete-task-thread', 'old-child', 'codex', 'idle', ${DateTime.formatIso(now)},
           '{"obsolete":true}')`;
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("dispatch-with-old-history"),
-        threadId,
-        messageId: MessageId.make("fresh-input"),
-        text: "Continue",
-        attachments: [],
-        dispatchMode: { type: "defer_start" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("dispatch-with-old-history"),
+          threadId,
+          messageId: MessageId.make("fresh-input"),
+          text: "Continue",
+          dispatchMode: { type: "defer_start" },
+        }),
+      );
       const fresh = yield* projections.getThreadRecords(threadId, ["turnItems"], {
         turnItemTypes: ["user_message"],
       });
@@ -857,20 +825,15 @@ it.effect("keeps the store's read failure as the cause when a command projection
     const unreadableMessage = ThreadId.make("thread:control-unreadable-message");
     const unreadableRequest = ThreadId.make("thread:control-unreadable-request");
     for (const threadId of [unreadableMessage, unreadableRequest]) {
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`create:${threadId}`),
-        threadId,
-        projectId: ProjectId.make("project:control-unreadable"),
-        title: "Unreadable",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`create:${threadId}`),
+          threadId,
+          projectId: ProjectId.make("project:control-unreadable"),
+          title: "Unreadable",
+          modelSelection,
+        }),
+      );
     }
     yield* sql`INSERT INTO orchestration_v2_projection_messages
       (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
@@ -905,20 +868,16 @@ it.effect("implements a proposed plan that the command projection leaves out", (
     const threadId = ThreadId.make("thread:implement-plan");
     const planId = PlanId.make("plan:implement-plan");
     const now = yield* DateTime.now;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-implement-plan"),
-      threadId,
-      projectId: ProjectId.make("project:implement-plan"),
-      title: "Plan",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "plan",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-implement-plan"),
+        threadId,
+        projectId: ProjectId.make("project:implement-plan"),
+        title: "Plan",
+        modelSelection,
+        interactionMode: "plan",
+      }),
+    );
     yield* projections.apply({
       id: EventId.make("plan:implement-plan"),
       type: "plan.updated",
@@ -935,18 +894,16 @@ it.effect("implements a proposed plan that the command projection leaves out", (
       },
     });
 
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("implement-plan"),
-      threadId,
-      messageId: MessageId.make("implement-plan-input"),
-      text: "Implement the plan.",
-      attachments: [],
-      sourcePlanRef: { threadId, planId },
-      dispatchMode: { type: "defer_start" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("implement-plan"),
+        threadId,
+        messageId: MessageId.make("implement-plan-input"),
+        text: "Implement the plan.",
+        sourcePlanRef: { threadId, planId },
+        dispatchMode: { type: "defer_start" },
+      }),
+    );
 
     assert.equal((yield* projections.getPlan(threadId, planId))?.status, "completed");
   }).pipe(Effect.provide(layerTest)),
@@ -959,42 +916,30 @@ it.effect("settles only the stopped run's background work, once", () =>
     const threadId = ThreadId.make("thread:settle-binding");
     const providerThreadId = ProviderThreadId.make("provider-thread:settle-binding");
     const now = yield* DateTime.now;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-settle-binding"),
-      threadId,
-      projectId: ProjectId.make("project:settle-binding"),
-      title: "Settle binding",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-settle-binding"),
+        threadId,
+        projectId: ProjectId.make("project:settle-binding"),
+        title: "Settle binding",
+        modelSelection,
+      }),
+    );
     yield* projections.apply({
       id: EventId.make("settle-binding:provider-thread"),
       type: "provider-thread.updated",
       threadId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: providerThreadId,
         driver: adapter.driver,
         providerInstanceId: instanceId,
-        providerSessionId: null,
         appThreadId: threadId,
-        ownerNodeId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 2,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-      },
+      }),
     });
     const commandItem = (ordinal: number) => TurnItemId.make(`turn-item:settle-binding:${ordinal}`);
     for (const ordinal of [1, 2]) {
@@ -1007,7 +952,7 @@ it.effect("settles only the stopped run's background work, once", () =>
         type: "run.created",
         threadId,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
           ordinal,
@@ -1021,8 +966,7 @@ it.effect("settles only the stopped run's background work, once", () =>
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
       yield* projections.apply({
         id: EventId.make(`settle-binding:attempt:${ordinal}`),
@@ -1066,15 +1010,13 @@ it.effect("settles only the stopped run's background work, once", () =>
         threadId,
         runId,
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           id: commandItem(ordinal),
           threadId,
           runId,
           nodeId,
           providerThreadId,
           providerTurnId,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: ordinal * 10,
           status: "running",
           title: `Background command ${ordinal}`,
@@ -1083,7 +1025,7 @@ it.effect("settles only the stopped run's background work, once", () =>
           updatedAt: now,
           type: "command_execution",
           input: `sleep ${ordinal}`,
-        },
+        }),
       });
     }
     const itemStatuses = Effect.map(projections.getThreadProjection(threadId), (projection) =>
@@ -1116,15 +1058,13 @@ it.effect("settles only the stopped run's background work, once", () =>
       threadId,
       runId: RunId.make("run:settle-binding:1"),
       occurredAt: now,
-      payload: {
+      payload: turnItemFixture({
         id: commandItem(3),
         threadId,
         runId: RunId.make("run:settle-binding:1"),
         nodeId: NodeId.make("node:settle-binding:1"),
         providerThreadId,
         providerTurnId: ProviderTurnId.make("provider-turn:settle-binding:1"),
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 30,
         status: "running",
         title: "Late background command",
@@ -1133,7 +1073,7 @@ it.effect("settles only the stopped run's background work, once", () =>
         updatedAt: now,
         type: "command_execution",
         input: "sleep 3",
-      },
+      }),
     });
     const replayed = yield* orchestrator.dispatch(emptySettle);
     assert.lengthOf(replayed.storedEvents, 0);
@@ -1157,37 +1097,31 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
       number: 123,
       url: "https://github.com/pingdotgg/t3code/pull/123",
     };
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-parent-pr"),
-      threadId: parentThreadId,
-      projectId,
-      title: "Parent with a linked PR",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: "feature/parent-pr",
-      worktreePath: "/repo-worktree",
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-parent-pr"),
+        threadId: parentThreadId,
+        projectId,
+        title: "Parent with a linked PR",
+        modelSelection,
+        branch: "feature/parent-pr",
+        worktreePath: "/repo-worktree",
+      }),
+    );
     yield* orchestrator.dispatch({
       type: "thread.metadata.update",
       commandId: CommandId.make("link-parent-pr"),
       threadId: parentThreadId,
       linkedPullRequest: parentPullRequest,
     });
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("start-parent-pr"),
-      threadId: parentThreadId,
-      messageId: MessageId.make("message:parent-pr"),
-      text: "Delegate a review",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("start-parent-pr"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:parent-pr"),
+        text: "Delegate a review",
+      }),
+    );
     const parent = yield* projections.getThreadProjection(parentThreadId);
     const parentRun = parent.runs[0]!;
     const failedSpans: Array<string> = [];
@@ -1258,31 +1192,23 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
     const parentThreadId = ThreadId.make("thread:question-parent");
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-question-parent"),
-      threadId: parentThreadId,
-      projectId: ProjectId.make("project:question"),
-      title: "Parent",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("start-question-parent"),
-      threadId: parentThreadId,
-      messageId: MessageId.make("message:question-parent"),
-      text: "Delegate the research",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-question-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:question"),
+        title: "Parent",
+        modelSelection,
+      }),
+    );
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("start-question-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:question-parent"),
+        text: "Delegate the research",
+      }),
+    );
     const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
     yield* orchestrator.dispatch({
       type: "delegated_task.request",
@@ -1428,13 +1354,12 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
     for (const state of ["disposed", "pending"] as const) {
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make(`event:question-task-${state}`),
-            type: "subagent.updated",
+          testEvents.subagentUpdated({
+            id: `event:question-task-${state}`,
             threadId: parentThreadId,
             occurredAt: now,
             payload: { ...task, completionDelivery: { state, observedByRunId: null } },
-          },
+          }),
         ],
       });
       yield* reactor.handle(parentCompleted);
@@ -1481,14 +1406,13 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
     );
     yield* eventSink.write({
       events: [
-        {
-          id: EventId.make("event:question-parent-running-again"),
-          type: "run.updated",
+        testEvents.runUpdated({
+          id: "event:question-parent-running-again",
           threadId: parentThreadId,
           runId: parentRun.id,
           occurredAt: now,
           payload: { ...parentRun, status: "running", completedAt: null },
-        },
+        }),
       ],
     });
     yield* orchestrator.dispatch({
@@ -1526,16 +1450,14 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
     yield* eventSink.write({
       commandId: CommandId.make("command:runtime-reconcile:question-followup"),
       events: [
-        {
-          id: EventId.make("event:question-child-completed"),
-          type: "run.updated",
+        testEvents.runUpdated({
+          id: "event:question-child-completed",
           threadId: task.childThreadId!,
           occurredAt: now,
           payload: { ...childRun, status: "completed", completedAt: now },
-        },
-        {
-          id: EventId.make("event:question-task-completed"),
-          type: "subagent.updated",
+        }),
+        testEvents.subagentUpdated({
+          id: "event:question-task-completed",
           threadId: parentThreadId,
           occurredAt: now,
           payload: {
@@ -1544,20 +1466,17 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
             result: "Sources researched.",
             completedAt: now,
           },
-        },
+        }),
       ],
     });
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("question-followup"),
-      threadId: task.childThreadId!,
-      messageId: MessageId.make("message:question-followup"),
-      text: "Check the sources again",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("question-followup"),
+        threadId: task.childThreadId!,
+        messageId: MessageId.make("message:question-followup"),
+        text: "Check the sources again",
+      }),
+    );
     const followup = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"])).runs.find(
       (run) => run.userMessageId === "message:question-followup",
     )!;
@@ -1594,31 +1513,23 @@ it.effect.each([false, true])(
       const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
       const eventSink = yield* EventSink.EventSinkV2;
       const parentThreadId = ThreadId.make("thread:stale-question-parent");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create-stale-question-parent"),
-        threadId: parentThreadId,
-        projectId: ProjectId.make("project:stale-question"),
-        title: "Parent",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("start-stale-question-parent"),
-        threadId: parentThreadId,
-        messageId: MessageId.make("message:stale-question-parent"),
-        text: "Delegate the proof",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create-stale-question-parent"),
+          threadId: parentThreadId,
+          projectId: ProjectId.make("project:stale-question"),
+          title: "Parent",
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("start-stale-question-parent"),
+          threadId: parentThreadId,
+          messageId: MessageId.make("message:stale-question-parent"),
+          text: "Delegate the proof",
+        }),
+      );
       const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
       yield* orchestrator.dispatch({
         type: "delegated_task.request",
@@ -1724,26 +1635,26 @@ it.effect.each([false, true])(
         yield* eventSink.write({ events: [delayedQuestion] });
         yield* reactor.handle(delayedQuestion);
         // A stale delivery is accepted without starting work, not rejected.
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("stale-question-redelivery"),
-          threadId: parentThreadId,
-          messageId: MessageId.make("message:stale-question-redelivery"),
-          text: "Answer the delegated question",
-          notification: {
-            source: {
-              kind: "delegated_task",
-              taskIds: [task.id],
-              childThreadId: task.childThreadId!,
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("stale-question-redelivery"),
+            threadId: parentThreadId,
+            messageId: MessageId.make("message:stale-question-redelivery"),
+            text: "Answer the delegated question",
+            notification: {
+              source: {
+                kind: "delegated_task",
+                taskIds: [task.id],
+                childThreadId: task.childThreadId!,
+              },
+              outcome: "updated",
+              summary: "Delegated task has a question",
             },
-            outcome: "updated",
-            summary: "Delegated task has a question",
-          },
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "agent",
-          creationSource: "server",
-        });
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+          }),
+        );
         assert.equal(
           (yield* projections.getThreadRecords(parentThreadId, ["runs"])).runs.length,
           before,
@@ -1751,17 +1662,14 @@ it.effect.each([false, true])(
         return;
       }
 
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("stale-question-followup"),
-        threadId: task.childThreadId!,
-        messageId: MessageId.make("message:stale-question-followup"),
-        text: "Capture another proof",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("stale-question-followup"),
+          threadId: task.childThreadId!,
+          messageId: MessageId.make("message:stale-question-followup"),
+          text: "Capture another proof",
+        }),
+      );
       const followup = (yield* projections.getThreadRecords(task.childThreadId!, [
         "runs",
       ])).runs.find((run) => run.userMessageId === "message:stale-question-followup")!;
@@ -1889,31 +1797,23 @@ it.effect("starts, finishes and follows up a task without reading the parent's h
     const sql = yield* SqlClient.SqlClient;
     const parentThreadId = ThreadId.make("thread:long-parent");
     const now = yield* DateTime.now;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-long-parent"),
-      threadId: parentThreadId,
-      projectId: ProjectId.make("project:long-parent"),
-      title: "Parent",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("start-long-parent"),
-      threadId: parentThreadId,
-      messageId: MessageId.make("message:long-parent"),
-      text: "Delegate the work",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-long-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:long-parent"),
+        title: "Parent",
+        modelSelection,
+      }),
+    );
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("start-long-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:long-parent"),
+        text: "Delegate the work",
+      }),
+    );
     const parent = yield* projections.getThreadRecords(parentThreadId, [
       "runs",
       "attempts",
@@ -2014,14 +1914,13 @@ it.effect("starts, finishes and follows up a task without reading the parent's h
     yield* eventSink.write({
       commandId: CommandId.make("command:runtime-reconcile:long-parent"),
       events: [
-        {
-          id: EventId.make("event:long-parent:child-completed"),
-          type: "run.updated",
+        testEvents.runUpdated({
+          id: "event:long-parent:child-completed",
           threadId: childThreadId,
           runId: child.runs[0]!.id,
           occurredAt: now,
           payload: { ...child.runs[0]!, status: "completed", completedAt: now },
-        },
+        }),
       ],
     });
     yield* orchestrator.recoverDelegatedTasks.pipe(recordStatements);
@@ -2044,17 +1943,14 @@ it.effect("starts, finishes and follows up a task without reading the parent's h
 
     // A person's follow-up to the finished child binds a new task to the parent's running run.
     yield* orchestrator
-      .dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("follow-up-long-parent"),
-        threadId: childThreadId,
-        messageId: MessageId.make("message:long-parent:follow-up"),
-        text: "One more thing",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      })
+      .dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("follow-up-long-parent"),
+          threadId: childThreadId,
+          messageId: MessageId.make("message:long-parent:follow-up"),
+          text: "One more thing",
+        }),
+      )
       .pipe(Effect.withSpan("test.followUp"), recordStatements);
     const followedUp = yield* projections.getThreadRecords(parentThreadId, [
       "subagents",
@@ -2131,31 +2027,23 @@ it.effect("records a secret card without reading the thread's history", () =>
     const sql = yield* SqlClient.SqlClient;
     const threadId = ThreadId.make("thread:long-cards");
     const now = yield* DateTime.now;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-long-cards"),
-      threadId,
-      projectId: ProjectId.make("project:long-cards"),
-      title: "Cards",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("start-long-cards"),
-      threadId,
-      messageId: MessageId.make("message:long-cards"),
-      text: "Ask for a token",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-long-cards"),
+        threadId,
+        projectId: ProjectId.make("project:long-cards"),
+        title: "Cards",
+        modelSelection,
+      }),
+    );
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("start-long-cards"),
+        threadId,
+        messageId: MessageId.make("message:long-cards"),
+        text: "Ask for a token",
+      }),
+    );
     const run = (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!;
     const providerTurnId = ProviderTurnId.make("provider-turn:long-cards");
     yield* projections.apply({
@@ -2304,20 +2192,15 @@ it.effect("explicit settle commits atomically and stays idempotent", () =>
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const events = yield* EventSink.EventSinkV2;
     const threadId = ThreadId.make("thread:settle-explicit");
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-settle-explicit"),
-      threadId,
-      projectId: ProjectId.make("project:settle-explicit"),
-      title: "Settled thread",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-settle-explicit"),
+        threadId,
+        projectId: ProjectId.make("project:settle-explicit"),
+        title: "Settled thread",
+        modelSelection,
+      }),
+    );
     const now = yield* DateTime.now;
     yield* TestClock.adjust("1 second");
     const settledAt = yield* DateTime.now;
@@ -2391,20 +2274,15 @@ it.effect("dispatch records the command outcome and its duration", () =>
     const successesBefore = (yield* successes).count;
     const durationsBefore = (yield* durations).count;
 
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-dispatch-metrics"),
-      threadId: ThreadId.make("thread:dispatch-metrics"),
-      projectId: ProjectId.make("project:dispatch-metrics"),
-      title: "Dispatch metrics",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-dispatch-metrics"),
+        threadId: ThreadId.make("thread:dispatch-metrics"),
+        projectId: ProjectId.make("project:dispatch-metrics"),
+        title: "Dispatch metrics",
+        modelSelection,
+      }),
+    );
 
     assert.strictEqual((yield* successes).count - successesBefore, 1);
     assert.strictEqual((yield* durations).count - durationsBefore, 1);
@@ -2438,32 +2316,27 @@ it.effect("a user message dispatched first stays run 1 when its lineage read is 
   );
   return Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-dispatch-order"),
-      threadId,
-      projectId: ProjectId.make("project:dispatch-order"),
-      title: "Dispatch order",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
-    const message = (id: string, createdBy: "user" | "agent") =>
-      orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(id),
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-dispatch-order"),
         threadId,
-        messageId: MessageId.make(id),
-        text: id,
-        attachments: [],
-        dispatchMode: { type: "defer_start" },
-        createdBy,
-        creationSource: createdBy === "user" ? "web" : "server",
-      });
+        projectId: ProjectId.make("project:dispatch-order"),
+        title: "Dispatch order",
+        modelSelection,
+      }),
+    );
+    const message = (id: string, createdBy: "user" | "agent") =>
+      orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(id),
+          threadId,
+          messageId: MessageId.make(id),
+          text: id,
+          dispatchMode: { type: "defer_start" },
+          createdBy,
+          creationSource: createdBy === "user" ? "web" : "server",
+        }),
+      );
 
     gateArmed = true;
     const user = yield* message("message:user-first", "user").pipe(Effect.forkChild);
@@ -2492,20 +2365,15 @@ it.effect("queued-message commands read a long thread's history without walking 
     const threadId = ThreadId.make("thread:long-history-reads");
     const driver = ProviderDriverKind.make("codex");
     const now = yield* DateTime.now;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-long-history-reads"),
-      threadId,
-      projectId: ProjectId.make("project:long-history-reads"),
-      title: "Long history",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create-long-history-reads"),
+        threadId,
+        projectId: ProjectId.make("project:long-history-reads"),
+        title: "Long history",
+        modelSelection,
+      }),
+    );
     const providerThreadId = ProviderThreadId.make("provider-thread:long-history-reads");
     yield* projections.apply({
       id: EventId.make("event:long-history-reads:provider-thread"),
@@ -2514,38 +2382,28 @@ it.effect("queued-message commands read a long thread's history without walking 
       driver,
       providerInstanceId: instanceId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: providerThreadId,
         appThreadId: threadId,
-        ownerNodeId: null,
         driver,
         providerInstanceId: instanceId,
-        providerSessionId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 4,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
         pendingBackgroundTasks: [],
-      },
+      }),
     });
     const dispatch = (name: string) =>
-      orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`dispatch:long-history-reads:${name}`),
-        threadId,
-        messageId: MessageId.make(`message:long-history-reads:${name}`),
-        // A compacting target lets promote skip it without a live provider session.
-        text: name === "active" ? "/compact" : `Request ${name}`,
-        attachments: [],
-        dispatchMode: { type: "defer_start" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`dispatch:long-history-reads:${name}`),
+          threadId,
+          messageId: MessageId.make(`message:long-history-reads:${name}`), // A compacting target lets promote skip it without a live provider session.
+          text: name === "active" ? "/compact" : `Request ${name}`,
+          dispatchMode: { type: "defer_start" },
+        }),
+      );
     const nextOrdinal = Effect.gen(function* () {
       const [row] = yield* sql<{ readonly ordinal: number }>`
         SELECT COALESCE(MAX(ordinal), 0) + 1 AS ordinal
@@ -2608,7 +2466,7 @@ it.effect("queued-message commands read a long thread's history without walking 
         type: "message.updated",
         threadId,
         occurredAt: now,
-        payload: {
+        payload: messageFixture({
           id: replyId,
           threadId,
           runId: run.id,
@@ -2617,11 +2475,8 @@ it.effect("queued-message commands read a long thread's history without walking 
           creationSource: "server",
           role: "assistant",
           text: `Reply ${name}`,
-          attachments: [],
-          streaming: false,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       });
       const itemBase = {
         threadId,
@@ -2815,51 +2670,42 @@ it.effect("a running provider-turn update reads only the thread's queued and run
       const threadId = ThreadId.make("thread:deferred-steer-reads");
       const driver = ProviderDriverKind.make("codex");
       const now = yield* DateTime.now;
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create-deferred-steer-reads"),
-        threadId,
-        projectId: ProjectId.make("project:deferred-steer-reads"),
-        title: "Deferred steer reads",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("dispatch:deferred-steer-reads"),
-        threadId,
-        messageId: MessageId.make("message:deferred-steer-reads"),
-        text: "Request",
-        attachments: [],
-        dispatchMode: { type: "defer_start" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create-deferred-steer-reads"),
+          threadId,
+          projectId: ProjectId.make("project:deferred-steer-reads"),
+          title: "Deferred steer reads",
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("dispatch:deferred-steer-reads"),
+          threadId,
+          messageId: MessageId.make("message:deferred-steer-reads"),
+          text: "Request",
+          dispatchMode: { type: "defer_start" },
+        }),
+      );
       const run = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
       const providerThreadId = ProviderThreadId.make("provider-thread:deferred-steer-reads");
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make("event:deferred-steer-reads:run"),
-            type: "run.updated",
+          testEvents.runUpdated({
+            id: "event:deferred-steer-reads:run",
             threadId,
             runId: run.id,
             occurredAt: now,
             payload: { ...run, providerThreadId, status: "running", queuePosition: null },
-          },
+          }),
         ],
       });
       armed = true;
       yield* eventSink.write({
         events: [
-          {
-            id: EventId.make("event:deferred-steer-reads:turn"),
-            type: "provider-turn.updated",
+          testEvents.providerTurnUpdated({
+            id: "event:deferred-steer-reads:turn",
             threadId,
             runId: run.id,
             occurredAt: now,
@@ -2878,7 +2724,7 @@ it.effect("a running provider-turn update reads only the thread's queued and run
               startedAt: now,
               completedAt: null,
             },
-          },
+          }),
         ],
       });
       const [query, params] = yield* Deferred.await(runsReads);
@@ -2904,31 +2750,23 @@ it.effect(
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const parentThreadId = ThreadId.make("thread:busy-coordinator");
       const now = yield* DateTime.now;
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create-busy-coordinator"),
-        threadId: parentThreadId,
-        projectId: ProjectId.make("project:busy-coordinator"),
-        title: "Coordinator",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("start-busy-coordinator"),
-        threadId: parentThreadId,
-        messageId: MessageId.make("message:busy-coordinator"),
-        text: "Delegate the work",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create-busy-coordinator"),
+          threadId: parentThreadId,
+          projectId: ProjectId.make("project:busy-coordinator"),
+          title: "Coordinator",
+          modelSelection,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("start-busy-coordinator"),
+          threadId: parentThreadId,
+          messageId: MessageId.make("message:busy-coordinator"),
+          text: "Delegate the work",
+        }),
+      );
       const parentRun = (yield* projections.getThreadRecords(parentThreadId, ["runs"])).runs[0]!;
       yield* orchestrator.dispatch({
         type: "delegated_task.request",
@@ -3070,7 +2908,7 @@ it.each([
         reads,
       );
     });
-    const owner: OrchestrationV2Run = {
+    const owner: OrchestrationV2Run = runFixture({
       id: RunId.make(`run:lookup:${size - 1}`),
       threadId: ThreadId.make("thread:lookup"),
       ordinal: size,
@@ -3085,10 +2923,7 @@ it.each([
           : RunAttemptId.make(`attempt:lookup:${size - 1}`),
       status: "starting",
       requestedAt: DateTime.makeUnsafe(0),
-      startedAt: null,
-      completedAt: null,
-      contextHandoffId: null,
-    };
+    });
 
     const turn = Orchestrator.providerTurnForRun({ attempts, providerTurns }, owner);
 

@@ -45,6 +45,7 @@ import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../ThreadManagementService.ts";
 import * as WaveCoordinator from "../WaveCoordinator.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
+import { commands } from "./OrchestrationBuilders.ts";
 
 const instanceId = ProviderInstanceId.make("deepseek");
 const modelSelection = { instanceId, model: "model-one" };
@@ -54,17 +55,16 @@ const dispatchMessage = (
   key: string,
   text: string,
   createdBy: "user" | "agent",
-) => ({
-  type: "message.dispatch" as const,
-  commandId: CommandId.make(key),
-  messageId: MessageId.make(key),
-  threadId,
-  text,
-  createdBy,
-  creationSource: createdBy === "user" ? ("web" as const) : ("mcp" as const),
-  attachments: [],
-  dispatchMode: { type: "start_immediately" as const },
-});
+) =>
+  commands.messageDispatch({
+    commandId: CommandId.make(key),
+    messageId: MessageId.make(key),
+    threadId,
+    text,
+    createdBy,
+    creationSource: createdBy === "user" ? ("web" as const) : ("mcp" as const),
+    dispatchMode: { type: "start_immediately" as const },
+  });
 
 const waitForRun = Effect.fn("DeepSeekWave.waitForRun")(function* (
   threadId: ThreadId,
@@ -298,20 +298,15 @@ it.live(
       const { child, native } = yield* Effect.scoped(
         Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            commandId: CommandId.make("deepseek-wave-parent"),
-            threadId: parentId,
-            projectId: ProjectId.make("deepseek-wave"),
-            createdBy: "user",
-            creationSource: "web",
-            title: "Review parent",
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            worktreePath: null,
-            branch: null,
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make("deepseek-wave-parent"),
+              threadId: parentId,
+              projectId: ProjectId.make("deepseek-wave"),
+              title: "Review parent",
+              modelSelection,
+            }),
+          );
           yield* orchestrator.dispatch(
             dispatchMessage(parentId, "parent-prompt", "Review this project", "user"),
           );

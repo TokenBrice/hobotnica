@@ -35,6 +35,7 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
+import { runFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const parentThreadId = ThreadId.make("thread:subagent-parent");
 const childThreadId = ThreadId.make("thread:subagent-awake-child");
@@ -53,34 +54,20 @@ const parentUpdatedAt = DateTime.makeUnsafe("2026-07-24T09:05:00.000Z");
 const childCreatedAt = DateTime.makeUnsafe("2026-07-24T09:10:00.000Z");
 
 function makeParentThread(): OrchestrationV2AppThread {
-  return {
-    createdBy: "user",
-    creationSource: "web",
+  return threadFixture({
     id: parentThreadId,
     projectId: ProjectId.make("project:subagent"),
     title: "Parent",
     providerInstanceId: parentProviderInstanceId,
     modelSelection: parentModelSelection,
-    runtimeMode: "full-access",
     interactionMode: "plan",
     branch: "feature/source",
     worktreePath: "/tmp/source-worktree",
     activeProviderThreadId: ProviderThreadId.make("provider-thread:subagent-parent"),
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: parentThreadId,
-    },
-    forkedFrom: null,
     createdAt: parentCreatedAt,
     updatedAt: parentUpdatedAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
     historyOrigin: "v1_import",
-  };
+  });
 }
 
 it("resets a subagent child's title job and remote delegation but keeps its workspace", () => {
@@ -207,13 +194,11 @@ function taskFixture() {
     occurredAt: parentCreatedAt,
     payload: makeParentThread(),
   });
-  const run: OrchestrationV2Run = {
+  const run: OrchestrationV2Run = runFixture({
     id: RunId.make("initial"),
     threadId: parentThreadId,
-    ordinal: 1,
     providerInstanceId: parentProviderInstanceId,
     modelSelection: parentModelSelection,
-    providerThreadId: null,
     userMessageId: MessageId.make("prompt"),
     rootNodeId: NodeId.make("root"),
     activeAttemptId: RunAttemptId.make("attempt"),
@@ -221,8 +206,7 @@ function taskFixture() {
     requestedAt: parentCreatedAt,
     startedAt: parentCreatedAt,
     completedAt: childCreatedAt,
-    contextHandoffId: null,
-  };
+  });
   return { projection: { ...projection, runs: [run] }, run };
 }
 

@@ -31,6 +31,14 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  commands,
+  events as testEvents,
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
@@ -101,23 +109,18 @@ const stopEarlierBackgroundWork = ({
                 }
               : {}),
             ensureThread: ({ threadId }) =>
-              Effect.succeed({
-                id: ProviderThreadId.make(`provider-thread:codex:${threadId}`),
-                driver,
-                providerInstanceId: instanceId,
-                providerSessionId: input.providerSessionId,
-                appThreadId: threadId,
-                ownerNodeId: null,
-                nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
-                nativeConversationHeadRef: null,
-                status: "idle",
-                firstRunOrdinal: null,
-                lastRunOrdinal: null,
-                handoffIds: [],
-                forkedFrom: null,
-                createdAt: now,
-                updatedAt: now,
-              }),
+              Effect.succeed(
+                providerThreadFixture({
+                  id: ProviderThreadId.make(`provider-thread:codex:${threadId}`),
+                  driver,
+                  providerInstanceId: instanceId,
+                  providerSessionId: input.providerSessionId,
+                  appThreadId: threadId,
+                  nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
+                  status: "idle",
+                  createdAt: now,
+                }),
+              ),
             resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
             startTurn: (turn) =>
               Effect.gen(function* () {
@@ -173,49 +176,42 @@ const stopEarlierBackgroundWork = ({
           Stream.runDrain,
           Effect.forkScoped,
         );
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create"),
-        threadId,
-        projectId: ProjectId.make("project:background-work-stop"),
-        title: "Background work stop",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:background-work-stop"),
+          title: "Background work stop",
+          modelSelection,
+          worktreePath: cwd,
+        }),
+      );
       const running = yield* watch(
         (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
       );
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("start-dev-server"),
-        threadId,
-        messageId: MessageId.make("message:start-dev-server"),
-        text: "Start the dev server",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("start-dev-server"),
+          threadId,
+          messageId: MessageId.make("message:start-dev-server"),
+          text: "Start the dev server",
+        }),
+      );
       yield* worker.drain();
       yield* Fiber.join(running);
       if (wakeAfterStop) {
         const send = (id: string, provider = false) =>
-          orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(id),
-            threadId,
-            messageId: MessageId.make(`message:${id}`),
-            text: id,
-            attachments: [],
-            dispatchMode: { type: "queue_after_active" },
-            createdBy: provider ? "agent" : "user",
-            creationSource: provider ? "provider" : "web",
-          });
+          orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(id),
+              threadId,
+              messageId: MessageId.make(`message:${id}`),
+              text: id,
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: provider ? "agent" : "user",
+              creationSource: provider ? "provider" : "web",
+            }),
+          );
         yield* send("follow-up");
         yield* orchestrator.dispatch({
           type: "thread.stop",
@@ -248,31 +244,26 @@ const stopEarlierBackgroundWork = ({
       const now = yield* DateTime.now;
       yield* sink.write({
         events: [
-          {
-            id: EventId.make("dev-server"),
-            type: "turn-item.updated",
-            threadId,
+          testEvents.turnItemUpdated({
+            id: "dev-server",
             runId: first.runId,
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: devServerId,
               threadId,
               runId: first.runId,
               nodeId: first.rootNodeId,
               providerThreadId: codexTurn.providerThreadId,
               providerTurnId: codexTurn.id,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: 100,
               status: "running",
-              title: null,
               startedAt: now,
               completedAt: null,
               updatedAt: now,
               type: "command_execution",
               input: "vp run dev --share",
-            },
-          },
+            }),
+          }),
         ],
       });
       if (stalledRun !== undefined) {
@@ -292,20 +283,13 @@ const stopEarlierBackgroundWork = ({
           yield* Fiber.join(failed);
           yield* sink.write({
             events: [
-              {
-                id: EventId.make("stale-run"),
-                type: "run.updated",
-                threadId,
-                occurredAt: now,
-                payload: run,
-              },
-              {
-                id: EventId.make("stale-node"),
-                type: "node.updated",
+              testEvents.runUpdated({ id: "stale-run", threadId, occurredAt: now, payload: run }),
+              testEvents.nodeUpdated({
+                id: "stale-node",
                 threadId,
                 occurredAt: now,
                 payload: node,
-              },
+              }),
               {
                 id: EventId.make("stale-attempt"),
                 type: "run-attempt.updated",
@@ -323,13 +307,12 @@ const stopEarlierBackgroundWork = ({
         if (terminalProviderTurn) {
           yield* sink.write({
             events: [
-              {
-                id: EventId.make("terminal-provider-turn"),
-                type: "provider-turn.updated",
+              testEvents.providerTurnUpdated({
+                id: "terminal-provider-turn",
                 threadId,
                 occurredAt: now,
                 payload: { ...codexTurn, status: "completed", completedAt: now },
-              },
+              }),
               ...(stalledRun === "missing-session-terminal"
                 ? [
                     {
@@ -346,30 +329,25 @@ const stopEarlierBackgroundWork = ({
         }
         yield* sink.write({
           events: [
-            {
-              id: EventId.make("partial-message"),
-              type: "message.updated",
-              threadId,
+            testEvents.messageUpdated({
+              id: "partial-message",
               runId: run.id,
               occurredAt: now,
-              payload: {
+              payload: messageFixture({
                 id: messageId,
                 threadId,
                 runId: run.id,
                 nodeId: node.id,
                 role: "assistant",
                 text: "Partial output",
-                attachments: [],
                 streaming: true,
                 createdBy: "agent",
                 creationSource: "provider",
                 createdAt: now,
-                updatedAt: now,
-              },
-            },
-            {
-              id: EventId.make("partial-item"),
-              type: "turn-item.updated",
+              }),
+            }),
+            testEvents.turnItemUpdated({
+              id: "partial-item",
               threadId,
               runId: run.id,
               occurredAt: now,
@@ -383,7 +361,7 @@ const stopEarlierBackgroundWork = ({
                 text: "Partial output",
                 streaming: true,
               },
-            },
+            }),
           ],
         });
         // Shaped like CodexAdapterV2's buildApprovalRequestArtifacts output.
@@ -393,9 +371,8 @@ const stopEarlierBackgroundWork = ({
         if (stalledRun === "returned-interrupt") {
           yield* sink.write({
             events: [
-              {
-                id: EventId.make("stalled-approval-node"),
-                type: "node.updated",
+              testEvents.nodeUpdated({
+                id: "stalled-approval-node",
                 threadId,
                 runId: run.id,
                 occurredAt: now,
@@ -408,10 +385,9 @@ const stopEarlierBackgroundWork = ({
                   countsForRun: false,
                   runtimeRequestId: approvalRequestId,
                 },
-              },
-              {
-                id: EventId.make("stalled-approval-request"),
-                type: "runtime-request.updated",
+              }),
+              testEvents.runtimeRequestUpdated({
+                id: "stalled-approval-request",
                 threadId,
                 occurredAt: now,
                 payload: {
@@ -428,25 +404,20 @@ const stopEarlierBackgroundWork = ({
                   createdAt: now,
                   resolvedAt: null,
                 },
-              },
-              {
-                id: EventId.make("stalled-approval-item"),
-                type: "turn-item.updated",
-                threadId,
+              }),
+              testEvents.turnItemUpdated({
+                id: "stalled-approval-item",
                 runId: run.id,
                 occurredAt: now,
-                payload: {
+                payload: turnItemFixture({
                   id: approvalItemId,
                   threadId,
                   runId: run.id,
                   nodeId: approvalNodeId,
                   providerThreadId: codexTurn.providerThreadId,
                   providerTurnId: codexTurn.id,
-                  nativeItemRef: null,
-                  parentItemId: null,
                   ordinal: 101,
                   status: "waiting",
-                  title: null,
                   startedAt: now,
                   completedAt: null,
                   updatedAt: now,
@@ -454,21 +425,20 @@ const stopEarlierBackgroundWork = ({
                   requestId: approvalRequestId,
                   requestKind: "command",
                   prompt: "rm -rf build",
-                },
-              },
+                }),
+              }),
             ],
           });
         }
         if (stalledRun === "superseded-attempt") {
           yield* sink.write({
             events: [
-              {
-                id: EventId.make("new-attempt"),
-                type: "run.updated",
+              testEvents.runUpdated({
+                id: "new-attempt",
                 threadId,
                 occurredAt: now,
                 payload: { ...run, activeAttemptId: RunAttemptId.make("new-attempt") },
-              },
+              }),
             ],
           });
         }
@@ -566,26 +536,22 @@ const stopEarlierBackgroundWork = ({
         Effect.gen(function* () {
           const subagentThreadId = ThreadId.make(`thread:${name}`);
           const rootId = NodeId.make(`node:${name}-root`);
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            commandId: CommandId.make(`create-${name}`),
-            threadId: subagentThreadId,
-            projectId: ProjectId.make("project:background-work-stop"),
-            title: name,
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: cwd,
-            createdBy: "agent",
-            creationSource: "provider",
-          });
+          yield* orchestrator.dispatch(
+            commands.threadCreate({
+              commandId: CommandId.make(`create-${name}`),
+              threadId: subagentThreadId,
+              projectId: ProjectId.make("project:background-work-stop"),
+              title: name,
+              modelSelection,
+              worktreePath: cwd,
+              createdBy: "agent",
+              creationSource: "provider",
+            }),
+          );
           yield* sink.write({
             events: [
-              {
-                id: EventId.make(`${name}-root`),
-                type: "node.updated",
-                threadId: subagentThreadId,
+              testEvents.nodeUpdated({
+                id: `${name}-root`,
                 occurredAt: now,
                 payload: {
                   id: rootId,
@@ -604,7 +570,7 @@ const stopEarlierBackgroundWork = ({
                   startedAt: now,
                   completedAt: null,
                 },
-              },
+              }),
             ],
           });
           return { threadId: subagentThreadId, rootId };
@@ -653,9 +619,8 @@ const stopEarlierBackgroundWork = ({
                   },
                 } as const,
               ]),
-          {
-            id: EventId.make("nested-subagent"),
-            type: "subagent.updated",
+          testEvents.subagentUpdated({
+            id: "nested-subagent",
             threadId: reviewerThreadId,
             occurredAt: now,
             payload: {
@@ -668,16 +633,15 @@ const stopEarlierBackgroundWork = ({
                 : null,
               model: null,
             },
-          },
+          }),
         ],
       });
       if (workflowMember) {
         const memberRoot = (yield* orchestrator.getThreadProjection(tester.threadId)).nodes[0]!;
         yield* sink.write({
           events: [
-            {
-              id: EventId.make("workflow-member-node"),
-              type: "node.updated",
+            testEvents.nodeUpdated({
+              id: "workflow-member-node",
               threadId: reviewerThreadId,
               occurredAt: now,
               payload: {
@@ -688,7 +652,7 @@ const stopEarlierBackgroundWork = ({
                 rootNodeId: reviewerRootId,
                 kind: "subagent",
               },
-            },
+            }),
           ],
         });
       }
@@ -705,12 +669,10 @@ const stopEarlierBackgroundWork = ({
         const nodeId = NodeId.make(`node:${input.ordinal}`);
         const providerTurnId = ProviderTurnId.make(`provider-turn:${input.ordinal}`);
         const events: Array<OrchestrationV2DomainEvent> = [
-          {
-            id: EventId.make(`run:${input.ordinal}`),
-            type: "run.created",
-            threadId,
+          testEvents.runCreated({
+            id: `run:${input.ordinal}`,
             occurredAt: now,
-            payload: {
+            payload: runFixture({
               id: runId,
               threadId,
               ordinal: input.ordinal,
@@ -724,13 +686,10 @@ const stopEarlierBackgroundWork = ({
               requestedAt: now,
               startedAt: now,
               completedAt: now,
-              contextHandoffId: null,
-            },
-          },
-          {
-            id: EventId.make(`node:${input.ordinal}`),
-            type: "node.updated",
-            threadId,
+            }),
+          }),
+          testEvents.nodeUpdated({
+            id: `node:${input.ordinal}`,
             runId,
             occurredAt: now,
             payload: {
@@ -750,7 +709,7 @@ const stopEarlierBackgroundWork = ({
               startedAt: now,
               completedAt: now,
             },
-          },
+          }),
           {
             id: EventId.make(`attempt:${input.ordinal}`),
             type: "run-attempt.created",
@@ -770,9 +729,8 @@ const stopEarlierBackgroundWork = ({
               completedAt: now,
             },
           },
-          {
-            id: EventId.make(`provider-turn:${input.ordinal}`),
-            type: "provider-turn.updated",
+          testEvents.providerTurnUpdated({
+            id: `provider-turn:${input.ordinal}`,
             threadId,
             occurredAt: now,
             payload: {
@@ -786,7 +744,7 @@ const stopEarlierBackgroundWork = ({
               startedAt: now,
               completedAt: now,
             },
-          },
+          }),
         ];
         const item = input.runningItem;
         if (item !== undefined) {
@@ -874,9 +832,8 @@ const stopEarlierBackgroundWork = ({
         events: [
           ...watcherRun.events,
           ...reviewerRun.events,
-          {
-            id: EventId.make("provider-thread:other"),
-            type: "provider-thread.updated",
+          testEvents.providerThreadUpdated({
+            id: "provider-thread:other",
             threadId,
             occurredAt: now,
             payload: {
@@ -886,7 +843,7 @@ const stopEarlierBackgroundWork = ({
               lastRunOrdinal: 4,
               ...(failedStart ? { pendingBackgroundTasks: otherBackgroundTasks } : {}),
             },
-          },
+          }),
           ...latestRun.events,
         ],
       });
@@ -895,9 +852,8 @@ const stopEarlierBackgroundWork = ({
       if (failedStart) {
         yield* sink.write({
           events: [
-            {
-              id: EventId.make("failed-start-roster"),
-              type: "provider-thread.updated",
+            testEvents.providerThreadUpdated({
+              id: "failed-start-roster",
               threadId,
               occurredAt: now,
               payload: {
@@ -905,7 +861,7 @@ const stopEarlierBackgroundWork = ({
                 lastRunOrdinal: 5,
                 pendingBackgroundTasks: backgroundTasks,
               },
-            },
+            }),
             ...failedRun.events.flatMap((event): Array<OrchestrationV2DomainEvent> => {
               switch (event.type) {
                 case "provider-turn.updated":
@@ -939,13 +895,12 @@ const stopEarlierBackgroundWork = ({
           activeAttemptId: RunAttemptId.make("attempt:3"),
           expectedLastRunOrdinal: 3,
           events: [
-            {
-              id: EventId.make("dropped-roster-clear"),
-              type: "provider-thread.updated",
+            testEvents.providerThreadUpdated({
+              id: "dropped-roster-clear",
               threadId,
               occurredAt: now,
               payload: { ...codexProviderThread, pendingBackgroundTasks: [] },
-            },
+            }),
           ],
         });
         assert.isFalse(clear.committed);
@@ -962,47 +917,42 @@ const stopEarlierBackgroundWork = ({
         )!;
         yield* sink.write({
           events: [
-            {
-              id: EventId.make("latest-run-waiting"),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: "latest-run-waiting",
               threadId,
               runId: owner.id,
               occurredAt: now,
               payload: { ...owner, status: "waiting", completedAt: null },
-            },
+            }),
           ],
         });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("queue-follow-up"),
-          threadId,
-          messageId: MessageId.make("message:queue-follow-up"),
-          text: "Follow up after the background work",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("queue-follow-up"),
+            threadId,
+            messageId: MessageId.make("message:queue-follow-up"),
+            text: "Follow up after the background work",
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        );
         const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
         assert.equal(queued.status, "queued");
         yield* sink.write({
           events: [
-            {
-              id: EventId.make("queue-held"),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: "queue-held",
               threadId,
               runId: queued.id,
               occurredAt: now,
               payload: { ...queued, queueHeld: true },
-            },
-            {
-              id: EventId.make("latest-run-settled"),
-              type: "run.updated",
+            }),
+            testEvents.runUpdated({
+              id: "latest-run-settled",
               threadId,
               runId: owner.id,
               occurredAt: now,
               payload: owner,
-            },
+            }),
           ],
         });
       }
@@ -1013,14 +963,13 @@ const stopEarlierBackgroundWork = ({
         )!;
         yield* sink.write({
           events: [
-            {
-              id: EventId.make("older-run-starting"),
-              type: "run.updated",
+            testEvents.runUpdated({
+              id: "older-run-starting",
               threadId,
               runId: older.id,
               occurredAt: now,
               payload: { ...older, status: "starting", startedAt: null, completedAt: null },
-            },
+            }),
           ],
         });
       }

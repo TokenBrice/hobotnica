@@ -4,6 +4,10 @@ import type {
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
   WireOrchestrationV2TurnItem,
+  WireDelegatedTaskPause,
+  WireOrchestrationV2Subagent,
+  WireRunLedgerRollup,
+  WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -15,6 +19,39 @@ import { CockpitRpcError } from "../wire/rpcClient.ts";
 import { CommandRow } from "./CommandRow.tsx";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { Timeline } from "./Timeline.tsx";
+import { deriveAttentionInbox } from "../state/attentionInbox.ts";
+import {
+  groupFleetAgentsByWave,
+  hasPausedDelegatedTask,
+  selectPausedTaskParentThreadIds,
+  selectThreadFleet,
+} from "../state/fleetReducer.ts";
+import {
+  createInitialShellState,
+  selectChildPendingOperatorActionsForRoot,
+  selectFlatNavThreads,
+  selectGlobalNeedsYouCount,
+} from "../state/shellReducer.ts";
+import { describeAgentStatus } from "../state/subagentFormat.ts";
+import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
+import { FleetRail } from "./FleetRail.tsx";
+import { LiveChildInspector } from "./LiveChildInspector.tsx";
+import {
+  PARENT_THREAD_ID,
+  PARENT_WAVE_ID,
+  T0 as FIXTURE_T0,
+  T0_MS,
+  findButton,
+  makeLaunchShell,
+  makeParentProjection,
+  makePause,
+  makePausedTelemetry,
+  makeRepoProject,
+  makeSeatTelemetry,
+  setNativeValue,
+  useCockpitTestRoot,
+  makeProjection,
+} from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
@@ -31,79 +68,46 @@ function setNativeInputValue(element: HTMLInputElement | HTMLTextAreaElement, va
 function makeQuestionProjection(
   questions: Extract<WireOrchestrationV2TurnItem, { type: "user_input_request" }>["questions"],
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: "thread-1",
-      projectId: "proj-1",
-      title: "Needs You Test",
-      providerInstanceId: "claudeAgent",
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-      runtimeMode: "auto",
-      interactionMode: "default",
-      branch: "main",
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
+  return makeProjection(
+    "thread-1",
+    {
+      runtimeRequests: [
+        {
+          id: "req-q-1",
+          nodeId: "node-1",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-1" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+      ],
+      turnItems: [
+        {
+          id: "item-q-1",
+          type: "user_input_request",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: "Pick a rollout",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          requestId: "req-q-1",
+          questions,
+        },
+      ],
     },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [
-      {
-        id: "req-q-1",
-        nodeId: "node-1",
-        providerTurnId: null,
-        nativeRequestRef: null,
-        kind: "user_input",
-        status: "pending",
-        responseCapability: { type: "live", providerSessionId: "sess-1" },
-        createdAt: T0,
-        resolvedAt: null,
-      },
-    ],
-    messages: [],
-    plans: [],
-    turnItems: [
-      {
-        id: "item-q-1",
-        type: "user_input_request",
-        threadId: "thread-1",
-        runId: "run-1",
-        nodeId: "node-1",
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: 1,
-        status: "waiting",
-        title: "Pick a rollout",
-        startedAt: T0,
-        completedAt: null,
-        updatedAt: T0,
-        requestId: "req-q-1",
-        questions,
-      },
-    ],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-  };
+    { title: "Needs You Test", runtimeMode: "auto", branch: "main" },
+  );
 }
 
 describe("NeedsYouTray question box", () => {
@@ -970,5 +974,389 @@ describe("NeedsYouTray question box", () => {
     expect(sqliteLabel.textContent?.match(/SQLite/gu)).toHaveLength(1);
     expect(postgresLabel.textContent).toContain("Server-backed");
     expect(memoryLabel.querySelectorAll(".text-2xs")).toHaveLength(0);
+  });
+});
+
+describe("paused delegated tasks", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+  const originalStoreState = useCockpitStore.getState();
+
+  function seedPaused(pauses: Readonly<Record<string, WireDelegatedTaskPause>>, extra = {}) {
+    const resumeDelegatedTask = vi.fn().mockResolvedValue(undefined);
+    const telemetry: Record<string, WireSubagentTelemetryEntry> = {
+      done: makeSeatTelemetry("done"),
+    };
+    for (const [key, pause] of Object.entries(pauses)) {
+      telemetry[key] = makePausedTelemetry(key, pause);
+    }
+    useCockpitStore.setState({
+      connectionState: "connected",
+      activeThreadId: PARENT_THREAD_ID,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeRepoProject() },
+        threadsById: { [PARENT_THREAD_ID]: makeLaunchShell(PARENT_THREAD_ID) },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: PARENT_THREAD_ID,
+        projection: makeParentProjection(extra),
+      },
+      subagentTelemetryByKey: telemetry,
+      threadSubagentsByThreadId: {
+        [PARENT_THREAD_ID]: { entries: [], nextCursor: null, loading: false, loaded: true },
+      },
+      resumeDelegatedTask,
+    });
+    return resumeDelegatedTask;
+  }
+
+  it("treats paused children as needing attention without counting them as running, done or failed", () => {
+    seedPaused({ p1: makePause() });
+    const state = useCockpitStore.getState();
+    const paused = selectThreadFleet(state, PARENT_THREAD_ID).find((agent) => agent.key === "p1")!;
+    expect(paused.isPaused).toBe(true);
+    expect(paused.isActive).toBe(false);
+    const status = describeAgentStatus(paused);
+    expect(status.kind).toBe("paused");
+    expect(status.label).toBe("Paused");
+    expect(status.needsOperatorAttention).toBe(true);
+    const [wave] = groupFleetAgentsByWave(selectThreadFleet(state, PARENT_THREAD_ID));
+    expect(wave?.pausedCount).toBe(1);
+    expect(wave?.activeCount).toBe(0);
+    expect(wave?.failedCount).toBe(0);
+    expect(wave?.completedCount).toBe(1);
+    expect(hasPausedDelegatedTask(state, PARENT_THREAD_ID)).toBe(true);
+  });
+
+  it("resolves pause state from the most recently updated source", () => {
+    const projectedTask = (
+      overrides: Partial<WireOrchestrationV2Subagent>,
+    ): WireOrchestrationV2Subagent => ({
+      id: "sub-p1",
+      threadId: PARENT_THREAD_ID,
+      runId: "run-1",
+      parentNodeId: "node-1",
+      origin: "app_owned",
+      createdBy: "user",
+      driver: "codex",
+      providerInstanceId: "codex",
+      providerThreadId: null,
+      childThreadId: "p1",
+      nativeTaskRef: null,
+      prompt: "Audit handlers",
+      title: "Seat p1",
+      model: "gpt-6.2-astra",
+      waveId: PARENT_WAVE_ID,
+      status: "running",
+      result: null,
+      startedAt: FIXTURE_T0,
+      completedAt: null,
+      updatedAt: new Date(T0_MS + 120_000).toISOString(),
+      ...overrides,
+    });
+    const agentFor = () =>
+      selectThreadFleet(useCockpitStore.getState(), PARENT_THREAD_ID).find(
+        (agent) => agent.subagentId === "sub-p1",
+      )!;
+
+    seedPaused({ p1: makePause() }, { subagents: [projectedTask({})] });
+    expect(agentFor().pause).toBeNull();
+    expect(agentFor().isPaused).toBe(false);
+    expect(agentFor().isActive).toBe(true);
+    expect(agentFor().isStopped).toBe(false);
+    expect(describeAgentStatus(agentFor()).kind).not.toBe("paused");
+
+    const paused = makePause();
+    seedPaused(
+      { p1: paused },
+      { subagents: [projectedTask({ status: "waiting", workState: "paused", pause: paused })] },
+    );
+    expect(agentFor().pause).toEqual(paused);
+    expect(agentFor().isPaused).toBe(true);
+    expect(agentFor().isActive).toBe(false);
+    expect(agentFor().isStopped).toBe(false);
+    expect(describeAgentStatus(agentFor()).kind).toBe("paused");
+
+    seedPaused(
+      { p1: paused },
+      { subagents: [projectedTask({ status: "cancelled", completedAt: FIXTURE_T0 })] },
+    );
+    expect(agentFor().pause).toBeNull();
+    expect(agentFor().isPaused).toBe(false);
+    expect(agentFor().isStopped).toBe(true);
+    expect(describeAgentStatus(agentFor()).kind).toBe("stopped");
+
+    const projectedPause = makePause({ sourceRunId: "child-run-2" });
+    seedPaused({}, { subagents: [projectedTask({ workState: "paused", pause: projectedPause })] });
+    useCockpitStore.setState((state) => ({
+      subagentTelemetryByKey: {
+        ...state.subagentTelemetryByKey,
+        p1: makeSeatTelemetry("p1", { phase: "thinking", completedAtMs: null }),
+      },
+    }));
+    expect(agentFor().pause).toEqual(projectedPause);
+    expect(describeAgentStatus(agentFor()).kind).toBe("paused");
+    expect(
+      selectPausedTaskParentThreadIds(useCockpitStore.getState().subagentTelemetryByKey).size,
+    ).toBe(0);
+    expect(hasPausedDelegatedTask(useCockpitStore.getState(), PARENT_THREAD_ID)).toBe(true);
+  });
+
+  it("counts a server paused_task once across the inbox, the global badge and the nav row", () => {
+    seedPaused({ p1: makePause() });
+    const pausedAction = {
+      kind: "paused_task" as const,
+      id: "p1",
+      summary: "Delegated task paused",
+      createdAt: FIXTURE_T0,
+    };
+    const shell = {
+      ...createInitialShellState(),
+      threadsById: {
+        [PARENT_THREAD_ID]: makeLaunchShell(PARENT_THREAD_ID, {
+          pendingOperatorActionCount: 1,
+          pendingOperatorActions: [pausedAction],
+        }),
+        other: makeLaunchShell("other"),
+        child: makeLaunchShell("child", {
+          lineage: {
+            parentThreadId: "other",
+            relationshipToParent: "subagent",
+            rootThreadId: "other",
+          },
+          pendingOperatorActionCount: 1,
+          pendingOperatorActions: [{ ...pausedAction, id: "nested" }],
+        }),
+      },
+    };
+    expect(
+      selectPausedTaskParentThreadIds(useCockpitStore.getState().subagentTelemetryByKey).has(
+        PARENT_THREAD_ID,
+      ),
+    ).toBe(true);
+    expect(
+      deriveAttentionInbox(shell).map(({ destination, focus }) => [
+        destination,
+        focus?.pausedSubagentId,
+      ]),
+    ).toEqual([
+      ["child", "nested"],
+      [PARENT_THREAD_ID, "p1"],
+    ]);
+    expect(selectGlobalNeedsYouCount(shell)).toBe(2);
+    const rows = selectFlatNavThreads(shell).active;
+    expect(rows.find((row) => row.thread.id === PARENT_THREAD_ID)?.pendingOperatorActionCount).toBe(
+      1,
+    );
+    expect(rows.find((row) => row.thread.id === "other")?.pendingOperatorActionCount).toBe(1);
+    expect(selectChildPendingOperatorActionsForRoot(shell, "other")).toEqual([]);
+  });
+
+  it("disables every visible Continue for a task while one resume is in flight", async () => {
+    seedPaused({ p1: makePause() });
+    let finish: () => void = () => undefined;
+    const dispatchCommand = vi.fn(
+      () =>
+        new Promise<{ sequence: number }>((resolve) => {
+          finish = () => resolve({ sequence: 1 });
+        }),
+    );
+    useCockpitStore.setState({
+      resumeDelegatedTask: originalStoreState.resumeDelegatedTask,
+      dispatchCommand,
+    });
+    const [wave] = groupFleetAgentsByWave(
+      selectThreadFleet(useCockpitStore.getState(), PARENT_THREAD_ID),
+    );
+    act(() => {
+      root.render(
+        <>
+          <NeedsYouTray threadId={PARENT_THREAD_ID} />
+          <DelegationWaveCard threadId={PARENT_THREAD_ID} wave={wave!} fleetVisible={false} />
+        </>,
+      );
+    });
+    const continueButtons = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[data-paused-continue="true"] button'),
+      );
+    expect(continueButtons()).toHaveLength(2);
+    await act(async () => {
+      continueButtons()[0]!.click();
+      await Promise.resolve();
+    });
+    expect(continueButtons().map((button) => [button.disabled, button.textContent])).toEqual([
+      [true, "Continuing..."],
+      [true, "Continuing..."],
+    ]);
+    await act(async () => {
+      continueButtons()[1]!.click();
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish();
+      await Promise.resolve();
+    });
+    expect(continueButtons().every((button) => !button.disabled)).toBe(true);
+    expect(useCockpitStore.getState().resumingTaskIds).toEqual({});
+  });
+
+  it("lists paused tasks in Needs You with summary and a Continue that resumes the source run", async () => {
+    const resume = seedPaused({ p1: makePause() });
+    act(() => {
+      root.render(<NeedsYouTray threadId={PARENT_THREAD_ID} />);
+    });
+    const card = container.querySelector('[data-action-kind="paused"]')!;
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain("Seat p1");
+    expect(card.textContent).toContain("Turn limit reached");
+    expect(card.textContent).toContain("Audited 4 of 6 handlers");
+    const continueButton = findButton(card, "Continue")!;
+    expect(continueButton.disabled).toBe(false);
+    await act(async () => {
+      continueButton.click();
+      await Promise.resolve();
+    });
+    expect(resume).toHaveBeenCalledWith(PARENT_THREAD_ID, "sub-p1", "child-run-1", "");
+  });
+
+  it("disables Continue with an inline reason when the session cannot continue or no continuations remain, and allows stopping the paused task", async () => {
+    seedPaused({
+      p1: makePause({ canContinueInSession: false }),
+      p2: makePause({ sourceRunId: "child-run-2", remainingContinuations: 0 }),
+    });
+    const stopSubagent = vi.fn().mockResolvedValue(undefined);
+    useCockpitStore.setState({ stopSubagent });
+    act(() => {
+      root.render(<NeedsYouTray threadId={PARENT_THREAD_ID} />);
+    });
+    act(() => {
+      findButton(container, "Show all")!.click();
+    });
+    const [first, second] = Array.from(container.querySelectorAll('[data-action-kind="paused"]'));
+    expect(findButton(first!, "Continue")?.disabled).toBe(true);
+    expect(first?.textContent).toContain("Its original session can no longer continue.");
+    expect(findButton(second!, "Continue")?.disabled).toBe(true);
+    expect(second?.textContent).toContain("No continuations left for this task.");
+    await act(async () => {
+      findButton(first!, "Stop")!.click();
+      await Promise.resolve();
+    });
+    expect(stopSubagent).toHaveBeenCalledWith(PARENT_THREAD_ID, { subagentId: "sub-p1" });
+  });
+
+  it("FleetRail shows a Paused badge, N paused in the clipped wave counts, and turn progress only with an explicit limit", () => {
+    seedPaused({
+      p1: makePause({ turnCount: 17, turnLimit: 20 }),
+      p2: makePause({ sourceRunId: "child-run-2", turnCount: 16, turnLimit: 20 }),
+      p3: makePause({ sourceRunId: "child-run-3", turnCount: 5 }),
+      p4: makePause({ sourceRunId: "child-run-4", turnCount: 3, turnLimit: 0 }),
+    });
+    act(() => {
+      root.render(<FleetRail threadId={PARENT_THREAD_ID} />);
+    });
+    const counts = container.querySelector("[data-wave-counts]")!;
+    expect(counts.querySelector("[data-wave-paused-count]")?.textContent).toBe("4 paused");
+    expect(counts.className).toContain("overflow-hidden");
+    expect(container.querySelectorAll("[data-fleet-paused-badge]")).toHaveLength(4);
+    const attentionTab = Array.from(container.querySelectorAll('[role="tab"]')).find((tab) =>
+      tab.textContent?.includes("Attention"),
+    );
+    expect(attentionTab?.textContent).toContain("4");
+    expect(container.querySelectorAll('button[aria-label^="Stop Seat "]')).toHaveLength(4);
+    const progress = Array.from(container.querySelectorAll("[data-turn-progress]"));
+    expect(
+      progress.map((node) => [node.textContent, node.getAttribute("data-turn-progress")]),
+    ).toEqual([
+      ["17/20 turns", "warn"],
+      ["16/20 turns", "ok"],
+    ]);
+  });
+
+  it("LiveChildInspector header shows the paused banner, turn progress and a Continue with follow-up prompt", async () => {
+    const resume = seedPaused({ p1: makePause({ turnCount: 20, turnLimit: 20 }) });
+    useCockpitStore.setState({
+      inspectedChild: {
+        target: {
+          key: "p1",
+          owningThreadId: PARENT_THREAD_ID,
+          subagentId: "sub-p1",
+          childThreadId: "p1",
+          origin: "app_owned",
+        },
+        activeThread: { ...createInitialActiveThreadState(), threadId: "p1" },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+    });
+    act(() => {
+      root.render(<LiveChildInspector />);
+    });
+    const header = container.querySelector("header")!;
+    expect(header.querySelector('[data-inspector-status-pill="true"]')?.textContent).toBe("Paused");
+    expect(header.querySelector('[data-turn-progress="warn"]')?.textContent).toBe("20/20 turns");
+    const banner = header.querySelector('[data-inspector-paused-banner="true"]')!;
+    expect(banner.textContent).toContain("Audited 4 of 6 handlers");
+    act(() => {
+      setNativeValue(
+        banner.querySelector<HTMLInputElement>('input[aria-label="Continue follow-up prompt"]')!,
+        "Finish ws.ts first",
+      );
+    });
+    await act(async () => {
+      findButton(banner, "Continue")!.click();
+      await Promise.resolve();
+    });
+    expect(resume).toHaveBeenCalledWith(
+      PARENT_THREAD_ID,
+      "sub-p1",
+      "child-run-1",
+      "Finish ws.ts first",
+    );
+  });
+
+  it("DelegationWaveCard shows paused seats with Continue and the wave run ledger", async () => {
+    const ledger: WireRunLedgerRollup = {
+      runs: 6,
+      wallMs: 134_000,
+      turnCount: 40,
+      inputTokens: 40_000,
+      cachedInputTokens: 10_000,
+      outputTokens: 1_200,
+      usageStatus: "complete",
+      pausedCount: 1,
+      ackRuns: 0,
+    };
+    const resume = seedPaused(
+      { p1: makePause() },
+      { waveRunLedgers: { [PARENT_WAVE_ID]: ledger } },
+    );
+    const [wave] = groupFleetAgentsByWave(
+      selectThreadFleet(useCockpitStore.getState(), PARENT_THREAD_ID),
+    );
+    act(() => {
+      root.render(
+        <DelegationWaveCard threadId={PARENT_THREAD_ID} wave={wave!} fleetVisible={false} />,
+      );
+    });
+    expect(container.querySelector("[data-wave-run-ledger]")?.textContent).toBe(
+      "6 runs · 2m 14s · 41.2k tok · 1 paused",
+    );
+    const row = container.querySelector('[data-wave-child-key="p1"]')!;
+    expect(row.querySelector("[data-wave-paused-badge]")?.textContent).toBe("Paused");
+    await act(async () => {
+      findButton(row, "Continue")!.click();
+      await Promise.resolve();
+    });
+    expect(resume).toHaveBeenCalledWith(PARENT_THREAD_ID, "sub-p1", "child-run-1", "");
   });
 });

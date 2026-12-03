@@ -52,6 +52,7 @@ import {
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
+import { events, turnItemFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(layerTestSubagentActivity),
@@ -700,15 +701,11 @@ it("reads a child's removed verify gate item as a plain tool item across text pa
     consecutiveFailures: 0,
     maxConsecutiveFailures: 3,
   };
-  const item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }> = {
+  const item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }> = turnItemFixture({
     id: receipt.itemId,
     threadId: childThreadId,
     runId: childRunId,
     nodeId: null,
-    providerThreadId: null,
-    providerTurnId: null,
-    nativeItemRef: null,
-    parentItemId: null,
     ordinal: 0,
     status: "completed",
     title: "ci",
@@ -719,7 +716,7 @@ it("reads a child's removed verify gate item as a plain tool item across text pa
     toolName: "hobotnica_verify_gate",
     input: { gate: "ci" },
     output: result,
-  };
+  });
   let deleted = false;
   let timelineReads = 0;
   const services = Layer.mergeAll(
@@ -1652,13 +1649,12 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
                       ({
                         sequence: 1,
                         commandId: null,
-                        event: {
-                          id: EventId.make("secret-request-steer"),
-                          type: "run.updated",
+                        event: events.runUpdated({
+                          id: "secret-request-steer",
                           threadId: parentThreadId,
                           occurredAt: now,
                           payload: projection().runs[0]!,
-                        },
+                        }),
                       }) as const,
                   ),
                 ),

@@ -16,6 +16,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { acpSelectionTransition } from "@hobotnica/provider-core/server/selectionTransition";
 import * as ProviderSwitch from "./ProviderSwitchService.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { providerThreadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const currentInstanceId = ProviderInstanceId.make("codex_primary");
@@ -169,27 +170,20 @@ function deadNativeThreadProjection(
     },
     providerSessions: [{ ...deadSessionRecord("dead_session", status), capabilities }],
     providerThreads: [
-      {
+      providerThreadFixture({
         id: ProviderThreadId.make("provider-thread:native"),
         driver,
         providerInstanceId: currentInstanceId,
         providerSessionId: ProviderSessionId.make("dead_session"),
         appThreadId: thread.thread.id,
-        ownerNodeId: null,
         nativeThreadRef: {
           driver,
           nativeId: "native-thread:abc",
           strength: "strong",
         },
-        nativeConversationHeadRef: null,
         status: "idle",
-        firstRunOrdinal: null,
-        lastRunOrdinal: null,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-      },
+      }),
     ],
   } as OrchestrationV2ThreadProjection;
 }

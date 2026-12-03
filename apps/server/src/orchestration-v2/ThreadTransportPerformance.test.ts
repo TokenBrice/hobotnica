@@ -29,6 +29,7 @@ import {
   THREAD_HISTORY_PAGE_POLICY,
 } from "./threadHistoryPaging.ts";
 import { projectDomainEventForWire } from "./WireProjection.ts";
+import { events, turnItemFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const OUTPUT_BYTES_PER_ROW = 8_192;
 const NOW = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
@@ -57,16 +58,12 @@ function encodedThreadStreamChunkBytes(value: OrchestrationV2ThreadStreamItem): 
 function makeCommandItem(
   index: number,
 ): Extract<OrchestrationV2TurnItem, { type: "command_execution" }> {
-  return {
+  return turnItemFixture({
     id: TurnItemId.make(`item-${index}`),
     type: "command_execution",
     threadId: THREAD_ID,
     runId: null,
     nodeId: null,
-    providerThreadId: null,
-    providerTurnId: null,
-    nativeItemRef: null,
-    parentItemId: null,
     ordinal: index + 1,
     status: "completed",
     title: `Command ${index}`,
@@ -76,17 +73,16 @@ function makeCommandItem(
     startedAt: NOW,
     completedAt: NOW,
     updatedAt: NOW,
-  };
+  });
 }
 
 function makeTurnItemEvent(item: OrchestrationV2TurnItem): OrchestrationV2DomainEvent {
-  return {
-    id: EventId.make(`event-${item.id}`),
-    type: "turn-item.updated",
+  return events.turnItemUpdated({
+    id: `event-${item.id}`,
     threadId: THREAD_ID,
     occurredAt: NOW,
     payload: item,
-  };
+  });
 }
 
 describe("thread transport payload budget", () => {

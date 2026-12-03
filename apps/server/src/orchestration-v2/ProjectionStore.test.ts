@@ -65,6 +65,15 @@ import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
+import {
+  events as testEvents,
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+  subagentFixture,
+  threadFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 declare module "node:sqlite" {
   interface StatementSync {
@@ -180,55 +189,31 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
   const threadId = ThreadId.make(`thread:${suffix}:rolled-back`);
   const runId = RunId.make(`run:${suffix}:rolled-back`);
   const rootNodeId = NodeId.make(`node:${suffix}:rolled-back`);
-  const run = {
+  const run = runFixture({
     id: runId,
     threadId,
-    ordinal: 1,
     providerInstanceId,
     modelSelection,
-    providerThreadId: null,
     userMessageId: MessageId.make(`message:${suffix}:rolled-back`),
     rootNodeId,
-    activeAttemptId: null,
     status: "running" as const,
     requestedAt: now,
     startedAt: now,
-    completedAt: null,
-    contextHandoffId: null,
-  };
+  });
 
   yield* projectionStore.apply({
     id: EventId.make(`event:${suffix}:thread-created`),
     type: "thread.created",
     threadId,
     occurredAt: now,
-    payload: {
-      createdBy: "user",
-      creationSource: "web",
+    payload: threadFixture({
       id: threadId,
       projectId: ProjectId.make(`project:${suffix}`),
       title: "Rolled-back recovery candidate",
       providerInstanceId,
       modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: threadId,
-      },
-      forkedFrom: null,
       createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
+    }),
   });
   yield* projectionStore.apply({
     id: EventId.make(`event:${suffix}:run-created`),
@@ -249,15 +234,11 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
     nodeId: rootNodeId,
     driver,
     occurredAt: now,
-    payload: {
+    payload: turnItemFixture({
       id: TurnItemId.make(`item:${suffix}:rolled-back`),
       threadId,
       runId,
       nodeId: rootNodeId,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
       ordinal: 1,
       status: "running",
       title: "abandoned command",
@@ -266,7 +247,7 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
       updatedAt: now,
       type: "command_execution",
       input: "sleep 60",
-    },
+    }),
   });
   yield* projectionStore.apply({
     id: EventId.make(`event:${suffix}:run-rolled-back`),
@@ -336,14 +317,13 @@ it.effect("inherits the recorded checkpoint fork membership when run 3 executes 
       };
       yield* events.append({
         events: [
-          {
-            id: EventId.make(`event:${forkId}`),
-            type: "thread.created",
+          testEvents.threadCreated({
+            id: `event:${forkId}`,
             threadId: forkId,
             occurredAt: now,
             forkSourceRunIds: runIds,
             payload: fork,
-          },
+          }),
         ],
       });
       const [recorded] = yield* events.read({ threadId: forkId }).pipe(Stream.runCollect);
@@ -404,7 +384,7 @@ it.effect("settles a rewound delegate with an open parent and omits the disposed
       threadId: parentId,
       nodeId: id,
       occurredAt: now,
-      payload: {
+      payload: subagentFixture({
         id,
         threadId: parentId,
         runId: parent.runs[0]!.id,
@@ -413,19 +393,15 @@ it.effect("settles a rewound delegate with an open parent and omits the disposed
         createdBy: "agent",
         driver,
         providerInstanceId,
-        providerThreadId: null,
         childThreadId: childId,
-        nativeTaskRef: null,
         prompt: "Check the changes",
         title: "Rewound delegate",
-        model: null,
         status: "rolled_back",
         completionDelivery: { state: "disposed", observedByRunId: null },
-        result: null,
         startedAt: now,
         completedAt: now,
         updatedAt: now,
-      },
+      }),
     });
     assert.lengthOf(yield* store.getSettlementCandidates(childId), 1);
     assert.deepEqual(
@@ -462,20 +438,12 @@ it.effect("routes full projection reads to readers and retains uncommitted write
       type: "message.updated",
       threadId,
       occurredAt: parent.thread.createdAt,
-      payload: {
+      payload: messageFixture({
         id: messageId,
         threadId,
-        runId: null,
-        nodeId: null,
-        role: "user",
         text: "Committed message",
-        attachments: [],
-        streaming: false,
-        createdBy: "user",
-        creationSource: "web",
         createdAt: parent.thread.createdAt,
-        updatedAt: parent.thread.createdAt,
-      },
+      }),
     });
     const { queries, trace } = traceSqlRouting();
     yield* store.getAgentAwarenessSnapshot().pipe(trace);
@@ -740,7 +708,7 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
         driver,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
           ordinal,
@@ -749,13 +717,11 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
           providerThreadId: selected,
           userMessageId: MessageId.make(`message:idle-compaction:${ordinal}`),
           rootNodeId: nodeId,
-          activeAttemptId: null,
           status,
           requestedAt: now,
           startedAt: status === "cancelled" ? null : now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
     }
     for (const [id, providerThreadId, ordinal, usageAt] of [
@@ -1343,23 +1309,14 @@ it.effect("a compacted thread reads every run, but records and prompts only for 
         type: "provider-thread.updated",
         threadId,
         occurredAt: created,
-        payload: {
+        payload: providerThreadFixture({
           id,
           appThreadId,
           driver,
           providerInstanceId,
-          providerSessionId: null,
-          ownerNodeId: null,
-          nativeThreadRef: null,
-          nativeConversationHeadRef: null,
-          lastRunOrdinal: null,
-          handoffIds: [],
-          forkedFrom: null,
           status: "idle",
-          firstRunOrdinal: null,
           createdAt: created,
-          updatedAt: created,
-        },
+        }),
       });
     yield* addProviderThread(providerThreadId, threadId);
     for (const [name, ordinal, delivery] of [
@@ -1765,20 +1722,13 @@ it.effect("shells flag a latest run triggered by a provider background wake", ()
           type: "message.updated",
           threadId,
           occurredAt: at,
-          payload: {
+          payload: messageFixture({
             id: MessageId.make("message:background-wake:steered:follow-up"),
             threadId,
             runId: RunId.make("run:background-wake:steered"),
-            nodeId: null,
-            createdBy: "user",
-            creationSource: "web",
-            role: "user",
             text: "also fix X",
-            attachments: [],
-            streaming: false,
             createdAt: at,
-            updatedAt: at,
-          },
+          }),
         });
       }
       const shells = [
@@ -2054,27 +2004,20 @@ it.effect("SQL shells use the latest subagent owner for duplicate provider-threa
         type: "provider-thread.updated",
         threadId: appThreadId,
         occurredAt: at,
-        payload: {
+        payload: providerThreadFixture({
           id: providerThreadId,
           driver,
           providerInstanceId: owner,
-          providerSessionId: null,
           appThreadId,
-          ownerNodeId: null,
-          nativeThreadRef: null,
-          nativeConversationHeadRef: null,
           status: "idle",
           firstRunOrdinal: 1,
           lastRunOrdinal: 1,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: at,
-          updatedAt: at,
           pendingBackgroundTasks:
             owner === otherInstanceId
               ? [{ taskId: nativeTaskId, kind: "subagent", description: "Review" }]
               : [],
-        },
+        }),
       });
     }
     yield* store.apply({
@@ -2203,33 +2146,14 @@ const addOrphanedRecoveryCandidate = Effect.fn("addOrphanedRecoveryCandidate")(f
     type: "thread.created",
     threadId,
     occurredAt: now,
-    payload: {
-      createdBy: "user",
-      creationSource: "web",
+    payload: threadFixture({
       id: threadId,
       projectId: ProjectId.make(`project:${suffix}`),
       title: "Orphaned recovery candidate",
       providerInstanceId,
       modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: threadId,
-      },
-      forkedFrom: null,
       createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
+    }),
   });
   yield* projectionStore.apply({
     id: EventId.make(`event:${suffix}:item-running`),
@@ -2239,15 +2163,11 @@ const addOrphanedRecoveryCandidate = Effect.fn("addOrphanedRecoveryCandidate")(f
     nodeId: rootNodeId,
     driver,
     occurredAt: now,
-    payload: {
+    payload: turnItemFixture({
       id: TurnItemId.make(`item:${suffix}:orphaned`),
       threadId,
       runId,
       nodeId: rootNodeId,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
       ordinal: 1,
       status: "running",
       title: "orphaned command",
@@ -2256,7 +2176,7 @@ const addOrphanedRecoveryCandidate = Effect.fn("addOrphanedRecoveryCandidate")(f
       updatedAt: now,
       type: "command_execution",
       input: "sleep 60",
-    },
+    }),
   });
 
   return threadId;
@@ -2296,7 +2216,7 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
   const now = yield* DateTime.now;
   const create = (id: string, input: { worktreePath: string | null; archived?: boolean }) => {
     const threadId = ThreadId.make(id);
-    const thread = {
+    const thread = threadFixture({
       createdBy: "user" as const,
       creationSource: "web" as const,
       id: threadId,
@@ -2308,17 +2228,9 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       interactionMode: "default" as const,
       branch: input.worktreePath === null ? null : id,
       worktreePath: input.worktreePath,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
       createdAt: now,
-      updatedAt: now,
       archivedAt: input.archived === true ? now : null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    };
+    });
     return store
       .apply({
         id: EventId.make(`event:${id}:created`),
@@ -2523,16 +2435,12 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
       nodeId: id,
       driver,
       occurredAt: now,
-      payload: {
+      payload: turnItemFixture({
         id: TurnItemId.make(`item:settled-subagents:${name}`),
         type: "subagent",
         threadId,
         runId: run.id,
         nodeId: id,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 100 + index,
         status: status === "running" ? "running" : "completed",
         title: name,
@@ -2546,7 +2454,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
         childThreadId,
         prompt: "Do the work",
         result: null,
-      },
+      }),
     });
     yield* store.apply({
       id: EventId.make(`event:settled-subagents:${name}`),
@@ -2614,24 +2522,15 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
       type: "provider-thread.updated",
       threadId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: ProviderThreadId.make(`provider-thread:settled-subagents:${name}`),
         appThreadId: ThreadId.make(`thread:settled-subagents:child:${name}`),
         driver,
-        providerInstanceId,
-        // One settled task ran in a provider session this thread also uses.
+        providerInstanceId, // One settled task ran in a provider session this thread also uses.
         providerSessionId: name === "acknowledged" ? sharedSessionId : null,
-        ownerNodeId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
-        lastRunOrdinal: null,
-        handoffIds: [],
-        forkedFrom: null,
         status: "idle",
-        firstRunOrdinal: null,
         createdAt: now,
-        updatedAt: now,
-      },
+      }),
     });
   }
   yield* sql`INSERT INTO orchestration_v2_projection_provider_session_bindings
@@ -2748,7 +2647,7 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const createdAt = DateTime.makeUnsafe("2026-10-06T14:00:00.000Z");
   const threadId = ThreadId.make("thread:background-updates");
-  const thread = {
+  const thread = threadFixture({
     createdBy: "user" as const,
     creationSource: "web" as const,
     id: threadId,
@@ -2758,19 +2657,8 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
     modelSelection,
     runtimeMode: "full-access" as const,
     interactionMode: "default" as const,
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-    forkedFrom: null,
     createdAt,
-    updatedAt: createdAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
   yield* store.apply({
     id: EventId.make("event:background-updates:created"),
     type: "thread.created",
@@ -2891,7 +2779,7 @@ const runlessNativeSubagentNeedsRecovery = Effect.gen(function* () {
       driver,
       providerInstanceId,
       occurredAt: now,
-      payload: {
+      payload: subagentFixture({
         id,
         threadId,
         runId: null,
@@ -2900,18 +2788,14 @@ const runlessNativeSubagentNeedsRecovery = Effect.gen(function* () {
         createdBy: "agent",
         driver,
         providerInstanceId,
-        providerThreadId: null,
-        childThreadId: null,
         nativeTaskRef: { driver, nativeId: "runless-native", strength: "strong" },
         prompt: "Do the work",
         title: "Workflow member",
-        model: null,
         status,
-        result: null,
         startedAt: now,
         completedAt: status === "completed" ? now : null,
         updatedAt: now,
-      },
+      }),
     });
     assert.equal(
       (yield* store.getRecoveryThreadIds("runtime")).includes(threadId),
@@ -2934,7 +2818,7 @@ const subagentRecordsSelectById = Effect.gen(function* () {
       driver,
       providerInstanceId,
       occurredAt: now,
-      payload: {
+      payload: subagentFixture({
         id,
         threadId,
         runId: null,
@@ -2943,18 +2827,12 @@ const subagentRecordsSelectById = Effect.gen(function* () {
         createdBy: "agent",
         driver,
         providerInstanceId,
-        providerThreadId: null,
-        childThreadId: null,
-        nativeTaskRef: null,
         prompt: "Do the work",
         title: "Delegated task",
-        model: null,
         status: "running",
-        result: null,
         startedAt: now,
-        completedAt: null,
         updatedAt: now,
-      },
+      }),
     });
   }
   const read = (subagentIds?: ReadonlyArray<NodeId>) =>
@@ -2974,29 +2852,14 @@ const recordsThreadCreated = (threadId: ThreadId) =>
     threadId,
     providerInstanceId,
     occurredAt: recordsAt(0),
-    payload: {
-      createdBy: "user",
-      creationSource: "web",
+    payload: threadFixture({
       id: threadId,
       projectId: ProjectId.make("project:records"),
       title: threadId,
       providerInstanceId,
       modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
       createdAt: recordsAt(0),
-      updatedAt: recordsAt(0),
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
+    }),
   }) as never;
 
 const snapshotsReadDeletedThreadAsMissing = Effect.gen(function* () {
@@ -3080,7 +2943,7 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
       type: "message.updated",
       threadId,
       occurredAt: recordsAt(second),
-      payload: {
+      payload: messageFixture({
         createdBy: role === "user" ? "user" : "agent",
         creationSource: role === "user" ? "web" : "provider",
         id,
@@ -3089,11 +2952,8 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
         nodeId,
         role,
         text: `${name} ${role}`,
-        attachments: [],
-        streaming: false,
         createdAt: recordsAt(second),
-        updatedAt: recordsAt(second),
-      },
+      }),
     });
     const turnItem = (index: number, payload: object) => ({
       id: EventId.make(`event:item:${name}:${index}`),
@@ -3202,19 +3062,12 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
       type: "thread.created",
       threadId: input.threadId,
       occurredAt: now,
-      payload: {
-        createdBy: "user",
-        creationSource: "web",
+      payload: threadFixture({
         id: input.threadId,
         projectId: input.projectId,
         title: input.threadId,
         providerInstanceId,
         modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
         lineage:
           input.forkedFromRunOf === undefined
             ? { parentThreadId: null, relationshipToParent: null, rootThreadId: input.threadId }
@@ -3228,13 +3081,8 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
             ? null
             : { type: "run", threadId: input.forkedFromRunOf, runId: sourceRunId },
         createdAt: now,
-        updatedAt: now,
         archivedAt: input.archived === true ? now : null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      },
+      }),
     });
 
   yield* createThread({ threadId: sourceThreadId, projectId: otherProjectId, archived: true });
@@ -3250,22 +3098,18 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
     nodeId: sourceNodeId,
     driver,
     occurredAt: now,
-    payload: {
+    payload: runFixture({
       id: sourceRunId,
       threadId: sourceThreadId,
-      ordinal: 1,
       providerInstanceId,
       modelSelection,
-      providerThreadId: null,
       userMessageId: MessageId.make(`message:${suffix}:source-user`),
       rootNodeId: sourceNodeId,
-      activeAttemptId: null,
       status: "completed",
       requestedAt: now,
       startedAt: now,
       completedAt: now,
-      contextHandoffId: null,
-    },
+    }),
   });
   yield* projectionStore.apply({
     id: EventId.make(`event:${suffix}:source-item`),
@@ -3273,18 +3117,13 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
     threadId: sourceThreadId,
     runId: sourceRunId,
     occurredAt: now,
-    payload: {
+    payload: turnItemFixture({
       id: TurnItemId.make(`turn-item:${suffix}:source`),
       threadId: sourceThreadId,
       runId: sourceRunId,
       nodeId: null,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
       ordinal: 1,
       status: "completed",
-      title: null,
       startedAt: now,
       completedAt: now,
       updatedAt: now,
@@ -3292,7 +3131,7 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
       messageId: MessageId.make(`message:${suffix}:source-assistant`),
       text: "Source answer",
       streaming: false,
-    },
+    }),
   });
 
   const unscoped = yield* projectionStore.getShellSnapshot();
@@ -3819,29 +3658,14 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
       type: "thread.created",
       threadId,
       occurredAt: now,
-      payload: {
-        createdBy: "user",
-        creationSource: "web",
+      payload: threadFixture({
         id: threadId,
         projectId: ProjectId.make("project:pending-request-window"),
         title: "Pending request window",
         providerInstanceId,
         modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      },
+      }),
     });
     let ordinal = 0;
     const itemBase = (runId: RunId, nodeId: NodeId, id: string) => ({
@@ -3884,22 +3708,19 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
         nodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
           ordinal: turn,
           providerInstanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: MessageId.make(`message:pending-request-window:${turn}`),
           rootNodeId: nodeId,
-          activeAttemptId: null,
           status: "completed",
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
       const items: Array<OrchestrationV2TurnItem> = [
         {
@@ -4037,29 +3858,14 @@ it.effect("SQL snapshot windows leave handoff bodies in SQLite without changing 
       type: "thread.created",
       threadId,
       occurredAt: now,
-      payload: {
-        createdBy: "user",
-        creationSource: "web",
+      payload: threadFixture({
         id: threadId,
         projectId: ProjectId.make("project:handoff-window"),
         title: "Handoff window",
         providerInstanceId,
         modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      },
+      }),
     });
     const providerThreadId = ProviderThreadId.make("provider-thread:handoff-window");
     const earlierItemId = TurnItemId.make("item:handoff-window:earlier");
@@ -4116,18 +3922,13 @@ it.effect("SQL snapshot windows leave handoff bodies in SQLite without changing 
       type: "turn-item.updated",
       threadId,
       occurredAt: now,
-      payload: {
+      payload: turnItemFixture({
         id: TurnItemId.make("item:handoff-window:handoff"),
         threadId,
         runId: null,
         nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 1,
         status: "completed",
-        title: null,
         startedAt: now,
         completedAt: now,
         updatedAt: now,
@@ -4138,7 +3939,7 @@ it.effect("SQL snapshot windows leave handoff bodies in SQLite without changing 
         fromProviderInstanceIds: [providerInstanceId],
         toProviderInstanceId: providerInstanceId,
         strategy: "full_thread_summary",
-      },
+      }),
     });
 
     const window = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 10 });
@@ -4205,29 +4006,14 @@ it.effect("lists every thread in the shell snapshot past SQLite's bound variable
       type: "thread.created",
       threadId: templateId,
       occurredAt: now,
-      payload: {
-        createdBy: "user",
-        creationSource: "web",
+      payload: threadFixture({
         id: templateId,
         projectId: ProjectId.make("project:many"),
         title: "Many",
         providerInstanceId,
         modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: templateId },
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      },
+      }),
     });
     const threadCount = 32_767;
     yield* sql`
@@ -4305,20 +4091,18 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               type: "message.updated",
               threadId,
               occurredAt: updatedAt,
-              payload: {
+              payload: messageFixture({
                 createdBy: "agent",
                 creationSource: "server",
                 id: messageId,
                 threadId,
                 runId,
-                nodeId: null,
                 role: "assistant",
                 text,
-                attachments: [],
                 streaming: true,
                 createdAt,
                 updatedAt,
-              },
+              }),
             });
             yield* store.apply({
               id: EventId.make("event:streamed-payload-parse:item"),
@@ -4326,15 +4110,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               threadId,
               runId,
               occurredAt: updatedAt,
-              payload: {
+              payload: turnItemFixture({
                 id: itemId,
                 threadId,
                 runId,
                 nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: 1,
                 type: "assistant_message",
                 status: "running",
@@ -4345,7 +4125,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
                 startedAt: createdAt,
                 completedAt: null,
                 updatedAt,
-              },
+              }),
             });
             return parse.mock.calls
               .filter(([json]) => typeof json === "string" && json.includes(text))
@@ -4480,29 +4260,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: threadId,
           projectId: ProjectId.make("project:provider-usage-reload"),
           title: "Provider usage reload",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
 
       const providerTurn = {
@@ -4673,29 +4438,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: threadId,
           projectId: ProjectId.make("project:bounded-sql-history"),
           title: "Bounded SQL history",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
 
       for (let ordinal = 1; ordinal <= 1_000; ordinal += 1) {
@@ -4773,20 +4523,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           type: "message.updated",
           threadId,
           occurredAt: now,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: messageFixture({
             id: MessageId.make(`message:bounded-sql-history:${ordinal}`),
             threadId,
             runId: RunId.make(`run:bounded-sql-history:${ordinal}`),
             nodeId: NodeId.make(`node:bounded-sql-history:${ordinal}`),
-            role: "user",
             text: `Turn ${ordinal}`,
-            attachments: [],
-            streaming: false,
             createdAt: now,
-            updatedAt: now,
-          },
+          }),
         });
       }
       const scopeId = CheckpointScopeId.make("scope:bounded-sql-history:root");
@@ -5050,7 +4794,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         driver,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: subagentFixture({
           id: subagentId,
           threadId,
           runId: RunId.make("run:bounded-sql-history:580"),
@@ -5059,9 +4803,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdBy: "agent",
           driver,
           providerInstanceId,
-          providerThreadId: null,
-          childThreadId: null,
-          nativeTaskRef: null,
           prompt: "Look",
           title: "Old child",
           model: "claude-haiku-4-5-20251001",
@@ -5070,7 +4811,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           startedAt: now,
           completedAt: now,
           updatedAt: now,
-        },
+        }),
       });
       assert.deepEqual(
         (yield* projectionStore.getThreadSnapshotWindow(threadId, { rowLimit: 76 })).projection
@@ -6438,29 +6179,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: threadId,
           projectId: ProjectId.make("project:open-question-window"),
           title: "Open question window",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       for (let ordinal = 10; ordinal <= 300; ordinal += 1) {
         const id = `turn-item:open-question-window:${ordinal}`;
@@ -6546,26 +6272,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         threadId,
         nodeId,
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           id: itemId,
           type: "user_input_request",
           threadId,
           runId: null,
           nodeId,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 5,
           status: "waiting",
-          title: null,
           startedAt: now,
           completedAt: null,
           updatedAt: now,
           requestId,
           responseMode: "message",
           questions: [{ id: "choice", header: "Choice", question: "Continue?", options: [] }],
-        },
+        }),
       });
 
       const questionRows = (snapshot: {
@@ -6610,29 +6331,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: threadId,
           projectId: ProjectId.make("project:paged-scrollback"),
           title: "Paged scrollback",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       yield* sql`
         INSERT INTO orchestration_v2_projection_runs (
@@ -6764,19 +6470,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId: forkThreadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: forkThreadId,
           projectId: ProjectId.make("project:paged-scrollback"),
           title: "Paged scrollback fork",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
           lineage: {
             parentThreadId: threadId,
             relationshipToParent: "fork",
@@ -6784,13 +6483,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           },
           forkedFrom: { type: "run", threadId, runId },
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       const forkPage = () =>
         projectionStore.getTimelinePage(forkThreadId, { view: "activity", limit: 1 });
@@ -6803,15 +6496,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         runId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           id: TurnItemId.make("turn-item:paged-scrollback:late"),
           threadId,
           runId,
           nodeId: null,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: itemCount,
           status: "completed",
           title: "late",
@@ -6820,7 +6509,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           updatedAt: now,
           type: "command_execution",
           input: "echo",
-        },
+        }),
       });
       assert.strictEqual((yield* forkPage()).totalItems, forkTotal + 1);
 
@@ -6969,29 +6658,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           type: "thread.created",
           threadId,
           occurredAt: now,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: threadFixture({
             id: threadId,
             projectId: ProjectId.make("project:window-equivalence"),
             title: "Window equivalence",
             providerInstanceId,
             modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         } satisfies Parameters<typeof projectionStore.apply>[0];
         yield* projectionStore.apply(created);
         // The last thread puts three things below a window: a user turn under a hidden queued
@@ -7318,29 +6992,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const projectId = ProjectId.make("project:bounded-provider-scope");
       const targetThreadId = ThreadId.make("thread:bounded-provider-scope:target");
       const unrelatedThreadId = ThreadId.make("thread:bounded-provider-scope:unrelated");
-      const makeThread = (threadId: ThreadId) => ({
-        createdBy: "user" as const,
-        creationSource: "web" as const,
-        id: threadId,
-        projectId,
-        title: String(threadId),
-        providerInstanceId,
-        modelSelection,
-        runtimeMode: "full-access" as const,
-        interactionMode: "default" as const,
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-        forkedFrom: null,
-        createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      });
+      const makeThread = (threadId: ThreadId) =>
+        threadFixture({
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          id: threadId,
+          projectId,
+          title: String(threadId),
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          createdAt: now,
+        });
       for (const threadId of [targetThreadId, unrelatedThreadId]) {
         yield* projectionStore.apply({
           id: EventId.make(`event:bounded-provider-scope:thread:${threadId}`),
@@ -7376,23 +7040,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           threadId,
           driver,
           occurredAt: now,
-          payload: {
+          payload: providerThreadFixture({
             id: providerThreadId,
             driver,
             providerInstanceId,
             providerSessionId: sessionId,
             appThreadId: threadId,
-            ownerNodeId: null,
-            nativeThreadRef: null,
-            nativeConversationHeadRef: null,
             status: "active",
-            firstRunOrdinal: null,
-            lastRunOrdinal: null,
-            handoffIds: [],
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-          },
+          }),
         });
       }
 
@@ -7424,29 +7080,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: threadId,
           projectId,
           title: "Provider history",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       const providerThreads = [
         { suffix: "codex", instanceId: providerInstanceId, ownerNodeId: null, seconds: 0 },
@@ -7467,23 +7108,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           threadId,
           driver: providerThread.instanceId === claudeInstanceId ? claudeDriver : driver,
           occurredAt: createdAt,
-          payload: {
+          payload: providerThreadFixture({
             id: ProviderThreadId.make(`provider-thread:provider-history:${providerThread.suffix}`),
             driver: providerThread.instanceId === claudeInstanceId ? claudeDriver : driver,
             providerInstanceId: providerThread.instanceId,
-            providerSessionId: null,
             appThreadId: threadId,
             ownerNodeId: providerThread.ownerNodeId,
-            nativeThreadRef: null,
-            nativeConversationHeadRef: null,
             status: "idle",
-            firstRunOrdinal: null,
-            lastRunOrdinal: null,
-            handoffIds: [],
-            forkedFrom: null,
             createdAt,
-            updatedAt: createdAt,
-          },
+          }),
         });
       }
 
@@ -7504,29 +7137,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: threadId,
           projectId: ProjectId.make("project:provider-goal"),
           title: "Provider goal",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       const applyProviderThread = (
         suffix: string,
@@ -7539,24 +7157,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           threadId,
           driver,
           occurredAt: DateTime.add(now, { seconds }),
-          payload: {
+          payload: providerThreadFixture({
             id: ProviderThreadId.make(`provider-thread:provider-goal:${suffix}`),
             driver,
             providerInstanceId,
-            providerSessionId: null,
             appThreadId: threadId,
-            ownerNodeId: null,
-            nativeThreadRef: null,
-            nativeConversationHeadRef: null,
             status: "idle",
-            firstRunOrdinal: null,
-            lastRunOrdinal: null,
-            handoffIds: [],
-            forkedFrom: null,
             goal,
             createdAt: now,
             updatedAt: DateTime.add(now, { seconds }),
-          },
+          }),
         });
       const shellGoal = Effect.map(
         projectionStore.getShellSnapshot(),
@@ -7584,29 +7194,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           type: "thread.created",
           threadId,
           occurredAt: now,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: threadFixture({
             id: threadId,
             projectId: ProjectId.make("project:shell-read"),
             title: "Shell read",
             providerInstanceId,
             modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
             worktreePath,
-            activeProviderThreadId: null,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         });
       const readThreadId = ThreadId.make("thread:shell-read:before");
       const laterThreadId = ThreadId.make("thread:shell-read:after");
@@ -7886,29 +7482,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           type: "thread.created",
           threadId: id,
           occurredAt: now,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: threadFixture({
             id,
             projectId: ProjectId.make("project:turn-start-items"),
             title: id,
             providerInstanceId,
             modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         });
       }
       for (const [ordinal, runId] of [selectedRunId, emptyRunId, siblingRunId].entries()) {
@@ -8093,20 +7674,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             type: "message.updated",
             threadId,
             occurredAt: created,
-            payload: {
+            payload: messageFixture({
               id: MessageId.make(id),
               threadId,
-              runId: null,
-              nodeId: null,
               role,
               text,
-              attachments: [],
-              streaming: false,
-              createdBy: "user",
-              creationSource: "web",
               createdAt: DateTime.add(created, { minutes }),
-              updatedAt: DateTime.add(created, { minutes }),
-            },
+            }),
           });
         yield* message("message:turn-start-commands:rolled-back", "user", "Own prompt", 5);
         yield* message("message:turn-start-commands:compact", "user", "\u00a0 /Compact\n", 1);
@@ -8175,7 +7749,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           driver,
           providerInstanceId,
           occurredAt: created,
-          payload: {
+          payload: subagentFixture({
             id: nativeId,
             threadId,
             runId,
@@ -8187,16 +7761,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             createdBy: "agent",
             driver,
             providerInstanceId,
-            providerThreadId: null,
-            childThreadId: null,
-            nativeTaskRef: null,
             prompt: "Do the work",
             title: "native",
-            model: null,
             completionDelivery: { state: "delivered", observedByRunId: null },
-            result: null,
             updatedAt: created,
-          },
+          }),
         });
         yield* sql`
         INSERT INTO orchestration_v2_projection_subagents (
@@ -8281,29 +7850,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             type: "thread.created",
             threadId,
             occurredAt: now,
-            payload: {
-              createdBy: "user",
-              creationSource: "web",
+            payload: threadFixture({
               id: threadId,
               projectId,
               title: threadId,
               providerInstanceId,
               modelSelection,
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              branch: null,
-              worktreePath: null,
-              activeProviderThreadId: null,
-              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-              forkedFrom: null,
               createdAt: now,
-              updatedAt: now,
-              archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
-              lastVisitedAt: null,
-              deletedAt: null,
-            },
+            }),
           });
         }
         let runWrites = 0;
@@ -8325,22 +7879,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               nodeId: rootNodeId,
               driver,
               occurredAt: now,
-              payload: {
+              payload: runFixture({
                 id: runId,
                 threadId,
                 ordinal,
                 providerInstanceId,
                 modelSelection,
-                providerThreadId: null,
                 userMessageId: MessageId.make(`message:shell-item-counts:${suffix}:user`),
                 rootNodeId,
-                activeAttemptId: null,
                 status: rolledBack ? "rolled_back" : "completed",
                 requestedAt: now,
                 startedAt: now,
                 completedAt: now,
-                contextHandoffId: null,
-              },
+              }),
             })
             .pipe(Effect.as(runId));
         };
@@ -8356,18 +7907,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             threadId,
             ...(runId === null ? {} : { runId }),
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               id: TurnItemId.make(`turn-item:shell-item-counts:${ordinal}`),
               threadId,
               runId,
               nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal,
               status: "completed",
-              title: null,
               startedAt: now,
               completedAt: now,
               updatedAt: now,
@@ -8375,7 +7921,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               messageId: MessageId.make(`message:shell-item-counts:${ordinal}`),
               text: `item ${ordinal}`,
               streaming: false,
-            },
+            }),
           });
         };
 
@@ -8437,7 +7983,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const markedUnreadOccurredAt = DateTime.add(createdAt, { seconds: 2 });
       const threadId = ThreadId.make("thread:projection-read-state");
       const projectId = ProjectId.make("project:projection-read-state");
-      const thread = {
+      const thread = threadFixture({
         createdBy: "user" as const,
         creationSource: "web" as const,
         id: threadId,
@@ -8447,23 +7993,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         modelSelection,
         runtimeMode: "full-access" as const,
         interactionMode: "default" as const,
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: {
-          parentThreadId: null,
-          relationshipToParent: null,
-          rootThreadId: threadId,
-        },
-        forkedFrom: null,
         createdAt,
-        updatedAt: createdAt,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      };
+      });
 
       yield* projectionStore.apply({
         id: EventId.make("event:projection-read-state:created"),
@@ -8506,7 +8037,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const threadId = ThreadId.make("thread:projection-activity");
       const runId = RunId.make("run:projection-activity");
       const rootNodeId = NodeId.make("node:projection-activity");
-      const thread = {
+      const thread = threadFixture({
         createdBy: "user" as const,
         creationSource: "web" as const,
         id: threadId,
@@ -8517,22 +8048,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         runtimeMode: "full-access" as const,
         interactionMode: "default" as const,
         branch: "feature/activity",
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: {
-          parentThreadId: null,
-          relationshipToParent: null,
-          rootThreadId: threadId,
-        },
-        forkedFrom: null,
         createdAt,
-        updatedAt: createdAt,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: createdAt,
-        deletedAt: null,
-      };
+      });
 
       yield* projectionStore.apply({
         id: EventId.make("event:projection-activity:created"),
@@ -8554,22 +8072,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           driver,
           providerInstanceId,
           occurredAt: runOccurredAt,
-          payload: {
+          payload: runFixture({
             id: runId,
             threadId,
-            ordinal: 1,
             providerInstanceId,
             modelSelection,
-            providerThreadId: null,
             userMessageId: MessageId.make("message:projection-activity"),
             rootNodeId,
-            activeAttemptId: null,
             status: "running" as const,
             requestedAt: runOccurredAt,
             startedAt: runOccurredAt,
-            completedAt: null,
-            contextHandoffId: null,
-          },
+          }),
         })
         .pipe(Effect.withTracer(tracer));
       assert.isEmpty(
@@ -8599,7 +8112,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const runId = RunId.make("run:projection-delegated-completion");
       const rootNodeId = NodeId.make("node:projection-delegated-completion-root");
       const taskId = NodeId.make("node:projection-delegated-completion-task");
-      const thread = {
+      const thread = threadFixture({
         createdBy: "user" as const,
         creationSource: "web" as const,
         id: threadId,
@@ -8609,45 +8122,25 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         modelSelection,
         runtimeMode: "full-access" as const,
         interactionMode: "default" as const,
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: {
-          parentThreadId: null,
-          relationshipToParent: null,
-          rootThreadId: threadId,
-        },
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      };
-      const run = {
+      });
+      const run = runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId,
         modelSelection,
-        providerThreadId: null,
         userMessageId: MessageId.make("message:projection-delegated-completion"),
         rootNodeId,
-        activeAttemptId: null,
         status: "running" as const,
         requestedAt: now,
         startedAt: now,
-        completedAt: null,
-        contextHandoffId: null,
         delegatedCompletion: {
           disposition: "stopped" as const,
           nextGeneration: 2,
           delivery: null,
         },
-      };
-      const task = {
+      });
+      const task = subagentFixture({
         id: taskId,
         threadId,
         runId,
@@ -8656,23 +8149,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         createdBy: "agent" as const,
         driver,
         providerInstanceId,
-        providerThreadId: null,
-        childThreadId: null,
-        nativeTaskRef: null,
         prompt: "Inspect the stop barrier.",
-        title: null,
-        model: null,
         completionWake: "always" as const,
         completionDelivery: {
           state: "disposed" as const,
           observedByRunId: null,
         },
         status: "running" as const,
-        result: null,
         startedAt: now,
-        completedAt: null,
         updatedAt: now,
-      };
+      });
 
       yield* projectionStore.apply({
         id: EventId.make("event:projection-delegated-completion:thread"),
@@ -8785,29 +8271,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           type: "thread.created",
           threadId,
           occurredAt: now,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: threadFixture({
             id: threadId,
             projectId: ProjectId.make("project:projection-shell-silent"),
             title: "Idle compaction",
             providerInstanceId,
             modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         });
         yield* projectionStore.apply({
           id: EventId.make(`event:projection-shell-silent:${key}:message`),
@@ -8838,22 +8309,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           nodeId: NodeId.make(`node:projection-shell-silent:${key}`),
           driver,
           occurredAt: now,
-          payload: {
+          payload: runFixture({
             id: runId,
             threadId,
-            ordinal: 1,
             providerInstanceId,
             modelSelection,
-            providerThreadId: null,
             userMessageId: messageId,
-            rootNodeId: null,
-            activeAttemptId: null,
             status: "running",
             requestedAt: now,
             startedAt: now,
-            completedAt: null,
-            contextHandoffId: null,
-          },
+          }),
         });
 
         const presented = Effect.gen(function* () {
@@ -8933,15 +8398,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           threadId,
           runId,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make(`item:projection-shell-silent:${key}:compaction`),
             threadId,
             runId,
             nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             type: "compaction",
             driver,
@@ -8951,7 +8412,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             startedAt: now,
             completedAt: now,
             updatedAt: now,
-          },
+          }),
         });
         // A failure needs the user, so it surfaces even though its prompt stays hidden.
         assert.deepStrictEqual(
@@ -8971,55 +8432,31 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const projectId = ProjectId.make("project:projection-shell-interruptible");
       const runId = RunId.make("run:projection-shell-interruptible");
       const rootNodeId = NodeId.make("node:projection-shell-interruptible");
-      const run = {
+      const run = runFixture({
         id: runId,
         threadId,
-        ordinal: 1,
         providerInstanceId,
         modelSelection,
-        providerThreadId: null,
         userMessageId: MessageId.make("message:projection-shell-interruptible"),
         rootNodeId,
-        activeAttemptId: null,
         status: "running" as const,
         requestedAt: now,
         startedAt: now,
-        completedAt: null,
-        contextHandoffId: null,
-      };
+      });
 
       yield* projectionStore.apply({
         id: EventId.make("event:projection-shell-interruptible:thread"),
         type: "thread.created",
         threadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: threadId,
           projectId,
           title: "Interruptible shell run",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: {
-            parentThreadId: null,
-            relationshipToParent: null,
-            rootThreadId: threadId,
-          },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-shell-interruptible:running"),
@@ -9252,33 +8689,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const rolledBackThreadId = yield* addRolledBackRecoveryCandidate("recovery-candidates");
       const orphanedThreadId = yield* addOrphanedRecoveryCandidate("recovery-candidates");
       const projectId = ProjectId.make("project:recovery-candidates");
-      const makeThread = (threadId: ThreadId) => ({
-        createdBy: "user" as const,
-        creationSource: "web" as const,
-        id: threadId,
-        projectId,
-        title: "Recovery candidate",
-        providerInstanceId,
-        modelSelection,
-        runtimeMode: "full-access" as const,
-        interactionMode: "default" as const,
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: {
-          parentThreadId: null,
-          relationshipToParent: null,
-          rootThreadId: threadId,
-        },
-        forkedFrom: null,
-        createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      });
+      const makeThread = (threadId: ThreadId) =>
+        threadFixture({
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          id: threadId,
+          projectId,
+          title: "Recovery candidate",
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          createdAt: now,
+        });
 
       for (const threadId of [settledThreadId, runningThreadId, memberThreadId, childThreadId]) {
         yield* projectionStore.apply({
@@ -9301,22 +8724,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         driver,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId: runningThreadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: MessageId.make("message:recovery-candidates:running"),
           rootNodeId,
-          activeAttemptId: null,
           status: "running",
           requestedAt: now,
           startedAt: now,
-          completedAt: null,
-          contextHandoffId: null,
-        },
+        }),
       });
 
       const memberId = NodeId.make("node:recovery-candidates:member");
@@ -9347,7 +8765,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         driver,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: subagentFixture({
           id: memberId,
           threadId: memberThreadId,
           runId: null,
@@ -9356,18 +8774,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdBy: "agent",
           driver,
           providerInstanceId,
-          providerThreadId: null,
           childThreadId,
           nativeTaskRef,
           prompt: "Do the work",
           title: "Member",
-          model: null,
           status: "running",
-          result: null,
           startedAt: now,
-          completedAt: null,
           updatedAt: now,
-        },
+        }),
       });
       for (const [threadId, node] of [
         [memberThreadId, memberNode],
@@ -9582,20 +8996,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: NodeId.make("node:limit-shell:cancelled-queued"),
         driver,
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           createdBy: "user",
           creationSource: "web",
           id: TurnItemId.make("limit-shell:cancelled-queued-message"),
           threadId,
           runId: cancelledRunId,
           nodeId: NodeId.make("node:limit-shell:cancelled-queued"),
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 3,
           status: "completed",
-          title: null,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -9604,7 +9013,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           inputIntent: "turn_start",
           text: "cancelled before the provider started",
           attachments: [],
-        },
+        }),
       });
       yield* assertSummary("Plan limit reached.", "usage_limit");
       const aheadRunId = RunId.make("run:limit-shell:ran-ahead");
@@ -9874,22 +9283,18 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const rootNodeId = NodeId.make(`node:settled-parent-limit:${name}`);
         yield* createThread(parentId, null, parentState);
         yield* createThread(childId, parentId, null);
-        const run = {
+        const run = runFixture({
           id: runId,
           threadId: childId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: MessageId.make(`message:settled-parent-limit:${name}`),
           rootNodeId,
-          activeAttemptId: null,
           status: "failed" as const,
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        };
+        });
         yield* store.apply({
           id: EventId.make(`event:settled-parent-limit:${name}:run`),
           type: "run.created",
@@ -9906,15 +9311,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           type: "turn-item.updated",
           threadId: childId,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make(`item:settled-parent-limit:${name}:error`),
             threadId: childId,
             runId,
             nodeId: rootNodeId,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             status: "failed",
             title: "Usage limit reached",
@@ -9929,7 +9330,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               code: "usageLimitExceeded",
               retryable: null,
             },
-          },
+          }),
         });
         return childId;
       });
@@ -9999,33 +9400,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const providerSessionId = ProviderSessionId.make(
         "provider-session:projection-shared-provider-session",
       );
-      const makeThread = (threadId: ThreadId) => ({
-        createdBy: "user" as const,
-        creationSource: "web" as const,
-        id: threadId,
-        projectId,
-        title: "Shared provider session",
-        providerInstanceId,
-        modelSelection,
-        runtimeMode: "full-access" as const,
-        interactionMode: "default" as const,
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: {
-          parentThreadId: null,
-          relationshipToParent: null,
-          rootThreadId: threadId,
-        },
-        forkedFrom: null,
-        createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      });
+      const makeThread = (threadId: ThreadId) =>
+        threadFixture({
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          id: threadId,
+          projectId,
+          title: "Shared provider session",
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          createdAt: now,
+        });
       const session = {
         id: providerSessionId,
         driver,
@@ -10132,29 +9519,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           type: "thread.created",
           threadId,
           occurredAt: now,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: threadFixture({
             id: threadId,
             projectId,
             title: name,
             providerInstanceId,
             modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         });
         yield* projectionStore.apply({
           id: EventId.make(`event:projection-session-error-lookup:${name}:session`),
@@ -10198,37 +9570,29 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         driver,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: MessageId.make("message:projection-session-error-lookup:own"),
           rootNodeId,
-          activeAttemptId: null,
           status: "failed",
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-session-error-lookup:own:error"),
         type: "turn-item.updated",
         threadId,
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           id: TurnItemId.make("projection-session-error-lookup:own:error"),
           threadId,
           runId,
           nodeId: rootNodeId,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 1,
           status: "failed",
           title: "Usage limit reached",
@@ -10237,7 +9601,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           updatedAt: now,
           type: "error",
           failure,
-        },
+        }),
       });
       for (let index = 0; index < 24; index++) {
         yield* attachErroredSession(`other-${index}`, "other session failed", later);
@@ -10314,18 +9678,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           nodeId,
           driver,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make(id),
             threadId,
             runId,
             nodeId,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal,
             status,
-            title: null,
             startedAt: now,
             completedAt: null,
             updatedAt: DateTime.add(now, { seconds: ordinal }),
@@ -10333,7 +9692,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             label: "Test credential",
             reason: "Test pending input",
             secretStatus: status === "waiting" ? "pending" : "saved",
-          },
+          }),
         });
       yield* addSecret("secret:a", 2, "waiting");
       yield* addSecret("secret:b", 3, "waiting");
@@ -10466,7 +9825,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId: sourceThreadId,
         occurredAt: now,
-        payload: {
+        payload: threadFixture({
           createdBy: "system",
           creationSource: "server",
           id: sourceThreadId,
@@ -10474,26 +9833,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           title: "Imported fork source",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
           historyOrigin: "v1_import",
-          lineage: {
-            parentThreadId: null,
-            relationshipToParent: null,
-            rootThreadId: sourceThreadId,
-          },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-imported-fork-shell:source-run"),
@@ -10503,22 +9845,18 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: rootNodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: sourceRunId,
           threadId: sourceThreadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: MessageId.make("message:projection-imported-fork-shell:run"),
           rootNodeId,
-          activeAttemptId: null,
           status: "completed",
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
 
       for (const [threadId, sideChat] of [
@@ -10530,19 +9868,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           type: "thread.created",
           threadId,
           occurredAt: now,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: threadFixture({
             id: threadId,
             projectId,
             title: "Imported fork target",
             providerInstanceId,
             modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
             lineage: {
               parentThreadId: sourceThreadId,
               relationshipToParent: "fork",
@@ -10555,13 +9886,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               runId: sourceRunId,
             },
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         });
       }
 
@@ -10572,18 +9897,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           threadId: sourceThreadId,
           ...(runId === null ? {} : { runId }),
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make(`turn-item:projection-imported-fork-shell:${suffix}`),
             threadId: sourceThreadId,
             runId,
             nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal,
             status: "completed",
-            title: null,
             startedAt: now,
             completedAt: now,
             updatedAt: now,
@@ -10591,7 +9911,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             messageId: MessageId.make(`message:projection-imported-fork-shell:${suffix}`),
             text: suffix,
             streaming: false,
-          },
+          }),
         });
 
       yield* applyAssistantItem("imported-one", null, 1);
@@ -10644,33 +9964,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: threadId,
           projectId,
           title: "Projection rollback prune",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
           activeProviderThreadId: providerThreadId,
-          lineage: {
-            parentThreadId: null,
-            relationshipToParent: null,
-            rootThreadId: threadId,
-          },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-rollback-prune:provider-thread"),
@@ -10678,23 +9980,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         threadId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: providerThreadFixture({
           id: providerThreadId,
           driver,
           providerInstanceId,
-          providerSessionId: null,
           appThreadId: threadId,
-          ownerNodeId: null,
-          nativeThreadRef: null,
-          nativeConversationHeadRef: null,
           status: "active",
           firstRunOrdinal: 1,
           lastRunOrdinal: 1,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-rollback-prune:run-created"),
@@ -10704,10 +9999,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: rootNodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
           providerThreadId,
@@ -10718,8 +10012,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-rollback-prune:attempt-created"),
@@ -10823,20 +10116,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: rootNodeId,
         driver,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: messageFixture({
           id: userMessageId,
           threadId,
           runId,
           nodeId: rootNodeId,
-          role: "user",
           text: "rolled back user",
-          attachments: [],
-          streaming: false,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-rollback-prune:assistant-message"),
@@ -10846,7 +10133,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: assistantNodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: messageFixture({
           createdBy: "agent",
           creationSource: "provider",
           id: assistantMessageId,
@@ -10855,11 +10142,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           nodeId: assistantNodeId,
           role: "assistant",
           text: "rolled back assistant",
-          attachments: [],
-          streaming: false,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-rollback-prune:user-item"),
@@ -10869,7 +10153,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: rootNodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           createdBy: "user",
           creationSource: "web",
           id: userTurnItemId,
@@ -10877,12 +10161,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           runId,
           nodeId: rootNodeId,
           providerThreadId,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 100,
           status: "completed",
-          title: null,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -10891,7 +10171,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           inputIntent: "turn_start",
           text: "rolled back user",
           attachments: [],
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-rollback-prune:assistant-item"),
@@ -10901,18 +10181,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: assistantNodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           id: assistantTurnItemId,
           threadId,
           runId,
           nodeId: assistantNodeId,
           providerThreadId,
           providerTurnId,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 101,
           status: "completed",
-          title: null,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -10920,7 +10197,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           messageId: assistantMessageId,
           text: "rolled back assistant",
           streaming: false,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-rollback-prune:background-item"),
@@ -10930,15 +10207,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: rootNodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           id: backgroundTurnItemId,
           threadId,
           runId,
           nodeId: rootNodeId,
           providerThreadId,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 300,
           status: "running",
           title: "rolled back background command",
@@ -10947,7 +10221,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           updatedAt: now,
           type: "command_execution",
           input: "sleep 60",
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-rollback-prune:run-rolled-back"),
@@ -10957,10 +10231,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: rootNodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
           providerThreadId,
@@ -10971,8 +10244,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-rollback-prune:root-rolled-back"),
@@ -11053,33 +10325,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId: sourceThreadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: sourceThreadId,
           projectId,
           title: "Projection fork source rollback source",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
           activeProviderThreadId: sourceProviderThreadId,
-          lineage: {
-            parentThreadId: null,
-            relationshipToParent: null,
-            rootThreadId: sourceThreadId,
-          },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
 
       for (const [ordinal, runId, nodeId, promptText, responseText] of [
@@ -11094,7 +10348,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           nodeId,
           driver,
           occurredAt: now,
-          payload: {
+          payload: runFixture({
             id: runId,
             threadId: sourceThreadId,
             ordinal,
@@ -11105,13 +10359,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               `message:projection-fork-source-rollback:user:${ordinal}`,
             ),
             rootNodeId: nodeId,
-            activeAttemptId: null,
             status: "completed",
             requestedAt: now,
             startedAt: now,
             completedAt: now,
-            contextHandoffId: null,
-          },
+          }),
         });
         yield* projectionStore.apply({
           id: EventId.make(`event:projection-fork-source-rollback:user-item-${ordinal}`),
@@ -11121,7 +10373,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           nodeId,
           driver,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             createdBy: "user",
             creationSource: "web",
             id: TurnItemId.make(`turn-item:projection-fork-source-rollback:user:${ordinal}`),
@@ -11129,12 +10381,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             runId,
             nodeId,
             providerThreadId: sourceProviderThreadId,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: ordinal * 100,
             status: "completed",
-            title: null,
             startedAt: now,
             completedAt: now,
             updatedAt: now,
@@ -11143,7 +10391,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             inputIntent: "turn_start",
             text: promptText,
             attachments: [],
-          },
+          }),
         });
         yield* projectionStore.apply({
           id: EventId.make(`event:projection-fork-source-rollback:assistant-item-${ordinal}`),
@@ -11153,18 +10401,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           nodeId,
           driver,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make(`turn-item:projection-fork-source-rollback:assistant:${ordinal}`),
             threadId: sourceThreadId,
             runId,
             nodeId,
             providerThreadId: sourceProviderThreadId,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: ordinal * 100 + 1,
             status: "completed",
-            title: null,
             startedAt: now,
             completedAt: now,
             updatedAt: now,
@@ -11174,7 +10418,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             ),
             text: responseText,
             streaming: false,
-          },
+          }),
         });
       }
 
@@ -11183,18 +10427,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId: targetThreadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: targetThreadId,
           projectId,
           title: "Projection fork source rollback target",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
           activeProviderThreadId: targetProviderThreadId,
           lineage: {
             parentThreadId: sourceThreadId,
@@ -11207,13 +10445,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             runId: sourceRun2Id,
           },
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
 
       const inheritedAssistant = MessageId.make(
@@ -11240,7 +10472,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: sourceRun2NodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: sourceRun2Id,
           threadId: sourceThreadId,
           ordinal: 2,
@@ -11249,13 +10481,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           providerThreadId: sourceProviderThreadId,
           userMessageId: MessageId.make("message:projection-fork-source-rollback:user:2"),
           rootNodeId: sourceRun2NodeId,
-          activeAttemptId: null,
           status: "rolled_back",
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
 
       const sourceMessages = (yield* projectionStore.getThreadRecords(sourceThreadId, ["messages"]))
@@ -11357,7 +10587,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: sourceRun3NodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: sourceRun3Id,
           threadId: sourceThreadId,
           ordinal: 4,
@@ -11366,13 +10596,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           providerThreadId: sourceProviderThreadId,
           userMessageId: MessageId.make("message:projection-fork-source-rollback:user:3"),
           rootNodeId: sourceRun3NodeId,
-          activeAttemptId: null,
           status: "completed",
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
       const nowIso = DateTime.formatIso(now);
       for (let index = 0; index < 300; index += 1) {
@@ -11464,7 +10692,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: NodeId.make("node:projection-fork-source-rollback:source:empty-boundary"),
         driver,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: emptyBoundaryRunId,
           threadId: sourceThreadId,
           ordinal: 3,
@@ -11475,13 +10703,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             "message:projection-fork-source-rollback:user:empty-boundary",
           ),
           rootNodeId: NodeId.make("node:projection-fork-source-rollback:source:empty-boundary"),
-          activeAttemptId: null,
           status: "completed",
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
       yield* sql`
         UPDATE orchestration_v2_projection_threads
@@ -11515,22 +10741,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: targetNodeId,
         driver,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: targetRunId,
           threadId: targetThreadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
           providerThreadId: targetProviderThreadId,
           userMessageId: MessageId.make("message:projection-fork-source-rollback:target:1"),
           rootNodeId: targetNodeId,
-          activeAttemptId: null,
           status: "completed",
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
       for (let ordinal = 1; ordinal <= 102; ordinal += 1) {
         const id = `turn-item:projection-fork-source-rollback:target:${ordinal}`;
@@ -11663,19 +10886,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId: nestedThreadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: nestedThreadId,
           projectId,
           title: "Nested bounded fork",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
           lineage: {
             parentThreadId: targetThreadId,
             relationshipToParent: "fork",
@@ -11683,13 +10899,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           },
           forkedFrom: { type: "run", threadId: targetThreadId, runId: targetRunId },
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       const boundedNested = yield* projectionStore.getThreadSnapshotWindow(nestedThreadId, {
         rowLimit: 2,
@@ -11858,19 +11068,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId: emptyMiddleThreadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: emptyMiddleThreadId,
           projectId,
           title: "Empty middle fork",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
           lineage: {
             parentThreadId: sourceThreadId,
             relationshipToParent: "fork",
@@ -11878,13 +11081,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           },
           forkedFrom: { type: "run", threadId: sourceThreadId, runId: sourceRun2Id },
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       yield* projectionStore.apply({
         id: EventId.make("event:projection-fork-source-rollback:empty-middle-run"),
@@ -11894,22 +11091,18 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodeId: NodeId.make("node:projection-fork-source-rollback:empty-middle"),
         driver,
         occurredAt: now,
-        payload: {
+        payload: runFixture({
           id: emptyMiddleRunId,
           threadId: emptyMiddleThreadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: MessageId.make("message:projection-fork-source-rollback:empty-middle"),
           rootNodeId: NodeId.make("node:projection-fork-source-rollback:empty-middle"),
-          activeAttemptId: null,
           status: "completed",
           requestedAt: now,
           startedAt: now,
           completedAt: now,
-          contextHandoffId: null,
-        },
+        }),
       });
       const emptyLeafThreadId = ThreadId.make("thread:projection-fork-source-rollback:empty-leaf");
       yield* projectionStore.apply({
@@ -11917,19 +11110,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         type: "thread.created",
         threadId: emptyLeafThreadId,
         occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: emptyLeafThreadId,
           projectId,
           title: "Leaf after empty fork",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
           lineage: {
             parentThreadId: emptyMiddleThreadId,
             relationshipToParent: "fork",
@@ -11941,13 +11127,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             runId: emptyMiddleRunId,
           },
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       const emptyMiddleSnapshot = yield* projectionStore.getThreadSnapshotWindow(
         emptyLeafThreadId,
@@ -12184,19 +11364,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             type: "thread.created",
             threadId,
             occurredAt: now,
-            payload: {
-              createdBy: "user",
-              creationSource: "web",
+            payload: threadFixture({
               id: threadId,
               projectId,
               title: threadId,
               providerInstanceId,
               modelSelection,
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              branch: null,
-              worktreePath: null,
-              activeProviderThreadId: null,
               lineage: {
                 parentThreadId: forkedFrom === null ? null : sourceThreadId,
                 relationshipToParent: forkedFrom === null ? null : "fork",
@@ -12204,13 +11377,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               },
               forkedFrom,
               createdAt: now,
-              updatedAt: now,
-              archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
-              lastVisitedAt: null,
-              deletedAt: null,
-            },
+            }),
           });
         });
         yield* createThread(sourceThreadId);
@@ -12228,13 +11395,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             nodeId: NodeId.make(`node:${runId}`),
             driver,
             occurredAt: now,
-            payload: {
+            payload: runFixture({
               id: runId,
               threadId: sourceThreadId,
               ordinal,
               providerInstanceId,
               modelSelection,
-              providerThreadId: null,
               userMessageId: MessageId.make(`message:${runId}`),
               rootNodeId: NodeId.make(`node:${runId}`),
               activeAttemptId: runId === heldRunId ? heldAttemptId : null,
@@ -12242,8 +11408,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               requestedAt: now,
               startedAt: runId === heldRunId ? null : now,
               completedAt: status === "queued" ? null : now,
-              contextHandoffId: null,
-            },
+            }),
           });
         const applyUserItem = (input: {
           readonly threadId: ThreadId;
@@ -12258,20 +11423,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             threadId: input.threadId,
             ...(input.runId === null ? {} : { runId: input.runId }),
             occurredAt: now,
-            payload: {
+            payload: turnItemFixture({
               createdBy: "user",
               creationSource: "web",
               id: TurnItemId.make(`turn-item:${input.threadId}:${input.ordinal}`),
               threadId: input.threadId,
               runId: input.runId,
               nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
               ordinal: input.ordinal,
               status: "completed",
-              title: null,
               startedAt: now,
               completedAt: now,
               updatedAt: now,
@@ -12280,7 +11440,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               inputIntent: input.inputIntent,
               text: input.text,
               attachments: [],
-            },
+            }),
           });
 
         yield* applyRun(heldRunId, 1, heldStatus);
@@ -12409,52 +11569,44 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         readonly id: ThreadId;
         readonly forkedFrom: { type: "run"; threadId: ThreadId; runId: RunId } | null;
         readonly createdAt: DateTime.Utc;
-      }) => ({
-        createdBy: "user" as const,
-        creationSource: "web" as const,
-        id: input.id,
-        projectId,
-        title: input.id,
-        providerInstanceId,
-        modelSelection,
-        runtimeMode: "full-access" as const,
-        interactionMode: "default" as const,
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: sourceProviderThreadId,
-        lineage:
-          input.forkedFrom === null
-            ? { parentThreadId: null, relationshipToParent: null, rootThreadId: sourceThreadId }
-            : {
-                parentThreadId: sourceThreadId,
-                relationshipToParent: "fork" as const,
-                rootThreadId: sourceThreadId,
-              },
-        forkedFrom: input.forkedFrom,
-        createdAt: input.createdAt,
-        updatedAt: input.createdAt,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      });
-      const runPayload = (index: number, status: "completed" | "rolled_back") => ({
-        id: runIds[index]!,
-        threadId: sourceThreadId,
-        ordinal: index + 1,
-        providerInstanceId,
-        modelSelection,
-        providerThreadId: sourceProviderThreadId,
-        userMessageId: MessageId.make(`message:${prefix}:user:${index + 1}`),
-        rootNodeId: nodeIds[index]!,
-        activeAttemptId: null,
-        status,
-        requestedAt: now,
-        startedAt: now,
-        completedAt: status === "rolled_back" ? rewoundAt : now,
-        contextHandoffId: null,
-      });
+      }) =>
+        threadFixture({
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          id: input.id,
+          projectId,
+          title: input.id,
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          activeProviderThreadId: sourceProviderThreadId,
+          lineage:
+            input.forkedFrom === null
+              ? { parentThreadId: null, relationshipToParent: null, rootThreadId: sourceThreadId }
+              : {
+                  parentThreadId: sourceThreadId,
+                  relationshipToParent: "fork" as const,
+                  rootThreadId: sourceThreadId,
+                },
+          forkedFrom: input.forkedFrom,
+          createdAt: input.createdAt,
+        });
+      const runPayload = (index: number, status: "completed" | "rolled_back") =>
+        runFixture({
+          id: runIds[index]!,
+          threadId: sourceThreadId,
+          ordinal: index + 1,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId: sourceProviderThreadId,
+          userMessageId: MessageId.make(`message:${prefix}:user:${index + 1}`),
+          rootNodeId: nodeIds[index]!,
+          status,
+          requestedAt: now,
+          startedAt: now,
+          completedAt: status === "rolled_back" ? rewoundAt : now,
+        });
 
       yield* projectionStore.apply({
         id: EventId.make(`event:${prefix}:source-thread`),
@@ -12607,7 +11759,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const threadId = ThreadId.make("thread:watched-pull-request");
       const runId = RunId.make("run:watched-pull-request");
       const at = DateTime.makeUnsafe("2026-10-05T12:00:00.000Z");
-      const thread = {
+      const thread = threadFixture({
         createdBy: "user" as const,
         creationSource: "web" as const,
         id: threadId,
@@ -12617,19 +11769,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         modelSelection,
         runtimeMode: "full-access" as const,
         interactionMode: "default" as const,
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-        forkedFrom: null,
         createdAt: at,
-        updatedAt: at,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      };
+      });
       yield* store.apply({
         id: EventId.make("event:watched-pull-request:thread"),
         type: "thread.created",
@@ -12645,22 +11786,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         driver,
         providerInstanceId,
         occurredAt: at,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
-          providerThreadId: null,
           userMessageId: MessageId.make("message:watched-pull-request"),
-          rootNodeId: null,
-          activeAttemptId: null,
           status: "completed",
           requestedAt: at,
           startedAt: at,
           completedAt: at,
-          contextHandoffId: null,
-        },
+        }),
       });
       const link = {
         host: "github.com",
@@ -12732,54 +11868,32 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const providerThreadId = ProviderThreadId.make("provider-thread:held-completion");
       const completedAt = DateTime.makeUnsafe("2026-09-28T12:00:00.000Z");
       const releasedAt = DateTime.makeUnsafe("2026-09-28T12:05:00.000Z");
-      const providerThread = {
+      const providerThread = providerThreadFixture({
         id: providerThreadId,
         driver,
         providerInstanceId,
-        providerSessionId: null,
         appThreadId: threadId,
-        ownerNodeId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
         status: "idle" as const,
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         pendingBackgroundTasks: [
           { taskId: "watch", kind: "monitor" as const, awaited: true as const },
         ],
         createdAt: completedAt,
-        updatedAt: completedAt,
-      };
+      });
       yield* store.apply({
         id: EventId.make("event:held-completion:thread"),
         type: "thread.created",
         threadId,
         occurredAt: completedAt,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
+        payload: threadFixture({
           id: threadId,
           projectId: ProjectId.make("project:held-completion"),
           title: "Watch the build",
           providerInstanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: completedAt,
-          updatedAt: completedAt,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
       });
       yield* store.apply({
         id: EventId.make("event:held-completion:run"),
@@ -12789,22 +11903,18 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         driver,
         providerInstanceId,
         occurredAt: completedAt,
-        payload: {
+        payload: runFixture({
           id: runId,
           threadId,
-          ordinal: 1,
           providerInstanceId,
           modelSelection,
           providerThreadId,
           userMessageId: MessageId.make("message:held-completion"),
-          rootNodeId: null,
-          activeAttemptId: null,
           status: "completed",
           requestedAt: completedAt,
           startedAt: completedAt,
           completedAt,
-          contextHandoffId: null,
-        },
+        }),
       });
       yield* store.apply({
         id: EventId.make("event:held-completion:monitor-running"),
@@ -12900,33 +12010,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               type: "thread.created",
               threadId,
               occurredAt: baseTime,
-              payload: {
-                createdBy: "user",
-                creationSource: "web",
+              payload: threadFixture({
                 id: threadId,
                 projectId,
                 title,
                 providerInstanceId,
                 modelSelection,
                 runtimeMode: "approval-required",
-                interactionMode: "default",
-                branch: null,
-                worktreePath: null,
-                activeProviderThreadId: null,
-                lineage: {
-                  parentThreadId: null,
-                  relationshipToParent: null,
-                  rootThreadId: threadId,
-                },
-                forkedFrom: null,
                 createdAt: baseTime,
-                updatedAt: baseTime,
-                archivedAt: null,
-                settledOverride: null,
-                settledAt: null,
-                lastVisitedAt: null,
-                deletedAt: null,
-              },
+              }),
             });
             yield* store.apply({
               id: EventId.make(`event:pending-align:run:${runId}`),
@@ -12936,22 +12028,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               driver,
               providerInstanceId,
               occurredAt: baseTime,
-              payload: {
+              payload: runFixture({
                 id: runId,
                 threadId,
-                ordinal: 1,
                 providerInstanceId,
                 modelSelection,
-                providerThreadId: null,
                 userMessageId: MessageId.make(`msg:${runId}`),
                 rootNodeId: NodeId.make(`node:${runId}`),
-                activeAttemptId: null,
                 status: "waiting",
                 requestedAt: baseTime,
                 startedAt: baseTime,
-                completedAt: null,
-                contextHandoffId: null,
-              },
+              }),
             });
           });
 
@@ -12991,18 +12078,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           threadId: approvalsThreadId,
           runId: approvalsRunId,
           occurredAt: secretTime,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("pending-align-secret"),
             threadId: approvalsThreadId,
             runId: approvalsRunId,
             nodeId: NodeId.make(`node:${approvalsRunId}`),
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             status: "waiting",
-            title: null,
             startedAt: secretTime,
             completedAt: null,
             updatedAt: secretTime,
@@ -13010,7 +12092,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             label: "TOKEN",
             reason: "Needed to continue",
             secretStatus: "pending",
-          },
+          }),
         });
         const pending = yield* store.listPendingOperatorActions([approvalsThreadId]);
         assert.equal(pending.length, 10);

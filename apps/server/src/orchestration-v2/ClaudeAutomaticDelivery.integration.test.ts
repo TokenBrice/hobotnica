@@ -5,7 +5,6 @@ import { assert, it } from "@effect/vitest";
 import {
   ClaudeSettings,
   CommandId,
-  EventId,
   MessageId,
   NodeId,
   ProjectId,
@@ -39,6 +38,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
+import { commands, events, subagentFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const sessionId = "automatic-delivery-session";
 const settings = Schema.decodeSync(ClaudeSettings)({});
@@ -187,34 +187,27 @@ it.effect.each(deliveries)(
             Stream.runDrain,
             Effect.forkScoped,
           );
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("create"),
-          threadId,
-          projectId,
-          title: "Automatic delivery",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("create"),
+            threadId,
+            projectId,
+            title: "Automatic delivery",
+            modelSelection,
+            worktreePath: cwd,
+          }),
+        );
         const running = yield* watch(
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
         );
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("first"),
-          threadId,
-          messageId: MessageId.make("first"),
-          text: "Build and check all four tasks.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("first"),
+            threadId,
+            messageId: MessageId.make("first"),
+            text: "Build and check all four tasks.",
+          }),
+        );
         yield* worker.drain();
         yield* Fiber.join(running);
         const pending = yield* watch(
@@ -235,9 +228,8 @@ it.effect.each(deliveries)(
           const sink = yield* EventSink.EventSinkV2;
           yield* sink.write({
             events: [
-              {
-                id: EventId.make("cohort"),
-                type: "run.updated",
+              events.runUpdated({
+                id: "cohort",
                 threadId,
                 runId: parent.id,
                 occurredAt: now,
@@ -249,15 +241,13 @@ it.effect.each(deliveries)(
                     delivery: { generation: 1, messageId, taskIds: [taskId] },
                   },
                 },
-              },
-              {
-                id: EventId.make("child"),
-                type: "subagent.updated",
-                threadId,
+              }),
+              events.subagentUpdated({
+                id: "child",
                 runId: parent.id,
                 nodeId: taskId,
                 occurredAt: now,
-                payload: {
+                payload: subagentFixture({
                   id: taskId,
                   threadId,
                   runId: parent.id,
@@ -266,12 +256,8 @@ it.effect.each(deliveries)(
                   createdBy: "agent",
                   driver: CLAUDE_PROVIDER,
                   providerInstanceId: modelSelection.instanceId,
-                  providerThreadId: null,
-                  childThreadId: null,
-                  nativeTaskRef: null,
                   prompt: "Background work",
                   title: "Child",
-                  model: null,
                   completionWake: "always",
                   completionDelivery: { state: "claimed", observedByRunId: null },
                   status: "completed",
@@ -279,49 +265,43 @@ it.effect.each(deliveries)(
                   startedAt: now,
                   completedAt: now,
                   updatedAt: now,
-                },
-              },
+                }),
+              }),
             ],
           });
-          const command = {
-            type: "message.dispatch" as const,
+          const command = commands.messageDispatch({
             commandId: CommandId.make("completion"),
             threadId,
             messageId,
             text: "Child completed",
-            attachments: [],
             dispatchMode: { type: "queue_after_active" as const },
             createdBy: "agent" as const,
             creationSource: "server" as const,
             delegatedCompletion: { parentRunId: parent.id, generation: 1, taskIds: [taskId] },
-          };
+          });
           yield* orchestrator.dispatch(command);
           yield* orchestrator.dispatch(command);
           yield* orchestrator.recoverDelegatedTasks;
         } else if (delivery === "user steering") {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make("steer"),
-            threadId,
-            messageId,
-            text: "Change direction now.",
-            attachments: [],
-            dispatchMode: { type: "steer_active", targetRunId: parent.id },
-            createdBy: "user",
-            creationSource: "web",
-          });
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("steer"),
+              threadId,
+              messageId,
+              text: "Change direction now.",
+              dispatchMode: { type: "steer_active", targetRunId: parent.id },
+            }),
+          );
         } else {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make("queue"),
-            threadId,
-            messageId,
-            text: "Change direction now.",
-            attachments: [],
-            dispatchMode: { type: "queue_after_active" },
-            createdBy: "user",
-            creationSource: "web",
-          });
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("queue"),
+              threadId,
+              messageId,
+              text: "Change direction now.",
+              dispatchMode: { type: "queue_after_active" },
+            }),
+          );
           const queuedRun = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
           yield* orchestrator.dispatch({
             type: "queued-message.promote-to-steer",
@@ -470,31 +450,24 @@ it.effect("applies an effort change to the running Claude query without waiting 
         Stream.runDrain,
         Effect.forkScoped,
       );
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create"),
-        threadId,
-        projectId: ProjectId.make("project:live-effort"),
-        title: "Live effort",
-        modelSelection: high,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("first"),
-        threadId,
-        messageId: MessageId.make("first"),
-        text: "Keep working.",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:live-effort"),
+          title: "Live effort",
+          modelSelection: high,
+          worktreePath: cwd,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("first"),
+          threadId,
+          messageId: MessageId.make("first"),
+          text: "Keep working.",
+        }),
+      );
       yield* worker.drain();
       yield* Fiber.join(running);
       assert.deepEqual(flagSettings, []);
@@ -588,31 +561,24 @@ const renamedClaudeSessionTitles = (options: { readonly renameDuringStartup: boo
         Stream.runDrain,
         Effect.forkScoped,
       );
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create"),
-        threadId,
-        projectId: ProjectId.make("project:live-rename"),
-        title: "Seed title",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("first"),
-        threadId,
-        messageId: MessageId.make("first"),
-        text: "Keep working.",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:live-rename"),
+          title: "Seed title",
+          modelSelection,
+          worktreePath: cwd,
+        }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("first"),
+          threadId,
+          messageId: MessageId.make("first"),
+          text: "Keep working.",
+        }),
+      );
       const rename = orchestrator.dispatch({
         type: "thread.metadata.update",
         commandId: CommandId.make("rename"),
@@ -829,17 +795,14 @@ it.effect("offers a continuation for a later wake after a queued continuation is
       // A user turn that leaves a background task running when it ends.
       const userTurnWithBackgroundTask = Effect.fnUntraced(function* (id: string, taskId: string) {
         const running = yield* runUpdated(id, "running");
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(id),
-          threadId,
-          messageId: MessageId.make(id),
-          text: "Run the build in the background.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make(id),
+            threadId,
+            messageId: MessageId.make(id),
+            text: "Run the build in the background.",
+          }),
+        );
         yield* worker.drain();
         yield* Fiber.join(running);
         const waiting = yield* runUpdated(id, "completed");
@@ -847,36 +810,29 @@ it.effect("offers a continuation for a later wake after a queued continuation is
         yield* Queue.offer(sdkMessages, result(`result-${id}`, false));
         yield* Fiber.join(waiting);
       });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create"),
-        threadId,
-        projectId: ProjectId.make("project:cancelled-continuation"),
-        title: "Cancelled continuation",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:cancelled-continuation"),
+          title: "Cancelled continuation",
+          modelSelection,
+          worktreePath: cwd,
+        }),
+      );
 
       // A second user turn is active when the first run's background task wakes Claude,
       // so the wake continuation is queued behind it.
       yield* userTurnWithBackgroundTask("first", "build-1");
       const secondUserRunning = yield* runUpdated("second", "running");
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("second"),
-        threadId,
-        messageId: MessageId.make("second"),
-        text: "Run the build in the background.",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("second"),
+          threadId,
+          messageId: MessageId.make("second"),
+          text: "Run the build in the background.",
+        }),
+      );
       const queued = yield* watch(
         (event) => event.type === "run.created" && event.payload.status === "queued",
       );
@@ -1089,20 +1045,16 @@ it.effect.each([
       const queuedOrder = Effect.map(queued, (runs) =>
         runs.map((run) => [run.userMessageId, run.queueHeld === true]),
       );
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create"),
-        threadId,
-        projectId: ProjectId.make("project:unread-steer"),
-        title: "Unread steer",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:unread-steer"),
+          title: "Unread steer",
+          modelSelection,
+          worktreePath: cwd,
+        }),
+      );
       const running = yield* watch(
         (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
       );
@@ -1269,17 +1221,18 @@ it.effect.each([
       const now = yield* DateTime.now;
       yield* (yield* EventSink.EventSinkV2).write({
         commandId: CommandId.make("command:runtime-reconcile:startup:unread-steer"),
-        events: projection.runs.map((run, index) => ({
-          id: EventId.make(`recovered-run-${index}`),
-          type: "run.updated" as const,
-          threadId,
-          runId: run.id,
-          occurredAt: now,
-          payload:
-            run.id === parent.id
-              ? { ...run, status: "cancelled" as const, completedAt: now }
-              : { ...run, queueHeld: true },
-        })),
+        events: projection.runs.map((run, index) =>
+          events.runUpdated({
+            id: `recovered-run-${index}`,
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload:
+              run.id === parent.id
+                ? { ...run, status: "cancelled" as const, completedAt: now }
+                : { ...run, queueHeld: true },
+          }),
+        ),
       });
       yield* orchestrator.recoverDelegatedTasks;
       yield* worker.drain();
@@ -1385,34 +1338,27 @@ const exitWhileIdle = (options: {
             Stream.runDrain,
             Effect.forkScoped,
           );
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("create"),
-          threadId,
-          projectId: ProjectId.make("project:idle-exit-awaited-task"),
-          title: "Idle exit",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("create"),
+            threadId,
+            projectId: ProjectId.make("project:idle-exit-awaited-task"),
+            title: "Idle exit",
+            modelSelection,
+            worktreePath: cwd,
+          }),
+        );
         const running = yield* watch(
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
         );
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("first"),
-          threadId,
-          messageId: MessageId.make("first"),
-          text: "Sleep 180 seconds in the background and wait for it.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("first"),
+            threadId,
+            messageId: MessageId.make("first"),
+            text: "Sleep 180 seconds in the background and wait for it.",
+          }),
+        );
         yield* worker.drain();
         yield* Fiber.join(running);
         const firstProcess = processes[0]!;

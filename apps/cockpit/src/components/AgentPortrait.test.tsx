@@ -13,6 +13,21 @@ import {
 } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { AgentPortrait, PORTRAIT_MOOD_DWELL_MS } from "./AgentPortrait.tsx";
+import type { WireSubagentTelemetryEntry } from "@hobotnica/contracts/cockpitWireTypes";
+import { groupFleetAgentsByWave, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
+import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import { CouncilCompare } from "./CouncilCompare.tsx";
+import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
+import { FleetRail } from "./FleetRail.tsx";
+import { LiveChildInspector } from "./LiveChildInspector.tsx";
+import {
+  T0_MS,
+  flushMicrotasks as fixtureFlushMicrotasks,
+  makeActiveRun,
+  makeCodexProjection,
+  makeFleetTelemetry,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
 
 async function flushMicrotasks(): Promise<void> {
   await act(async () => {
@@ -525,6 +540,204 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
       );
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("AgentPortrait across fleet surfaces", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+    currentRoot: () => root,
+  });
+
+  it("renders AgentPortrait cleanly across FleetRail, DelegationWaveCard, LiveChildInspector, and CouncilCompare in offline fallback and online ready states", async () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-p1": makeFleetTelemetry({
+        key: "child-p1",
+        subagentId: "sub-p1",
+        owningThreadId: "thread-portraits",
+        childThreadId: "child-p1",
+        waveId: "run-1:wave-0",
+        title: "Portrait Codex",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        phase: "thinking",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 1_000,
+      }),
+      "child-p2": makeFleetTelemetry({
+        key: "child-p2",
+        subagentId: "sub-p2",
+        owningThreadId: "thread-portraits",
+        childThreadId: "child-p2",
+        waveId: "run-1:wave-0",
+        title: "Portrait Claude",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        model: "claude-opus-4-6",
+        effort: "max",
+        phase: "completed",
+        startedAtMs: T0_MS + 1_000,
+        updatedAtMs: T0_MS + 2_000,
+        completedAtMs: T0_MS + 2_000,
+      }),
+    };
+
+    const childProjection = makeCodexProjection("child-p1", {
+      runs: [makeActiveRun("child-p1", "run-p1")],
+    });
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-portraits",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-portraits",
+      compareOpen: true,
+      subagentTelemetryByKey: telemetryByKey,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-portraits",
+        projection: makeCodexProjection("thread-portraits"),
+      },
+      inspectedChild: {
+        target: {
+          key: "child-p1",
+          owningThreadId: "thread-portraits",
+          subagentId: "sub-p1",
+          childThreadId: "child-p1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-p1",
+          synchronized: true,
+          projection: childProjection,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+    });
+
+    const renderAllFourSurfaces = () => {
+      act(() => {
+        root.render(
+          <div>
+            <div data-surface="fleet">
+              <FleetRail threadId="thread-portraits" />
+            </div>
+            <div data-surface="wave">
+              <DelegationWaveCard threadId="thread-portraits" wave={wave} fleetVisible={false} />
+            </div>
+            <div data-surface="inspector">
+              <LiveChildInspector />
+            </div>
+            <div data-surface="compare">
+              <CouncilCompare threadId="thread-portraits" />
+            </div>
+          </div>,
+        );
+      });
+    };
+
+    // 1. Offline status -> every surface falls back cleanly to ProviderIcon with zero <img>.
+    useCockpitStore.getState().setShowClaudeVillePortraits(true);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 404 }));
+
+    renderAllFourSurfaces();
+    await fixtureFlushMicrotasks();
+
+    for (const surface of ["fleet", "wave", "inspector", "compare"]) {
+      const scope = container.querySelector(`[data-surface="${surface}"]`)!;
+      const portraits = Array.from(scope.querySelectorAll("[data-agent-portrait]"));
+      // The inspector shows only the inspected child's portrait; siblings use the compact prev/next switcher.
+      expect(portraits.length).toBeGreaterThanOrEqual(surface === "inspector" ? 1 : 2);
+      expect(portraits.every((el) => el.getAttribute("data-agent-portrait") === "fallback")).toBe(
+        true,
+      );
+      expect(scope.querySelector("svg[data-provider-icon]")).not.toBeNull();
+      expect(scope.querySelector("img")).toBeNull();
+    }
+
+    // Verify Track A scrollbar hardening classes on LiveChildInspector & FleetRail.
+    const inspectorScope = container.querySelector('[data-surface="inspector"]')!;
+    const steerTextarea = inspectorScope.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Direct steer or follow-up message"]',
+    )!;
+    expect(steerTextarea.className).toContain("min-w-0");
+    expect(steerTextarea.className).toContain("overflow-x-hidden");
+    expect(steerTextarea.className).toContain("overflow-y-auto");
+    expect(steerTextarea.className).toContain("break-words");
+    expect(inspectorScope.querySelector("[data-inspector-scroller]")?.className).toContain(
+      "overflow-x-hidden",
+    );
+    // Sibling switcher is a compact prev/next control inside the topbar (no scrolling chip strip).
+    const siblingSwitcher = inspectorScope.querySelector(
+      '[data-inspector-sibling-switcher="true"]',
+    );
+    expect(siblingSwitcher?.closest("header")).not.toBeNull();
+    expect(siblingSwitcher?.querySelector(".overflow-x-auto")).toBeNull();
+
+    // 2. Online status -> preloads portrait URLs and transitions cleanly to data-agent-portrait="ready".
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    resetClaudeVillePortraitCacheForTest();
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "v9" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    renderAllFourSurfaces();
+    await fixtureFlushMicrotasks();
+
+    const preloadImages = Array.from(container.querySelectorAll<HTMLImageElement>("img.hidden"));
+    expect(preloadImages.length).toBeGreaterThanOrEqual(10);
+    expect(
+      preloadImages.every((img) =>
+        (img.getAttribute("src") ?? "").includes("/api/claudeville/portrait?"),
+      ),
+    ).toBe(true);
+    expect(preloadImages.every((img) => (img.getAttribute("src") ?? "").includes("v=v9"))).toBe(
+      true,
+    );
+
+    act(() => {
+      for (const img of preloadImages) {
+        img.dispatchEvent(new Event("load"));
+      }
+    });
+
+    for (const surface of ["fleet", "wave", "inspector", "compare"]) {
+      const scope = container.querySelector(`[data-surface="${surface}"]`)!;
+      const portraits = Array.from(scope.querySelectorAll("[data-agent-portrait]"));
+      expect(portraits.length).toBeGreaterThanOrEqual(surface === "inspector" ? 1 : 2);
+      expect(portraits.every((el) => el.getAttribute("data-agent-portrait") === "ready")).toBe(
+        true,
+      );
+      const visibleImgs = Array.from(scope.querySelectorAll<HTMLImageElement>("img"));
+      expect(visibleImgs.length).toBe(portraits.length);
+      expect(
+        visibleImgs.every(
+          (img) => img.style.imageRendering === "auto" || img.style.imageRendering === "pixelated",
+        ),
+      ).toBe(true);
     }
   });
 });

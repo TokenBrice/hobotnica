@@ -57,6 +57,7 @@ import {
   makeAntigravityAcpAdapterFlavor,
   makeAntigravityAdapterV2,
 } from "./AntigravityAdapterV2.ts";
+import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
 
 const flavor = makeAntigravityAcpAdapterFlavor({
   instanceId: ProviderInstanceId.make("antigravity-test"),
@@ -657,29 +658,16 @@ describe("AntigravityAdapterV2 workspace changes", () => {
       const now = yield* DateTime.now;
       yield* session
         .startTurn({
-          appThread: {
-            createdBy: "user",
-            creationSource: "web",
+          appThread: threadFixture({
             id: threadId,
             projectId: ProjectId.make("project-antigravity-workspace-change"),
             title: "Antigravity workspace change",
             providerInstanceId: instanceId,
             modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
             worktreePath: workspaceB,
             activeProviderThreadId: providerThread.id,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
           threadId,
           runId: RunId.make("run-antigravity-workspace-change"),
           runOrdinal: 1,
@@ -920,29 +908,16 @@ describe("AntigravityAdapterV2 html_render pages", () => {
       });
       const now = yield* DateTime.now;
       yield* session.startTurn({
-        appThread: {
-          createdBy: "user",
-          creationSource: "web",
+        appThread: threadFixture({
           id: threadId,
           projectId: ProjectId.make("project-antigravity-html-render"),
           title: "Antigravity html_render",
           providerInstanceId: instanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
           worktreePath: process.cwd(),
           activeProviderThreadId: providerThread.id,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
         threadId,
         runId: RunId.make("run-antigravity-html-render"),
         runOrdinal: 1,
@@ -1543,29 +1518,16 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const now = yield* DateTime.now;
   const startTurn = (ordinal: number, continuation: boolean) =>
     session.startTurn({
-      appThread: {
-        createdBy: "user",
-        creationSource: "web",
+      appThread: threadFixture({
         id: threadId,
         projectId: ProjectId.make("project-antigravity-wake"),
         title: "Antigravity wake",
         providerInstanceId: instanceId,
         modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
         worktreePath: process.cwd(),
         activeProviderThreadId: providerThread.id,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      },
+      }),
       threadId,
       runId: RunId.make(`run-antigravity-wake-${ordinal}`),
       runOrdinal: ordinal,
@@ -3320,29 +3282,16 @@ describe("AntigravityAdapterV2 subagent reads", () => {
       });
       const now = yield* DateTime.now;
       yield* session.startTurn({
-        appThread: {
-          createdBy: "user",
-          creationSource: "web",
+        appThread: threadFixture({
           id: threadId,
           projectId: ProjectId.make("project-antigravity-subagent-reads"),
           title: "Antigravity subagent reads",
           providerInstanceId: instanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
           worktreePath: workspace,
           activeProviderThreadId: providerThread.id,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
         threadId,
         runId: RunId.make("run-antigravity-subagent-reads"),
         runOrdinal: 1,
@@ -3659,29 +3608,15 @@ describe("AntigravityAdapterV2 session system prompt", () => {
         const now = yield* DateTime.now;
         yield* resumed
           .startTurn({
-            appThread: {
-              createdBy: "user",
-              creationSource: "web",
+            appThread: threadFixture({
               id: threadId,
               projectId: ProjectId.make("project-antigravity-system-prompt"),
               title: "Antigravity system prompt",
               providerInstanceId: instanceId,
               modelSelection,
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              branch: null,
-              worktreePath: null,
               activeProviderThreadId: providerThread.id,
-              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-              forkedFrom: null,
               createdAt: now,
-              updatedAt: now,
-              archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
-              lastVisitedAt: null,
-              deletedAt: null,
-            },
+            }),
             threadId,
             runId: RunId.make("run-antigravity-system-prompt"),
             runOrdinal: 1,
@@ -3830,29 +3765,16 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
       });
       const now = yield* DateTime.now;
       yield* session.startTurn({
-        appThread: {
-          createdBy: "user",
-          creationSource: "web",
+        appThread: threadFixture({
           id: threadId,
           projectId: ProjectId.make("project-antigravity-update-steps"),
           title: "Antigravity update_steps",
           providerInstanceId: instanceId,
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
           worktreePath: process.cwd(),
           activeProviderThreadId: providerThread.id,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
+        }),
         threadId,
         runId: RunId.make("run-antigravity-update-steps"),
         runOrdinal: 1,

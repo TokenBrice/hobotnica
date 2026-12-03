@@ -20,6 +20,7 @@ import {
   selectStickyTodoPlan,
   selectVisibleStickyTodoPlan,
 } from "./threadSync.ts";
+import { makeProjection } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:01:00.000Z";
@@ -68,48 +69,17 @@ function makeProjectedRow(
 function makeBaseProjection(
   overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
 ): WireOrchestrationV2ThreadProjection {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: "thread-1",
-      projectId: "proj-1",
+  return makeProjection(
+    "thread-1",
+    { ...overrides },
+    {
       title: "Stage 2B",
       providerInstanceId: "codex",
       modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
       branch: "hobotnica-v1",
-      worktreePath: null,
       activeProviderThreadId: "p-thread-1",
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
-      forkedFrom: null,
-      createdAt: T0,
-      updatedAt: T0,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
     },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: [],
-    checkpointScopes: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: T0,
-    ...overrides,
-  };
+  );
 }
 
 const makeRun = (

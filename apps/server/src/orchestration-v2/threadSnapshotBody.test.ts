@@ -25,6 +25,11 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { encodeThreadSnapshotBody } from "./threadSnapshotBody.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
+import {
+  events as testEvents,
+  runFixture,
+  threadFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const provider = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId: provider, model: "gpt-5.4" };
@@ -59,38 +64,24 @@ const threadCreated = (
   id: ThreadId,
   at: DateTime.Utc,
   forkOf?: RunId,
-): OrchestrationV2DomainEvent => ({
-  id: EventId.make(`event:${id}:created`),
-  type: "thread.created",
-  threadId: id,
-  occurredAt: at,
-  payload: {
-    createdBy: "user",
-    creationSource: "web",
-    id,
-    projectId: ProjectId.make("project:snapshot-body"),
-    title: `${id} ${TEXT}`,
-    providerInstanceId: provider,
-    modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
-    lineage:
-      forkOf === undefined
-        ? { parentThreadId: null, relationshipToParent: null, rootThreadId: id }
-        : { parentThreadId: PARENT, relationshipToParent: "fork", rootThreadId: PARENT },
-    forkedFrom: forkOf === undefined ? null : { type: "run", threadId: PARENT, runId: forkOf },
-    createdAt: at,
-    updatedAt: at,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  },
-});
+): OrchestrationV2DomainEvent =>
+  testEvents.threadCreated({
+    id: `event:${id}:created`,
+    occurredAt: at,
+    payload: threadFixture({
+      id,
+      projectId: ProjectId.make("project:snapshot-body"),
+      title: `${id} ${TEXT}`,
+      providerInstanceId: provider,
+      modelSelection,
+      lineage:
+        forkOf === undefined
+          ? { parentThreadId: null, relationshipToParent: null, rootThreadId: id }
+          : { parentThreadId: PARENT, relationshipToParent: "fork", rootThreadId: PARENT },
+      forkedFrom: forkOf === undefined ? null : { type: "run", threadId: PARENT, runId: forkOf },
+      createdAt: at,
+    }),
+  });
 
 const runCreated = (threadId: ThreadId, runId: RunId, at: DateTime.Utc) => {
   const rootNodeId = NodeId.make(`node:${runId}`);
@@ -102,22 +93,18 @@ const runCreated = (threadId: ThreadId, runId: RunId, at: DateTime.Utc) => {
     nodeId: rootNodeId,
     driver: ProviderDriverKind.make("codex"),
     occurredAt: at,
-    payload: {
+    payload: runFixture({
       id: runId,
       threadId,
-      ordinal: 1,
       providerInstanceId: provider,
       modelSelection,
-      providerThreadId: null,
       userMessageId: MessageId.make(`message:${runId}`),
       rootNodeId,
-      activeAttemptId: null,
       status: "completed",
       requestedAt: at,
       startedAt: at,
       completedAt: at,
-      contextHandoffId: null,
-    },
+    }),
   } satisfies OrchestrationV2DomainEvent;
 };
 

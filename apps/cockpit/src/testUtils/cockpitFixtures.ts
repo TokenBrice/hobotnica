@@ -1,12 +1,26 @@
 import type {
+  WireDelegatedTaskPause,
+  WireOrchestrationProjectShell,
+  WireOrchestrationV2Run,
+  WireOrchestrationV2Subagent,
+  WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
   WireProviderStatus,
+  WireSubagentTelemetryEntry,
+  WireVcsListRefsResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, vi } from "vite-plus/test";
 
-const T0 = "2026-11-27T10:00:00.000Z";
+import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
+import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+
+export const T0 = "2026-11-27T10:00:00.000Z";
+export const T0_MS = Date.parse(T0);
+export const T1 = "2026-11-27T10:05:00.000Z";
 
 export interface DocumentRender {
   readonly container: HTMLDivElement;
@@ -15,7 +29,7 @@ export interface DocumentRender {
 }
 
 /** Mounts a React root on a fresh container in `document.body`; `unmount` tears both down. */
-export function renderIntoDocument(): DocumentRender {
+function renderIntoDocument(): DocumentRender {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -26,6 +40,297 @@ export function renderIntoDocument(): DocumentRender {
       act(() => root.unmount());
       container.remove();
     },
+  };
+}
+
+export interface CockpitTestRootOptions {
+  /** Window width set before each test. */
+  readonly windowWidth?: number;
+  /** Hide ClaudeVille portraits and reset their cache around each test. */
+  readonly hidePortraits?: boolean;
+  /** Put `window.innerWidth` back to 1024 after each test. */
+  readonly restoreWindowWidth?: boolean;
+  /** The root to unmount when a test remounts its own; defaults to the mounted one. */
+  readonly currentRoot?: () => Root;
+}
+
+/**
+ * Mounts a fresh root before each test and resets the cockpit store, local storage, timers and
+ * mocks around it. `assign` receives each test's root so a suite can keep `container`/`root` locals.
+ */
+export function useCockpitTestRoot(
+  assign: (view: DocumentRender) => void,
+  options: CockpitTestRootOptions = {},
+): void {
+  const originalStoreState = useCockpitStore.getState();
+  let view: DocumentRender | undefined;
+  beforeEach(() => {
+    if (options.windowWidth !== undefined) setWindowWidth(options.windowWidth);
+    if (options.hidePortraits === true) resetClaudeVillePortraitCacheForTest();
+    view = renderIntoDocument();
+    assign(view);
+    useCockpitStore.setState(originalStoreState, true);
+    useCockpitStore.getState().reset();
+    if (options.hidePortraits === true)
+      useCockpitStore.getState().setShowClaudeVillePortraits(false);
+    localStorage.clear();
+  });
+  afterEach(() => {
+    if (view !== undefined) {
+      const root = options.currentRoot?.() ?? view.root;
+      act(() => root.unmount());
+      view.container.remove();
+    }
+    if (options.restoreWindowWidth === true) {
+      Object.defineProperty(window, "innerWidth", {
+        value: 1024,
+        configurable: true,
+        writable: true,
+      });
+    }
+    if (options.hidePortraits === true) resetClaudeVillePortraitCacheForTest();
+    useCockpitStore.setState(originalStoreState, true);
+    useCockpitStore.getState().reset();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+}
+
+export function setWindowWidth(width: number): void {
+  Object.defineProperty(window, "innerWidth", { value: width, configurable: true, writable: true });
+  window.dispatchEvent(new Event("resize"));
+}
+
+/** Sets an input or textarea value through the native setter so React sees the input event. */
+export function setNativeValue(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto =
+    element instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, value);
+  element.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+export function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll("button")).find((button) =>
+    (button.textContent ?? "").trim().includes(text),
+  );
+}
+
+export async function flushMarkdownRender(): Promise<void> {
+  await act(async () => {
+    await loadWordsMarkdown();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+export async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+  });
+}
+
+export function makeProject(
+  overrides: Partial<WireOrchestrationProjectShell> = {},
+): WireOrchestrationProjectShell {
+  return {
+    id: "proj-1",
+    title: "Hobotnica",
+    workspaceRoot: "/workspace/hobotnica",
+    defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+    scripts: [],
+    createdAt: T0,
+    updatedAt: T0,
+    ...overrides,
+  };
+}
+
+/** Thread fields for a Codex thread checked out on `main` in `/repo`. */
+const CODEX_THREAD = {
+  providerInstanceId: "codex",
+  modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+  branch: "main",
+  worktreePath: "/repo",
+} as const;
+
+/** A running Codex delegate of `thread-1`, created by an agent over MCP. */
+export function makeChildShell(
+  id: string,
+  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
+): WireOrchestrationV2ThreadShell {
+  return makeThreadShell(id, {
+    ...CODEX_THREAD,
+    createdBy: "agent",
+    creationSource: "mcp",
+    lineage: {
+      parentThreadId: "thread-1",
+      relationshipToParent: "subagent",
+      rootThreadId: "thread-1",
+    },
+    status: "running",
+    ...overrides,
+  });
+}
+
+export function makeCodexProjection(
+  threadId: string,
+  overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
+): WireOrchestrationV2ThreadProjection {
+  return makeProjection(threadId, overrides, CODEX_THREAD);
+}
+
+export function makeActiveRun(threadId: string, runId: string): WireOrchestrationV2Run {
+  return {
+    id: runId,
+    threadId,
+    ordinal: 1,
+    status: "running",
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+    providerThreadId: null,
+    userMessageId: "msg-1",
+    rootNodeId: "node-1",
+    activeAttemptId: "att-1",
+    queuePosition: null,
+    requestedAt: T0,
+    startedAt: T0,
+    completedAt: null,
+    contextHandoffId: null,
+  };
+}
+
+type TelemetryIdentity = {
+  readonly key: string;
+  readonly subagentId: string;
+  readonly owningThreadId: string;
+};
+
+/** A thinking Codex reviewer in wave `run-1:wave-0`, titled after its subagent. */
+export function makeTelemetryEntry(
+  overrides: Partial<Omit<WireSubagentTelemetryEntry, "supersedes">> & TelemetryIdentity,
+  startedAtMs = T0_MS,
+): WireSubagentTelemetryEntry {
+  return {
+    origin: "app_owned",
+    childThreadId: overrides.subagentId,
+    parentThreadId: overrides.owningThreadId,
+    waveId: "run-1:wave-0",
+    role: "reviewer",
+    title: overrides.subagentId,
+    providerInstanceId: "codex",
+    providerDriver: "codex",
+    model: "gpt-5.4",
+    cwd: null,
+    projectName: null,
+    phase: "thinking",
+    activeToolName: null,
+    currentActivityLabel: "Reviewing diff",
+    latestSnippet: "Analyzing architecture",
+    planProgress: null,
+    workingSet: [],
+    tokenUsage: null,
+    pendingActions: [],
+    nativeSessionId: null,
+    startedAtMs,
+    updatedAtMs: startedAtMs + 10_000,
+    completedAtMs: null,
+    ...overrides,
+  };
+}
+
+/** A Fleet reviewer with no child thread, working in `/repo`. */
+export function makeFleetTelemetry(
+  overrides: Partial<WireSubagentTelemetryEntry> & TelemetryIdentity,
+): WireSubagentTelemetryEntry {
+  return {
+    parentThreadId: overrides.owningThreadId,
+    childThreadId: null,
+    origin: "app_owned",
+    waveId: "run-1:wave-0",
+    role: "reviewer",
+    title: "Reviewer",
+    providerDriver: "codex",
+    providerInstanceId: "codex",
+    model: "gpt-6.2-astra",
+    nativeSessionId: null,
+    cwd: "/repo",
+    projectName: "Repo",
+    phase: "thinking",
+    activeToolName: null,
+    currentActivityLabel: "Reviewing changes",
+    latestSnippet: "Inspecting diff",
+    workingSet: [],
+    planProgress: null,
+    tokenUsage: null,
+    pendingActions: [],
+    startedAtMs: T0_MS,
+    updatedAtMs: T0_MS + 1_000,
+    completedAtMs: null,
+    ...overrides,
+  };
+}
+
+export function makeSubagentRecord(
+  overrides: Partial<WireOrchestrationV2Subagent> & {
+    readonly id: string;
+    readonly threadId: string;
+  },
+): WireOrchestrationV2Subagent {
+  return {
+    runId: "run-2",
+    parentNodeId: "node-root",
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: "codex",
+    providerInstanceId: "codex",
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    title: "Council Seat",
+    model: "gpt-6.2-astra",
+    modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+    status: "completed",
+    prompt: "Review the patch",
+    result: null,
+    startedAt: T0,
+    updatedAt: T0,
+    completedAt: T0,
+    ...overrides,
+  };
+}
+
+export function makeSubagentSummary(
+  overrides: Partial<WireOrchestrationV2SubagentSummary> & {
+    readonly key: string;
+    readonly subagentId: string;
+    readonly threadId: string;
+  },
+): WireOrchestrationV2SubagentSummary {
+  return {
+    runId: "run-2",
+    origin: "app_owned",
+    driver: "codex",
+    providerInstanceId: "codex",
+    childThreadId: null,
+    waveId: "run-2:wave-0",
+    role: "reviewer",
+    title: "Council Seat",
+    model: "gpt-6.2-astra",
+    status: "completed",
+    phase: "completed",
+    promptPreview: "Review the patch",
+    resultPreview: null,
+    activeToolName: null,
+    currentActivityLabel: null,
+    latestSnippet: null,
+    pendingActionCount: 0,
+    startedAtMs: T0_MS + 20_000,
+    updatedAtMs: T0_MS + 30_000,
+    completedAtMs: T0_MS + 30_000,
+    ...overrides,
   };
 }
 
@@ -142,3 +447,122 @@ export function makeProvider(overrides: Partial<WireProviderStatus> = {}): WireP
     ...overrides,
   };
 }
+
+export const PARENT_THREAD_ID = "thread-parent";
+export const PARENT_WAVE_ID = "run-1:wave-0";
+
+export function findButton(root: ParentNode, text: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+    (button) => button.textContent?.trim() === text,
+  );
+}
+
+/** A project rooted at `/repo` with no default model. */
+export function makeRepoProject(overrides: Partial<WireOrchestrationProjectShell> = {}) {
+  return makeProject({ workspaceRoot: "/repo", defaultModelSelection: null, ...overrides });
+}
+
+const LAUNCH_THREAD = {
+  providerInstanceId: "codex",
+  modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+  branch: "feat/launch",
+} as const;
+
+/** An idle Codex root thread on `feat/launch` with no worktree. */
+export function makeLaunchShell(
+  id: string,
+  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
+): WireOrchestrationV2ThreadShell {
+  return makeThreadShell(id, { ...LAUNCH_THREAD, ...overrides });
+}
+
+/** The `thread-parent` projection on `feat/launch`. */
+export function makeParentProjection(
+  overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
+  threadOverrides: Partial<WireOrchestrationV2ThreadProjection["thread"]> = {},
+): WireOrchestrationV2ThreadProjection {
+  return makeProjection(PARENT_THREAD_ID, overrides, {
+    ...LAUNCH_THREAD,
+    title: "Parent thread",
+    ...threadOverrides,
+  });
+}
+
+export function makePause(overrides: Partial<WireDelegatedTaskPause> = {}): WireDelegatedTaskPause {
+  return {
+    sourceRunId: "child-run-1",
+    reason: "turn_limit",
+    partialSummary: "Audited 4 of 6 handlers; remaining: ws.ts and http.ts.",
+    requiredNativeSessionId: "native-1",
+    canContinueInSession: true,
+    remainingContinuations: 2,
+    ...overrides,
+  };
+}
+
+/** A completed Codex seat `key` of `thread-parent`'s wave, whose child thread is `key`. */
+export function makeSeatTelemetry(
+  key: string,
+  overrides: Partial<WireSubagentTelemetryEntry> = {},
+): WireSubagentTelemetryEntry {
+  return {
+    key,
+    subagentId: `sub-${key}`,
+    owningThreadId: PARENT_THREAD_ID,
+    parentThreadId: PARENT_THREAD_ID,
+    childThreadId: key,
+    origin: "app_owned",
+    waveId: PARENT_WAVE_ID,
+    role: "reviewer",
+    title: `Seat ${key}`,
+    providerDriver: "codex",
+    providerInstanceId: "codex",
+    model: "gpt-6.2-astra",
+    nativeSessionId: null,
+    cwd: "/repo",
+    projectName: "Hobotnica",
+    phase: "completed",
+    activeToolName: null,
+    currentActivityLabel: null,
+    latestSnippet: null,
+    workingSet: [],
+    planProgress: null,
+    tokenUsage: null,
+    pendingActions: [],
+    startedAtMs: T0_MS,
+    updatedAtMs: T0_MS + 60_000,
+    completedAtMs: T0_MS + 60_000,
+    ...overrides,
+  };
+}
+
+export function makePausedTelemetry(key: string, pause: WireDelegatedTaskPause) {
+  return makeSeatTelemetry(key, {
+    phase: "interrupted",
+    completedAtMs: null,
+    workState: "paused",
+    pause,
+  });
+}
+
+export function refsResult(overrides: Partial<WireVcsListRefsResult>): WireVcsListRefsResult {
+  return {
+    refs: [],
+    isRepo: true,
+    hasPrimaryRemote: true,
+    nextCursor: null,
+    totalCount: 0,
+    ...overrides,
+  };
+}
+
+/** A thread shell in auto runtime mode with no pending operator actions. */
+export const makeAutoShell = (
+  id: string,
+  overrides: Partial<WireOrchestrationV2ThreadShell> = {},
+) => makeThreadShell(id, { runtimeMode: "auto", pendingOperatorActionCount: 0, ...overrides });
+
+export const makeAutoProjection = (
+  threadId: string,
+  overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
+) => makeProjection(threadId, overrides, { runtimeMode: "auto" });

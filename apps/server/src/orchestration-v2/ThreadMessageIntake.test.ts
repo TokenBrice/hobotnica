@@ -7,7 +7,6 @@ import { expect, it } from "@effect/vitest";
 import {
   ChatAttachmentId,
   CommandId,
-  EventId,
   MessageId,
   RunId,
   RuntimeRequestId,
@@ -34,6 +33,7 @@ import {
 } from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
+import { events, turnItemFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const dispatchCommand = (command: OrchestrationV2Command, sender = { managesProviders: true }) =>
   ThreadMessageIntake.dispatchCommand(command, sender);
@@ -73,24 +73,17 @@ const answeredRespondEvents = (input: {
   {
     sequence: 1,
     commandId: null,
-    event: {
-      id: EventId.make("evt-recorded-answer"),
-      type: "turn-item.updated",
-      threadId: input.threadId,
+    event: events.turnItemUpdated({
+      id: "evt-recorded-answer",
       occurredAt: NOW,
-      payload: {
+      payload: turnItemFixture({
         id: TurnItemId.make("item-recorded-answer"),
         type: "user_input_request",
         threadId: input.threadId,
         runId: null,
         nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 1,
         status: "completed",
-        title: null,
         startedAt: null,
         completedAt: NOW,
         updatedAt: NOW,
@@ -101,8 +94,8 @@ const answeredRespondEvents = (input: {
           answers: {},
           attachmentsByQuestionId: input.attachmentsByQuestionId,
         },
-      },
-    },
+      }),
+    }),
   },
 ];
 

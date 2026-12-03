@@ -25,6 +25,11 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { makeRunOutcomeRecorder } from "./RunMetrics.ts";
+import {
+  events as testEvents,
+  runFixture,
+  threadFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const at = (iso: string) => DateTime.makeUnsafe(iso);
 const threadId = ThreadId.make("thread:metrics");
@@ -38,9 +43,8 @@ const runUpdated = (
 ): OrchestrationV2StoredEvent => ({
   sequence,
   commandId: null,
-  event: {
-    type: "run.updated",
-    id: EventId.make(`event:${provider}:${sequence}`),
+  event: testEvents.runUpdated({
+    id: `event:${provider}:${sequence}`,
     threadId,
     occurredAt: at("2026-10-19T12:00:00.000Z"),
     payload: {
@@ -51,7 +55,7 @@ const runUpdated = (
       requestedAt: at("2026-10-19T12:00:00.000Z"),
       ...run,
     } as OrchestrationV2Run,
-  },
+  }),
 });
 
 // Prepare inside the transaction, record after its commit, as the EventSink does.
@@ -138,48 +142,30 @@ describe("EventSink run outcomes", () => {
       id: EventId.make(`event:${id}:created`),
       threadId: id,
       occurredAt: now,
-      payload: {
-        createdBy: "user",
-        creationSource: "web",
+      payload: threadFixture({
         id,
         projectId: ProjectId.make("project:metrics"),
         title: id,
         providerInstanceId: provider,
         modelSelection: { instanceId: provider, model: "gpt-6.1" },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
         lineage,
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      },
+      }),
     }) satisfies OrchestrationV2DomainEvent;
   const runId = RunId.make("run:metrics:sink:child");
-  const run = (status: OrchestrationV2Run["status"]): OrchestrationV2Run => ({
-    id: runId,
-    threadId: childId,
-    ordinal: 1,
-    providerInstanceId: provider,
-    modelSelection: { instanceId: provider, model: "gpt-6.1" },
-    providerThreadId: null,
-    userMessageId: MessageId.make("message:metrics:sink"),
-    rootNodeId: null,
-    activeAttemptId: null,
-    status,
-    queuePosition: null,
-    requestedAt: now,
-    startedAt: at("2026-10-19T12:00:10.000Z"),
-    completedAt: status === "running" ? null : at("2026-10-19T12:01:10.000Z"),
-    contextHandoffId: null,
-  });
+  const run = (status: OrchestrationV2Run["status"]): OrchestrationV2Run =>
+    runFixture({
+      id: runId,
+      threadId: childId,
+      providerInstanceId: provider,
+      modelSelection: { instanceId: provider, model: "gpt-6.1" },
+      userMessageId: MessageId.make("message:metrics:sink"),
+      status,
+      queuePosition: null,
+      requestedAt: now,
+      startedAt: at("2026-10-19T12:00:10.000Z"),
+      completedAt: status === "running" ? null : at("2026-10-19T12:01:10.000Z"),
+    });
   const runEvent = (type: "run.created" | "run.updated", status: OrchestrationV2Run["status"]) =>
     ({
       type,

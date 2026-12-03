@@ -11,13 +11,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
 import { resolvePreferredEditor } from "../state/cockpitHelpers.ts";
-import { useCockpitStore, type SettingsModalTab } from "../state/cockpitStore.ts";
+import {
+  useCockpitStore,
+  type SettingsModalTab,
+  createCockpitStore,
+} from "../state/cockpitStore.ts";
 import {
   applyServerConfigEvent,
   createInitialServerConfigState,
   type ServerConfigState,
 } from "../state/serverConfigReducer.ts";
 import { SettingsModal } from "./SettingsModal.tsx";
+import type { CockpitRpcClient } from "../wire/rpcClient.ts";
+import {
+  makeProvider as fixtureMakeProvider,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T12:00:00.000Z";
 
@@ -3245,5 +3254,56 @@ describe("SettingsModal", () => {
       editor: "vscode",
       cwd: expect.stringContaining("settings.json"),
     });
+  });
+});
+
+describe("model refresh diagnostics", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+
+  it("shows per-instance refresh failures from the provider and the latest refresh response", () => {
+    useCockpitStore.setState({
+      providers: [
+        fixtureMakeProvider({ modelRefreshError: "Catalog request timed out" }),
+        fixtureMakeProvider({
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          displayName: "Claude",
+        }),
+      ],
+      modelRefreshErrors: { claudeAgent: "Model list unavailable" },
+    });
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+    const codexNote = container.querySelector(
+      '[data-provider-card="codex"] [data-model-refresh-error]',
+    );
+    const claudeNote = container.querySelector(
+      '[data-provider-card="claude"] [data-model-refresh-error]',
+    );
+    expect(codexNote?.textContent).toBe("Model refresh failed: Catalog request timed out");
+    expect(claudeNote?.textContent).toBe("Model refresh failed: Model list unavailable");
+  });
+
+  it("stores bulk refresh errors and clears a targeted instance on its next successful refresh", async () => {
+    const callUnary = vi
+      .fn()
+      .mockResolvedValueOnce({
+        providers: [],
+        modelRefreshErrors: { codex: "boom", claudeAgent: "nope" },
+      })
+      .mockResolvedValueOnce({ providers: [] });
+    const store = createCockpitStore({
+      createRpcClient: () => ({ callUnary }) as unknown as CockpitRpcClient,
+    });
+    await store.getState().refreshProviders({ fresh: true, refreshModels: true });
+    expect(store.getState().modelRefreshErrors).toEqual({ codex: "boom", claudeAgent: "nope" });
+    await store.getState().refreshProviders({ instanceId: "codex", refreshModels: true });
+    expect(store.getState().modelRefreshErrors).toEqual({ claudeAgent: "nope" });
   });
 });

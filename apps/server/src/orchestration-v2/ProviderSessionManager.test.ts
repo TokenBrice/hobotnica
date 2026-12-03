@@ -68,6 +68,14 @@ import {
   makeProviderFailure,
   makeProviderRetryTurnItem,
 } from "@hobotnica/provider-core/server/failure";
+import {
+  events as testEvents,
+  providerThreadFixture,
+  runFixture,
+  subagentFixture,
+  threadFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const layerTestDatabase = SqlitePersistence.layerMemory;
 const layerTestStores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
@@ -289,18 +297,11 @@ function makeThreadCreatedEvent(input: {
       driver: CODEX_DRIVER,
       nativeThreadId: "native-thread",
     });
-    const thread: OrchestrationV2AppThread = {
-      createdBy: "user",
-      creationSource: "web",
+    const thread: OrchestrationV2AppThread = threadFixture({
       id: input.threadId,
       projectId,
       title: "Provider session manager",
-      providerInstanceId: modelSelection.instanceId,
       modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
       activeProviderThreadId: providerThreadId,
       lineage:
         input.delegatedBy === undefined
@@ -310,22 +311,14 @@ function makeThreadCreatedEvent(input: {
               relationshipToParent: "subagent",
               rootThreadId: input.delegatedBy,
             },
-      forkedFrom: null,
       createdAt: input.now,
-      updatedAt: input.now,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    };
-    return {
+    });
+    return testEvents.threadCreated({
       id: yield* input.idAllocator.allocate.event({ threadId: input.threadId }),
-      type: "thread.created" as const,
       threadId: input.threadId,
       occurredAt: input.now,
       payload: thread,
-    };
+    });
   });
 }
 
@@ -337,7 +330,7 @@ function makeProviderThread(input: {
   readonly nativeThreadId?: string;
 }): OrchestrationV2ProviderThread {
   const nativeThreadId = input.nativeThreadId ?? "native-thread";
-  return {
+  return providerThreadFixture({
     id: input.idAllocator.derive.providerThread({
       driver: CODEX_DRIVER,
       nativeThreadId,
@@ -346,21 +339,14 @@ function makeProviderThread(input: {
     providerInstanceId: modelSelection.instanceId,
     providerSessionId: input.providerSessionId,
     appThreadId: input.threadId,
-    ownerNodeId: null,
     nativeThreadRef: {
       driver: CODEX_DRIVER,
       nativeId: nativeThreadId,
       strength: "strong",
     },
-    nativeConversationHeadRef: null,
     status: "idle",
-    firstRunOrdinal: null,
-    lastRunOrdinal: null,
-    handoffIds: [],
-    forkedFrom: null,
     createdAt: input.now,
-    updatedAt: input.now,
-  };
+  });
 }
 
 // A Codex native subagent's provider thread is owned by its child app thread
@@ -405,19 +391,16 @@ const makeNativeChildFixture = Effect.fnUntraced(function* () {
           },
         },
       },
-      {
+      testEvents.providerThreadUpdated({
         id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
-        type: "provider-thread.updated",
         threadId: childThreadId,
         occurredAt: now,
         payload: childProviderThread,
-      },
-      {
+      }),
+      testEvents.subagentUpdated({
         id: yield* idAllocator.allocate.event({ threadId: parentThreadId }),
-        type: "subagent.updated",
-        threadId: parentThreadId,
         occurredAt: now,
-        payload: {
+        payload: subagentFixture({
           id: idAllocator.derive.nodeFromProviderItem({
             driver: CODEX_DRIVER,
             nativeItemId: "native-child-task",
@@ -438,14 +421,13 @@ const makeNativeChildFixture = Effect.fnUntraced(function* () {
           },
           prompt: "Reply READY",
           title: "Native child",
-          model: null,
           status: "completed",
           result: "READY",
           startedAt: now,
           completedAt: now,
           updatedAt: now,
-        },
-      },
+        }),
+      }),
     ],
   });
   const parent = { threadId: parentThreadId, providerSessionId };
@@ -2481,13 +2463,12 @@ it.effect("ProviderSessionManagerV2 fails a turn whose provider retry never resu
       yield* eventSink.write({
         events: [
           yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
-          {
+          testEvents.providerThreadUpdated({
             id: yield* idAllocator.allocate.event({ threadId }),
-            type: "provider-thread.updated",
             threadId,
             occurredAt: now,
             payload: providerThread,
-          },
+          }),
         ],
       });
       const runtime = yield* manager.open({
@@ -2544,7 +2525,7 @@ it.effect("ProviderSessionManagerV2 fails a turn whose provider retry never resu
         Queue.offer(adapterQueue!, {
           type: "turn_item.updated",
           driver: CODEX_DRIVER,
-          turnItem: {
+          turnItem: turnItemFixture({
             id: idAllocator.derive.turnItemFromProviderItem({
               driver: CODEX_DRIVER,
               nativeItemId: `retry-stall-output-${outputThreadId}`,
@@ -2554,8 +2535,6 @@ it.effect("ProviderSessionManagerV2 fails a turn whose provider retry never resu
             nodeId: null,
             providerThreadId: providerThread.id,
             providerTurnId,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 4,
             type: "compaction",
             driver: CODEX_DRIVER,
@@ -2564,7 +2543,7 @@ it.effect("ProviderSessionManagerV2 fails a turn whose provider retry never resu
             startedAt: now,
             completedAt: null,
             updatedAt: now,
-          },
+          }),
         }).pipe(Effect.andThen(Queue.take(published)));
       // The stall window is 15 minutes plus the provider's announced retry delay.
       yield* TestClock.adjust("15 minutes");
@@ -3535,14 +3514,13 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
       Effect.gen(function* () {
         yield* eventSink.write({
           events: [
-            {
+            testEvents.providerThreadUpdated({
               id: yield* idAllocator.allocate.event({ threadId }),
-              type: "provider-thread.updated",
               threadId,
               driver: CODEX_DRIVER,
               occurredAt: now,
               payload,
-            },
+            }),
           ],
         });
       });
@@ -3595,23 +3573,20 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
       Effect.gen(function* () {
         yield* eventSink.write({
           events: [
-            {
+            testEvents.turnItemUpdated({
               id: yield* idAllocator.allocate.event({ threadId }),
-              type: "turn-item.updated",
               threadId,
               driver: CODEX_DRIVER,
               occurredAt: now,
               payload,
-            },
+            }),
           ],
         });
       });
     yield* eventSink.write({
       events: [
-        {
+        testEvents.nodeUpdated({
           id: yield* idAllocator.allocate.event({ threadId }),
-          type: "node.updated",
-          threadId,
           nodeId: cutOffNodeId,
           driver: CODEX_DRIVER,
           occurredAt: now,
@@ -3632,7 +3607,7 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
             startedAt: now,
             completedAt: null,
           },
-        },
+        }),
       ],
     });
     yield* Effect.forEach(Object.values(seededToolCalls), writeToolCall);
@@ -3649,12 +3624,10 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
     });
     yield* eventSink.write({
       events: [
-        {
+        testEvents.subagentUpdated({
           id: yield* idAllocator.allocate.event({ threadId }),
-          type: "subagent.updated",
-          threadId,
           occurredAt: now,
-          payload: {
+          payload: subagentFixture({
             id: nativeSubagentId,
             threadId,
             runId: nativeSubagentRunId,
@@ -3663,8 +3636,6 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
             createdBy: "agent",
             driver: CODEX_DRIVER,
             providerInstanceId: modelSelection.instanceId,
-            providerThreadId: null,
-            childThreadId: null,
             nativeTaskRef: {
               driver: CODEX_DRIVER,
               nativeId: "background-agent",
@@ -3672,14 +3643,11 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
             },
             prompt: "sleep 150; echo done",
             title: "Background agent",
-            model: null,
             status: "running",
-            result: null,
             startedAt: now,
-            completedAt: null,
             updatedAt: now,
-          },
-        },
+          }),
+        }),
       ],
     });
     yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
@@ -3892,31 +3860,25 @@ it.effect.each(["stream failure", "detach"] as const)(
         const rootNodeId = idAllocator.derive.rootNode({ runId });
         yield* eventSink.write({
           events: [
-            {
+            testEvents.runCreated({
               id: yield* idAllocator.allocate.event({ threadId }),
-              type: "run.created",
-              threadId,
               runId,
               nodeId: rootNodeId,
               driver: CODEX_DRIVER,
               occurredAt: now,
-              payload: {
+              payload: runFixture({
                 id: runId,
                 threadId,
-                ordinal: 1,
-                providerInstanceId: modelSelection.instanceId,
                 modelSelection,
                 providerThreadId: providerThreads[0]!.id,
                 userMessageId: MessageId.make("message:provider-session-manager-exit-note"),
                 rootNodeId,
-                activeAttemptId: null,
                 status: "completed",
                 requestedAt: now,
                 startedAt: now,
                 completedAt: now,
-                contextHandoffId: null,
-              },
-            },
+              }),
+            }),
           ],
         });
         const afterSequence = yield* eventSink.latestSequence({ threadId });
@@ -5029,17 +4991,15 @@ it.effect.each([
         const firstRunId = idAllocator.derive.run({ threadId: firstThreadId, ordinal: 1 });
         yield* eventSink.write({
           events: [
-            {
+            testEvents.providerThreadUpdated({
               id: yield* idAllocator.allocate.event({ threadId: firstThreadId }),
-              type: "provider-thread.updated",
               threadId: firstThreadId,
               driver: CODEX_DRIVER,
               occurredAt: now,
               payload: firstProviderThread,
-            },
-            {
+            }),
+            testEvents.providerTurnUpdated({
               id: yield* idAllocator.allocate.event({ threadId: firstThreadId }),
-              type: "provider-turn.updated",
               threadId: firstThreadId,
               runId: firstRunId,
               driver: CODEX_DRIVER,
@@ -5058,7 +5018,7 @@ it.effect.each([
                 startedAt: now,
                 completedAt: null,
               },
-            },
+            }),
           ],
         });
         const firstRuntime = yield* manager.open({
@@ -5301,32 +5261,28 @@ it.effect(
           events: [
             yield* makeThreadCreatedEvent({ idAllocator, threadId: parentThreadId, now }),
             yield* makeThreadCreatedEvent({ idAllocator, threadId: childThreadId, now }),
-            {
+            testEvents.providerThreadUpdated({
               id: yield* idAllocator.allocate.event({ threadId: parentThreadId }),
-              type: "provider-thread.updated",
               threadId: parentThreadId,
               driver: CODEX_DRIVER,
               occurredAt: now,
               payload: parentProviderThread,
-            },
-            {
+            }),
+            testEvents.providerThreadUpdated({
               id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
-              type: "provider-thread.updated",
               threadId: childThreadId,
               driver: CODEX_DRIVER,
               occurredAt: now,
               payload: childProviderThread,
-            },
+            }),
             // The delegated task record already finished; the child was then sent a
             // follow-up and is running a later turn of its own.
-            {
+            testEvents.subagentUpdated({
               id: yield* idAllocator.allocate.event({ threadId: parentThreadId }),
-              type: "subagent.updated",
-              threadId: parentThreadId,
               nodeId: subagentId,
               providerInstanceId: modelSelection.instanceId,
               occurredAt: now,
-              payload: {
+              payload: subagentFixture({
                 id: subagentId,
                 threadId: parentThreadId,
                 runId: null,
@@ -5337,7 +5293,6 @@ it.effect(
                 providerInstanceId: modelSelection.instanceId,
                 providerThreadId: childProviderThread.id,
                 childThreadId,
-                nativeTaskRef: null,
                 prompt: "Delegated work",
                 title: "Delegated child",
                 model: modelSelection.model,
@@ -5346,11 +5301,10 @@ it.effect(
                 startedAt: now,
                 completedAt: now,
                 updatedAt: now,
-              },
-            },
-            {
+              }),
+            }),
+            testEvents.providerTurnUpdated({
               id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
-              type: "provider-turn.updated",
               threadId: childThreadId,
               runId: childRunId,
               driver: CODEX_DRIVER,
@@ -5369,7 +5323,7 @@ it.effect(
                 startedAt: now,
                 completedAt: null,
               },
-            },
+            }),
           ],
         });
         yield* manager.open({
@@ -5609,7 +5563,7 @@ it.effect.each([
                 nodeId: taskId,
                 providerInstanceId: modelSelection.instanceId,
                 occurredAt: now,
-                payload: {
+                payload: subagentFixture({
                   id: taskId,
                   threadId: parentThreadId,
                   runId: parentRunId,
@@ -5618,19 +5572,15 @@ it.effect.each([
                   createdBy: "agent",
                   driver: CODEX_DRIVER,
                   providerInstanceId: modelSelection.instanceId,
-                  providerThreadId: null,
                   childThreadId: threadId,
-                  nativeTaskRef: null,
                   prompt: "Delegated work",
-                  title: null,
-                  model: null,
                   completionDelivery: { state, observedByRunId: null },
                   status: "completed",
                   result: "Done.",
                   startedAt: now,
                   completedAt: now,
                   updatedAt: now,
-                },
+                }),
               } satisfies OrchestrationV2DomainEvent;
             });
           if (delivery === "pending") deliverPending = yield* taskEvent("delivered");
@@ -5851,14 +5801,13 @@ it.effect(
           events: [
             yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
             yield* makeThreadCreatedEvent({ idAllocator, threadId: otherThreadId, now }),
-            {
+            testEvents.providerThreadUpdated({
               id: yield* idAllocator.allocate.event({ threadId }),
-              type: "provider-thread.updated",
               threadId,
               driver: CODEX_DRIVER,
               occurredAt: now,
               payload: providerThread,
-            },
+            }),
           ],
         });
         const runtime = yield* manager.open({

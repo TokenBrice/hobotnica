@@ -36,6 +36,12 @@ import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { restartContinuationRun } from "./RestartContinuation.ts";
+import {
+  messageFixture,
+  providerThreadFixture,
+  subagentFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const layerTest = Layer.mergeAll(ProjectionStore.layer, EffectOutbox.layer).pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
@@ -256,23 +262,14 @@ it.effect.each(["startup", "shutdown"] as const)(
         type: "provider-thread.updated",
         threadId,
         occurredAt: now,
-        payload: {
+        payload: providerThreadFixture({
           id: providerThreadId,
           appThreadId: threadId,
-          ownerNodeId: null,
           driver,
           providerInstanceId,
-          providerSessionId: null,
-          nativeThreadRef: null,
-          nativeConversationHeadRef: null,
           status: "active",
-          firstRunOrdinal: null,
-          lastRunOrdinal: null,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       });
       assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), [threadId]);
 
@@ -417,26 +414,21 @@ it.effect("selects unfinished recovery work without reading settled thread histo
       type: "turn-item.updated",
       threadId: background,
       occurredAt: now,
-      payload: {
+      payload: turnItemFixture({
         id: TurnItemId.make("item:recovery:background"),
         threadId: background,
         runId: null,
         nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: 1,
         type: "dynamic_tool",
         status: "waiting",
-        title: null,
         startedAt: now,
         completedAt: null,
         updatedAt: now,
         toolName: "background",
         input: null,
         output: null,
-      },
+      }),
     });
     const outboxOnly = yield* createThread("outbox-only");
     yield* outbox.enqueue([
@@ -712,7 +704,7 @@ it.effect("recovers only recorded follow-up results with SQLite projections", ()
     const taskId = NodeId.make("node:followup");
     yield* createRun(child, "completed", { ordinal: 3, delegatedTaskId: taskId });
     yield* createRun(child, "running", { ordinal: 4 });
-    const task = {
+    const task = subagentFixture({
       id: taskId,
       threadId: parent,
       runId: null,
@@ -721,18 +713,12 @@ it.effect("recovers only recorded follow-up results with SQLite projections", ()
       createdBy: "agent" as const,
       driver,
       providerInstanceId,
-      providerThreadId: null,
       childThreadId: child,
-      nativeTaskRef: null,
       prompt: "Check the follow-up.",
-      title: null,
-      model: null,
       status: "running" as const,
-      result: null,
       startedAt: now,
-      completedAt: null,
       updatedAt: now,
-    };
+    });
     yield* projections.apply({
       id: EventId.make("event:followup-task"),
       type: "subagent.updated",
@@ -790,26 +776,21 @@ it.effect("includes shared sessions and provider-owned background rosters in rec
       driver,
       providerInstanceId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: ProviderThreadId.make("provider-thread:recovery:shared-work"),
         appThreadId: sharedWork,
-        ownerNodeId: null,
         driver,
         providerInstanceId,
         providerSessionId,
         nativeThreadRef: { driver, nativeId: "native:shared-work", strength: "strong" },
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
         pendingBackgroundTasks: [
           { taskId: "awaited", description: "Awaited subagent", kind: "subagent" },
         ],
-      },
+      }),
     });
     const roster = yield* createThread("roster");
     yield* projections.apply({
@@ -819,26 +800,17 @@ it.effect("includes shared sessions and provider-owned background rosters in rec
       driver,
       providerInstanceId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: ProviderThreadId.make("provider-thread:recovery:roster"),
         appThreadId: roster,
-        ownerNodeId: null,
         driver,
         providerInstanceId,
-        providerSessionId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
         status: "idle",
-        firstRunOrdinal: null,
-        lastRunOrdinal: null,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
         pendingBackgroundTasks: [
           { taskId: "background", description: "Still running", kind: "command" },
         ],
-      },
+      }),
     });
     const prepared = yield* createThread("prepared-continuation");
     const preparedSessionId = ProviderSessionId.make("session:recovery:prepared");
@@ -870,24 +842,19 @@ it.effect("includes shared sessions and provider-owned background rosters in rec
       driver,
       providerInstanceId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: preparedProviderThreadId,
         appThreadId: prepared,
-        ownerNodeId: null,
         driver,
         providerInstanceId,
         providerSessionId: preparedSessionId,
         nativeThreadRef: { driver, nativeId: "native:prepared", strength: "strong" },
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
         pendingBackgroundTasks: [],
-      },
+      }),
     });
     const preparedRunId = yield* createRun(prepared, "starting", {
       providerThreadId: preparedProviderThreadId,
@@ -981,20 +948,18 @@ it.effect("bounds streaming recovery reads by candidate runs and preserves messa
           threadId: messageThread,
           runId,
           occurredAt: now,
-          payload: {
+          payload: messageFixture({
             id,
             threadId: messageThread,
             runId,
-            nodeId: null,
             role: "assistant",
             text: id,
-            attachments: [],
             streaming,
             createdAt,
             updatedAt: now,
             createdBy: "agent",
             creationSource: "provider",
-          },
+          }),
         });
       }
       if (index < 5)
@@ -1104,7 +1069,7 @@ it.effect("bounds runtime provider-thread reads by ownership and preserves recov
         driver,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: providerThreadFixture({
           id,
           appThreadId:
             entry.name === "owner-only"
@@ -1116,21 +1081,15 @@ it.effect("bounds runtime provider-thread reads by ownership and preserves recov
             entry.ownership === "owner" || entry.ownership === "all" ? ownerNodeId : null,
           driver,
           providerInstanceId,
-          providerSessionId: null,
-          nativeThreadRef: null,
-          nativeConversationHeadRef: null,
           status: entry.status,
           firstRunOrdinal: entry.ordinal,
           lastRunOrdinal: entry.ordinal,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
           pendingBackgroundTasks:
             entry.name === "roster"
               ? [{ taskId: "shell", description: "background", kind: "command" }]
               : [],
-        },
+        }),
       });
       if (entry.ownership === "subagent" || entry.ownership === "all") {
         for (const suffix of ["a", "b"]) {
@@ -1216,26 +1175,17 @@ it.effect("reads the run that owns a background roster, not a queued or resumed 
         driver,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: providerThreadFixture({
           id: ProviderThreadId.make(`provider-thread:${threadId}`),
           appThreadId: threadId,
-          ownerNodeId: null,
           driver,
           providerInstanceId,
-          providerSessionId: null,
-          nativeThreadRef: null,
-          nativeConversationHeadRef: null,
           status: "idle",
-          firstRunOrdinal: null,
-          lastRunOrdinal: null,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
           pendingBackgroundTasks: [
             { taskId: "background", description: "Still running", kind: "command" },
           ],
-        },
+        }),
       });
     });
     const runIds = (threadId: ThreadId) =>
@@ -1317,26 +1267,21 @@ it.effect.each([
       driver,
       providerInstanceId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: providerThreadId,
         appThreadId: threadId,
-        ownerNodeId: null,
         driver,
         providerInstanceId,
         providerSessionId,
         nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 2,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
         pendingBackgroundTasks: [
           { taskId: "shell", description: "sleep 150", kind: "command", parentTaskId: "agent" },
         ],
-      },
+      }),
     });
 
     yield* recovery.reconcile("startup");
@@ -1402,24 +1347,19 @@ it.effect("wakes a settled run whose native subagent ran on its own provider thr
         driver,
         providerInstanceId,
         occurredAt: now,
-        payload: {
+        payload: providerThreadFixture({
           id,
           appThreadId:
             id === parentProviderThreadId ? threadId : ThreadId.make(`${threadId}:child`),
-          ownerNodeId: null,
           driver,
           providerInstanceId,
           providerSessionId,
           nativeThreadRef: { driver, nativeId, strength: "strong" },
-          nativeConversationHeadRef: null,
           status: "idle",
           firstRunOrdinal: id === parentProviderThreadId ? 1 : null,
           lastRunOrdinal: id === parentProviderThreadId ? 1 : null,
-          handoffIds: [],
-          forkedFrom: null,
           createdAt: now,
-          updatedAt: now,
-        },
+        }),
       });
     }
     const subagent = {
@@ -1533,26 +1473,21 @@ it.effect("leaves a finished delegated child's background roster to the child", 
       driver,
       providerInstanceId,
       occurredAt: now,
-      payload: {
+      payload: providerThreadFixture({
         id: childProviderThreadId,
         appThreadId: child,
-        ownerNodeId: null,
         driver,
         providerInstanceId,
         providerSessionId: childSessionId,
         nativeThreadRef: { driver, nativeId: "child-thread", strength: "strong" },
-        nativeConversationHeadRef: null,
         status: "idle",
         firstRunOrdinal: 1,
         lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
         createdAt: now,
-        updatedAt: now,
         pendingBackgroundTasks: [
           { taskId: "wait", description: "sleep 600", kind: "command", awaited: true },
         ],
-      },
+      }),
     });
     // Finalizing a delegated task records the child's provider thread on the parent's row.
     const taskId = NodeId.make(`node:${parent}:task`);
@@ -1561,7 +1496,7 @@ it.effect("leaves a finished delegated child's background roster to the child", 
       type: "subagent.updated",
       threadId: parent,
       occurredAt: now,
-      payload: {
+      payload: subagentFixture({
         id: taskId,
         threadId: parent,
         runId: RunId.make(`run:${parent}:1`),
@@ -1572,16 +1507,13 @@ it.effect("leaves a finished delegated child's background roster to the child", 
         providerInstanceId,
         providerThreadId: childProviderThreadId,
         childThreadId: child,
-        nativeTaskRef: null,
         prompt: "wait for the build",
-        title: null,
-        model: null,
         status: "completed",
         result: "Waiting on the build",
         startedAt: now,
         completedAt: now,
         updatedAt: now,
-      },
+      }),
     });
 
     yield* recovery.reconcile("startup");
@@ -1688,7 +1620,7 @@ it.effect("startup ends the provider turn of a native child root it cancels", ()
       type: "subagent.updated",
       threadId: parentThreadId,
       occurredAt: now,
-      payload: {
+      payload: subagentFixture({
         id: subagentId,
         threadId: parentThreadId,
         runId: null,
@@ -1699,16 +1631,11 @@ it.effect("startup ends the provider turn of a native child root it cancels", ()
         providerInstanceId,
         providerThreadId,
         childThreadId: threadId,
-        nativeTaskRef: null,
-        title: null,
-        model: null,
         prompt: "sleep 300",
         status: "running",
-        result: null,
         startedAt: now,
-        completedAt: null,
         updatedAt: now,
-      },
+      }),
     });
 
     yield* recovery.reconcile("startup");

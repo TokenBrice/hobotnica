@@ -50,6 +50,7 @@ import {
   acpRegistryPromptFailure,
   acpRegistryProbeResult,
 } from "@hobotnica/provider-acp-registry/testing";
+import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
 
 const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(
   AcpRegistryAdapterV2Driver.configSchema,
@@ -166,29 +167,16 @@ const openLocalReplaySession = Effect.fn("openLocalReplaySession")(function* (
   const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
   const now = yield* DateTime.now;
   const turnInput = (ordinal: number): ProviderAdapter.ProviderAdapterV2TurnInput => ({
-    appThread: {
-      createdBy: "user",
-      creationSource: "web",
+    appThread: threadFixture({
       id: threadId,
       projectId: ProjectId.make("project-glm-lifecycle"),
       title: "GLM ACP",
       providerInstanceId: instanceId,
       modelSelection,
       runtimeMode: "approval-required",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
       activeProviderThreadId: providerThread.id,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-      forkedFrom: null,
       createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
+    }),
     threadId,
     runId: RunId.make(`run-glm-lifecycle-${ordinal}`),
     runOrdinal: ordinal,

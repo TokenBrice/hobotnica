@@ -41,6 +41,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { runFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const threadId = ThreadId.make("thread:effect-worker-restart");
 const oldSessionId = ProviderSessionId.make("provider-session:effect-worker-restart:old");
@@ -212,22 +213,20 @@ it.effect.each([
         ),
       getRun: () =>
         Ref.get(runStatus).pipe(
-          Effect.map((status) => ({
-            id: runId,
-            threadId,
-            ordinal: 1,
-            providerInstanceId: instanceId,
-            modelSelection: { instanceId, model: "test" },
-            providerThreadId,
-            userMessageId: MessageId.make("message:restart"),
-            rootNodeId,
-            activeAttemptId: replacementAttemptId,
-            status,
-            requestedAt: now,
-            startedAt: null,
-            completedAt: null,
-            contextHandoffId: null,
-          })),
+          Effect.map((status) =>
+            runFixture({
+              id: runId,
+              threadId,
+              providerInstanceId: instanceId,
+              modelSelection: { instanceId, model: "test" },
+              providerThreadId,
+              userMessageId: MessageId.make("message:restart"),
+              rootNodeId,
+              activeAttemptId: replacementAttemptId,
+              status,
+              requestedAt: now,
+            }),
+          ),
         ),
       failStartingRun: (input) =>
         Effect.gen(function* () {

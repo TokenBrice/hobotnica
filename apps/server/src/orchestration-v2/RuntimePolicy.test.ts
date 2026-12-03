@@ -23,6 +23,7 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -37,33 +38,16 @@ function makeThread(input: {
   readonly runtimeMode?: RuntimeMode;
 }): OrchestrationV2AppThread {
   const threadId = ThreadId.make("thread:runtime-policy");
-  return {
-    createdBy: "user",
-    creationSource: "web",
+  return threadFixture({
     id: threadId,
     projectId,
     title: "Runtime policy",
     providerInstanceId,
     modelSelection,
     runtimeMode: input.runtimeMode ?? "full-access",
-    interactionMode: "default",
-    branch: null,
     worktreePath: input.worktreePath,
-    activeProviderThreadId: null,
-    lineage: {
-      parentThreadId: null,
-      relationshipToParent: null,
-      rootThreadId: threadId,
-    },
-    forkedFrom: null,
     createdAt: input.now,
-    updatedAt: input.now,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  };
+  });
 }
 
 const grokInstanceId = ProviderInstanceId.make("grok");

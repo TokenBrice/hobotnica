@@ -14,6 +14,12 @@ import {
   type PullRequestPillProps,
 } from "./PullRequestPill.tsx";
 import { formatOpenPullRequestLabel } from "./PullRequestPopover.tsx";
+import {
+  T0 as FIXTURE_T0,
+  T1,
+  makeThreadShell,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T12:00:00.000Z";
 
@@ -684,5 +690,389 @@ describe("PullRequestPill lazy popover split and focus restoration", () => {
     });
     expect(radios[2]!.getAttribute("aria-checked")).toBe("true");
     expect(document.activeElement).toBe(radios[2]);
+  });
+});
+
+describe("PullRequestPill checks and merge confirmation", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  it("PullRequestPill loads summary/checks, re-fetches on prRefreshGeneration, requires confirmation before merge with expectedHeadSha, and opens external URLs", async () => {
+    const initialSummary: WirePullRequestSummary = {
+      provider: "github",
+      projectId: "proj-1",
+      repository: "acme/hobotnica",
+      number: 42,
+      title: "Add cockpit Stage 3 spatial layout",
+      url: "https://github.com/acme/hobotnica/pull/42",
+      state: "open",
+      isDraft: false,
+      headBranch: "feat/stage3",
+      baseBranch: "main",
+      updatedAt: FIXTURE_T0,
+      additions: 412,
+      deletions: 38,
+      changedFiles: 9,
+      reviewDecision: "approved",
+      checksState: "passing",
+      mergeability: "mergeable",
+      headSha: "abc123def456",
+    };
+    const refreshedSummary: WirePullRequestSummary = {
+      ...initialSummary,
+      title: "Add cockpit Stage 3 spatial layout (updated)",
+      headSha: "deadbeef9999",
+    };
+    const checksPayload: WirePullRequestChecks = {
+      state: "open",
+      checks: [
+        {
+          name: "CI / typecheck",
+          status: "success",
+          description: "Passed in 18s",
+          url: "https://github.com/acme/hobotnica/actions/runs/99",
+          required: true,
+        },
+      ],
+    };
+
+    const getPullRequestSummary = vi
+      .fn()
+      .mockResolvedValueOnce(initialSummary)
+      .mockResolvedValueOnce(refreshedSummary)
+      .mockResolvedValueOnce({ ...refreshedSummary, state: "merged" });
+    const getPullRequestChecks = vi.fn().mockResolvedValue(checksPayload);
+    const runPullRequestAction = vi
+      .fn()
+      .mockResolvedValue({ ...refreshedSummary, state: "merged" });
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+
+    useCockpitStore.setState({
+      getPullRequestSummary,
+      getPullRequestChecks,
+      runPullRequestAction,
+      openExternal,
+      prRefreshGeneration: 0,
+    });
+
+    const thread = makeThreadShell("thread-pr", {
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "acme/hobotnica",
+          number: 42,
+          url: "https://github.com/acme/hobotnica/pull/42",
+          source: "agent",
+          linkedAt: FIXTURE_T0,
+          snapshot: {
+            state: "open",
+            title: "Add cockpit Stage 3 spatial layout",
+            headBranch: "feat/stage3",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: FIXTURE_T0,
+            syncedAt: FIXTURE_T0,
+            checksState: "passing",
+          },
+          stack: null,
+        },
+        {
+          host: "github.com",
+          repository: "acme/hobotnica",
+          number: 41,
+          url: "https://github.com/acme/hobotnica/pull/41",
+          source: "manual",
+          linkedAt: FIXTURE_T0,
+          snapshot: {
+            state: "merged",
+            title: "Stage 2 foundation",
+            headBranch: "feat/stage2",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: FIXTURE_T0,
+            syncedAt: FIXTURE_T0,
+          },
+          stack: null,
+        },
+      ],
+    });
+
+    act(() => {
+      root.render(<PullRequestPill thread={thread} />);
+    });
+
+    const pillButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Pull request #42"]',
+    );
+    expect(pillButton).not.toBeNull();
+    expect(pillButton?.textContent).toContain("#42");
+    expect(pillButton?.textContent).toContain("open");
+    expect(pillButton?.textContent).toContain("+1");
+
+    await import("./PullRequestPopover.tsx");
+    await act(async () => {
+      pillButton!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getPullRequestSummary).toHaveBeenCalledTimes(1);
+    expect(getPullRequestSummary).toHaveBeenCalledWith({
+      projectId: "proj-1",
+      host: "github.com",
+      repository: "acme/hobotnica",
+      number: 42,
+    });
+    expect(getPullRequestChecks).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Add cockpit Stage 3 spatial layout");
+    expect(container.textContent).toContain("feat/stage3 -> main");
+    expect(container.textContent).toContain("+412");
+    expect(container.textContent).toContain("-38");
+    expect(container.textContent).toContain("9 files");
+    expect(container.textContent).toContain("CI / typecheck");
+    expect(container.textContent).toContain("required");
+
+    // Re-fetches automatically when prRefreshGeneration increments while open.
+    await act(async () => {
+      useCockpitStore.setState({ prRefreshGeneration: 1 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getPullRequestSummary).toHaveBeenCalledTimes(2);
+    expect(getPullRequestChecks).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("(updated)");
+
+    // External URLs open via openExternal.
+    const openGitHubBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Open on GitHub"),
+    );
+    const checkLinkBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open check CI / typecheck"]',
+    );
+    expect(openGitHubBtn).toBeDefined();
+    expect(checkLinkBtn).not.toBeNull();
+
+    await act(async () => {
+      openGitHubBtn!.click();
+      checkLinkBtn!.click();
+      await Promise.resolve();
+    });
+    expect(openExternal).toHaveBeenCalledWith("https://github.com/acme/hobotnica/pull/42");
+    expect(openExternal).toHaveBeenCalledWith("https://github.com/acme/hobotnica/actions/runs/99");
+
+    // First click on Merge asks for confirmation rather than merging immediately.
+    const mergeBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Merge (Squash)"),
+    );
+    expect(mergeBtn).toBeDefined();
+    act(() => {
+      mergeBtn!.click();
+    });
+    expect(runPullRequestAction).not.toHaveBeenCalled();
+
+    const confirmBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Confirm Squash"),
+    );
+    expect(confirmBtn).toBeDefined();
+    await act(async () => {
+      confirmBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(runPullRequestAction).toHaveBeenCalledWith({
+      projectId: "proj-1",
+      threadId: "thread-pr",
+      host: "github.com",
+      repository: "acme/hobotnica",
+      number: 42,
+      action: "merge",
+      mergeMethod: "squash",
+      expectedHeadSha: "deadbeef9999",
+      replyWithSummary: true,
+    });
+  });
+
+  it("PullRequestPill disables merge until headSha loads, invalidates confirmation across PR switch, avoids re-fetching on unrelated thread updates, and stops Escape cascade", async () => {
+    let resolveSummary42: ((value: WirePullRequestSummary) => void) | null = null;
+    const summary42: WirePullRequestSummary = {
+      provider: "github",
+      projectId: "proj-1",
+      repository: "acme/hobotnica",
+      number: 42,
+      title: "PR 42",
+      url: "https://github.com/acme/hobotnica/pull/42",
+      state: "open",
+      isDraft: false,
+      headBranch: "feat/pr-42",
+      baseBranch: "main",
+      updatedAt: FIXTURE_T0,
+      checksState: "passing",
+      mergeability: "mergeable",
+      headSha: "sha-pr-42",
+    };
+    const summary43: WirePullRequestSummary = {
+      ...summary42,
+      number: 43,
+      title: "PR 43",
+      url: "https://github.com/acme/hobotnica/pull/43",
+      headBranch: "feat/pr-43",
+      headSha: "sha-pr-43",
+    };
+
+    const getPullRequestSummary = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<WirePullRequestSummary>((resolve) => {
+            resolveSummary42 = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(summary43);
+    const getPullRequestChecks = vi.fn().mockResolvedValue({ state: "open", checks: [] });
+    const runPullRequestAction = vi.fn().mockResolvedValue(summary42);
+
+    useCockpitStore.setState({
+      getPullRequestSummary,
+      getPullRequestChecks,
+      runPullRequestAction,
+      prRefreshGeneration: 0,
+    });
+
+    const makePrThread = (updatedAt: string) =>
+      makeThreadShell("thread-pr-guard", {
+        updatedAt,
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "acme/hobotnica",
+            number: 42,
+            url: "https://github.com/acme/hobotnica/pull/42",
+            source: "agent",
+            linkedAt: FIXTURE_T0,
+            snapshot: {
+              state: "open",
+              title: "PR 42",
+              headBranch: "feat/pr-42",
+              baseBranch: "main",
+              isDraft: false,
+              updatedAt: FIXTURE_T0,
+              syncedAt: FIXTURE_T0,
+            },
+            stack: null,
+          },
+          {
+            host: "github.com",
+            repository: "acme/hobotnica",
+            number: 43,
+            url: "https://github.com/acme/hobotnica/pull/43",
+            source: "agent",
+            linkedAt: FIXTURE_T0,
+            snapshot: {
+              state: "open",
+              title: "PR 43",
+              headBranch: "feat/pr-43",
+              baseBranch: "main",
+              isDraft: false,
+              updatedAt: FIXTURE_T0,
+              syncedAt: FIXTURE_T0,
+            },
+            stack: null,
+          },
+        ],
+      });
+
+    act(() => {
+      root.render(<PullRequestPill thread={makePrThread(FIXTURE_T0)} />);
+    });
+
+    const pillButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Pull request #42"]',
+    )!;
+    await import("./PullRequestPopover.tsx");
+    await act(async () => {
+      pillButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // While summary / headSha has not loaded yet, Merge is disabled and shows Loading head SHA...
+    const loadingMergeBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Loading head SHA"),
+    );
+    expect(loadingMergeBtn).toBeDefined();
+    expect(loadingMergeBtn?.disabled).toBe(true);
+    act(() => {
+      loadingMergeBtn!.click();
+    });
+    expect(runPullRequestAction).not.toHaveBeenCalled();
+
+    // Resolve summary #42 -> Merge unlocks.
+    await act(async () => {
+      resolveSummary42!(summary42);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getPullRequestSummary).toHaveBeenCalledTimes(1);
+
+    // Unrelated thread streaming updates (new object + updatedAt) do NOT re-fetch summary/checks.
+    await act(async () => {
+      root.render(<PullRequestPill thread={makePrThread(T1)} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getPullRequestSummary).toHaveBeenCalledTimes(1);
+
+    // Open Confirm on PR #42, then switch to PR #43 -> confirmation MUST reset and NEVER merge #43.
+    const mergeBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Merge (Squash)"),
+    )!;
+    act(() => {
+      mergeBtn.click();
+    });
+    expect(container.textContent).toContain("Confirm Squash");
+
+    const pr43Tab = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "#43",
+    )!;
+    await act(async () => {
+      pr43Tab.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain("Confirm Squash");
+    expect(runPullRequestAction).not.toHaveBeenCalled();
+
+    // Switching to PR #43 when summary lacks headSha disables merge with "Head SHA unavailable".
+    getPullRequestSummary.mockResolvedValueOnce({ ...summary43, headSha: undefined });
+    const refreshBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh pull request"]',
+    )!;
+    await act(async () => {
+      refreshBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const unavailableMergeBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Head SHA unavailable"),
+    );
+    expect(unavailableMergeBtn).toBeDefined();
+    expect(unavailableMergeBtn?.disabled).toBe(true);
+
+    // Escape closes ONLY the popover in capture phase and stops propagation to window bubble listeners.
+    const bubbleEscapeListener = vi.fn();
+    window.addEventListener("keydown", bubbleEscapeListener);
+    try {
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+      expect(bubbleEscapeListener).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", bubbleEscapeListener);
+    }
   });
 });

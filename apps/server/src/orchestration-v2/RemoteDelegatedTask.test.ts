@@ -28,6 +28,13 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  commands,
+  events,
+  providerThreadFixture,
+  runFixture,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 // A delegated task recorded before linked environments were removed still has
 // its child there. Its stored record replays, a Stop or result for it still
@@ -88,52 +95,39 @@ const seedLiveParent = (name: string) =>
     const runId = RunId.make(`run:${name}`);
     const rootNodeId = NodeId.make(`node:${name}:root`);
     const providerThreadId = ProviderThreadId.make(`provider-thread:${name}`);
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      createdBy: "user",
-      creationSource: "web",
-      commandId: CommandId.make(`command:create:${name}`),
-      threadId,
-      projectId: ProjectId.make("project:remote-delegated-task"),
-      title: "Parent",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-    });
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make(`command:create:${name}`),
+        threadId,
+        projectId: ProjectId.make("project:remote-delegated-task"),
+        title: "Parent",
+        modelSelection,
+      }),
+    );
     yield* sink.write({
       commandId: CommandId.make(`command:seed:${name}`),
       events: [
-        {
-          id: EventId.make(`event:seed-provider-thread:${name}`),
-          type: "provider-thread.updated",
+        events.providerThreadUpdated({
+          id: `event:seed-provider-thread:${name}`,
           threadId,
           driver,
           providerInstanceId: instanceId,
           occurredAt: now,
-          payload: {
+          payload: providerThreadFixture({
             id: providerThreadId,
             driver,
             providerInstanceId: instanceId,
-            providerSessionId: null,
             appThreadId: threadId,
             ownerNodeId: rootNodeId,
             nativeThreadRef: { driver, nativeId: `native:${name}`, strength: "strong" },
-            nativeConversationHeadRef: null,
             status: "active",
             firstRunOrdinal: 1,
             lastRunOrdinal: 1,
-            handoffIds: [],
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-          },
-        },
-        {
-          id: EventId.make(`event:seed-node:${name}`),
-          type: "node.updated",
-          threadId,
+          }),
+        }),
+        events.nodeUpdated({
+          id: `event:seed-node:${name}`,
           runId,
           nodeId: rootNodeId,
           driver,
@@ -156,32 +150,26 @@ const seedLiveParent = (name: string) =>
             startedAt: now,
             completedAt: null,
           },
-        },
-        {
-          id: EventId.make(`event:seed-run:${name}`),
-          type: "run.updated",
-          threadId,
+        }),
+        events.runUpdated({
+          id: `event:seed-run:${name}`,
           runId,
           nodeId: rootNodeId,
           providerInstanceId: instanceId,
           occurredAt: now,
-          payload: {
+          payload: runFixture({
             id: runId,
             threadId,
-            ordinal: 1,
             providerInstanceId: instanceId,
             modelSelection,
             providerThreadId,
             userMessageId: MessageId.make(`message:seed-user:${name}`),
             rootNodeId,
-            activeAttemptId: null,
             status: "running",
             requestedAt: now,
             startedAt: now,
-            completedAt: null,
-            contextHandoffId: null,
-          },
-        },
+          }),
+        }),
       ],
     });
     return { threadId, runId, rootNodeId };
@@ -269,15 +257,11 @@ const seedHistoricalRemoteTask = (
           ...common,
           id: EventId.make(`event:historical-remote-item:${name}`),
           type: "turn-item.updated",
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make(`turn-item:${name}:remote-task`),
             threadId: parent.threadId,
             runId: parent.runId,
             nodeId: taskId,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             status: "running",
             title: "Run the suite there.",
@@ -293,7 +277,7 @@ const seedHistoricalRemoteTask = (
             remoteChild,
             prompt: "Run the suite there.",
             result: null,
-          },
+          }),
         },
       ],
     });

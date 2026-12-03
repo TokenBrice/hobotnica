@@ -3,6 +3,7 @@ import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderA
 import * as DateTime from "effect/DateTime";
 import { assert, describe, expect, it, vi } from "vite-plus/test";
 import { makeAssistantStreamingFilter, splitBufferedAssistantText } from "./assistantStreaming.ts";
+import { messageFixture } from "./testkit/OrchestrationBuilders.ts";
 
 describe("V2 assistant streaming", () => {
   it("keeps code fences intact", () => {
@@ -46,20 +47,16 @@ const snapshot = (id: string, text: string, streaming: boolean) =>
   ({
     type: "message.updated",
     driver: ProviderDriverKind.make("codex"),
-    message: {
+    message: messageFixture({
       createdBy: "agent",
       creationSource: "provider",
       id: MessageId.make(id),
       threadId: ThreadId.make("thread"),
-      runId: null,
-      nodeId: null,
       role: "assistant",
       text,
-      attachments: [],
       streaming,
       createdAt,
-      updatedAt: createdAt,
-    },
+    }),
   }) satisfies ProviderAdapter.ProviderAdapterV2Event;
 const shown = (event: ProviderAdapter.ProviderAdapterV2Event | null) =>
   event?.type === "message.updated" ? event.message.text : null;

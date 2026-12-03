@@ -30,6 +30,7 @@ import {
   ACP_PROTOCOL,
   type AcpAdapterV2RuntimeInput,
 } from "@hobotnica/provider-acp/server/adapter";
+import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
 
 export const AcpReplayTranscript = Schema.Struct({
   provider: ProviderDriverKind,
@@ -273,33 +274,16 @@ export function makeTurnInput(input: {
   const modelSelection =
     input.modelSelection ?? ({ instanceId: input.instanceId, model: "default" } as const);
   return {
-    appThread: {
-      createdBy: "user",
-      creationSource: "web",
+    appThread: threadFixture({
       id: input.threadId,
       projectId: ProjectId.make(`project:${input.threadId}`),
       title: "ACP adapter test",
       providerInstanceId: input.instanceId,
       modelSelection,
       runtimeMode: "approval-required",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
       activeProviderThreadId: input.providerThread.id,
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: input.threadId,
-      },
-      forkedFrom: null,
       createdAt: input.now,
-      updatedAt: input.now,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
+    }),
     threadId: input.threadId,
     runId: RunId.make(`run:${suffix}`),
     runOrdinal: ordinal,

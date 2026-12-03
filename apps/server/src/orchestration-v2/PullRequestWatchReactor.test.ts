@@ -19,6 +19,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { subscribeWatchBaselines } from "./PullRequestWatchReactor.ts";
+import { events, messageFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 it.effect("queues only distinct PRs during a transcript burst", () =>
   Effect.gen(function* () {
@@ -47,29 +48,16 @@ it.effect("queues only distinct PRs during a transcript burst", () =>
         wakes: 0,
       },
     });
-    const thread = (threadId: ThreadId): OrchestrationV2AppThread => ({
-      id: threadId,
-      projectId: ProjectId.make("project:council"),
-      title: threadId,
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
-      forkedFrom: null,
-      createdBy: "user",
-      creationSource: "web",
-      createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      deletedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-    });
+    const thread = (threadId: ThreadId): OrchestrationV2AppThread =>
+      threadFixture({
+        id: threadId,
+        projectId: ProjectId.make("project:council"),
+        title: threadId,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+        createdAt: now,
+      });
     const a = ThreadId.make("thread:council-a");
     const b = ThreadId.make("thread:council-b");
     const first = link(12);
@@ -82,35 +70,32 @@ it.effect("queues only distinct PRs during a transcript burst", () =>
       payload: { ...thread(threadId), pullRequests: threadId === a ? [first] : [first, second] },
     });
     yield* sink.write({
-      events: [a, b].map((threadId) => ({
-        id: EventId.make(`event:created:${threadId}`),
-        type: "thread.created",
-        threadId,
-        occurredAt: now,
-        payload: thread(threadId),
-      })),
+      events: [a, b].map((threadId) =>
+        events.threadCreated({
+          id: `event:created:${threadId}`,
+          threadId,
+          occurredAt: now,
+          payload: thread(threadId),
+        }),
+      ),
     });
     yield* sink.write({
-      events: Array.from({ length: 100 }, (_, index) => ({
-        id: EventId.make(`event:delta:${index}`),
-        type: "message.updated",
-        threadId: a,
-        occurredAt: now,
-        payload: {
-          id: MessageId.make("message:council"),
-          threadId: a,
-          runId: null,
-          nodeId: null,
-          role: "assistant",
-          text: `delta ${index}`,
-          attachments: [],
-          streaming: true,
-          createdBy: "agent",
-          creationSource: "provider",
-          createdAt: now,
-          updatedAt: now,
-        },
-      })),
+      events: Array.from({ length: 100 }, (_, index) =>
+        events.messageUpdated({
+          id: `event:delta:${index}`,
+          occurredAt: now,
+          payload: messageFixture({
+            id: MessageId.make("message:council"),
+            threadId: a,
+            role: "assistant",
+            text: `delta ${index}`,
+            streaming: true,
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: now,
+          }),
+        }),
+      ),
     });
     assert.equal(yield* baselines.size, 0);
     yield* sink.write({ events: [watched(a, 1), watched(a, 2), watched(b, 3)] });

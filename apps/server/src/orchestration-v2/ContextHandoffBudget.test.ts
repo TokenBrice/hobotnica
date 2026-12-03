@@ -35,33 +35,26 @@ const handoffBudget = (input: Parameters<typeof calculateHandoffBudget>[0]) =>
 import { projectContextHandoffForWire } from "./WireProjection.ts";
 import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
 import { makeParentDigest } from "./ContextHandoffService.ts";
+import { providerThreadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeHandoff = Schema.decodeUnknownSync(OrchestrationV2ContextHandoff);
 
 const now = DateTime.makeUnsafe("2026-09-17T00:00:00Z");
 const threadId = ThreadId.make("thread:handoff");
-const providerThread: OrchestrationV2ProviderThread = {
+const providerThread: OrchestrationV2ProviderThread = providerThreadFixture({
   id: ProviderThreadId.make("provider-thread:target"),
   driver: ProviderDriverKind.make("codex"),
   providerInstanceId: ProviderInstanceId.make("codex"),
-  providerSessionId: null,
   appThreadId: threadId,
-  ownerNodeId: null,
   nativeThreadRef: {
     driver: ProviderDriverKind.make("codex"),
     strength: "strong",
     nativeId: "native:target",
   },
-  nativeConversationHeadRef: null,
   status: "idle",
-  firstRunOrdinal: null,
-  lastRunOrdinal: null,
-  handoffIds: [],
-  forkedFrom: null,
   createdAt: now,
-  updatedAt: now,
-};
+});
 const message = (
   id: string,
   role: "user" | "assistant",

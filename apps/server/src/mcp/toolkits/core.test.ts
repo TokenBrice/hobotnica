@@ -69,6 +69,7 @@ const declaredFailure = (result: McpSchema.CallToolResult) => {
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
 import { htmlRenderFromToolItem } from "@hobotnica/shared/toolOutput";
+import { turnItemFixture } from "../../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const decodeMcpAttachmentInput = Schema.decodeUnknownEffect(McpAttachmentInput);
 const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
@@ -187,25 +188,20 @@ it.effect("an answered question reports already answered instead of not found", 
                   },
                 ],
                 turnItems: [
-                  {
+                  turnItemFixture({
                     id: TurnItemId.make("answered-question-item"),
                     threadId,
                     runId: null,
                     nodeId: null,
-                    providerThreadId: null,
-                    providerTurnId: null,
-                    nativeItemRef: null,
-                    parentItemId: null,
                     ordinal: 0,
                     status: "completed",
-                    title: null,
                     startedAt: shell.createdAt,
                     completedAt: shell.updatedAt,
                     updatedAt: shell.updatedAt,
                     type: "user_input_request",
                     requestId,
                     questions: [],
-                  },
+                  }),
                 ],
               }),
             dispatch: () => Effect.die("an answered question must not dispatch again"),
@@ -262,25 +258,20 @@ it.effect("a pending question read keeps option previews", () => {
                   },
                 ],
                 turnItems: [
-                  {
+                  turnItemFixture({
                     id: TurnItemId.make("previewed-question-item"),
                     threadId,
                     runId: null,
                     nodeId: null,
-                    providerThreadId: null,
-                    providerTurnId: null,
-                    nativeItemRef: null,
-                    parentItemId: null,
                     ordinal: 0,
                     status: "running",
-                    title: null,
                     startedAt: shell.createdAt,
                     completedAt: null,
                     updatedAt: shell.updatedAt,
                     type: "user_input_request",
                     requestId,
                     questions,
-                  },
+                  }),
                 ],
               }),
           }),
@@ -1139,15 +1130,11 @@ it.effect("reads subagent activity items via hobotnica_thread_read", () => {
     visibility: "local",
     sourceThreadId: threadId,
     sourceItemId: itemId,
-    item: {
+    item: turnItemFixture({
       id: itemId,
       threadId,
       runId: shell.activeRunId,
       nodeId: subagentId,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
       ordinal: 0,
       status: "running",
       title: "Workflow: checkout review",
@@ -1162,7 +1149,7 @@ it.effect("reads subagent activity items via hobotnica_thread_read", () => {
       childThreadId: ThreadId.make("workflow-child"),
       prompt: "Review checkout",
       result: null,
-    },
+    }),
   };
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;

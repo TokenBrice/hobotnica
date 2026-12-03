@@ -29,6 +29,13 @@ import { PersistenceDecodeError } from "./Errors.ts";
 import { toShellApplicationEvent } from "../orchestration-v2/ShellStream.ts";
 import * as OrchestrationEventStore from "./OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
+import {
+  events as testEvents,
+  messageFixture,
+  subagentFixture,
+  threadFixture,
+  turnItemFixture,
+} from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 const isPersistenceDecodeError = Schema.is(PersistenceDecodeError);
 const isLiveStreamBufferError = Schema.is(LiveStreamBufferError);
 
@@ -45,21 +52,15 @@ layer("OrchestrationEventStore", (it) => {
       const now = yield* DateTime.now;
       const threadId = ThreadId.make("thread:large-shell-body");
       const input = "x".repeat(9 * 1024 * 1024);
-      const event: OrchestrationV2DomainEvent = {
-        id: EventId.make("event:large-shell-body:replay"),
-        type: "turn-item.updated",
-        threadId,
+      const event: OrchestrationV2DomainEvent = testEvents.turnItemUpdated({
+        id: "event:large-shell-body:replay",
         occurredAt: now,
-        payload: {
+        payload: turnItemFixture({
           id: TurnItemId.make("tool:large-shell-body"),
           type: "command_execution",
           threadId,
           runId: null,
           nodeId: null,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 1,
           status: "running",
           title: "Large command",
@@ -67,8 +68,8 @@ layer("OrchestrationEventStore", (it) => {
           startedAt: now,
           completedAt: null,
           updatedAt: now,
-        },
-      };
+        }),
+      });
       const [replayed] = yield* store.appendAgentEvents({ events: [event] });
       const pull = yield* Stream.toPull(
         store.streamProjectedApplicationEvents({
@@ -119,7 +120,7 @@ layer("OrchestrationEventStore", (it) => {
           type: "subagent.updated",
           threadId,
           occurredAt: now,
-          payload: {
+          payload: subagentFixture({
             id,
             threadId,
             runId: null,
@@ -128,19 +129,14 @@ layer("OrchestrationEventStore", (it) => {
             createdBy: "agent",
             driver,
             providerInstanceId,
-            providerThreadId: null,
-            childThreadId: null,
             nativeTaskRef: { driver, nativeId: "subagent-prompt", strength: "strong" },
             prompt: nextPrompt,
             progress,
             title: "Audit",
-            model: null,
             status: "running",
-            result: null,
             startedAt: now,
-            completedAt: null,
             updatedAt: now,
-          },
+          }),
         }) satisfies OrchestrationV2DomainEvent;
       const item = (index: number, progress: string, nextPrompt = prompt) =>
         ({
@@ -148,16 +144,12 @@ layer("OrchestrationEventStore", (it) => {
           type: "turn-item.updated",
           threadId,
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: TurnItemId.make("item:subagent-prompt"),
             type: "subagent",
             threadId,
             runId: null,
             nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             status: "running",
             title: "Audit",
@@ -172,7 +164,7 @@ layer("OrchestrationEventStore", (it) => {
             startedAt: now,
             completedAt: null,
             updatedAt: now,
-          },
+          }),
         }) satisfies OrchestrationV2DomainEvent;
       const events = [
         subagent(0, "Reading files"),
@@ -228,7 +220,7 @@ layer("OrchestrationEventStore", (it) => {
         type: "subagent.updated",
         threadId,
         occurredAt: now,
-        payload: {
+        payload: subagentFixture({
           id: NodeId.make("node:subagent-rollback"),
           threadId,
           runId: null,
@@ -237,19 +229,13 @@ layer("OrchestrationEventStore", (it) => {
           createdBy: "agent",
           driver: ProviderDriverKind.make("claudeAgent"),
           providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-          providerThreadId: null,
-          childThreadId: null,
-          nativeTaskRef: null,
           prompt: "Audit the repository. ".repeat(200),
           progress: "Reading files",
           title: "Audit",
-          model: null,
           status: "running",
-          result: null,
           startedAt: now,
-          completedAt: null,
           updatedAt: now,
-        },
+        }),
       } satisfies OrchestrationV2DomainEvent;
       const rolledBack = yield* sql
         .withTransaction(
@@ -310,75 +296,58 @@ layer("OrchestrationEventStore", (it) => {
 
         const messageStreamingEvents: Array<OrchestrationV2DomainEvent> = Array.from(
           { length: 50 },
-          (_, index) => ({
-            id: EventId.make(`event:stream-msg:${index}`),
-            type: "message.updated",
-            threadId,
-            occurredAt: now,
-            payload: {
-              createdBy: "agent",
-              creationSource: "provider",
-              id: messageId,
-              threadId,
-              runId: null,
-              nodeId: null,
-              role: "assistant",
-              text: `chunk-${index} `.repeat(20),
-              attachments: [],
-              streaming: true,
-              createdAt: now,
-              updatedAt: now,
-            },
-          }),
+          (_, index) =>
+            testEvents.messageUpdated({
+              id: `event:stream-msg:${index}`,
+              occurredAt: now,
+              payload: messageFixture({
+                createdBy: "agent",
+                creationSource: "provider",
+                id: messageId,
+                threadId,
+                role: "assistant",
+                text: `chunk-${index} `.repeat(20),
+                streaming: true,
+                createdAt: now,
+              }),
+            }),
         );
-        const unrelatedStreamingMessage: OrchestrationV2DomainEvent = {
-          id: EventId.make("event:stream-msg:other"),
-          type: "message.updated",
-          threadId,
+        const unrelatedStreamingMessage: OrchestrationV2DomainEvent = testEvents.messageUpdated({
+          id: "event:stream-msg:other",
           occurredAt: now,
-          payload: {
+          payload: messageFixture({
             createdBy: "agent",
             creationSource: "provider",
             id: otherMessageId,
             threadId,
-            runId: null,
-            nodeId: null,
             role: "assistant",
             text: "other message still streaming",
-            attachments: [],
             streaming: true,
             createdAt: now,
-            updatedAt: now,
-          },
-        };
+          }),
+        });
         const turnItemStreamingEvents: Array<OrchestrationV2DomainEvent> = Array.from(
           { length: 50 },
-          (_, index) => ({
-            id: EventId.make(`event:stream-item:${index}`),
-            type: "turn-item.updated",
-            threadId,
-            occurredAt: now,
-            payload: {
-              id: turnItemId,
-              threadId,
-              runId: null,
-              nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 1,
-              status: "running",
-              title: null,
-              startedAt: now,
-              completedAt: null,
-              updatedAt: now,
-              type: "assistant_message",
-              messageId,
-              text: `item-chunk-${index} `.repeat(20),
-              streaming: true,
-            },
-          }),
+          (_, index) =>
+            testEvents.turnItemUpdated({
+              id: `event:stream-item:${index}`,
+              occurredAt: now,
+              payload: turnItemFixture({
+                id: turnItemId,
+                threadId,
+                runId: null,
+                nodeId: null,
+                ordinal: 1,
+                status: "running",
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+                type: "assistant_message",
+                messageId,
+                text: `item-chunk-${index} `.repeat(20),
+                streaming: true,
+              }),
+            }),
         );
 
         const appendedMsgChunks = yield* store.appendAgentEvents({
@@ -430,43 +399,29 @@ layer("OrchestrationEventStore", (it) => {
           )
         `;
 
-        const finalMessageEvent: OrchestrationV2DomainEvent = {
-          id: EventId.make("event:stream-msg:final"),
-          type: "message.updated",
-          threadId,
+        const finalMessageEvent: OrchestrationV2DomainEvent = testEvents.messageUpdated({
+          id: "event:stream-msg:final",
           occurredAt: now,
-          payload: {
+          payload: messageFixture({
             createdBy: "agent",
             creationSource: "provider",
             id: messageId,
             threadId,
-            runId: null,
-            nodeId: null,
             role: "assistant",
             text: "Final complete assistant message.",
-            attachments: [],
-            streaming: false,
             createdAt: now,
-            updatedAt: now,
-          },
-        };
-        const finalTurnItemEvent: OrchestrationV2DomainEvent = {
-          id: EventId.make("event:stream-item:final"),
-          type: "turn-item.updated",
-          threadId,
+          }),
+        });
+        const finalTurnItemEvent: OrchestrationV2DomainEvent = testEvents.turnItemUpdated({
+          id: "event:stream-item:final",
           occurredAt: now,
-          payload: {
+          payload: turnItemFixture({
             id: turnItemId,
             threadId,
             runId: null,
             nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
             ordinal: 1,
             status: "completed",
-            title: null,
             startedAt: now,
             completedAt: now,
             updatedAt: now,
@@ -474,8 +429,8 @@ layer("OrchestrationEventStore", (it) => {
             messageId,
             text: "Final complete assistant turn item.",
             streaming: false,
-          },
-        };
+          }),
+        });
 
         assert.lengthOf(appendedMsgChunks, 51);
         const lookups: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
@@ -577,26 +532,21 @@ layer("OrchestrationEventStore", (it) => {
         // Append 10 streaming snapshots for messageId
         const streamingEvents: Array<OrchestrationV2DomainEvent> = Array.from(
           { length: 10 },
-          (_, index) => ({
-            id: EventId.make(`evt:idx-stream:${index}`),
-            type: "message.updated",
-            threadId,
-            occurredAt: now,
-            payload: {
-              createdBy: "agent",
-              creationSource: "provider",
-              id: messageId,
-              threadId,
-              runId: null,
-              nodeId: null,
-              role: "assistant",
-              text: `partial-${index}`,
-              attachments: [],
-              streaming: true,
-              createdAt: now,
-              updatedAt: now,
-            },
-          }),
+          (_, index) =>
+            testEvents.messageUpdated({
+              id: `evt:idx-stream:${index}`,
+              occurredAt: now,
+              payload: messageFixture({
+                createdBy: "agent",
+                creationSource: "provider",
+                id: messageId,
+                threadId,
+                role: "assistant",
+                text: `partial-${index}`,
+                streaming: true,
+                createdAt: now,
+              }),
+            }),
         );
         yield* store.appendAgentEvents({ events: streamingEvents });
 
@@ -604,26 +554,19 @@ layer("OrchestrationEventStore", (it) => {
         yield* store
           .appendAgentEvents({
             events: [
-              {
-                id: EventId.make("evt:idx-stream:final"),
-                type: "message.updated",
-                threadId,
+              testEvents.messageUpdated({
+                id: "evt:idx-stream:final",
                 occurredAt: now,
-                payload: {
+                payload: messageFixture({
                   createdBy: "agent",
                   creationSource: "provider",
                   id: messageId,
                   threadId,
-                  runId: null,
-                  nodeId: null,
                   role: "assistant",
                   text: "Finalized after 5000 rows",
-                  attachments: [],
-                  streaming: false,
                   createdAt: now,
-                  updatedAt: now,
-                },
-              },
+                }),
+              }),
             ],
           })
           .pipe(
@@ -691,40 +634,24 @@ layer("OrchestrationEventStore", (it) => {
       const [threadEvent] = yield* eventStore.appendAgentEvents({
         commandId: CommandId.make("command-thread-shared-stream"),
         events: [
-          {
-            id: EventId.make("event-thread-shared-stream"),
-            type: "thread.created",
-            threadId,
+          testEvents.threadCreated({
+            id: "event-thread-shared-stream",
             providerInstanceId,
             occurredAt,
-            payload: {
+            payload: threadFixture({
               id: threadId,
               projectId,
               title: "Thread",
               providerInstanceId,
               modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              branch: null,
-              worktreePath: null,
-              activeProviderThreadId: null,
               lineage: {
                 rootThreadId: threadId,
                 parentThreadId: null,
                 relationshipToParent: null,
               },
-              forkedFrom: null,
-              createdBy: "user",
-              creationSource: "web",
               createdAt: occurredAt,
-              updatedAt: occurredAt,
-              archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
-              lastVisitedAt: null,
-              deletedAt: null,
-            },
-          },
+            }),
+          }),
         ],
       });
 

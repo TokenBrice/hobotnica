@@ -47,6 +47,13 @@ import * as OrchestrationHttp from "./http.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import {
+  events as testEvents,
+  messageFixture,
+  runFixture,
+  subagentFixture,
+  threadFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const decodeBounded = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot)),
@@ -106,38 +113,23 @@ const auth = Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
 );
 
 function threadCreated(id: ThreadId, at: DateTime.Utc, forkOf?: RunId): OrchestrationV2DomainEvent {
-  return {
-    id: EventId.make(`event:${id}:created`),
-    type: "thread.created",
-    threadId: id,
+  return testEvents.threadCreated({
+    id: `event:${id}:created`,
     occurredAt: at,
-    payload: {
-      createdBy: "user",
-      creationSource: "web",
+    payload: threadFixture({
       id,
       projectId,
       title: String(id),
       providerInstanceId: provider,
       modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
       lineage:
         forkOf === undefined
           ? { parentThreadId: null, relationshipToParent: null, rootThreadId: id }
           : { parentThreadId: PARENT, relationshipToParent: "fork", rootThreadId: PARENT },
       forkedFrom: forkOf === undefined ? null : { type: "run", threadId: PARENT, runId: forkOf },
       createdAt: at,
-      updatedAt: at,
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: null,
-      deletedAt: null,
-    },
-  };
+    }),
+  });
 }
 
 function runCreated(
@@ -146,31 +138,25 @@ function runCreated(
   at: DateTime.Utc,
 ): OrchestrationV2DomainEvent {
   const rootNodeId = NodeId.make(`node:${runId}`);
-  return {
-    id: EventId.make(`event:${runId}:created`),
-    type: "run.created",
-    threadId,
+  return testEvents.runCreated({
+    id: `event:${runId}:created`,
     runId,
     nodeId: rootNodeId,
     driver: ProviderDriverKind.make("codex"),
     occurredAt: at,
-    payload: {
+    payload: runFixture({
       id: runId,
       threadId,
-      ordinal: 1,
       providerInstanceId: provider,
       modelSelection,
-      providerThreadId: null,
       userMessageId: MessageId.make(`message:${runId}`),
       rootNodeId,
-      activeAttemptId: null,
       status: "completed",
       requestedAt: at,
       startedAt: at,
       completedAt: at,
-      contextHandoffId: null,
-    },
-  };
+    }),
+  });
 }
 
 function itemUpdated(
@@ -248,20 +234,16 @@ function bodiesEvents(at: DateTime.Utc): OrchestrationV2DomainEvent[] {
   const message = (key: string, role: "user" | "assistant", text: string) =>
     event(`${key}-message`, {
       type: "message.updated",
-      payload: {
+      payload: messageFixture({
         id: MessageId.make(`message:${key === "prompt" ? bodiesRun : `${BODIES}:${key}`}`),
         threadId: BODIES,
         runId: bodiesRun,
-        nodeId: null,
         role,
         text,
-        attachments: [],
-        streaming: false,
         createdBy: role === "user" ? "user" : "agent",
         creationSource: role === "user" ? "web" : "provider",
         createdAt: at,
-        updatedAt: at,
-      },
+      }),
     });
   return [
     threadCreated(BODIES, at),
@@ -298,7 +280,7 @@ function bodiesEvents(at: DateTime.Utc): OrchestrationV2DomainEvent[] {
 }
 
 function bodiesSubagent(at: DateTime.Utc): OrchestrationV2Subagent {
-  return {
+  return subagentFixture({
     id: NodeId.make(`node:${BODIES}:task`),
     threadId: BODIES,
     runId: bodiesRun,
@@ -307,18 +289,13 @@ function bodiesSubagent(at: DateTime.Utc): OrchestrationV2Subagent {
     createdBy: "agent",
     driver: ProviderDriverKind.make("codex"),
     providerInstanceId: provider,
-    providerThreadId: null,
-    childThreadId: null,
-    nativeTaskRef: null,
     prompt: "Find the failing relative import in src/index.ts.",
-    title: null,
-    model: null,
     status: "completed",
     result: "Updated the broken import path in src/index.ts.",
     startedAt: at,
     completedAt: at,
     updatedAt: at,
-  };
+  });
 }
 
 // Live after the snapshot: a reply pair, then a subagent update that repeats its prompt.

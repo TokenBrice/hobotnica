@@ -18,6 +18,7 @@ import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { makeTestAppThread } from "@hobotnica/provider-testing/driverTest";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
+import { turnItemFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const layerTest = ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer));
 
@@ -214,18 +215,13 @@ it.effect("caps the side chat context block without summarizing discarded parent
     const multiFilePatch = ContextHandoffService.makeSideChatContext({
       parentThreadId,
       digest: [
-        {
+        turnItemFixture({
           id: TurnItemId.make("turn-item:patch"),
           threadId: parentThreadId,
           runId: null,
           nodeId: null,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: 60,
           status: "completed",
-          title: null,
           startedAt: null,
           completedAt: null,
           updatedAt: DateTime.makeUnsafe(0),
@@ -236,7 +232,7 @@ it.effect("caps the side chat context block without summarizing discarded parent
             { operation: "add", path: "src/b.ts" },
             { operation: "update", path: "src/new.ts", oldPath: "src/old.ts" },
           ],
-        },
+        }),
       ],
     });
     assert.include(multiFilePatch, "- File change: src/a.ts, src/b.ts, src/new.ts");

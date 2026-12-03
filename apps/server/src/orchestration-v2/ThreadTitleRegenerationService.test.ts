@@ -37,6 +37,13 @@ import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { placeholderThreadTitle } from "./placeholderThreadTitle.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import {
+  commands,
+  events,
+  messageFixture,
+  providerThreadFixture,
+  runFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const projectId = ProjectId.make("project:title-regeneration");
 const modelSelection = {
@@ -130,20 +137,16 @@ function createThread(input: {
   return Effect.gen(function* () {
     const threads = yield* ThreadManagement.ThreadManagementService;
     const threadId = ThreadId.make(input.thread);
-    yield* threads.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make(input.command),
-      threadId,
-      projectId,
-      title: "Seed title",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: input.worktreePath ?? null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* threads.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make(input.command),
+        threadId,
+        projectId,
+        title: "Seed title",
+        modelSelection,
+        worktreePath: input.worktreePath ?? null,
+      }),
+    );
     return threadId;
   });
 }
@@ -156,18 +159,17 @@ function dispatchUserMessage(input: {
 }) {
   return Effect.gen(function* () {
     const threads = yield* ThreadManagement.ThreadManagementService;
-    yield* threads.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make(input.command),
-      threadId: input.threadId,
-      messageId: MessageId.make(`${input.command}:message`),
-      text: input.text,
-      attachments: input.attachments ?? [],
-      modelSelection,
-      dispatchMode: { type: "defer_start" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* threads.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make(input.command),
+        threadId: input.threadId,
+        messageId: MessageId.make(`${input.command}:message`),
+        text: input.text,
+        attachments: input.attachments ?? [],
+        modelSelection,
+        dispatchMode: { type: "defer_start" },
+      }),
+    );
   });
 }
 
@@ -190,69 +192,52 @@ function recordRun(input: {
       threadId: input.threadId,
       runId: input.runId,
       occurredAt: now,
-      payload: {
+      payload: messageFixture({
         id: MessageId.make(`${input.runId}:${role}`),
         threadId: input.threadId,
         runId: input.runId,
-        nodeId: null,
         role,
         text,
-        attachments: [],
-        streaming: false,
         createdBy: "user" as const,
         creationSource: "web" as const,
         createdAt: now,
-        updatedAt: now,
-      },
+      }),
     });
     yield* eventSink.write({
       events: [
-        {
-          id: EventId.make(`${input.runId}:created`),
-          type: "run.created",
-          threadId: input.threadId,
+        events.runCreated({
+          id: `${input.runId}:created`,
           runId: input.runId,
           occurredAt: now,
-          payload: {
+          payload: runFixture({
             id: input.runId,
             threadId: input.threadId,
             ordinal: input.ordinal,
-            providerInstanceId: modelSelection.instanceId,
             modelSelection,
             providerThreadId,
             userMessageId: MessageId.make(`${input.runId}:user`),
-            rootNodeId: null,
-            activeAttemptId: null,
             status: input.status ?? "completed",
             requestedAt: now,
             startedAt: now,
             completedAt: now,
-            contextHandoffId: null,
-          },
-        },
-        {
-          id: EventId.make(`${input.runId}:provider-thread`),
-          type: "provider-thread.updated",
+          }),
+        }),
+        events.providerThreadUpdated({
+          id: `${input.runId}:provider-thread`,
           threadId: input.threadId,
           occurredAt: now,
-          payload: {
+          payload: providerThreadFixture({
             id: providerThreadId,
             driver: adapter.driver,
             providerInstanceId: modelSelection.instanceId,
-            providerSessionId: null,
             appThreadId: input.threadId,
-            ownerNodeId: null,
             nativeThreadRef: { driver: adapter.driver, nativeId: "native", strength: "strong" },
-            nativeConversationHeadRef: null,
             status: "idle",
             firstRunOrdinal: 1,
             lastRunOrdinal: input.ordinal,
-            handoffIds: [],
-            forkedFrom: null,
             createdAt: now,
-            updatedAt: now,
-          },
-        },
+          }),
+        }),
         message("user", input.user),
         message("assistant", input.assistant),
       ],
@@ -374,34 +359,30 @@ describe("ThreadTitleRegenerationService", () => {
             creationSource: "mcp",
           });
           if (compactFirst) {
-            yield* threads.dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make(`command:title:${key}:compact`),
-              threadId,
-              messageId: MessageId.make(`command:title:${key}:compact:message`),
-              text: "/compact",
-              titleSeed: "/compact",
-              attachments: [],
-              modelSelection,
-              dispatchMode: { type: "defer_start" },
-              createdBy: "user",
-              creationSource: "web",
-            });
+            yield* threads.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`command:title:${key}:compact`),
+                threadId,
+                messageId: MessageId.make(`command:title:${key}:compact:message`),
+                text: "/compact",
+                titleSeed: "/compact",
+                modelSelection,
+                dispatchMode: { type: "defer_start" },
+              }),
+            );
           }
           const requestId = CommandId.make(`command:title:${key}:message`);
-          yield* threads.dispatch({
-            type: "message.dispatch",
-            commandId: requestId,
-            threadId,
-            messageId: MessageId.make(`command:title:${key}:message:message`),
-            text: seed,
-            titleSeed: seed,
-            attachments: [],
-            modelSelection,
-            dispatchMode: { type: "defer_start" },
-            createdBy: "user",
-            creationSource: "web",
-          });
+          yield* threads.dispatch(
+            commands.messageDispatch({
+              commandId: requestId,
+              threadId,
+              messageId: MessageId.make(`command:title:${key}:message:message`),
+              text: seed,
+              titleSeed: seed,
+              modelSelection,
+              dispatchMode: { type: "defer_start" },
+            }),
+          );
 
           const settled = yield* threads.getThreadProjection(threadId);
           assert.equal(settled.thread.title, expectedTitle ?? title, key);
@@ -468,19 +449,17 @@ describe("ThreadTitleRegenerationService", () => {
           ["renamed, then regenerated", regenerated, seed, true],
         ] as const) {
           const requestId = CommandId.make(`${prefix}:${key}:message`);
-          yield* threads.dispatch({
-            type: "message.dispatch",
-            commandId: requestId,
-            threadId,
-            messageId: MessageId.make(`${prefix}:${key}:message:message`),
-            text: seed,
-            titleSeed: seed,
-            attachments: [],
-            modelSelection,
-            dispatchMode: { type: "defer_start" },
-            createdBy: "user",
-            creationSource: "web",
-          });
+          yield* threads.dispatch(
+            commands.messageDispatch({
+              commandId: requestId,
+              threadId,
+              messageId: MessageId.make(`${prefix}:${key}:message:message`),
+              text: seed,
+              titleSeed: seed,
+              modelSelection,
+              dispatchMode: { type: "defer_start" },
+            }),
+          );
 
           const settled = yield* threads.getThreadProjection(threadId);
           assert.equal(settled.thread.title, expectedTitle, key);
@@ -667,19 +646,17 @@ describe("ThreadTitleRegenerationService", () => {
         const requestId = CommandId.make("command:title:fork:request");
         const messageId = MessageId.make("command:title:fork:request:message");
         if (followUp) {
-          yield* threads.dispatch({
-            type: "message.dispatch",
-            commandId: requestId,
-            threadId: forkThreadId,
-            messageId,
-            text: "Try SQLite instead",
-            titleSeed: "Try SQLite instead",
-            attachments: [],
-            modelSelection,
-            dispatchMode: { type: "defer_start" },
-            createdBy: "user",
-            creationSource: "web",
-          });
+          yield* threads.dispatch(
+            commands.messageDispatch({
+              commandId: requestId,
+              threadId: forkThreadId,
+              messageId,
+              text: "Try SQLite instead",
+              titleSeed: "Try SQLite instead",
+              modelSelection,
+              dispatchMode: { type: "defer_start" },
+            }),
+          );
         } else {
           yield* armRegeneration({ command: requestId, threadId: forkThreadId });
         }
@@ -774,14 +751,13 @@ describe("ThreadTitleRegenerationService", () => {
         const eventSink = yield* EventSink.EventSinkV2;
         yield* eventSink.write({
           events: [
-            {
-              id: EventId.make("source:rollback"),
-              type: "run.updated",
+            events.runUpdated({
+              id: "source:rollback",
               threadId: sourceThreadId,
               runId: run.id,
               occurredAt: now,
               payload: { ...run, status: "rolled_back", completedAt: now },
-            },
+            }),
           ],
         });
         const requestId = yield* armRegeneration({

@@ -31,6 +31,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { commands } from "./testkit/OrchestrationBuilders.ts";
 
 const database = SqlitePersistence.layerMemory;
 const outbox = EffectOutbox.layer.pipe(Layer.provideMerge(database));
@@ -98,20 +99,15 @@ it.effect("serializes the final drain check with a queued start and a PR-watch w
     const workerOutbox = yield* EffectOutbox.EffectOutboxV2;
     const threadId = ThreadId.make("thread:drain-admission");
     const modelSelection = { instanceId, model: "gpt-5.4" };
-    yield* engine.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create:drain-admission"),
-      threadId,
-      projectId: ProjectId.make("project:drain-admission"),
-      title: "Drain admission",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* engine.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create:drain-admission"),
+        threadId,
+        projectId: ProjectId.make("project:drain-admission"),
+        title: "Drain admission",
+        modelSelection,
+      }),
+    );
     const key = { host: "github.com", repository: "test/repo", number: 7 };
     yield* engine.dispatch({
       type: "thread.pull-request.watch",
@@ -145,18 +141,15 @@ it.effect("serializes the final drain check with a queued start and a PR-watch w
     });
     yield* service.request({});
     for (const text of ["first", "second"]) {
-      yield* engine.dispatch({
-        type: "message.dispatch",
-        threadId,
-        text,
-        modelSelection,
-        commandId: CommandId.make(`command:${text}`),
-        messageId: MessageId.make(`message:${text}`),
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* engine.dispatch(
+        commands.messageDispatch({
+          threadId,
+          text,
+          modelSelection,
+          commandId: CommandId.make(`command:${text}`),
+          messageId: MessageId.make(`message:${text}`),
+        }),
+      );
     }
     const projection = yield* engine.getThreadRecords(threadId, ["runs", "messages"]);
     assert.deepEqual(
@@ -359,31 +352,23 @@ it.effect("holds a fresh agent delegation until managed restart clears the drain
     const workerOutbox = yield* EffectOutbox.EffectOutboxV2;
     const parentThreadId = ThreadId.make("thread:draining-parent");
     const modelSelection = { instanceId, model: "gpt-5.4" };
-    yield* engine.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create:draining-parent"),
-      threadId: parentThreadId,
-      projectId: ProjectId.make("project:draining-parent"),
-      title: "Parent",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
-    yield* engine.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("start:draining-parent"),
-      threadId: parentThreadId,
-      messageId: MessageId.make("message:draining-parent"),
-      text: "Delegate a task",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
+    yield* engine.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create:draining-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:draining-parent"),
+        title: "Parent",
+        modelSelection,
+      }),
+    );
+    yield* engine.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("start:draining-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:draining-parent"),
+        text: "Delegate a task",
+      }),
+    );
     const parent = (yield* engine.getThreadProjection(parentThreadId)).runs[0]!;
     yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
     const commandId = CommandId.make("delegate:draining-parent");
@@ -436,31 +421,23 @@ it.effect("reconciles a drain-held run after restart intent was already cleared"
     const ordinary = ThreadId.make("thread:startup-ordinary-held");
     const runs = new Map<ThreadId, RunId>();
     for (const threadId of [held, ordinary]) {
-      yield* engine.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make(`create:${threadId}`),
-        threadId,
-        projectId: ProjectId.make("project:startup-drain"),
-        title: threadId,
-        modelSelection: { instanceId, model: "gpt-5.4" },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      yield* engine.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`submit:${threadId}`),
-        threadId,
-        messageId: MessageId.make(`message:${threadId}`),
-        text: "A held message",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      });
+      yield* engine.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make(`create:${threadId}`),
+          threadId,
+          projectId: ProjectId.make("project:startup-drain"),
+          title: threadId,
+          modelSelection: { instanceId, model: "gpt-5.4" },
+        }),
+      );
+      yield* engine.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`submit:${threadId}`),
+          threadId,
+          messageId: MessageId.make(`message:${threadId}`),
+          text: "A held message",
+        }),
+      );
       const [run] = (yield* engine.getThreadProjection(threadId)).runs;
       assert.deepInclude(run, { status: "queued", queueHeld: true, drainHeld: true });
       runs.set(threadId, run!.id);

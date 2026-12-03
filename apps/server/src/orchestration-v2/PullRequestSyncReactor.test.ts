@@ -48,6 +48,11 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestSyncReactor from "./PullRequestSyncReactor.ts";
 import { type PullRequestTestThread, v2PullRequestThread } from "./testkit/pullRequestFixtures.ts";
+import {
+  events as testEvents,
+  runFixture,
+  threadFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const NOW = "2026-08-28T12:00:00.000Z";
 const PROJECT_ID = ProjectId.make("sync-project");
@@ -353,29 +358,22 @@ function runUpdated(
 ): OrchestrationV2DomainEvent {
   const runId = RunId.make(`run:${threadId}:1`);
   const at = DateTime.makeUnsafe(NOW);
-  return {
-    type: "run.updated",
-    id: EventId.make(`event:${threadId}:${status}`),
-    threadId,
+  return testEvents.runUpdated({
+    id: `event:${threadId}:${status}`,
     runId,
     occurredAt: at,
-    payload: {
+    payload: runFixture({
       id: runId,
       threadId,
-      ordinal: 1,
       providerInstanceId: ProviderInstanceId.make("codex"),
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-      providerThreadId: null,
       userMessageId: MessageId.make(`message:${threadId}:1`),
-      rootNodeId: null,
-      activeAttemptId: null,
       status,
       requestedAt: at,
       startedAt: at,
       completedAt: at,
-      contextHandoffId: null,
-    },
-  };
+    }),
+  });
 }
 
 function commandRan(
@@ -386,9 +384,8 @@ function commandRan(
 ): OrchestrationV2DomainEvent {
   const runId = RunId.make(`run:${threadId}:1`);
   const at = DateTime.makeUnsafe(NOW);
-  return {
-    type: "turn-item.updated",
-    id: EventId.make(`event:${threadId}:${name}`),
+  return testEvents.turnItemUpdated({
+    id: `event:${threadId}:${name}`,
     threadId,
     runId,
     occurredAt: at,
@@ -411,7 +408,7 @@ function commandRan(
       input,
       ...(output === undefined ? {} : { output }),
     },
-  };
+  });
 }
 
 function applySync(
@@ -1460,29 +1457,16 @@ describe("PullRequestSyncReactor", () => {
           id: EventId.make("event:settled"),
           threadId,
           occurredAt: at,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
+          payload: threadFixture({
             id: threadId,
             projectId: PROJECT_ID,
             title: "settled",
             providerInstanceId: ProviderInstanceId.make("codex"),
             modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
             createdAt: at,
-            updatedAt: at,
-            archivedAt: null,
             settledOverride: "settled",
             settledAt: at,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          }),
         });
         yield* Queue.take(fixture.snapshotReads);
         yield* Queue.take(fixture.snapshotReads);
