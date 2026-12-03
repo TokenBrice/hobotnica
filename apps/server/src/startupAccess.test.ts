@@ -271,40 +271,22 @@ describe("headlessServeOutput", () => {
     }),
   );
 
-  it.effect("omits QR codes on loopback but still prints a launch URL", () =>
-    Effect.gen(function* () {
-      for (const [host, bindAddress] of [
-        ["127.0.0.1", "127.0.0.1"],
-        ["localhost", "127.0.0.1"],
-        ["::1", "::1"],
-        ["::ffff:127.0.0.1", "::ffff:127.0.0.1"],
-      ] as const) {
-        const { text } = yield* output(false, bindAddress, host);
-        expect(text).toContain("Launch URL:");
-        expect(text).not.toMatch(/[█▀▄]/);
-      }
-    }),
-  );
-
-  it.effect("prints a QR code for a non-loopback terminal listener", () =>
-    Effect.gen(function* () {
-      const { text } = yield* output(false, "192.168.1.42", "192.168.1.42");
-      expect(text).toContain("Launch URL: http://192.168.1.42:3773/#nonce=FIXTURENONCE1");
-      expect(text).toMatch(/[█▀▄]/);
-    }),
-  );
-
   it.effect.each([
-    { host: "0.0.0.0", fallback: "127.0.0.1" },
-    { host: "::", fallback: "[::1]" },
-  ])(
-    "omits the QR code for a wildcard listener at $host with only a loopback URL",
-    ({ host, fallback }) =>
-      Effect.gen(function* () {
-        const { text } = yield* output(false, host, host);
-        expect(text).toContain("Launch URL: http://" + fallback + ":3773/#nonce=FIXTURENONCE1");
-        expect(text).not.toMatch(/[█▀▄]/);
-      }),
+    { host: "192.168.1.42", bindAddress: "192.168.1.42", url: "http://192.168.1.42:3773" },
+    { host: "0.0.0.0", bindAddress: "0.0.0.0", url: "http://127.0.0.1:3773" },
+    { host: "::", bindAddress: "::", url: "http://[::1]:3773" },
+  ])("prints a plain launch URL for a listener at $host", ({ host, bindAddress, url }) =>
+    Effect.gen(function* () {
+      const { text } = yield* output(false, bindAddress, host);
+      expect(text).toBe(
+        [
+          "Hobotnica server is ready.",
+          `Connection string: ${url}`,
+          `Launch URL: ${url}/#nonce=FIXTURENONCE1`,
+          "",
+        ].join("\n"),
+      );
+    }),
   );
 
   it.effect("prints only the connection string for the background service", () =>

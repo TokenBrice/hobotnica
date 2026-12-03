@@ -84,7 +84,7 @@ import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import * as ServerConfigModule from "./config.ts";
-import { USAGE_LIMITS_COMMAND } from "@hobotnica/shared/usageLimits";
+import { USAGE_LIMITS_COMMAND } from "./lib/usageLimits.ts";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
 

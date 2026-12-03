@@ -15,7 +15,7 @@ import {
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 

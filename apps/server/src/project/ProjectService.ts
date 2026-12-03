@@ -10,7 +10,7 @@ import {
 } from "@hobotnica/contracts";
 import { assertNotStockT3Home, type StockT3HomeForbiddenError } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as KeyedLock from "@hobotnica/shared/KeyedLock";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import { isWslSharePath } from "@hobotnica/shared/path";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

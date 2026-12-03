@@ -10,7 +10,6 @@ import {
   isWildcardHost,
 } from "@hobotnica/shared/hostClassification";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { QrCode } from "@hobotnica/shared/qrCode";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
@@ -225,34 +224,11 @@ export const buildLaunchUrl = (connectionString: string, nonce: string): string 
   return url.toString();
 };
 
-const renderTerminalQrCode = (value: string, margin = 2): string => {
-  const qrCode = QrCode.encodeText(value, QrCode.Ecc.MEDIUM);
-  const rows: Array<string> = [];
-  const isDark = (x: number, y: number): boolean =>
-    x >= 0 && x < qrCode.size && y >= 0 && y < qrCode.size && qrCode.getModule(x, y);
-
-  for (let y = -margin; y < qrCode.size + margin; y += 2) {
-    let row = "";
-
-    for (let x = -margin; x < qrCode.size + margin; x += 1) {
-      const topDark = isDark(x, y);
-      const bottomDark = isDark(x, y + 1);
-
-      row += topDark ? (bottomDark ? "█" : "▀") : bottomDark ? "▄" : " ";
-    }
-
-    rows.push(row);
-  }
-
-  return rows.join("\n");
-};
-
-const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo, showQr: boolean): string =>
+const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string =>
   [
     "Hobotnica server is ready.",
     `Connection string: ${accessInfo.connectionString}`,
     `Launch URL: ${accessInfo.launchUrl}`,
-    ...(showQr ? ["", renderTerminalQrCode(accessInfo.launchUrl)] : []),
     "",
   ].join("\n");
 
@@ -287,15 +263,7 @@ export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (o
   readonly serviceManaged: boolean;
 }) {
   if (!options.serviceManaged) {
-    const { address } = yield* HttpServer.HttpServer;
-    const accessInfo = yield* issueHeadlessServeAccessInfo();
-    const launchUrlHost = URL.parse(accessInfo.launchUrl)?.hostname;
-    const showQr =
-      NetAddress.isInetAddress(address) &&
-      !NetAddress.isLoopback(NetAddress.toCanonical(address.address)) &&
-      !!launchUrlHost &&
-      !isLoopbackHost(launchUrlHost);
-    return formatHeadlessServeOutput(accessInfo, showQr);
+    return formatHeadlessServeOutput(yield* issueHeadlessServeAccessInfo());
   }
   return [
     "Hobotnica server is ready.",

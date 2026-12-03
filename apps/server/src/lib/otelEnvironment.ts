@@ -8,7 +8,11 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import type { OtlpEndpointSource } from "@hobotnica/contracts";
 
-import { OtlpHeadersFromString, OtlpProtocol, type SignalExport } from "./observability.ts";
+import {
+  OtlpHeadersFromString,
+  OtlpProtocol,
+  type SignalExport,
+} from "@hobotnica/shared/observability";
 
 type OtlpSignalName = "TRACES" | "METRICS" | "LOGS";
 

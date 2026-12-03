@@ -186,7 +186,7 @@ import {
   SOCKET_FRAME_PARTS_QUERY_PARAM,
   splitLargeSocketFrames,
 } from "@hobotnica/shared/socketFrameParts";
-import { withUsageLimitsCommands } from "@hobotnica/shared/usageLimits";
+import { withUsageLimitsCommands } from "./lib/usageLimits.ts";
 import { getQuotaPoolAggregates } from "./orchestration-v2/QuotaRoutingService.ts";
 import { requestUrl } from "./requestUrl.ts";
 

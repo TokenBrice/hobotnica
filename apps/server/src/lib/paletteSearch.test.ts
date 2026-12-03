@@ -1,18 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  findSearchTokenRanges,
   foldSearchQuery,
   pickedQuery,
   rankMessageMatches,
-  rankSearchGroups,
   rankSearchItems,
   recordThreadOpen,
   messageMatcher,
-  scoreSearchTerms,
   scoreThreadSearch,
   SEARCH_RECENCY_HALF_LIFE_MS,
-  type SearchTermsMatch,
   type ThreadSearchSubject,
 } from "./paletteSearch.ts";
 
@@ -291,8 +287,6 @@ describe("queries that fold to empty words", () => {
     expect(rankTitles("# fix", [thread("Fix sidebar lag")])).toEqual(["Fix sidebar lag"]);
     expect(rankTitles("#", [thread("Fix sidebar lag")])).toEqual([]);
     expect(rankTitles("´´´", [thread("Fix sidebar lag")])).toEqual([]);
-    expect(scoreSearchTerms("# fix", ["Fix sidebar"])).toBeNull();
-    expect(findSearchTokenRanges("Fix sidebar", "´´´")).toEqual([]);
     expect(scoreMessageMatch("Fix sidebar", "´´´")).toBeNull();
   });
 });
@@ -433,10 +427,6 @@ describe("scoreThreadSearch beyond Latin text and titles", () => {
     for (const query of ['"t3/cleanup-payloads"', '"#22889"', '"pr 22889"']) {
       expect(scoreThreadSearch(foldSearchQuery(query), subject, NOW), query).not.toBeNull();
     }
-    expect(scoreSearchTerms(foldSearchQuery('"pull requests"'), ["Open pull requests"])).not.toBe(
-      null,
-    );
-    expect(scoreSearchTerms(foldSearchQuery('"pull request"'), ["Open pull requests"])).toBeNull();
   });
 
   it("stores picked queries without splitting an emoji", () => {
@@ -616,69 +606,12 @@ describe("rankMessageMatches", () => {
   });
 });
 
-describe("rankSearchGroups", () => {
-  it("orders groups by their best match and keeps the given order on ties", () => {
-    const groups = rankSearchGroups(
-      [
-        { group: "actions", items: ["Open settings", "New thread"] },
-        { group: "threads", items: ["Settings sync rewrite", "Thread settings"] },
-        { group: "projects", items: ["Settings app"] },
-      ],
-      (item, options) => scoreSearchTerms("settings", [item], options),
-    );
-    expect(groups.map(({ group, ranked }) => [group, ranked.map(({ item }) => item)])).toEqual([
-      ["actions", ["Open settings"]],
-      ["threads", ["Settings sync rewrite", "Thread settings"]],
-      ["projects", ["Settings app"]],
-    ]);
-  });
-});
-
-describe("rankSearchGroups with keywords and picks", () => {
+describe("scoreThreadSearch inside words", () => {
   it("matches inside a word only in thread titles", () => {
-    expect(scoreSearchTerms("arch", ["Search project contents"])).toBeNull();
     expect(
       scoreThreadSearch("arch", thread("Notes", { branch: "research-extension-system" }), NOW),
     ).toBeNull();
     expect(scoreThreadSearch("arch", thread("Research notes"), NOW)?.quality).toBe(0.3);
-  });
-
-  it("forgives typos in names but not in hidden keywords", () => {
-    const groups = rankSearchGroups(
-      [
-        { group: "actions", items: [["Open settings", "preferences", "keybindings"]] },
-        { group: "settings", items: [["Keybindings", "General"]] },
-      ],
-      (terms, options) => scoreSearchTerms("keybindngs", terms, options),
-    );
-    expect(groups.map(({ group }) => group)).toEqual(["settings"]);
-    expect(scoreSearchTerms("duckdb", ["Search engine", "duckduckgo"], { typos: true })).toBeNull();
-    expect(scoreSearchTerms("rust", ["GitHub sharing", "trusted"])).toBeNull();
-    // Filler words do not make a short query long enough for keyword prefixes.
-    expect(scoreSearchTerms("the ci", ["Context window indicator", "circle"])).toBeNull();
-  });
-
-  it("lists a thread named for the query above a command with it as a keyword", () => {
-    const rank = (command: string[], subject: ThreadSearchSubject) =>
-      rankSearchGroups<string, string[] | ThreadSearchSubject, SearchTermsMatch>(
-        [
-          { group: "actions", items: [command] },
-          { group: "threads", items: [subject] },
-        ],
-        (item, options) => {
-          if (Array.isArray(item)) return scoreSearchTerms("mcp", item, options);
-          return scoreThreadSearch("mcp", item, NOW, options);
-        },
-      ).map(({ group }) => group);
-    const named = thread("Trim MCP model lists");
-    const picked = thread("Trim MCP model lists", {
-      opens: { openedAt: NOW, score: 1, picks: [{ query: "mcp", at: NOW }] },
-    });
-    expect(rank(["Restart agent session", "reload", "mcp"], named)).toEqual(["threads", "actions"]);
-    // A command named for the query stays first; a pick reorders threads but
-    // never moves their group, so one pick for "mcp" does not pass the command.
-    expect(rank(["Reload MCP servers"], named)).toEqual(["actions", "threads"]);
-    expect(rank(["Reload MCP servers"], picked)).toEqual(["actions", "threads"]);
   });
 });
 
@@ -732,58 +665,6 @@ describe("recordThreadOpen", () => {
       }),
     ];
     expect(rankTitles("deploy", deploy)).toEqual(["Deploy timeout", "Deploy notes"]);
-  });
-});
-
-describe("findSearchTokenRanges", () => {
-  it("maps folded matches back to the source text and skips short tokens", () => {
-    const text = "Le Café résumé ci";
-    expect(findSearchTokenRanges(text, "CAFE resume ci")).toEqual([
-      { start: 3, end: 7 },
-      { start: 8, end: 14 },
-    ]);
-  });
-
-  it("highlights a three-letter token only where it starts a word", () => {
-    expect(findSearchTokenRanges("drafts, enableFTS", "fts")).toEqual([{ start: 14, end: 17 }]);
-    expect(findSearchTokenRanges("Open handlers.ts", ".ts")).toEqual([{ start: 13, end: 16 }]);
-  });
-
-  it("highlights a query in double quotes only where its words are together", () => {
-    expect(
-      findSearchTokenRanges("files, then the Missing osprey  files", '"missing osprey files"'),
-    ).toEqual([{ start: 16, end: 37 }]);
-    expect(findSearchTokenRanges("models and the model", '"model"')).toEqual([
-      { start: 15, end: 20 },
-    ]);
-  });
-
-  it("highlights a dotted capital I as the message matches it", () => {
-    const text = "İ, then İstanbul guide";
-    expect(findSearchTokenRanges(text, "İstanbul")).toEqual([{ start: 8, end: 16 }]);
-    expect(findSearchTokenRanges(text, "İSTANBUL guide")).toEqual([
-      { start: 8, end: 16 },
-      { start: 17, end: 22 },
-    ]);
-    expect(findSearchTokenRanges(text, '"İstanbul guide"')).toEqual([{ start: 8, end: 22 }]);
-    // Other marks stay: a short word keeps its vowel sign rather than lighting up a lone consonant.
-    expect(findSearchTokenRanges("दिल्ली में मौसम मेरा", "में")).toEqual([{ start: 7, end: 10 }]);
-    // Touching exact matches stay apart; an overlap does not hide the next match.
-    expect(findSearchTokenRanges("Foo BarFoo Bar", '"foo bar"')).toEqual([
-      { start: 0, end: 7 },
-      { start: 7, end: 14 },
-    ]);
-    expect(findSearchTokenRanges("i i\u0307 i i", '"İ i"')).toEqual([
-      { start: 0, end: 3 },
-      { start: 5, end: 8 },
-    ]);
-    // Token order does not matter.
-    for (const query of ["ist İst", "İst ist"]) {
-      expect(findSearchTokenRanges("list and İst", query)).toEqual([
-        { start: 1, end: 4 },
-        { start: 9, end: 12 },
-      ]);
-    }
   });
 });
 

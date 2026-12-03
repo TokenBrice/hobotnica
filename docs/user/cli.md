@@ -9,7 +9,7 @@ See [Install Hobotnica](./install.md) for building `apps/server/dist/bin.mjs` or
 | Command                                           | Description                                                                                                                                           |
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hobotnica [cwd]` / `hobotnica start`             | Start a foreground server on loopback (`127.0.0.1`, default port `3873`) and open the Cockpit in your browser.                                        |
-| `hobotnica serve`                                 | Start headless and print a single-use launch URL. A QR code is shown for non-loopback binds in a terminal.                                            |
+| `hobotnica serve`                                 | Start headless and print a single-use launch URL.                                                                                                     |
 | `hobotnica open [--print] [--thread <thread-id>]` | Mint a fresh single-use `#nonce=` launch URL for the running server and open it (or print it with `--print`). `--thread` opens that thread.           |
 | `hobotnica focus <thread-id>`                     | Linux only: focus a thread in the local Cockpit, opening a window if needed. It talks to the running server over its owner-only `local-control.sock`. |
 | `hobotnica help`                                  | Show command help.                                                                                                                                    |

@@ -24,12 +24,10 @@ import {
   enrichProviderSnapshotWithVersionAdvisory,
   homebrewOwnershipFromCommandPath,
   makeCachedProviderMaintenanceResolution,
-  makeManualOnlyProviderMaintenanceCapabilities,
   makePackageManagedProviderMaintenanceResolver,
   makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
   npmGlobalPrefixFromCommandPath,
-  parseChocolateyLatestVersion,
   parseHomebrewLatestVersion,
   resolveLatestProviderVersion,
   resolvePackageManagedProviderMaintenance,
@@ -414,26 +412,6 @@ it.layer(
     });
   });
 
-  it("shows the Chocolatey upgrade command without offering to run it", () => {
-    expect(
-      createProviderVersionAdvisory({
-        driver: driver("claudeAgent"),
-        currentVersion: "2.1.304",
-        latestVersion: "2.1.306",
-        maintenanceCapabilities: makeManualOnlyProviderMaintenanceCapabilities({
-          provider: driver("claudeAgent"),
-          packageName: "@anthropic-ai/claude-code",
-          installPath: "C:\\ProgramData\\chocolatey\\bin\\claude.exe",
-          manualCommand: "choco upgrade claude-code",
-        }),
-      }),
-    ).toMatchObject({
-      canUpdate: false,
-      canInstallVersion: false,
-      updateCommand: "choco upgrade claude-code",
-    });
-  });
-
   it.effect("stays manual-only when the binary cannot be located", () =>
     resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
       binaryPath: "package-tool",
@@ -599,61 +577,6 @@ it.layer(
       isCommandPath: isNativeTestCommandPath("/.local/bin/native-package-tool"),
     },
   };
-  for (const fixture of [
-    { name: "a launcher outside the prefix's bin", npm: false, alias: true, owner: "claude-code" },
-    { name: "an unreadable registry", npm: true, alias: false, owner: null },
-    { name: "files MacPorts does not own", npm: true, alias: false, owner: "" },
-  ]) {
-    it.effect.skipIf(windowsHost)(`checks MacPorts ownership for ${fixture.name}`, () =>
-      Effect.gen(function* () {
-        const prefix = yield* makeTempDir("t3-macports-owner");
-        const port = NodePath.join(prefix, "bin", "port");
-        writeExecutable(port);
-        const real = fixture.npm
-          ? NodePath.join(prefix, "lib", "node_modules", "@anthropic-ai", "claude-code", "cli.js")
-          : NodePath.join(prefix, "share", "claude-code", "claude");
-        const resolved = fixture.alias
-          ? NodePath.join(prefix, ".local", "bin", "claude")
-          : NodePath.join(prefix, "bin", "claude");
-        writeExecutable(real);
-        writeExecutable(resolved);
-        const capabilities = yield* resolvePackageManagedProviderMaintenance(claudeUpdate, {
-          binaryPath: resolved,
-          resolvedCommandPath: resolved,
-          realCommandPath: real,
-          env: { PATH: "" },
-          platform: "darwin",
-        }).pipe(
-          Effect.provideService(HostProcess.Platform, "darwin"),
-          Effect.provideService(
-            ChildProcessSpawner.ChildProcessSpawner,
-            stdoutSpawner(
-              (command, args) => {
-                expect(command).toBe(port);
-                expect(args).toEqual(["provides", resolved, real]);
-                return [resolved, real]
-                  .map((file) =>
-                    fixture.owner
-                      ? `${file} is provided by: ${fixture.owner}\n`
-                      : `${file} is not provided by a MacPorts port.\n`,
-                  )
-                  .join("");
-              },
-              () => (fixture.owner === null ? 1 : 0),
-            ),
-          ),
-        );
-        if (fixture.owner === "") {
-          expect(capabilities.update?.lockKey).toBe(`npm-global:${normalizeCommandPath(prefix)}`);
-        } else {
-          expect(capabilities.update).toBeNull();
-          expect(capabilities.manualCommand).toBe(
-            fixture.owner ? `sudo port upgrade ${fixture.owner}` : undefined,
-          );
-        }
-      }),
-    );
-  }
   const resolveInstall = (input: {
     readonly definition: PackageManagedProviderMaintenanceDefinition;
     readonly resolved: string;
@@ -671,169 +594,6 @@ it.layer(
       Effect.provideService(HostProcess.Platform, input.platform ?? "win32"),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
     );
-  const userWinGetLink = "C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe";
-  const userWinGetPackage =
-    "C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\\claude.exe";
-  const machineWinGetLink = "C:\\Program Files\\WinGet\\Links\\claude.exe";
-  const machineWinGetPackage =
-    "C:\\Program Files\\WinGet\\Packages\\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\\claude.exe";
-  const nativeClaude = "C:\\Users\\me\\.local\\bin\\claude.exe";
-
-  it.effect.each([
-    { name: "a user-scope link", resolved: userWinGetLink, real: userWinGetPackage },
-    { name: "a user-scope package", resolved: userWinGetPackage, real: userWinGetPackage },
-    { name: "a machine-scope package", resolved: machineWinGetPackage, real: machineWinGetPackage },
-    { name: "a machine-scope link alone", resolved: machineWinGetLink, real: machineWinGetLink },
-    {
-      name: "a mixed-case link",
-      resolved: "c:\\USERS\\me\\appdata\\local\\MICROSOFT\\winget\\links\\Claude.EXE",
-      real: userWinGetPackage.toUpperCase(),
-    },
-    { name: "a native-looking alias", resolved: nativeClaude, real: userWinGetPackage },
-  ] as const)("keeps a WinGet Claude install manual-only through $name", (fixture) =>
-    Effect.gen(function* () {
-      const capabilities = yield* resolveInstall({ definition: claudeUpdate, ...fixture });
-
-      expect(capabilities.update).toBeNull();
-    }),
-  );
-
-  const chocolateyShim = "C:\\ProgramData\\chocolatey\\bin\\claude.exe";
-  const chocolateyPackage = "C:\\ProgramData\\chocolatey\\lib\\claude-code\\tools\\claude.exe";
-
-  it.effect.each([
-    { name: "the shimgen shim", resolved: chocolateyShim, real: chocolateyShim },
-    { name: "the package binary", resolved: chocolateyPackage, real: chocolateyPackage },
-    {
-      name: "a custom root",
-      resolved: "D:\\Tools\\Choco\\bin\\claude.exe",
-      real: "D:\\Tools\\Choco\\bin\\claude.exe",
-      env: { ChocolateyInstall: "D:\\Tools\\Choco" },
-    },
-    {
-      name: "a custom root package",
-      resolved: "D:\\Tools\\Choco\\lib\\claude-code\\tools\\claude.exe",
-      real: "D:\\Tools\\Choco\\lib\\claude-code\\tools\\claude.exe",
-      env: { ChocolateyInstall: "D:\\Tools\\Choco" },
-    },
-    {
-      name: "a mixed-case custom root with a trailing separator",
-      resolved: "D:\\Tools\\Choco\\bin\\Claude.EXE",
-      real: "D:\\Tools\\Choco\\bin\\Claude.EXE",
-      env: { ChocolateyInstall: "d:/tools/choco/" },
-    },
-    { name: "a native-looking alias", resolved: nativeClaude, real: chocolateyPackage },
-  ] as const)("keeps a Chocolatey Claude install manual-only through $name", (fixture) =>
-    Effect.gen(function* () {
-      const capabilities = yield* resolveInstall({ definition: claudeUpdate, ...fixture });
-
-      expect(capabilities.update).toBeNull();
-      expect(capabilities.installPath).toBe(fixture.real);
-      expect(capabilities.manualCommand).toBe("choco upgrade claude-code");
-    }),
-  );
-
-  it.effect("keeps a Chocolatey-shaped path off Windows on the native updater", () =>
-    Effect.gen(function* () {
-      const commandPath = "/home/me/chocolatey/bin/claude.exe";
-      const capabilities = yield* resolveInstall({
-        definition: claudeUpdate,
-        resolved: commandPath,
-        real: commandPath,
-        platform: "linux",
-      });
-
-      expect(capabilities.update).toMatchObject({ lockKey: "claudeAgent-native" });
-    }),
-  );
-
-  it.effect("stays unknown when choco search fails instead of asking npm", () =>
-    Effect.gen(function* () {
-      const capabilities = yield* resolvePackageManagedProviderMaintenance(claudeUpdate, {
-        binaryPath: "claude",
-        resolvedCommandPath: chocolateyShim,
-        realCommandPath: chocolateyShim,
-        env: {},
-        platform: "win32",
-      }).pipe(
-        Effect.provideService(HostProcess.Platform, "win32"),
-        Effect.provideService(
-          ChildProcessSpawner.ChildProcessSpawner,
-          stdoutSpawner(
-            () => "",
-            () => 1,
-          ),
-        ),
-      );
-
-      const latest = yield* resolveLatestProviderVersion(capabilities).pipe(
-        Effect.provide(ProviderLatestVersions.layer),
-        Effect.provideService(
-          HttpClient.HttpClient,
-          HttpClient.make(() => Effect.die("a failed choco search should not fall back to npm")),
-        ),
-      );
-
-      expect(latest).toBeNull();
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  );
-
-  it.effect.each([
-    {
-      name: "a native install",
-      definition: claudeUpdate,
-      resolved: nativeClaude,
-      real: nativeClaude,
-    },
-    {
-      name: "a WinGet-shaped path off Windows",
-      definition: claudeUpdate,
-      resolved: "/home/me/winget/links/claude.exe",
-      real: "/home/me/winget/links/claude.exe",
-      platform: "linux",
-    },
-    {
-      name: "a WinGet-named folder outside the WinGet roots",
-      definition: claudeUpdate,
-      resolved: "C:\\Work\\WinGet\\Links\\claude.exe",
-      real: "C:\\Work\\WinGet\\Links\\claude.exe",
-    },
-    {
-      name: "a WinGet-named folder inside another directory",
-      definition: claudeUpdate,
-      resolved: "C:\\Work\\Microsoft\\WinGet\\Links\\claude.exe",
-      real: "C:\\Work\\Microsoft\\WinGet\\Links\\claude.exe",
-    },
-    {
-      name: "another provider in WinGet",
-      definition: otherProviderUpdate,
-      resolved: userWinGetLink,
-      real: userWinGetPackage,
-    },
-    {
-      name: "a claude-code tools path outside Chocolatey",
-      definition: claudeUpdate,
-      resolved: "C:\\Work\\lib\\claude-code\\tools\\claude.exe",
-      real: "C:\\Work\\lib\\claude-code\\tools\\claude.exe",
-    },
-    {
-      name: "another WinGet package",
-      definition: claudeUpdate,
-      resolved: userWinGetPackage.replace("ClaudeCode_", "ClaudeCodeOther_"),
-      real: userWinGetPackage.replace("ClaudeCode_", "ClaudeCodeOther_"),
-    },
-  ] as const)("keeps the native updater for $name", (fixture) =>
-    Effect.gen(function* () {
-      const capabilities = yield* resolveInstall(fixture);
-
-      expect(capabilities.update).toMatchObject({
-        executable: fixture.resolved,
-        args: ["update"],
-        lockKey: `${fixture.definition.provider}-native`,
-      });
-    }),
-  );
-
   it.effect.each([
     {
       name: "the default home",
@@ -1252,55 +1012,6 @@ it.layer(
       }),
   );
 
-  for (const fixture of [
-    {
-      name: "an npm-shaped package",
-      definition: packageToolUpdate,
-      target: ["lib", "node_modules", "@example", "package-tool", "bin", "package-tool.exe"],
-    },
-    {
-      name: "a launcher script",
-      definition: nativePackageToolUpdate,
-      target: ["share", "native-package-tool", "native-package-tool"],
-    },
-  ]) {
-    it.effect.skipIf(!symlinksSupported || windowsHost)(
-      `leaves ${fixture.name} owned by MacPorts to MacPorts`,
-      () =>
-        Effect.gen(function* () {
-          const prefix = yield* makeTempDir("t3-macports");
-          writeExecutable(NodePath.join(prefix, "bin", "port"));
-          const target = NodePath.join(prefix, ...fixture.target);
-          writeExecutable(target);
-          const launcher = NodePath.join(prefix, "bin", NodePath.basename(target, ".exe"));
-          NodeFS.symlinkSync(target, launcher);
-
-          const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
-            fixture.definition,
-            { binaryPath: launcher, env: { PATH: NodePath.join(prefix, "bin") } },
-          ).pipe(
-            Effect.provideService(HostProcess.Platform, "darwin"),
-            Effect.provideService(
-              ChildProcessSpawner.ChildProcessSpawner,
-              stdoutSpawner((command, args) =>
-                NodePath.basename(command) === "port" && args.includes("provides")
-                  ? args.includes("-q")
-                    ? "package-tool\n"
-                    : args
-                        .filter((arg) => arg.startsWith("/"))
-                        .map((file) => `${file} is provided by: package-tool\n`)
-                        .join("")
-                  : "",
-              ),
-            ),
-          );
-
-          expect(capabilities.update).toBeNull();
-          expect(capabilities.manualCommand).toBe("sudo port upgrade package-tool");
-        }),
-    );
-  }
-
   it("quotes copyable command words the shell would split", () => {
     const posix = makeProviderMaintenanceCapabilities({
       provider: driver("packageTool"),
@@ -1353,13 +1064,6 @@ it.layer(
       expect(capabilities.update?.env).toEqual({ TOOL_HOME: tempDir });
     }),
   );
-
-  it("reads the Chocolatey package version from choco search --limit-output", () => {
-    expect(parseChocolateyLatestVersion("claude-code|2.1.304\r\n", "claude-code")).toBe("2.1.304");
-    expect(parseChocolateyLatestVersion("Claude-Code|2.1.304\r\n", "claude-code")).toBe("2.1.304");
-    expect(parseChocolateyLatestVersion("claude-code-other|9.9.9\r\n", "claude-code")).toBeNull();
-    expect(parseChocolateyLatestVersion("", "claude-code")).toBeNull();
-  });
 
   it("recognizes Homebrew kegs and casks from the real executable path", () => {
     expect(

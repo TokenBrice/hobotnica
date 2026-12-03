@@ -23,7 +23,7 @@ import * as Effect from "effect/Effect";
 import * as RcRef from "effect/RcRef";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { sanitizeDelegatedItem } from "./ContextHandoffService.ts";
 import {

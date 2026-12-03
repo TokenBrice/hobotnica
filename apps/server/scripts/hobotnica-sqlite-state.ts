@@ -15,7 +15,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Argument, Command, Flag } from "effect/cli";
 
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../src/lib/nodeSqliteClient.ts";
 
 export const SqliteStateOperation = Schema.Literals(["query", "exec"]);
 export type SqliteStateOperation = typeof SqliteStateOperation.Type;

@@ -19,7 +19,7 @@ import type {
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
 import { resolveWorktreeCleanup } from "@hobotnica/shared/projectSettings";
 import { resolveWorktreeHobotnicaHome } from "@hobotnica/shared/devHome";
-import { makeDrainableWorker } from "@hobotnica/shared/DrainableWorker";
+import { makeDrainableWorker } from "./lib/DrainableWorker.ts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
@@ -65,7 +65,7 @@ import {
   withWorkspaceLease,
 } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "./lib/nodeSqliteClient.ts";
 import { isNetworkPath } from "@hobotnica/shared/path";
 
 const decodeCleanupThread = Schema.decodeUnknownEffect(

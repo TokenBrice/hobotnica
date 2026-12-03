@@ -14,7 +14,7 @@ import { ChildWorkspaceArtifact, applyOrchestrationV2ThreadVisit } from "@hobotn
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Stream from "effect/Stream";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import { type ThreadFindInput, makeThreadFind } from "./ThreadFind.ts";
 import { unsentManualContinuationSource } from "@hobotnica/shared/orchestrationV2ManualContinuation";
 import type {

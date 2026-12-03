@@ -1,5 +1,8 @@
-import { cutLineNote } from "@hobotnica/shared/diffCutLines";
 import { unquoteGitPatchPath } from "@hobotnica/shared/gitPatchPath";
+
+function cutLineNote(omittedCharacters: number): string {
+  return ` …[${omittedCharacters.toLocaleString("en-US")} more characters]`;
+}
 
 const ENTRY = "diff --git ";
 const QUOTE = '"';

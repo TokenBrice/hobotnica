@@ -14,7 +14,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@hobotnica/shared/toolOutput";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

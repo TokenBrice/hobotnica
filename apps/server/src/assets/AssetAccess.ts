@@ -33,10 +33,6 @@ import {
   type ImageDimensions,
 } from "@hobotnica/shared/imageDimensions";
 import { MCP_APP_MAX_HTML_BYTES } from "@hobotnica/shared/mcpApp";
-import {
-  isProjectFaviconPath,
-  PROJECT_FAVICON_FALLBACK_MARKER,
-} from "@hobotnica/shared/projectFavicon";
 import { isNetworkPath } from "@hobotnica/shared/path";
 import {
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
@@ -81,6 +77,16 @@ import { browserArtifactThreadDirectoryName } from "./browserArtifactPaths.ts";
 import { markdownMediaMimeType } from "./MarkdownMedia.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { WORKSPACE_IMAGE_PREVIEW_EXTENSIONS } from "@hobotnica/shared/mediaPreview";
+
+export const PROJECT_FAVICON_FALLBACK_MARKER = "project-favicon-missing";
+
+const PROJECT_FAVICON_EXTENSIONS = [...WORKSPACE_IMAGE_PREVIEW_EXTENSIONS, ".icns"] as const;
+
+function isProjectFaviconPath(path: string): boolean {
+  const literalPath = path.toLowerCase();
+  return PROJECT_FAVICON_EXTENSIONS.some((extension) => literalPath.endsWith(extension));
+}
 
 export const ASSET_ROUTE_PREFIX = "/api/assets";
 

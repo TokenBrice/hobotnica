@@ -11,7 +11,7 @@ import {
   assertNotStockT3Home,
   type StockT3HomeForbiddenError,
 } from "@hobotnica/shared/devHome";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import * as ServerConfig from "../config.ts";

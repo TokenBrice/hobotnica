@@ -15,7 +15,7 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { reportLabel } from "@hobotnica/provider-core/server/notification";
-import * as KeyedLock from "@hobotnica/shared/KeyedLock";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";

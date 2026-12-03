@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../src/lib/nodeSqliteClient.ts";
 import { runSqliteState } from "./hobotnica-sqlite-state.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";

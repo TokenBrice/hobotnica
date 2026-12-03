@@ -17,7 +17,6 @@ import {
   ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
-import { PROJECT_FAVICON_FALLBACK_MARKER } from "@hobotnica/shared/projectFavicon";
 import { MCP_APP_MAX_HTML_BYTES } from "@hobotnica/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -61,6 +60,7 @@ import {
   issueMarkdownMediaUrls,
   readMcpAppHtml,
   resolveAsset,
+  PROJECT_FAVICON_FALLBACK_MARKER,
 } from "./AssetAccess.ts";
 import { openMediaFile } from "./MediaFile.ts";
 import { browserArtifactThreadDirectoryName } from "./browserArtifactPaths.ts";

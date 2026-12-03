@@ -284,44 +284,11 @@ function isNixStoreCommandPath(commandPath: string): boolean {
   return normalizeCommandPath(commandPath).startsWith("/nix/store/");
 }
 
-const winGetClaudeCommandPath =
-  /^[a-z]:\/(?:users\/[^/]+\/appdata\/local\/microsoft|program files(?: \(x86\))?)\/winget\/(?:links|packages\/anthropic\.claudecode_[^/]+)\/claude\.exe$/;
-
-function isWinGetClaudeCommandPath(commandPath: string): boolean {
-  return winGetClaudeCommandPath.test(normalizeCommandPath(commandPath));
-}
-
-// Chocolatey's executable shim is not a symlink, so realpath cannot prove its owner.
-const chocolateyClaudeCommandPath = /\/chocolatey\/(?:bin|lib\/claude-code\/tools)\/claude\.exe$/;
-
-function isChocolateyClaudeCommandPath(commandPath: string, env: NodeJS.ProcessEnv): boolean {
-  const normalized = normalizeCommandPath(commandPath);
-  if (chocolateyClaudeCommandPath.test(normalized)) return true;
-  const root = nonEmptyString(env.ChocolateyInstall);
-  if (!root) return false;
-  const prefix = normalizeCommandPath(root.replace(/[\\/]+$/, ""));
-  return (
-    normalized === `${prefix}/bin/claude.exe` ||
-    normalized === `${prefix}/lib/claude-code/tools/claude.exe`
-  );
-}
-
-/** `choco search --exact --limit-output` prints `<id>|<version>` for a match and nothing otherwise. */
-export function parseChocolateyLatestVersion(output: string, packageId: string): string | null {
-  for (const line of output.split(/\r?\n/)) {
-    const [id, version] = line.trim().split("|", 2);
-    if (id?.toLowerCase() === packageId.toLowerCase()) return nonEmptyString(version);
-  }
-  return null;
-}
-
 function isPnpmGlobalCommandPath(commandPath: string): boolean {
   const normalized = normalizeCommandPath(commandPath);
   return (
     normalized.includes("/.local/share/pnpm/") ||
-    normalized.includes("/library/pnpm/") ||
     normalized.includes("/local/share/pnpm/") ||
-    normalized.includes("/appdata/local/pnpm/") ||
     normalized.includes("/pnpm/global/")
   );
 }
@@ -632,30 +599,6 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
   });
   const commandPaths = [context.resolvedCommandPath, context.realCommandPath];
   const packageName = definition.npmPackageName;
-  // WinGet-managed claude update exits 0 without updating; Hobotnica does not run winget upgrade.
-  if (
-    definition.provider === "claudeAgent" &&
-    context.platform === "win32" &&
-    commandPaths.some(isWinGetClaudeCommandPath)
-  ) {
-    return manual;
-  }
-  // Chocolatey's package directory is writable only by administrators, so an
-  // unelevated server cannot run `choco upgrade`; `claude update` through the
-  // shim installs a native copy elsewhere and leaves the shim's version alone.
-  if (
-    definition.provider === "claudeAgent" &&
-    context.platform === "win32" &&
-    commandPaths.some((commandPath) => isChocolateyClaudeCommandPath(commandPath, context.env))
-  ) {
-    return makeManualOnlyProviderMaintenanceCapabilities({
-      provider: definition.provider,
-      packageName,
-      installPath: context.realCommandPath,
-      manualCommand: "choco upgrade claude-code",
-    });
-  }
-
   const mise = yield* resolveMiseProviderMaintenance(
     { provider: definition.provider, packageName },
     definition.mise,
@@ -666,16 +609,6 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
   if (commandPaths.some(isNixStoreCommandPath)) {
     return manual;
   }
-  const macPortsName = yield* resolveMacPortsOwner(context);
-  if (macPortsName !== null) {
-    return makeManualOnlyProviderMaintenanceCapabilities({
-      provider: definition.provider,
-      packageName,
-      installPath: context.realCommandPath,
-      ...(macPortsName ? { manualCommand: `sudo port upgrade ${macPortsName}` } : {}),
-    });
-  }
-
   const nativeUpdate = definition.nativeUpdate;
   const nativeEnv = nativeUpdate?.env;
   const native = nativeUpdate
@@ -860,43 +793,6 @@ const isMiseWrapperScript = Effect.fn("isMiseWrapperScript")(function* (
 ) {
   const script = yield* readWrapperScript(context.realCommandPath);
   return script.startsWith("#!") && /\bmise\s+(?:x|exec)\b/.test(script);
-});
-
-/**
- * The port that installed the launcher or its target, "" when MacPorts owns it under an
- * unusable name or its registry cannot be read, or null when it does not. MacPorts prefixes
- * are root-owned and its Claude port disables `claude update`, so neither npm nor the native
- * updater can upgrade these installs.
- */
-const resolveMacPortsOwner = Effect.fn("resolveMacPortsOwner")(function* (
-  context: ProviderMaintenanceResolutionContext,
-) {
-  if (context.platform === "win32") return null;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const commandPaths = [...new Set([context.resolvedCommandPath, context.realCommandPath])];
-  // A MacPorts prefix holds `bin/port`, so every prefix containing a command path is an ancestor.
-  const portPaths = new Set<string>();
-  for (const commandPath of commandPaths) {
-    for (let dir = path.dirname(commandPath); ; dir = path.dirname(dir)) {
-      portPaths.add(path.join(dir, "bin", "port"));
-      if (path.dirname(dir) === dir) break;
-    }
-  }
-  for (const portPath of portPaths) {
-    if (!(yield* fileSystem.exists(portPath).pipe(Effect.orElseSucceed(() => false)))) continue;
-    const prefix = `${normalizeCommandPath(path.dirname(path.dirname(portPath)))}/`;
-    const owned = commandPaths.filter((commandPath) =>
-      normalizeCommandPath(commandPath).startsWith(prefix),
-    );
-    if (owned.length === 0) continue;
-    const output = yield* runProbe(portPath, ["provides", ...owned], context.env);
-    // A failed registry lookup is no proof that the files are free to update.
-    if (output === null) return "";
-    const name = /\bis provided by: (\S+)/.exec(output)?.[1];
-    if (name !== undefined) return /^[\w.+-]+$/.test(name) ? name : "";
-  }
-  return null;
 });
 
 // Volta bin entries only identify its shim; the package image proves ownership.

@@ -11,7 +11,7 @@ import * as Layer from "effect/Layer";
 
 import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as OtelEnvironment from "@hobotnica/shared/otelEnvironment";
+import * as OtelEnvironment from "../lib/otelEnvironment.ts";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";

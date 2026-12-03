@@ -11,7 +11,7 @@ import {
 } from "@hobotnica/contracts";
 import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as OtelEnvironment from "@hobotnica/shared/otelEnvironment";
+import * as OtelEnvironment from "./lib/otelEnvironment.ts";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Console from "effect/Console";

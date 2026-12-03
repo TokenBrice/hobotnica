@@ -13,7 +13,7 @@ import { vi } from "vite-plus/test";
 
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import { holdServerOwnershipLock } from "../src/serverOwnership.ts";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../src/lib/nodeSqliteClient.ts";
 import { dropResumableFamilies, runMigrateDevDb } from "./migrate-dev-db.ts";
 
 const account = vi.hoisted(() => ({ home: undefined as string | null | undefined }));

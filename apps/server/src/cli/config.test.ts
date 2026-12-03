@@ -22,7 +22,7 @@ import {
 } from "@hobotnica/contracts";
 import * as NetService from "@hobotnica/shared/Net";
 import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
-import * as OtelEnvironment from "@hobotnica/shared/otelEnvironment";
+import * as OtelEnvironment from "../lib/otelEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";

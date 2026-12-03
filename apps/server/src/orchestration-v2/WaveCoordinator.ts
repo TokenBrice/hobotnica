@@ -1,4 +1,4 @@
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import {
   CommandId,
   isTerminalDelegatedTaskStatus,

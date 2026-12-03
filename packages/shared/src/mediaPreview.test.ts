@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { videoMimeType } from "./video.ts";
+import { videoMimeType } from "./mediaPreview.ts";
 
 describe("videoMimeType", () => {
   it("recognizes a saved video with a generic picker MIME type", () => {

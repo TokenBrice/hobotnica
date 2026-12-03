@@ -20,7 +20,7 @@ import {
   OrchestrationV2ThreadShell as ThreadShellSchema,
 } from "@hobotnica/contracts";
 import { turnItemCanChangeUserWait } from "@hobotnica/shared/agentAwareness";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - a synchronous digest of a few project rows.
 import * as NodeCrypto from "node:crypto";
 import type * as Arr from "effect/Array";

@@ -42,12 +42,20 @@ import {
   type TrackerIssueDetail,
   type TrackerIssueLink,
 } from "@hobotnica/source-control-core/server/IssueTracker";
-import { parseUrl } from "@hobotnica/shared/url";
 
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
+
+// `URL.parse` and `URL.canParse` are missing before Safari 17/18, and client code ships unpolyfilled.
+function parseUrl(value: string, base?: string): URL | null {
+  try {
+    return new URL(value, base);
+  } catch {
+    return null;
+  }
+}
 
 const DEFAULT_LIST_LIMIT = 50;
 const SCOPE_CONCURRENCY = 4;

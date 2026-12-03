@@ -25,7 +25,7 @@ import {
   exhaustedUsageWindow,
   resolveProviderQuotaBuckets,
   usageHeadroom,
-} from "@hobotnica/shared/usageLimits";
+} from "../lib/usageLimits.ts";
 import {
   advertisedModel,
   invalidOptionSelections,

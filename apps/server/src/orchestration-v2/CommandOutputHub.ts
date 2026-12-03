@@ -13,18 +13,50 @@ import {
   TERMINAL_OUTPUT_TAIL_CHARS,
   terminalOutputResumeText,
 } from "@hobotnica/shared/terminalOutput";
-import { commandItemOutput } from "@hobotnica/shared/commandOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+
+type CommandExecutionItem = Extract<OrchestrationV2TurnItem, { type: "command_execution" }>;
+
+// Only nightlies 20261003.2610 to 20261004.2644 stored raw Claude Bash envelopes; rows carry no
+// build stamp, so start time is the only discriminator. The cutoff leaves nightly laggards four days.
+const CLAUDE_RAW_BASH_RESULT_CUTOFF = DateTime.makeUnsafe("2026-10-08T00:00:00Z");
+
+const decodeClaudeBashResult = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ stdout: Schema.String, stderr: Schema.String, interrupted: Schema.Boolean }),
+  ),
+);
+
+function storesRawClaudeBashResult(item: CommandExecutionItem): boolean {
+  return (
+    item.nativeItemRef?.driver === "claudeAgent" &&
+    DateTime.isLessThan(item.startedAt ?? item.updatedAt, CLAUDE_RAW_BASH_RESULT_CUTOFF)
+  );
+}
+
+/** The output a command row shows: the stored bytes, except early Claude rows' raw Bash envelopes. */
+export function commandItemOutput(item: CommandExecutionItem): string | undefined {
+  const output = item.output;
+  if (output === undefined || !storesRawClaudeBashResult(item)) return output;
+  if (!output.trimStart().startsWith('{"stdout"')) return output;
+  const parsed = decodeClaudeBashResult(output);
+  if (Option.isNone(parsed)) return output;
+  const out = parsed.value.stdout.trim().length > 0 ? parsed.value.stdout : "";
+  const err = parsed.value.stderr.trim().length > 0 ? parsed.value.stderr : "";
+  return out.length > 0 && err.length > 0 && !out.endsWith("\n") ? `${out}\n${err}` : out + err;
+}
 
 /** Output bypasses orchestration events; expanded rows receive tails, coalesced appends, then persisted output. */
 

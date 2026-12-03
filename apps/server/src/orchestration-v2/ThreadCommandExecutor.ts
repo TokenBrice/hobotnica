@@ -1,5 +1,5 @@
 import type { ThreadId } from "@hobotnica/contracts";
-import * as KeyedLock from "@hobotnica/shared/KeyedLock";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

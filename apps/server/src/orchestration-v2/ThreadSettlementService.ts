@@ -16,7 +16,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ServerSettingsError,
 } from "@hobotnica/contracts";
-import { makeDrainableWorker } from "@hobotnica/shared/DrainableWorker";
+import { makeDrainableWorker } from "../lib/DrainableWorker.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

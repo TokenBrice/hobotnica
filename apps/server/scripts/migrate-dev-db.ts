@@ -27,7 +27,7 @@ import { runMigrations } from "../src/persistence/Migrations.ts";
 import { holdServerOwnershipLock } from "../src/serverOwnership.ts";
 import { ownershipLockPath } from "../src/serverOwnershipLock.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../src/lib/nodeSqliteClient.ts";
 
 export class MigrateDevDbNotInWorktreeError extends Schema.TaggedError<MigrateDevDbNotInWorktreeError>()(
   "MigrateDevDbNotInWorktreeError",

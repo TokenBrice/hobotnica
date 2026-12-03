@@ -6,7 +6,7 @@ import {
   OtlpProtocol,
   type SignalExport,
 } from "@hobotnica/shared/observability";
-import * as OtelEnvironment from "@hobotnica/shared/otelEnvironment";
+import * as OtelEnvironment from "../lib/otelEnvironment.ts";
 import { parsePersistedServerObservabilitySettings } from "@hobotnica/shared/serverSettings";
 import { DesktopBackendBootstrap, PortSchema } from "@hobotnica/contracts";
 import * as Config from "effect/Config";

@@ -1,8 +1,7 @@
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as HttpObservability from "@hobotnica/shared/httpObservability";
 import { makeLocalFileTracer, makeTraceSink } from "@hobotnica/shared/observability";
 import * as SharedObservability from "@hobotnica/shared/observability";
-import * as OtelEnvironment from "@hobotnica/shared/otelEnvironment";
+import * as OtelEnvironment from "../lib/otelEnvironment.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as LogLevel from "effect/LogLevel";
@@ -12,12 +11,36 @@ import * as OtlpExporter from "effect/observability/OtlpExporter";
 import * as OtlpMetrics from "effect/observability/OtlpMetrics";
 import * as OtlpTracer from "effect/observability/OtlpTracer";
 import * as Statement from "effect/sql/Statement";
+import * as Headers from "effect/http/Headers";
+import * as UrlParams from "effect/http/UrlParams";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerLogger from "../serverLogger.ts";
 import * as BrowserTraceCollector from "./BrowserTraceCollector.ts";
 import * as HeapAttribution from "./HeapAttribution.ts";
 import * as OtlpExportFailures from "./OtlpExportFailures.ts";
+
+const httpRedactionLayer = Layer.mergeAll(
+  Layer.effect(
+    Headers.CurrentRedactedNames,
+    // `expo-session` carries the `eas login` session secret on Expo API requests.
+    Effect.map(Headers.CurrentRedactedNames, (names) => [...names, "dpop", "expo-session"]),
+  ),
+  Layer.effect(
+    UrlParams.CurrentRedactedNames,
+    // Socket tickets and proofs, pairing tokens, and OAuth codes travel in query strings.
+    Effect.map(UrlParams.CurrentRedactedNames, (names) => [
+      ...names,
+      "wsTicket",
+      "dpop",
+      "token",
+      "pairingUrl",
+      "code",
+      "state",
+      "challenge",
+    ]),
+  ),
+);
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
@@ -34,7 +57,7 @@ export const layer = Layer.unwrap(
       Layer.succeed(References.TracerTimingEnabled, config.traceTimingEnabled),
       // Preserve SQL spans while awaiting connections so lock waits can be recorded on them.
       Layer.succeed(Statement.SpanPropagationEnabled, true),
-      HttpObservability.layer,
+      httpRedactionLayer,
     );
 
     const layerTracer = Layer.unwrap(

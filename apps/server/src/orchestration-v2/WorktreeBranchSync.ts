@@ -1,6 +1,6 @@
 import { CommandId } from "@hobotnica/contracts";
 import { randomUuidV4 } from "@hobotnica/provider-core/server/randomUuid";
-import * as KeyedLock from "@hobotnica/shared/KeyedLock";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

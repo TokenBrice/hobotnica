@@ -27,7 +27,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import {
   EXACT_PHRASE_GAP,
   messageSearchTokens,
@@ -37,7 +37,7 @@ import {
   messageMatcher,
   scoreThreadSearch,
   type ThreadSearchSubject,
-} from "@hobotnica/shared/paletteSearch";
+} from "../lib/paletteSearch.ts";
 import { threadSearchPullRequests } from "@hobotnica/shared/threadPullRequests";
 import {
   foldedMessageSearchText,

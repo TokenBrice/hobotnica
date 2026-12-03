@@ -2,7 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NetService from "@hobotnica/shared/Net";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Command } from "effect/cli";

@@ -63,7 +63,7 @@ and upgrade, backup, and rollback flow is in [07_server-updates.md](./07_server-
 ## Reader connections
 
 Reads that do not need the writer's uncommitted state run under `NodeSqliteClient.readOnly`
-([`nodeSqliteClient.ts`](../../packages/shared/src/nodeSqliteClient.ts)) so they use reader workers
+([`nodeSqliteClient.ts`](../../apps/server/src/lib/nodeSqliteClient.ts)) so they use reader workers
 and never queue behind writes. A write inside a `readOnly` transaction fails, and `readOnly` inside an
 existing write transaction stays on the writer. The migration ledger is rechecked "without a write
 lock" for the same reason ([`Migrations.test.ts`](../../apps/server/src/persistence/Migrations.test.ts)).

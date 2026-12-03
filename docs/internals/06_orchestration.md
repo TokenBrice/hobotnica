@@ -22,11 +22,11 @@ high-level flow (commands, events, projections, outbox) is in
 
 ## SQLite readers and the writer
 
-- **`readOnly` wraps a whole transaction.** [`nodeSqliteClient.ts`](../../packages/shared/src/nodeSqliteClient.ts)
+- **`readOnly` wraps a whole transaction.** [`nodeSqliteClient.ts`](../../apps/server/src/lib/nodeSqliteClient.ts)
   routes a `NodeSqliteClient.readOnly(...)` transaction to a reader worker. Inside an existing write
   transaction it stays on the writer, and a write on a reader fails as read-only. A reader that cannot
   start disables the pool, and reads fall back to the writer until a background retry succeeds.
-  Behavior is pinned by [`nodeSqliteClient.test.ts`](../../packages/shared/src/nodeSqliteClient.test.ts).
+  Behavior is pinned by [`nodeSqliteClient.test.ts`](../../apps/server/src/lib/nodeSqliteClient.test.ts).
 - **No AB-BA waits.** Code holding the writer must not wait for a lane, lock, or `Deferred` that
   another fiber may hold while it waits for the writer. `makeRunOutcomeRecorder` in
   [`RunMetrics.ts`](../../apps/server/src/orchestration-v2/RunMetrics.ts) is the reference shape:

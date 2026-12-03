@@ -1,6 +1,5 @@
 import * as Mime from "effect/http/Mime";
 import { CockpitFocusRequest, EnvironmentHttpApi } from "@hobotnica/contracts";
-import { isDevProxiedPath } from "@hobotnica/shared/devProxy";
 import {
   injectMcpAppCookieBootstrap,
   injectMcpAppDocumentBootstrap,
@@ -55,6 +54,15 @@ import {
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
 import { requestUrl } from "./requestUrl.ts";
+
+/** Vite's proxy and the server's dev 404 handler must share prefixes to avoid index.html responses or redirect loops. */
+const DEV_PROXIED_PATH_PREFIXES = ["/api", "/oauth", "/.well-known", "/ws", "/mcp"] as const;
+
+function isDevProxiedPath(pathname: string): boolean {
+  return DEV_PROXIED_PATH_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
 
 export const COCKPIT_FOCUS_PATH = "/api/cockpit/focus";
 export const CLAUDEVILLE_STATUS_PATH = "/api/claudeville/status";

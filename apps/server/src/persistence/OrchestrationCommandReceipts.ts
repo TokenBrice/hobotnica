@@ -1,5 +1,5 @@
 import { CommandId, IsoDateTime, NonNegativeInt, ProjectId, ThreadId } from "@hobotnica/contracts";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as Context from "effect/Context";

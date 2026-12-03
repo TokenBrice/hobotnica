@@ -19,7 +19,7 @@ import {
   type ThreadIssueLink,
 } from "@hobotnica/contracts";
 import { McpProviderSessions } from "@hobotnica/provider-core/server/McpProviderSessions";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";

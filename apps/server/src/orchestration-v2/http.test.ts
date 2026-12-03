@@ -17,7 +17,6 @@ import {
   ThreadId,
 } from "@hobotnica/contracts";
 import { expect, it } from "@effect/vitest";
-import { threadTranscriptHeader } from "@hobotnica/shared/threadTranscript";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -274,7 +273,7 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
     const emptyOutputRows = transcript.items.map((row, position) =>
       position === 0 ? { ...row, item: { ...row.item, output: "" } } : row,
     );
-    const header = threadTranscriptHeader(environmentId, transcript);
+    const header = ThreadManagementService.threadTranscriptHeader(environmentId, transcript);
     const baseSize =
       Buffer.byteLength(header, "utf8") +
       emptyOutputRows.reduce(

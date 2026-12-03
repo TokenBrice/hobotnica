@@ -2,7 +2,7 @@
 
 import type { OrchestrationV2ThreadOpens } from "@hobotnica/contracts";
 
-import { WORKTREE_BRANCH_PREFIX } from "./git.ts";
+import { WORKTREE_BRANCH_PREFIX } from "@hobotnica/shared/git";
 
 const ALPHANUMERIC = /[\p{L}\p{N}]/u;
 const LOWERCASE = /\p{Ll}/u;
@@ -10,7 +10,6 @@ const UPPERCASE = /\p{Lu}/u;
 const DIGIT = /\p{N}/u;
 const LETTER = /\p{L}/u;
 const COMBINING_MARKS = /\p{M}/gu;
-const DOT_FROM_LOWERCASED_I = /(?<=i)\u0307/g;
 // Emoji and other symbols can be searched for, so they start words too.
 const SYMBOL = /\p{So}/u;
 const APOSTROPHE = /['’]/;
@@ -353,13 +352,6 @@ interface WeightedSearchField {
   /** `value` folded; set on first use, so fields kept across keystrokes fold once. */
   prepared?: SearchField;
   readonly weight: number;
-  /** Only a whole-word match counts, as for a short query against keywords. */
-  readonly wholeWords?: boolean;
-  /**
-   * Only a match at a word start counts, without typos: hidden keywords that
-   * matched loosely would list results the user cannot see why for.
-   */
-  readonly keyword?: boolean;
   /**
    * Where the thread lives (project, environment): it helps a match, but a
    * word start there does not make the match strong, so it never turns off
@@ -513,13 +505,18 @@ function matchSearchFields(
     let atWordStart = false;
     for (const weighted of fields) {
       if (weighted.value.length === 0) continue;
-      const { weight, wholeWords, keyword, context, midWord } = weighted;
+      const { weight, context, midWord } = weighted;
       const field = preparedField(weighted);
       if (best >= weight && field !== primary && atWordStart) continue;
-      const typos = (options?.typos ?? false) && !keyword;
       // Joined words only count in the name.
-      const match = matchToken(field, token, typos, field === primary, midWord ?? false);
-      if (match === null || match.score < (wholeWords ? WHOLE_WORD : keyword ? 0.7 : 0)) continue;
+      const match = matchToken(
+        field,
+        token,
+        options?.typos ?? false,
+        field === primary,
+        midWord ?? false,
+      );
+      if (match === null) continue;
       if (field === primary) bestPrimary = match;
       if (match.score >= 0.7 && !context) atWordStart = true;
       if (match.score * weight > best) best = match.score * weight;
@@ -825,83 +822,6 @@ function shortestSpan(places: ReadonlyArray<ReadonlyArray<number>>): {
   return best;
 }
 
-/**
- * Ranges of `text` that contain a long message search token, for message
- * snippets, ignoring case and accents. Shorter tokens would light up half the
- * snippet, and a short long token only counts where it starts a word.
- * Snippets vary per query, so they skip the field cache.
- */
-export function findSearchTokenRanges(text: string, query: string): SearchRange[] {
-  const { long, words, exact } = messageSearchTokens(query);
-  // Each word also without the dot lowercasing "İ" adds, which the text,
-  // folded in place, does not have. Other marks stay: dropping a Hindi vowel
-  // sign would leave a lone consonant lighting up word starts.
-  const undotted = (word: string) => word.replace(DOT_FROM_LOWERCASED_I, "");
-  // An exact query lights up only where its words are written together.
-  if (exact && words.length > 1) {
-    const folded = words.map((word) => foldInPlace(word));
-    const bare = folded.map(undotted);
-    const searched = foldInPlace(text);
-    const ranges: SearchRange[] = [];
-    for (const phraseWords of bare.join(" ") === folded.join(" ") ? [folded] : [folded, bare]) {
-      const phrase = wordsTogether(phraseWords, true)!;
-      for (
-        let found = findExactPhrase(text, searched, phrase);
-        found !== null;
-        found = findExactPhrase(text, searched, phrase, found.end)
-      ) {
-        ranges.push(found);
-      }
-    }
-    // Overlaps go, longest first; touching matches stay apart, so find opens
-    // on the first one alone.
-    const kept: SearchRange[] = [];
-    for (const range of ranges.sort(
-      (left, right) => left.start - right.start || right.end - left.end,
-    )) {
-      if (range.start >= (kept.at(-1)?.end ?? 0)) kept.push(range);
-    }
-    return kept;
-  }
-  // Each folded token, and whether it must start a word; a spelling any token
-  // allows mid-word lights up mid-word.
-  const tokens = new Map<string, boolean>();
-  for (const token of long) {
-    const short = Array.from(token).length < MESSAGE_WORD_START_LENGTH;
-    const word = foldQueryWords(token);
-    for (const key of [word, undotted(word)]) {
-      // Some tokens fold to nothing ("´´´"), which would match everywhere.
-      if (key.length > 0) tokens.set(key, short && (tokens.get(key) ?? true));
-    }
-  }
-  if (tokens.size === 0) return [];
-  const field = foldSearchField(text);
-  const ranges: SearchRange[] = [];
-  for (const [token, needsWordStart] of tokens) {
-    // A token that opens with punctuation brings its own boundary, as in scoring.
-    const ownBoundary = !ALPHANUMERIC.test(token[0]!) && !SYMBOL.test(token[0]!);
-    for (let index = field.text.indexOf(token); index !== -1;) {
-      // An exact single word lights up only as a whole word, as it matches.
-      const skipped = exact
-        ? !startsWordAt(text, index) || !endsWordAt(text, index + token.length)
-        : needsWordStart && !ownBoundary && !field.wordStarts[index];
-      if (skipped) {
-        index = field.text.indexOf(token, index + 1);
-        continue;
-      }
-      ranges.push({ start: index, end: index + token.length });
-      index = field.text.indexOf(token, index + token.length);
-    }
-  }
-  return mergeRanges(ranges);
-}
-
-export interface SearchTextPart {
-  readonly text: string;
-  readonly highlighted: boolean;
-  readonly start: number;
-}
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Both activity recency and open counts halve every two weeks. */
 export const SEARCH_RECENCY_HALF_LIFE_MS = 14 * DAY_MS;
@@ -1049,10 +969,10 @@ function activePick(
 export interface ThreadSearchMatch {
   /** Match quality times use; what results sort by. */
   readonly score: number;
-  /** Match quality alone; see `rankSearchGroups`. */
+  /** Match quality alone; see `rankSearchItems`. */
   readonly quality: number;
   readonly wholeWords: boolean;
-  /** Every token matched at a word start; see `rankSearchGroups`. */
+  /** Every token matched at a word start; see `rankSearchItems`. */
   readonly strong: boolean;
   /** Matched ranges in the title. */
   readonly ranges: ReadonlyArray<SearchRange>;
@@ -1061,12 +981,10 @@ export interface ThreadSearchMatch {
    * Built on demand, so only the rows shown pay for it.
    */
   readonly explain?: () => SearchMatchHint | undefined;
-  /** When the thread was picked for this query, while that pick lasts; see `rankSearchGroups`. */
+  /** When the thread was picked for this query, while that pick lasts; see `rankSearchItems`. */
   readonly pickedAt?: number;
-  /** Picked for exactly this query, before newer picks for longer ones; see `rankSearchGroups`. */
+  /** Picked for exactly this query, before newer picks for longer ones; see `rankSearchItems`. */
   readonly pickedExactly?: boolean;
-  /** Below the whole-name class; see `scoreThreadSearch`. */
-  readonly groupQuality: number;
 }
 
 export type SearchMatchHintField =
@@ -1236,9 +1154,6 @@ export function scoreThreadSearch(
     score: match.quality * threadUsageBoost(thread, now),
     quality: match.quality,
     wholeWords: match.wholeWords,
-    // A thread's whole title never lifts its group over a command or project
-    // of that name: every new thread is titled "New thread" for a while.
-    groupQuality: Math.min(match.quality, WHOLE_NAME - 0.01),
     strong: match.strong,
     ranges: match.primaryRanges,
     ...(explain ? { explain } : {}),
@@ -1315,11 +1230,10 @@ export interface RankedSearchItem<T, M> {
 }
 
 /**
- * Rank groups by match class to keep typing stable and thread use from outweighing equal commands.
+ * Ranks by match class to keep typing stable and thread use from outweighing equal matches.
  * Try typos only without word-start matches: they add noise beside real matches and cost per key.
  */
-export function rankSearchGroups<
-  G,
+export function rankSearchItems<
   T,
   M extends {
     readonly score: number;
@@ -1327,118 +1241,37 @@ export function rankSearchGroups<
     readonly strong: boolean;
     readonly pickedAt?: number;
     readonly pickedExactly?: boolean;
-    readonly groupQuality?: number;
     readonly wholeWords?: boolean;
   },
->(
-  groups: ReadonlyArray<{ readonly group: G; readonly items: ReadonlyArray<T> }>,
-  score: (item: T, options: { readonly typos: boolean }, group: G) => M | null,
-): Array<{ readonly group: G; readonly ranked: ReadonlyArray<RankedSearchItem<T, M>> }> {
-  const rank = (typos: boolean) =>
-    groups.map(({ group, items }) => {
-      const options = { typos };
-      const ranked: Array<RankedSearchItem<T, M>> = [];
-      for (const item of items) {
-        const match = score(item, options, group);
-        if (match !== null) ranked.push({ item, match });
-      }
-      return { group, ranked };
-    });
-  let ranked = rank(false);
-  if (!ranked.some((entry) => entry.ranked.some(({ match }) => match.strong))) {
-    ranked = rank(true);
-  }
-  return ranked
-    .flatMap(({ group, ranked: items }, order) => {
-      if (items.length === 0) return [];
-      // Use cannot lift a project-only match above a title match or cross match classes.
-      // Picks reorder word matches, keeping typos and mid-word hits below them.
-      // A longer-query pick must not pass a whole-name match for the current query.
-      const wordMatch = (match: M) => Math.min(matchClass(match.quality), 2);
-      const exactPickAt = (match: M) => (match.pickedExactly ? (match.pickedAt ?? 0) : 0);
-      // Use reorders whole words or prefixes among themselves, never a prefix above a whole word.
-      const wholeWord = (match: M) => Number(match.wholeWords ?? match.quality >= WHOLE_WORD);
-      const sorted = [...items].sort(
-        (left, right) =>
-          wordMatch(right.match) - wordMatch(left.match) ||
-          exactPickAt(right.match) - exactPickAt(left.match) ||
-          matchClass(right.match.quality) - matchClass(left.match.quality) ||
-          (right.match.pickedAt ?? 0) - (left.match.pickedAt ?? 0) ||
-          wholeWord(right.match) - wholeWord(left.match) ||
-          right.match.score - left.match.score,
-      );
-      const best = Math.max(
-        ...items.map(({ match }) => matchClass(match.groupQuality ?? match.quality)),
-      );
-      return [{ group, ranked: sorted, best, order }];
-    })
-    .sort((left, right) => right.best - left.best || left.order - right.order)
-    .map(({ group, ranked: items }) => ({ group, ranked: items }));
-}
-
-/** `rankSearchGroups` for a single list. */
-export function rankSearchItems<
-  T,
-  M extends { readonly score: number; readonly quality: number; readonly strong: boolean },
 >(
   items: ReadonlyArray<T>,
   score: (item: T, options: { readonly typos: boolean }) => M | null,
 ): ReadonlyArray<RankedSearchItem<T, M>> {
-  return rankSearchGroups([{ group: null, items }], score)[0]?.ranked ?? [];
-}
-
-export interface SearchTermsMatch {
-  readonly score: number;
-  readonly quality: number;
-  /** The quality its group ranks by, when lower; see `scoreSearchTerms`. */
-  readonly groupQuality?: number;
-  readonly strong: boolean;
-  readonly ranges: ReadonlyArray<SearchRange>;
-}
-
-const KEYWORD_QUALITY = 0.65;
-// Below this, keyword prefixes match too much: "co" or "pro" would list most
-// settings. A short query still matches a keyword it equals ("pr").
-const KEYWORD_QUERY_MIN_LENGTH = 4;
-
-/**
- * Keywords count less so hidden terms cannot lift a group above a matching name.
- * Short queries need whole keywords to avoid listing most settings for common prefixes.
- */
-export function scoreSearchTerms(
-  normalizedQuery: string,
-  terms: ReadonlyArray<string>,
-  options?: { readonly typos?: boolean },
-): SearchTermsMatch | null {
-  const words = exactPhrase(normalizedQuery) ?? normalizedQuery;
-  // Filler words ("the ci") do not make a short query long.
-  const meaningful = words
-    .split(" ")
-    .filter((token) => !FILLER_WORDS.has(token))
-    .join(" ");
-  const short = (meaningful || words).length < KEYWORD_QUERY_MIN_LENGTH;
-  const match = matchSearchFields(
-    normalizedQuery,
-    terms.map((value, index) =>
-      index === 0
-        ? { value, weight: 1 }
-        : // An alias typed in full ("pr") is deliberate, above a mere name prefix.
-          { value, weight: short ? 0.8 : 0.6, wholeWords: short, keyword: true },
-    ),
-    options,
-  );
-  return (
-    match && {
-      score: match.quality,
-      quality: match.quality,
-      // Below the word-start class: a match only in hidden keywords must not put
-      // its group above a result whose name matches. Inside the group an exact
-      // alias still beats a name prefix ("pr" lists "Open pull requests" first).
-      ...(match.primaryRanges.length > 0
-        ? {}
-        : { groupQuality: Math.min(match.quality, KEYWORD_QUALITY) }),
-      strong: match.strong,
-      ranges: match.primaryRanges,
+  const rank = (typos: boolean) => {
+    const options = { typos };
+    const ranked: Array<RankedSearchItem<T, M>> = [];
+    for (const item of items) {
+      const match = score(item, options);
+      if (match !== null) ranked.push({ item, match });
     }
+    return ranked;
+  };
+  let ranked = rank(false);
+  if (!ranked.some(({ match }) => match.strong)) ranked = rank(true);
+  // Use cannot lift a mid-word match above a word match or cross match classes.
+  // Picks reorder word matches, keeping typos and mid-word hits below them.
+  // A longer-query pick must not pass a whole-name match for the current query.
+  const wordMatch = (match: M) => Math.min(matchClass(match.quality), 2);
+  const exactPickAt = (match: M) => (match.pickedExactly ? (match.pickedAt ?? 0) : 0);
+  // Use reorders whole words or prefixes among themselves, never a prefix above a whole word.
+  const wholeWord = (match: M) => Number(match.wholeWords ?? match.quality >= WHOLE_WORD);
+  return ranked.sort(
+    (left, right) =>
+      wordMatch(right.match) - wordMatch(left.match) ||
+      exactPickAt(right.match) - exactPickAt(left.match) ||
+      matchClass(right.match.quality) - matchClass(left.match.quality) ||
+      (right.match.pickedAt ?? 0) - (left.match.pickedAt ?? 0) ||
+      wholeWord(right.match) - wholeWord(left.match) ||
+      right.match.score - left.match.score,
   );
 }

@@ -27,7 +27,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import { serializeAssistantCitation } from "@hobotnica/shared/assistantCitations";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@hobotnica/shared/composerContextReferences";
-import { EXACT_PHRASE_GAP } from "@hobotnica/shared/paletteSearch";
+import { EXACT_PHRASE_GAP } from "../lib/paletteSearch.ts";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { runExtendedSearchBackfill } from "./extendedSearchIndex.ts";

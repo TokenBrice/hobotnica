@@ -1,6 +1,6 @@
 import { PullRequestService } from "../pullRequest/PullRequestService.ts";
 import { AgentScope } from "@hobotnica/shared/AgentScope";
-import * as KeyedLock from "@hobotnica/shared/KeyedLock";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
   CommandId,

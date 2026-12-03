@@ -10,7 +10,10 @@ import {
 } from "@hobotnica/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { copySorted } from "./Array.ts";
+
+function copySorted<T>(values: ReadonlyArray<T>, compareFn?: (left: T, right: T) => number): T[] {
+  return [...values].sort(compareFn);
+}
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 

@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import { MessageId, ProviderDriverKind, ProviderTurnId, ThreadId } from "@hobotnica/contracts";
-import * as KeyedLock from "@hobotnica/shared/KeyedLock";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";

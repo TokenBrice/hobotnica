@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import {
   type ModelSelection,
   type OrchestrationV2AppThread,
@@ -6,8 +6,8 @@ import {
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ThreadId,
   TurnItemId,
+  ThreadId,
 } from "@hobotnica/contracts";
 import {
   appendTerminalOutput,
@@ -416,4 +416,47 @@ layer("CommandOutputHub", (it) => {
       assert.equal(yield* Queue.take(frames), "ended");
     }),
   );
+});
+
+const envelope =
+  '{"stdout":"line 1\\n行 2 🚀","stderr":"é warning","interrupted":false,"requestId":"keep-me"}\n';
+
+const commandItem = (driver: string, startedAt: string) =>
+  ({
+    id: TurnItemId.make("command"),
+    threadId: ThreadId.make("thread"),
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: {
+      driver: ProviderDriverKind.make(driver),
+      nativeId: "tool-1",
+      strength: "strong",
+    },
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: DateTime.makeUnsafe(startedAt),
+    completedAt: null,
+    updatedAt: DateTime.makeUnsafe(startedAt),
+    type: "command_execution",
+    input: "node print-json.js",
+    output: envelope,
+  }) satisfies OrchestrationV2TurnItem;
+
+describe("commandItemOutput", () => {
+  it("unwraps an early Claude row's raw Bash result into stdout and stderr", () => {
+    expect(
+      CommandOutputHub.commandItemOutput(commandItem("claudeAgent", "2026-10-03T12:00:00Z")),
+    ).toBe("line 1\n行 2 🚀\né warning");
+  });
+
+  it.each([
+    ["codex", "2026-10-03T12:00:00Z"],
+    ["claudeAgent", "2026-11-01T12:00:00Z"],
+  ])("keeps literal JSON a %s command printed at %s", (driver, startedAt) => {
+    expect(CommandOutputHub.commandItemOutput(commandItem(driver, startedAt))).toBe(envelope);
+  });
 });

@@ -2,6 +2,7 @@ import {
   audioMimeTypeFromExtension,
   isWorkspaceImagePreviewPath,
   mediaMimeTypeFromExtension,
+  videoMimeType,
 } from "./mediaPreview.ts";
 export {
   isWorkspaceAudioPreviewPath,
@@ -9,7 +10,6 @@ export {
   mediaKindFromPath,
 } from "./mediaPreview.ts";
 import { GENERIC_MIME_TYPES } from "./image.ts";
-import { videoMimeType } from "./video.ts";
 
 export type FilePreviewKind =
   | "image"

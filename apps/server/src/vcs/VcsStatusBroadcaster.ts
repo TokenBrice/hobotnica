@@ -30,7 +30,7 @@ import type {
 } from "@hobotnica/contracts";
 import { DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL } from "@hobotnica/contracts";
 import { mergeGitStatusParts } from "@hobotnica/shared/git";
-import * as KeyedLock from "@hobotnica/shared/KeyedLock";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";

@@ -15,7 +15,7 @@ import {
   type OrchestrationV2DomainEvent,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
-import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as Effect from "effect/Effect";

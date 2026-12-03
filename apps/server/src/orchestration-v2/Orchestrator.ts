@@ -95,7 +95,7 @@ import {
   MAX_WAVE_TOTAL_BRIEF_BYTES,
   waveBriefBytes,
 } from "@hobotnica/contracts";
-import * as KeyedLock from "@hobotnica/shared/KeyedLock";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import { expandAssistantCitationsForProvider } from "@hobotnica/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
@@ -111,7 +111,7 @@ import {
   outputRequestProblem,
 } from "./runOutput.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
-import { recordThreadOpen } from "@hobotnica/shared/paletteSearch";
+import { recordThreadOpen } from "../lib/paletteSearch.ts";
 import { isSlashCommand } from "@hobotnica/shared/composerTrigger";
 import {
   backgroundWorkHoldsCompletion,

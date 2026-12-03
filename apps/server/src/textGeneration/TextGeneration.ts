@@ -8,7 +8,7 @@ import {
   resolveProjectProviderInstanceEnabled,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
-import { exhaustedUsageWindow } from "@hobotnica/shared/usageLimits";
+import { exhaustedUsageWindow } from "../lib/usageLimits.ts";
 import { fallbackTextGenerationModelSelection } from "@hobotnica/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
 import type { ProviderTextGeneration } from "@hobotnica/provider-core/server/textGeneration";

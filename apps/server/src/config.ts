@@ -15,7 +15,7 @@ import {
   processServiceInstanceId,
   type SignalExport,
 } from "@hobotnica/shared/observability";
-import * as OtelEnvironment from "@hobotnica/shared/otelEnvironment";
+import * as OtelEnvironment from "./lib/otelEnvironment.ts";
 import { type ReleaseChannel, releaseResourceAttributes } from "@hobotnica/shared/releaseResource";
 import packageJson from "../package.json" with { type: "json" };
 

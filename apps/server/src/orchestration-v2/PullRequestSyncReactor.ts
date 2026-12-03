@@ -9,8 +9,8 @@ import {
   type ThreadPullRequestSnapshot,
   type ThreadPullRequestStack,
 } from "@hobotnica/contracts";
-import { makeDrainableWorker } from "@hobotnica/shared/DrainableWorker";
-import * as KeyedLock from "@hobotnica/shared/KeyedLock";
+import { makeDrainableWorker } from "../lib/DrainableWorker.ts";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import {
   threadPullRequestKeyOf,
   normalizeThreadPullRequestKey,

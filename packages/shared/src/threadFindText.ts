@@ -1,10 +1,3 @@
-import { shouldPreserveAssistantLineBreaks } from "./assistantInsights.ts";
-import { THREAD_FIND_BLOCK_TAGS } from "./threadFindBlockTags.ts";
-import {
-  matchInlineSkills,
-  formatProviderSkillDisplayName,
-  type InlineSkill,
-} from "./inlineSkills.ts";
 import { renderCodexInlineDirectivesAsMarkdown } from "./codexMarkdownDirectives.ts";
 import {
   artifactTemplateFromHastProperties,
@@ -42,6 +35,81 @@ import {
   decodeMarkdownLinkEscapes,
   type ChatMarkdownImageProperties,
 } from "./markdownPipeline.ts";
+import type { ServerProviderSkill } from "@hobotnica/contracts";
+
+type InlineSkill = Pick<ServerProviderSkill, "name" | "displayName">;
+
+export function formatProviderSkillDisplayName(
+  skill: Pick<ServerProviderSkill, "name"> & { readonly displayName?: string | null | undefined },
+): string {
+  return skill.displayName?.trim() || skill.name;
+}
+
+const SKILL_TOKEN_REGEX =
+  /(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?=\s|$)/gu;
+
+export function* matchInlineSkills<Skill extends InlineSkill>(
+  text: string,
+  skills: readonly Skill[],
+) {
+  const byName = new Map<string, Skill | undefined>();
+  for (const match of text.matchAll(SKILL_TOKEN_REGEX)) {
+    const name = match[2] ?? "";
+    if (!byName.has(name)) {
+      byName.set(
+        name,
+        skills.find((candidate) => candidate.name === name),
+      );
+    }
+    const skill = byName.get(name);
+    if (!skill) continue;
+    const start = match.index + (match[1]?.length ?? 0);
+    yield { start, end: match.index + match[0].length, skill, rawText: `$${name}` };
+  }
+}
+
+const THREAD_FIND_BLOCK_TAGS = new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "br",
+  "dd",
+  "details",
+  "div",
+  "dl",
+  "dt",
+  "figcaption",
+  "figure",
+  "footer",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "hr",
+  "li",
+  "main",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "section",
+  "summary",
+  "table",
+  "tbody",
+  "td",
+  "th",
+  "thead",
+  "tr",
+  "ul",
+]);
+
+function shouldPreserveAssistantLineBreaks(text: string): boolean {
+  return /^★ Insight(?:\s|─)|(?<![^\r\n])`★ Insight[ \t]+─{3,}`[ \t]*(?![^\r\n])/mu.test(text);
+}
 
 // Inline wrappers (including Shiki token spans) must not split a search phrase.
 

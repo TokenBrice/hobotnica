@@ -15,7 +15,7 @@ import {
   StockT3HomeForbiddenError,
 } from "@hobotnica/shared/devHome";
 import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
-import * as OtelEnvironment from "@hobotnica/shared/otelEnvironment";
+import * as OtelEnvironment from "./lib/otelEnvironment.ts";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";

@@ -4,11 +4,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
-import {
-  DATABASE_MIGRATION_PROGRESS_MESSAGE,
-  DATABASE_MIGRATIONS_FINISHED_MESSAGE,
-  DATABASE_MIGRATIONS_STARTED_MESSAGE,
-} from "@hobotnica/shared/databaseMigrationLog";
 
 import Migration0001 from "./Migrations/001_HobotnicaInitial.ts";
 import Migration0002 from "./Migrations/002_ActiveShellIndexDelegatedAndWorkflowStep.ts";
@@ -33,6 +28,10 @@ import Migration0013 from "./Migrations/013_DelegatedHistoryMetadata.ts";
 
 import Migration0014 from "./Migrations/014_WorktreeCleanupRequests.ts";
 import Migration0015 from "./Migrations/015_RetireTurnCheckpoints.ts";
+
+const DATABASE_MIGRATIONS_STARTED_MESSAGE = "Running database migrations";
+const DATABASE_MIGRATION_PROGRESS_MESSAGE = "Upgrading database";
+const DATABASE_MIGRATIONS_FINISHED_MESSAGE = "Migrations ran successfully";
 
 const migrationEntries = [
   [1, "HobotnicaInitial", Migration0001],

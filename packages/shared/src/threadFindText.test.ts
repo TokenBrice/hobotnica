@@ -1,8 +1,13 @@
 import { EnvironmentId, MessageId, ThreadId } from "@hobotnica/contracts";
-import { expect, it } from "vite-plus/test";
+import { expect, it, describe } from "vite-plus/test";
 import { serializeAssistantCitation } from "./assistantCitations.ts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "./composerContextReferences.ts";
-import { searchableMessageSegments, searchablePlanSegments } from "./threadFindText.ts";
+import {
+  searchableMessageSegments,
+  searchablePlanSegments,
+  formatProviderSkillDisplayName,
+  matchInlineSkills,
+} from "./threadFindText.ts";
 
 it("excludes review attachments rendered as context chips", () => {
   const text = [
@@ -268,4 +273,44 @@ it("indexes image destinations rendered as file chips", () => {
 it("projects carriage-return soft line breaks to a space outside code blocks", () => {
   expect(assistantSegments("First\rsecond")).toEqual(["First second"]);
   expect(assistantSegments("```text\nFirst\rsecond\n```")).toEqual(["First\rsecond\n"]);
+});
+
+describe("formatProviderSkillDisplayName", () => {
+  it.each([
+    ["mca_lab_status", "mca_lab_status"],
+    ["frontend-design:frontend-design", "frontend-design:frontend-design"],
+    ["superpowers:brainstorming", "superpowers:brainstorming"],
+    ["DesignSync", "DesignSync"],
+  ])("shows %s as its skill name when the provider sets no display name", (name, label) => {
+    expect(formatProviderSkillDisplayName({ name })).toBe(label);
+  });
+
+  it("prefers the provider display name", () => {
+    expect(formatProviderSkillDisplayName({ name: "gh-fix-ci", displayName: " Fix CI " })).toBe(
+      "Fix CI",
+    );
+  });
+});
+
+describe("matchInlineSkills", () => {
+  it("preserves offsets, skill identity, first-name precedence, and unknown tokens", () => {
+    const first = { name: "design", displayName: "Design" };
+    const duplicate = { name: "design", displayName: "Other design" };
+    const namespaced = { name: "pdf:pdf" };
+    const matches = [
+      ...matchInlineSkills("Use $design then $missing and $pdf:pdf, $pdf:pdf $design", [
+        first,
+        duplicate,
+        namespaced,
+      ]),
+    ];
+    expect(matches).toEqual([
+      { start: 4, end: 11, skill: first, rawText: "$design" },
+      { start: 40, end: 48, skill: namespaced, rawText: "$pdf:pdf" },
+      { start: 49, end: 56, skill: first, rawText: "$design" },
+    ]);
+    expect(matches[0]?.skill).toBe(first);
+    expect(matches[1]?.skill).toBe(namespaced);
+    expect(matches[2]?.skill).toBe(first);
+  });
 });
