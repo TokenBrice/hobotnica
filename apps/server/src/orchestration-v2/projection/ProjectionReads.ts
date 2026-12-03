@@ -1150,7 +1150,7 @@ export const makeProjectionReads = (ctx: ProjectionReadsDeps) => {
             : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_subagents
             WHERE thread_id = ${threadId}
-              AND (status IN ('pending','starting','running','waiting', 'paused')
+              AND (status IN ('pending','idle','running','waiting', 'paused')
                 OR run_id IN (SELECT value FROM json_each(${cohortRunIds}))
                 OR parent_node_id IN (SELECT value FROM json_each(${cohortNodeIds})))
             ORDER BY COALESCE(started_at, ''), subagent_id ASC

@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { afterAll, assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
   CommandId,
@@ -72,6 +72,10 @@ import {
   subagentFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
+
+const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
+afterAll(lifecycleOracle.assertLegal);
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -87,13 +91,16 @@ const layerTest = ThreadManagementService.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       layerDatabase,
-      ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
       EventStore.layer.pipe(Layer.provide(layerDatabase)),
       EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
       ProviderReplayHarness.layerWithRegistry(
         { name: "thread-stop" },
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        { databaseLayer: layerDatabase, runEffectWorker: false },
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
+        },
       ),
     ),
   ),
@@ -211,7 +218,9 @@ it.effect.each([
       const parentThreadId = ThreadId.make(`thread:orphan-parent:${childState}`);
       yield* createWatchingThread(parentThreadId, 1);
       yield* send(parentThreadId, "parent", "start_immediately");
+      const beforeDelegate = lifecycleOracle.observedEvents;
       const childThreadId = yield* delegate(parentThreadId, "original task");
+      assert.isAbove(lifecycleOracle.observedEvents, beforeDelegate);
       const parent = yield* orchestrator.getThreadProjection(parentThreadId);
       const child = yield* orchestrator.getThreadProjection(childThreadId);
       const original = parent.subagents[0]!;
@@ -228,6 +237,7 @@ it.effect.each([
           ...event,
           id: EventId.make(`event:orphan:${childState}:${sequence++}`),
         } as OrchestrationV2DomainEvent);
+      const beforeDirectApply = lifecycleOracle.observedEvents;
       yield* apply({
         type: "subagent.updated",
         threadId: parentThreadId,
@@ -240,6 +250,7 @@ it.effect.each([
           completionDelivery: { state: "acknowledged", observedByRunId: null },
         },
       });
+      assert.equal(lifecycleOracle.observedEvents - beforeDirectApply, 1);
       yield* apply({
         type: "context-transfer.created",
         threadId: parentThreadId,
@@ -2232,7 +2243,6 @@ it.effect.each([
         Layer.provideMerge(
           Layer.mergeAll(
             layerDatabase,
-            ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
             EventStore.layer.pipe(Layer.provide(layerDatabase)),
             EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
             ProviderReplayHarness.layerWithRegistry(
@@ -2241,7 +2251,11 @@ it.effect.each([
                 liveAdapter(instanceId),
                 liveAdapter(otherInstanceId),
               ]),
-              { databaseLayer: layerDatabase, runEffectWorker: false },
+              {
+                databaseLayer: layerDatabase,
+                runEffectWorker: false,
+                wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
+              },
             ),
           ),
         ),

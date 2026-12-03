@@ -26,6 +26,8 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { assertDelegatedTaskEventPayloads } from "./testkit/delegatedTaskLifecycleOracle.ts";
+import { subagentFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const recoveryLayer = ProviderRuntimeRecovery.layer.pipe(
   Layer.provide(SqlitePersistence.layerMemory),
@@ -250,6 +252,21 @@ it.effect(
 it.effect("cancels a stale waiting run when no checkpoint capture can finish it", () => {
   const threadId = ThreadId.make("thread_stale_waiting");
   const runId = RunId.make("run_stale_waiting");
+  const task = subagentFixture({
+    id: NodeId.make("task_stale_waiting"),
+    threadId,
+    runId,
+    parentNodeId: NodeId.make("node_stale_waiting"),
+    origin: "app_owned",
+    childThreadId: ThreadId.make("thread_stale_waiting_child"),
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    prompt: "Review the change",
+    status: "running",
+    completionWake: "settled_only",
+    updatedAt: DateTime.makeUnsafe(0),
+  });
   let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
     null;
   const projection = {
@@ -267,7 +284,7 @@ it.effect("cancels a stale waiting run when no checkpoint capture can finish it"
     ],
     attempts: [],
     nodes: [],
-    subagents: [],
+    subagents: [task],
     messages: [],
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
@@ -303,6 +320,12 @@ it.effect("cancels a stale waiting run when no checkpoint capture can finish it"
     assert.equal(summary.terminalizedRuns, 1);
     const runEvent = committedInput?.events.find((event) => event.type === "run.updated");
     assert.equal(runEvent?.type === "run.updated" ? runEvent.payload.status : null, "cancelled");
+    const events = committedInput?.events ?? [];
+    assert.equal(assertDelegatedTaskEventPayloads(events), 1);
+    assert.deepInclude(events.find((event) => event.type === "subagent.updated")?.payload, {
+      id: task.id,
+      completionWake: "always",
+    });
   }).pipe(Effect.provide(layer));
 });
 
@@ -1416,6 +1439,7 @@ it.effect(
 
       const subagentCancels = events.filter((event) => event.type === "subagent.updated");
       assert.equal(subagentCancels.length, 1);
+      assert.equal(assertDelegatedTaskEventPayloads(events), 1);
       const subagentCancel = subagentCancels[0];
       assert.equal(
         subagentCancel?.type === "subagent.updated" ? subagentCancel.payload.id : null,

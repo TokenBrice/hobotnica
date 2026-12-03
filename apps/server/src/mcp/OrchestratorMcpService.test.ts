@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   ContextTransferId,
@@ -83,6 +83,10 @@ import {
   commands as testCommands,
   providerThreadFixture,
 } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { makeDelegatedTaskLifecycleOracle } from "../orchestration-v2/testkit/delegatedTaskLifecycleOracle.ts";
+
+const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
+afterAll(lifecycleOracle.assertLegal);
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 const encodeCapabilities = Schema.encodeEffect(OrchestratorMcpCapabilitiesResult);
@@ -4153,7 +4157,11 @@ describe("OrchestratorMcpService provider resolution", () => {
         const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
           { name: "mcp-wait-cancelled" },
           layerRegistry,
-          { databaseLayer: layerDatabase, runEffectWorker: false },
+          {
+            databaseLayer: layerDatabase,
+            runEffectWorker: false,
+            wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
+          },
         );
         const layerSettings = ServerSettings.layerTest({
           providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
@@ -4215,6 +4223,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             }),
           );
           const grouped = exit !== "ordinary interrupt";
+          const beforeDelegate = lifecycleOracle.observedEvents;
           const call = yield* service
             .delegateTask(scope, {
               task: "Review the change.",
@@ -4231,6 +4240,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           } else {
             yield* Fiber.interrupt(call);
           }
+          assert.isAbove(lifecycleOracle.observedEvents, beforeDelegate);
           const parent = yield* orchestrator.getThreadProjection(parentThreadId);
           const task = parent.subagents.find((subagent) => subagent.origin === "app_owned");
           assert.equal(task?.status, "running");
@@ -5779,7 +5789,11 @@ describe("OrchestratorMcpService thread stop", () => {
       const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
         { name: "mcp-thread-stop" },
         layerAdapters,
-        { databaseLayer: layerDatabase, runEffectWorker: false },
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
+        },
       );
       const layerThreads = ThreadManagementService.layer.pipe(
         Layer.provideMerge(layerOrchestrator),
@@ -5851,6 +5865,7 @@ describe("OrchestratorMcpService thread stop", () => {
           Stream.runDrain,
           Effect.forkScoped,
         );
+        const beforeDelegate = lifecycleOracle.observedEvents;
         yield* orchestrator.dispatch({
           type: "delegated_task.request",
           commandId: CommandId.make("delegate"),
@@ -5867,6 +5882,7 @@ describe("OrchestratorMcpService thread stop", () => {
         });
         yield* worker.drain();
         yield* Fiber.join(childRunning);
+        assert.isAbove(lifecycleOracle.observedEvents, beforeDelegate);
         const childThreadId = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!
           .childThreadId!;
 

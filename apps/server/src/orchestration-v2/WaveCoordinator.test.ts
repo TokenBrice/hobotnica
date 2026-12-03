@@ -1,7 +1,7 @@
 import { layerTestSubagentActivity } from "../mcp/McpToolAccess.testkit.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { afterAll, assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
   CommandId,
@@ -100,6 +100,10 @@ import {
   subagentFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
+
+const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
+afterAll(lifecycleOracle.assertLegal);
 
 const encodeCapabilities = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -156,15 +160,18 @@ const harness = ProviderReplayHarness.layerWithRegistry(
     admissionAdapter,
     nestedAdapter,
   ]),
-  { databaseLayer: database, runEffectWorker: false, serverSettingsLayer: settingsLayer },
+  {
+    databaseLayer: database,
+    runEffectWorker: false,
+    serverSettingsLayer: settingsLayer,
+    wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
+  },
 );
 const storage = Layer.mergeAll(
   SubagentActivityHub.layer.pipe(Layer.provideMerge(harness)),
-  Layer.mergeAll(
-    CommandReceiptStore.layer,
-    ProjectionMaintenance.layer,
-    ProjectionStore.layer,
-  ).pipe(Layer.provide(database)),
+  Layer.mergeAll(CommandReceiptStore.layer, ProjectionMaintenance.layer).pipe(
+    Layer.provide(database),
+  ),
   database,
 );
 const layerTest = ProviderRuntimeRecoveryService.layer.pipe(
@@ -1412,7 +1419,9 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         });
         const { subagents } = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
         const child = subagents[0]!.childThreadId!;
+        const beforePause = lifecycleOracle.observedEvents;
         const source = yield* capRun(child, "Waiting on a decision");
+        assert.isAbove(lifecycleOracle.observedEvents, beforePause);
         const task = (yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]))
           .subagents[0]!;
         assert.equal(task.pause?.sourceRunId, source.id);

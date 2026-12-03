@@ -6,7 +6,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it, vi } from "@effect/vitest";
+import { afterAll, assert, describe, it, vi } from "@effect/vitest";
 import {
   ChatAttachmentId,
   CommandId,
@@ -76,6 +76,10 @@ import {
   threadFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
+
+const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
+afterAll(lifecycleOracle.assertLegal);
 
 const layerPlatformTest = Layer.merge(
   Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, ProviderRegistryMock.layer()),
@@ -133,6 +137,14 @@ const layerTestProviderInstanceRegistry = Layer.merge(
   }),
 );
 
+// The runtime's EventSink closes over its own memoized ProjectionStore layer.
+const layerLifecycleOracle = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    Object.assign(store, lifecycleOracle.wrapProjectionStore(store));
+  }),
+).pipe(Layer.provide(ProjectionStore.layer));
+
 const layerTest = Layer.mergeAll(
   RuntimeLayer.layer,
   RuntimeLayer.layerEventSink,
@@ -171,6 +183,7 @@ const layerTest = Layer.mergeAll(
   ),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
+  Layer.provide(layerLifecycleOracle),
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerVcsDriverRegistryTest),
   Layer.provide(layerServerConfig),
@@ -333,6 +346,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         const threadId = ThreadId.make("stop-wake-parent");
         const originRunId = RunId.make("stop-wake-origin");
         const incomingTaskId = NodeId.make("stop-wake-incoming");
+        const beforeSeed = lifecycleOracle.observedEvents;
         yield* seedParentWithTerminalTask({
           threadId,
           projectId: ProjectId.make("stop-wake-project"),
@@ -344,6 +358,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           completionWake: "always",
           now,
         });
+        assert.isAbove(lifecycleOracle.observedEvents, beforeSeed);
         const origin = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
         yield* sink.write({
           events: [
@@ -8404,7 +8419,21 @@ describe("ad hoc wake groups and execution timeouts", () => {
       id: EventId.make(`event:grandchild:pause:${paused}`),
       threadId: childThreadId,
       occurredAt: now,
-      payload: paused ? { ...grandchild, workState: "paused", status: "waiting" } : grandchild,
+      payload: paused
+        ? {
+            ...grandchild,
+            workState: "paused",
+            status: "waiting",
+            pause: {
+              reason: "turn_limit",
+              sourceRunId: grandchildRun.id,
+              partialSummary: "Partial work",
+              requiredNativeSessionId: null,
+              canContinueInSession: false,
+              remainingContinuations: 0,
+            },
+          }
+        : grandchild,
     });
     return { ...harness, owner, source, approval, secret, pause };
   });

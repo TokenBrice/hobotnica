@@ -10,6 +10,7 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2RunAttempt,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
@@ -43,7 +44,12 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { projectThreadAwarenessV2 } from "@hobotnica/shared/agentAwareness";
+import {
+  decodeDelegatedTaskLifecycle,
+  isDelegatedTaskLifecyclePaused,
+} from "@hobotnica/shared/delegatedTaskLifecycle";
 import { MCP_APP_OUTPUT_KEY } from "@hobotnica/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -51,6 +57,8 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import * as EventStore from "./EventStore.ts";
+import * as EventSink from "./EventSink.ts";
+import { rootTurnRunning } from "./ProviderTurnStartService.testkit.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
   buildBoundedThreadProjection,
@@ -93,6 +101,378 @@ const modelSelection = {
 const driver = ProviderDriverKind.make("codex");
 const providerInstanceId = modelSelection.instanceId;
 const encodeUnknownJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+it.effect("A10 SQL task reads follow lifecycle, parent status, and window membership", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:lifecycle-window");
+    yield* store.apply(recordsThreadCreated(threadId));
+    const cohortParentNodeId = NodeId.make("node:lifecycle-window:cohort");
+    const runs = {
+      ended: RunId.make("run:lifecycle-window:ended"),
+      live: RunId.make("run:lifecycle-window:live"),
+      cohort: RunId.make("run:lifecycle-window:cohort"),
+    };
+    for (const [index, [name, id]] of Object.entries(runs).entries()) {
+      yield* store.apply(
+        testEvents.runCreated({
+          id: `event:${id}`,
+          occurredAt: now,
+          payload: runFixture({
+            id,
+            threadId,
+            ordinal: index + 1,
+            status: name === "live" ? "running" : "completed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: name === "live" ? null : now,
+            modelSelection,
+            userMessageId: MessageId.make(`message:${id}`),
+          }),
+        }),
+      );
+    }
+    yield* store.apply(
+      testEvents.turnItemUpdated({
+        id: "event:lifecycle-window:cohort-item",
+        occurredAt: now,
+        payload: turnItemFixture({
+          type: "system_notice",
+          id: TurnItemId.make("item:lifecycle-window:cohort"),
+          threadId,
+          runId: runs.cohort,
+          nodeId: cohortParentNodeId,
+          ordinal: 1,
+          status: "completed",
+          message: "In the window",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        }),
+      }),
+    );
+    const cases = [
+      ["ended-handed", runs.ended, null, "completed", "delivered"],
+      ["ended-disposed", runs.ended, null, "cancelled", "disposed"],
+      ["ended-owed", runs.ended, null, "completed", "claimed"],
+      ["ended-unset", runs.ended, null, "interrupted", undefined],
+      ["live-handed", runs.live, null, "completed", "acknowledged"],
+      ["cohort-run", runs.cohort, null, "completed", "delivered"],
+      ["cohort-node", runs.ended, cohortParentNodeId, "completed", "delivered"],
+      ["outside-idle", runs.ended, null, "idle", undefined],
+      ["outside-running", runs.ended, null, "running", undefined],
+    ] as const;
+    const tasks = cases.map(([name, runId, parentNodeId, status, delivery]) =>
+      subagentFixture({
+        id: NodeId.make(`task:lifecycle-window:${name}`),
+        threadId,
+        runId,
+        parentNodeId: parentNodeId ?? NodeId.make(`node:lifecycle-window:${name}`),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver,
+        providerInstanceId,
+        prompt: name,
+        status,
+        completedAt: status === "idle" || status === "running" ? null : now,
+        updatedAt: now,
+        ...(delivery === undefined
+          ? {}
+          : { completionDelivery: { state: delivery, observedByRunId: null } }),
+      }),
+    );
+    for (const task of tasks) {
+      yield* store.apply(
+        testEvents.subagentUpdated({ id: `event:${task.id}`, occurredAt: now, payload: task }),
+      );
+    }
+
+    const names = (rows: ReadonlyArray<(typeof tasks)[number]>) =>
+      rows.map(({ prompt }) => prompt).toSorted();
+    const visibleTasks = tasks.filter((task) => {
+      const lifecycle = decodeDelegatedTaskLifecycle(task);
+      return (
+        lifecycle._tag !== "Settled" ||
+        (lifecycle.delivery._tag !== "Handed" && lifecycle.delivery._tag !== "Disposed") ||
+        task.runId === runs.live
+      );
+    });
+    assert.deepEqual(
+      names(
+        (yield* store.getThreadRecords(threadId, ["subagents"], { omitSettledSubagents: true }))
+          .subagents,
+      ),
+      names(visibleTasks),
+    );
+    const windowTasks = tasks.filter((task) => {
+      const lifecycle = decodeDelegatedTaskLifecycle(task);
+      return (
+        lifecycle._tag === "Active" ||
+        isDelegatedTaskLifecyclePaused(lifecycle) ||
+        task.runId === runs.cohort ||
+        task.parentNodeId === cohortParentNodeId
+      );
+    });
+    assert.deepEqual(
+      names((yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 1 })).projection.subagents),
+      names(windowTasks),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  "turn-limit pause",
+  "timeout pause",
+  "paused cancellation",
+  "historical pause",
+  "native pause",
+  "different source run",
+] as const)("A10, I11 and L12 hold for a %s", (scenario) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const sink = yield* EventSink.EventSinkV2;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const timeouts = yield* store.taskTimeouts;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:lifecycle-timeout:parent");
+    const childThreadId = ThreadId.make("thread:lifecycle-timeout:child");
+    const parentRunId = RunId.make("run:lifecycle-timeout:parent");
+    const childRunId = RunId.make("run:lifecycle-timeout:child");
+    const otherRunId = RunId.make("run:lifecycle-timeout:other");
+    const taskId = NodeId.make("task:lifecycle-timeout");
+    const task = subagentFixture({
+      id: taskId,
+      threadId,
+      runId: parentRunId,
+      parentNodeId: NodeId.make("node:lifecycle-timeout:parent"),
+      childThreadId,
+      origin: scenario === "native pause" ? "provider_native" : "app_owned",
+      createdBy: "agent",
+      driver,
+      providerInstanceId,
+      prompt: "Review the change",
+      status: "idle",
+      executionTimeoutMs: 1_000,
+      updatedAt: now,
+    });
+    const attempt: OrchestrationV2RunAttempt = {
+      id: RunAttemptId.make("attempt:lifecycle-timeout"),
+      runId: childRunId,
+      attemptOrdinal: 1,
+      rootNodeId: NodeId.make("node:lifecycle-timeout:child"),
+      providerInstanceId,
+      providerThreadId: ProviderThreadId.make("provider-thread:lifecycle-timeout"),
+      providerTurnId: null,
+      reason: "initial",
+      status: "running",
+      startedAt: now,
+      completedAt: null,
+    };
+    const childRun = runFixture({
+      id: childRunId,
+      threadId: childThreadId,
+      ordinal: 2,
+      rootNodeId: attempt.rootNodeId,
+      activeAttemptId: attempt.id,
+      providerThreadId: attempt.providerThreadId,
+      delegatedTaskId: taskId,
+      modelSelection,
+      userMessageId: MessageId.make("message:lifecycle-timeout:child"),
+      status: "running",
+      requestedAt: now,
+      startedAt: now,
+    });
+    yield* sink.write({
+      events: [
+        recordsThreadCreated(threadId),
+        testEvents.threadCreated({
+          id: "event:lifecycle-timeout:child",
+          occurredAt: now,
+          payload: threadFixture({
+            id: childThreadId,
+            projectId: ProjectId.make("project:records"),
+            modelSelection,
+            title: "Child",
+            lineage: {
+              parentThreadId: threadId,
+              rootThreadId: threadId,
+              relationshipToParent: "subagent",
+            },
+            forkedFrom: { type: "node", nodeId: taskId },
+            createdAt: now,
+          }),
+        }),
+        testEvents.runCreated({
+          id: "event:lifecycle-timeout:parent-run",
+          occurredAt: now,
+          payload: runFixture({
+            id: parentRunId,
+            threadId,
+            modelSelection,
+            userMessageId: MessageId.make("message:lifecycle-timeout:parent"),
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+          }),
+        }),
+        testEvents.runCreated({
+          id: "event:lifecycle-timeout:other-run",
+          occurredAt: now,
+          payload: runFixture({
+            id: otherRunId,
+            threadId: childThreadId,
+            modelSelection,
+            userMessageId: MessageId.make("message:lifecycle-timeout:other"),
+            status: "cancelled",
+            requestedAt: now,
+            completedAt: now,
+          }),
+        }),
+        testEvents.runCreated({
+          id: "event:lifecycle-timeout:source-run",
+          occurredAt: now,
+          payload: childRun,
+        }),
+        {
+          type: "run-attempt.created",
+          id: EventId.make("event:lifecycle-timeout:attempt"),
+          threadId: childThreadId,
+          runId: childRunId,
+          occurredAt: now,
+          payload: attempt,
+        },
+        testEvents.subagentUpdated({
+          id: "event:lifecycle-timeout:idle",
+          occurredAt: now,
+          payload: task,
+        }),
+        rootTurnRunning(childThreadId, attempt, childRun.ordinal, now),
+      ],
+    });
+    const readTimeout = sql`
+      SELECT attempt_id, claimed_attempt_id, claimed_at, timeout_at, remaining_ms
+      FROM orchestration_v2_projection_task_timeouts WHERE task_id = ${taskId}
+    `;
+    const appOwned = task.origin === "app_owned";
+    const initialDeadline = DateTime.toEpochMillis(now) + 1_000;
+    const armed = {
+      attempt_id: attempt.id,
+      claimed_attempt_id: null,
+      claimed_at: null,
+      timeout_at: initialDeadline,
+      remaining_ms: 1_000,
+    };
+    assert.deepEqual(yield* readTimeout, appOwned ? [armed] : []);
+
+    const timeoutPause = scenario === "timeout pause";
+    yield* TestClock.adjust(timeoutPause ? 1_000 : 250);
+    const at = yield* DateTime.now;
+    if (timeoutPause) {
+      assert.isTrue(
+        yield* timeouts.claim(
+          {
+            task_id: taskId,
+            parent_thread_id: threadId,
+            child_thread_id: childThreadId,
+            child_run_id: childRunId,
+            attempt_id: attempt.id,
+          },
+          at,
+        ),
+      );
+      assert.deepEqual(yield* readTimeout, [
+        {
+          ...armed,
+          claimed_attempt_id: attempt.id,
+          claimed_at: DateTime.formatIso(at),
+          timeout_at: null,
+          remaining_ms: 0,
+        },
+      ]);
+    }
+    const historical = scenario === "historical pause";
+    const cancelling = scenario === "paused cancellation";
+    const differentSource = scenario === "different source run";
+    const updated = subagentFixture({
+      ...task,
+      status: historical ? "running" : "waiting",
+      ...(historical ? {} : { workState: "paused" }),
+      ...(cancelling
+        ? {
+            cancelledRunId: childRunId,
+            completionDelivery: { state: "disposed", observedByRunId: null },
+          }
+        : {}),
+      pause: {
+        reason: timeoutPause ? "execution_timeout" : "turn_limit",
+        sourceRunId: differentSource ? otherRunId : childRunId,
+        occurrenceRunId: differentSource ? childRunId : otherRunId,
+        partialSummary: "Partial work",
+        requiredNativeSessionId: null,
+        canContinueInSession: false,
+        remainingContinuations: 0,
+      },
+      updatedAt: at,
+    });
+    yield* sink.write({
+      events: [
+        {
+          type: historical || cancelling ? "subagent.updated" : "delegated_task.paused",
+          id: EventId.make("event:lifecycle-timeout:pause"),
+          threadId,
+          occurredAt: at,
+          payload: updated,
+        },
+      ],
+    });
+    const lifecycle = decodeDelegatedTaskLifecycle(updated);
+    assert.equal(lifecycle._tag, historical ? "Active" : cancelling ? "Cancelling" : "Paused");
+    const paused = isDelegatedTaskLifecyclePaused(lifecycle);
+    assert.deepEqual(
+      yield* sql`SELECT status = 'paused' AS paused FROM orchestration_v2_projection_subagents
+        WHERE subagent_id = ${taskId}`,
+      [{ paused: Number(paused) }],
+    );
+    assert.deepEqual(
+      yield* store.getRecoveryThreadIds("subagent-results"),
+      appOwned && paused ? [childThreadId] : [],
+    );
+    const { runLedger } = yield* store.getThreadRecords(childThreadId, ["runLedger"]);
+    assert.equal(runLedger?.runs, 1);
+    assert.equal(
+      runLedger?.pausedCount,
+      Number(appOwned && paused && updated.pause?.sourceRunId === childRunId),
+    );
+    assert.deepEqual(
+      yield* sql`SELECT blocker_kind, blocker_id, source_thread_id
+        FROM orchestration_v2_projection_task_timeout_blockers WHERE timed_task_id = ${taskId}`,
+      appOwned && paused
+        ? [{ blocker_kind: "paused_task", blocker_id: taskId, source_thread_id: childThreadId }]
+        : [],
+    );
+    assert.deepEqual(
+      yield* readTimeout,
+      !appOwned
+        ? []
+        : !paused
+          ? [armed]
+          : [
+              {
+                attempt_id: null,
+                claimed_attempt_id: null,
+                claimed_at: null,
+                timeout_at: null,
+                remaining_ms: timeoutPause ? 0 : 750,
+              },
+            ],
+    );
+  }).pipe(
+    Effect.provide(
+      EventSink.layer.pipe(Layer.provideMerge(EventStore.layer), Layer.provideMerge(layerTest)),
+    ),
+  ),
+);
 
 const traceSqlStatements = () => {
   const statements: Array<string> = [];
