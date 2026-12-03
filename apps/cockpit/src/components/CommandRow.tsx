@@ -1,5 +1,4 @@
 import type {
-  WireOrchestrationV2DynamicToolTurnItem,
   WireOrchestrationV2ErrorTurnItem,
   WireOrchestrationV2ProposedPlanTurnItem,
   WireOrchestrationV2TurnItem,
@@ -23,15 +22,8 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import {
-  Suspense,
-  memo,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ComponentProps,
-} from "react";
+import { Suspense, memo, useState, type ComponentProps } from "react";
+import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import {
   extractHtmlRenderMeta,
@@ -44,6 +36,7 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { formatDurationMs } from "../state/elapsedTimer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { computeItemDurationMs, relativizePath, SplitFilePath } from "./commandRowShared.tsx";
+import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
@@ -80,296 +73,6 @@ export interface CommandRowProps {
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
 }
-
-type McpToolLabels = readonly [action: string, running: string, completed: string];
-
-const HOBOTNICA_MCP_TOOL_LABELS: Readonly<Record<string, McpToolLabels>> = {
-  orchestrator_capabilities: [
-    "Check model capabilities",
-    "Checking model capabilities",
-    "Checked model capabilities",
-  ],
-  delegate_task: ["Delegate child task", "Delegating child task", "Delegated child task"],
-  task_status: [
-    "Check delegated task status",
-    "Checking delegated task status",
-    "Checked delegated task status",
-  ],
-  task_cancel: ["Cancel delegated task", "Canceling delegated task", "Canceled delegated task"],
-  request_secret: ["Ask for secret", "Asking for secret", "Asked for secret"],
-  create_threads: ["Create threads", "Creating threads", "Created threads"],
-  hobotnica_thread_launch: [
-    "Launch project thread",
-    "Launching project thread",
-    "Launched project thread",
-  ],
-  hobotnica_thread_list: ["List threads", "Listing threads", "Listed threads"],
-  hobotnica_thread_read: ["Read thread", "Reading thread", "Read thread"],
-  hobotnica_thread_send: ["Send to thread", "Sending to thread", "Sent to thread"],
-  hobotnica_thread_wait: ["Wait for thread", "Waiting for thread", "Waited for thread"],
-  hobotnica_background_wait: [
-    "Update background waits",
-    "Updating background waits",
-    "Updated background waits",
-  ],
-  hobotnica_thread_interrupt: ["Interrupt thread", "Interrupting thread", "Interrupted thread"],
-  hobotnica_thread_search: ["Search threads", "Searching threads", "Searched threads"],
-  hobotnica_thread_configuration: [
-    "Read thread configuration",
-    "Reading thread configuration",
-    "Read thread configuration",
-  ],
-  hobotnica_thread_configure: [
-    "Update thread model settings",
-    "Updating thread model settings",
-    "Updated thread model settings",
-  ],
-  hobotnica_thread_transfer: [
-    "Manage thread transfer",
-    "Managing thread transfer",
-    "Managed thread transfer",
-  ],
-  hobotnica_thread_fork: ["Fork thread", "Forking thread", "Forked thread"],
-  hobotnica_thread_merge_back: [
-    "Merge thread context",
-    "Merging thread context",
-    "Merged thread context",
-  ],
-  hobotnica_thread_transfers: [
-    "Read thread transfers",
-    "Reading thread transfers",
-    "Read thread transfers",
-  ],
-  hobotnica_thread_organize: ["Organize thread", "Organizing thread", "Organized thread"],
-  hobotnica_thread_update: ["Update thread", "Updating thread", "Updated thread"],
-  hobotnica_worktree_handoff: [
-    "Hand off to git worktree",
-    "Handing off to git worktree",
-    "Handed off to git worktree",
-  ],
-  hobotnica_worktree_status: [
-    "Check worktree status",
-    "Checking worktree status",
-    "Checked worktree status",
-  ],
-  hobotnica_worktree_list: [
-    "List workspace branches",
-    "Listing workspace branches",
-    "Listed workspace branches",
-  ],
-  hobotnica_queue: [
-    "Manage queued messages",
-    "Managing queued messages",
-    "Managed queued messages",
-  ],
-  hobotnica_queue_list: [
-    "List queued messages",
-    "Listing queued messages",
-    "Listed queued messages",
-  ],
-  hobotnica_queue_read: ["Read queued message", "Reading queued message", "Read queued message"],
-  hobotnica_queue_edit: ["Edit queued message", "Editing queued message", "Edited queued message"],
-  hobotnica_queue_cancel: ["Cancel queued run", "Canceling queued run", "Canceled queued run"],
-  hobotnica_queue_reorder: ["Reorder queued run", "Reordering queued run", "Reordered queued run"],
-  hobotnica_queue_promote_to_steer: [
-    "Steer with queued message",
-    "Steering with queued message",
-    "Steered with queued message",
-  ],
-  hobotnica_pending_request: [
-    "Handle pending questions",
-    "Handling pending questions",
-    "Handled pending questions",
-  ],
-  hobotnica_pending_request_list: [
-    "List pending questions",
-    "Listing pending questions",
-    "Listed pending questions",
-  ],
-  hobotnica_pending_request_read: [
-    "Read pending questions",
-    "Reading pending questions",
-    "Read pending questions",
-  ],
-  hobotnica_pending_request_respond: [
-    "Answer pending questions",
-    "Answering pending questions",
-    "Answered pending questions",
-  ],
-  hobotnica_submit_output: ["Submit result", "Submitting result", "Submitted result"],
-  hobotnica_project_list: ["List projects", "Listing projects", "Listed projects"],
-  hobotnica_project_read: ["Read project", "Reading project", "Read project"],
-  hobotnica_project_create: ["Register project", "Registering project", "Registered project"],
-  hobotnica_project_update: ["Update project", "Updating project", "Updated project"],
-  hobotnica_project_delete: ["Delete project", "Deleting project", "Deleted project"],
-  hobotnica_project_clone: ["Clone repository", "Cloning repository", "Cloned repository"],
-  hobotnica_attachment_prepare_upload: [
-    "Prepare attachment upload",
-    "Preparing attachment upload",
-    "Prepared attachment upload",
-  ],
-  hobotnica_attachment_discard: [
-    "Discard pending attachment",
-    "Discarding pending attachment",
-    "Discarded pending attachment",
-  ],
-  hobotnica_thread_send_attachments: [
-    "Send attachments",
-    "Sending attachments",
-    "Sent attachments",
-  ],
-  hobotnica_preview_list: ["List preview tabs", "Listing preview tabs", "Listed preview tabs"],
-  hobotnica_preview_close: ["Close preview tab", "Closing preview tab", "Closed preview tab"],
-  preview_status: [
-    "Check preview browser status",
-    "Checking preview browser status",
-    "Checked preview browser status",
-  ],
-  preview_open: ["Open preview page", "Opening preview page", "Opened preview page"],
-  preview_navigate: [
-    "Navigate preview browser",
-    "Navigating preview browser",
-    "Navigated preview browser",
-  ],
-  preview_dialog: [
-    "Respond to preview dialog",
-    "Responding to preview dialog",
-    "Responded to preview dialog",
-  ],
-  preview_snapshot: ["Snapshot preview page", "Taking preview snapshot", "Took preview snapshot"],
-  preview_act: ["Use preview browser", "Using preview browser", "Used preview browser"],
-  preview_click: [
-    "Click in preview browser",
-    "Clicking in preview browser",
-    "Clicked in preview browser",
-  ],
-  preview_press: [
-    "Press key in preview browser",
-    "Pressing key in preview browser",
-    "Pressed key in preview browser",
-  ],
-  preview_type: [
-    "Type in preview browser",
-    "Typing in preview browser",
-    "Typed in preview browser",
-  ],
-  preview_hover: [
-    "Hover in preview browser",
-    "Hovering in preview browser",
-    "Hovered in preview browser",
-  ],
-  preview_select: [
-    "Choose option in preview browser",
-    "Choosing option in preview browser",
-    "Chose option in preview browser",
-  ],
-  preview_drag: [
-    "Drag in preview browser",
-    "Dragging in preview browser",
-    "Dragged in preview browser",
-  ],
-  preview_upload: [
-    "Upload files to preview browser",
-    "Uploading files to preview browser",
-    "Uploaded files to preview browser",
-  ],
-  preview_scroll: [
-    "Scroll preview browser",
-    "Scrolling preview browser",
-    "Scrolled preview browser",
-  ],
-  preview_configure: ["Configure preview", "Configuring preview", "Configured preview"],
-  preview_recording: ["Record preview", "Recording preview", "Updated preview recording"],
-  hobotnica_verify_gate: [
-    "Run verification gate",
-    "Running verification gate",
-    "Ran verification gate",
-  ],
-  preview_resize: ["Resize preview browser", "Resizing preview browser", "Resized preview browser"],
-  preview_evaluate: [
-    "Evaluate script in preview browser",
-    "Evaluating script in preview browser",
-    "Evaluated script in preview browser",
-  ],
-  preview_wait_for: [
-    "Wait for preview page",
-    "Waiting for preview page",
-    "Waited for preview page",
-  ],
-  preview_set_appearance: [
-    "Set preview appearance",
-    "Setting preview appearance",
-    "Set preview appearance",
-  ],
-  preview_recording_start: [
-    "Start preview recording",
-    "Starting preview recording",
-    "Started preview recording",
-  ],
-  preview_recording_stop: [
-    "Stop preview recording",
-    "Stopping preview recording",
-    "Stopped preview recording",
-  ],
-  link_pull_request: ["Link pull request", "Linking pull request", "Linked pull request"],
-  link_pull_requests: ["Link pull requests", "Linking pull requests", "Linked pull requests"],
-  unlink_pull_request: ["Unlink pull request", "Unlinking pull request", "Unlinked pull request"],
-  unlink_pull_requests: [
-    "Unlink pull requests",
-    "Unlinking pull requests",
-    "Unlinked pull requests",
-  ],
-  list_thread_pull_requests: [
-    "Check linked pull requests",
-    "Checking linked pull requests",
-    "Checked linked pull requests",
-  ],
-  watch_pull_request: ["Watch pull request", "Watching pull request", "Watching pull request"],
-  unwatch_pull_request: [
-    "Stop watching pull request",
-    "Unwatching pull request",
-    "Stopped watching pull request",
-  ],
-  pull_request_read: ["Read pull request", "Reading pull request", "Read pull request"],
-  pull_request_list: ["List pull requests", "Listing pull requests", "Listed pull requests"],
-  pull_request_create: ["Open pull request", "Opening pull request", "Opened pull request"],
-  pull_request_update: ["Update pull request", "Updating pull request", "Updated pull request"],
-  pull_request_respond: [
-    "Respond on pull request",
-    "Responding on pull request",
-    "Responded on pull request",
-  ],
-  pull_request_review: ["Review pull request", "Reviewing pull request", "Reviewed pull request"],
-  pull_request_merge: ["Merge pull request", "Merging pull request", "Merged pull request"],
-  ci_logs: ["Read CI logs", "Reading CI logs", "Read CI logs"],
-  ci_rerun: ["Re-run CI", "Re-running CI", "Re-ran CI"],
-  list_issues: ["List issues", "Listing issues", "Listed issues"],
-  read_issue: ["Read issue", "Reading issue", "Read issue"],
-  create_issue: ["File issue", "Filing issue", "Filed issue"],
-  comment_on_issue: ["Comment on issue", "Commenting on issue", "Commented on issue"],
-  set_issue_state: ["Change issue state", "Changing issue state", "Changed issue state"],
-  link_issue: ["Link issue", "Linking issue", "Linked issue"],
-  unlink_issue: ["Unlink issue", "Unlinking issue", "Unlinked issue"],
-  list_thread_issues: ["Check linked issues", "Checking linked issues", "Checked linked issues"],
-  html_preview: ["Preview HTML page", "Previewing HTML page", "Previewed HTML page"],
-  html_render: ["Render HTML page", "Rendering HTML page", "Rendered HTML page"],
-  send_to_user: ["Send message", "Sending message", "Sent message"],
-  tool_search: ["Search tools", "Searching tools", "Searched tools"],
-};
-
-const MCP_SERVER_ALIASES = new Set(["hobotnica", "hobotnica-direct", "hobotnica_direct"]);
-
-const ACTION_TOOL_RESOLVERS: Readonly<Record<string, (action: string) => string | undefined>> = {
-  preview_act: (action) => `preview_${action}`,
-  hobotnica_queue: (action) => `hobotnica_queue_${action}`,
-  hobotnica_pending_request: (action) => `hobotnica_pending_request_${action}`,
-  hobotnica_thread_transfer: (action) =>
-    ({
-      fork: "hobotnica_thread_fork",
-      merge_back: "hobotnica_thread_merge_back",
-      status: "hobotnica_thread_transfers",
-    })[action],
-};
 
 function ItemDurationMeta({
   item,
@@ -427,238 +130,6 @@ function DiffStat({
   );
 }
 
-function useCopyState() {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-    };
-  }, []);
-
-  const copy = useCallback((text: string) => {
-    void globalThis.navigator?.clipboard?.writeText(text).then(() => {
-      setCopied(true);
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null;
-        setCopied(false);
-      }, 1_500);
-    });
-  }, []);
-
-  return { copied, copy };
-}
-
-function parseInputRecord(input: unknown): Readonly<Record<string, unknown>> | null {
-  if (input === null || input === undefined) return null;
-  if (typeof input === "object" && !Array.isArray(input)) {
-    return input as Readonly<Record<string, unknown>>;
-  }
-  if (typeof input === "string") {
-    const trimmed = input.trim();
-    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-          return parsed as Readonly<Record<string, unknown>>;
-        }
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
-
-function parseHobotnicaMcpToolName(
-  rawValue: string,
-): { readonly toolId: string; readonly hasExplicitPrefix: boolean } | null {
-  const label = rawValue.replace(/\s+(?:complete|completed)\s*$/iu, "").trim();
-  if (label.length === 0) return null;
-
-  // Check exact known names before server-prefix stripping so bare `hobotnica_*` tools stay intact.
-  if (Object.hasOwn(HOBOTNICA_MCP_TOOL_LABELS, label)) {
-    return { toolId: label, hasExplicitPrefix: false };
-  }
-
-  const antigravityMatch = /^Run mcp_hobotnica_(?<tool>[A-Za-z0-9_]+)\??$/u.exec(label);
-  if (antigravityMatch?.groups?.tool) {
-    return { toolId: antigravityMatch.groups.tool, hasExplicitPrefix: true };
-  }
-
-  const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/iu.exec(label);
-  if (mcpMatch?.groups?.server && mcpMatch.groups.tool) {
-    if (MCP_SERVER_ALIASES.has(mcpMatch.groups.server.toLowerCase())) {
-      return { toolId: mcpMatch.groups.tool, hasExplicitPrefix: true };
-    }
-    return null;
-  }
-
-  const namespaceMatch =
-    /^(?<server>hobotnica[-_]direct|hobotnica)(?:[.:/]|\s*·\s*)(?<tool>.+)$/iu.exec(label);
-  if (namespaceMatch?.groups?.tool) {
-    return { toolId: namespaceMatch.groups.tool, hasExplicitPrefix: true };
-  }
-
-  const prefixedMatch =
-    /^(?:@|mcp[-_]{1,2})?hobotnica(?:[-_]direct)?(?:__|[-_.:/ ])(?<tool>.+)$/iu.exec(label);
-  if (prefixedMatch?.groups?.tool) {
-    const candidate = prefixedMatch.groups.tool;
-    if (Object.hasOwn(HOBOTNICA_MCP_TOOL_LABELS, candidate)) {
-      return { toolId: candidate, hasExplicitPrefix: true };
-    }
-  }
-
-  if (/^hobotnica-/iu.test(label)) {
-    let longest: string | null = null;
-    for (const toolId of Object.keys(HOBOTNICA_MCP_TOOL_LABELS)) {
-      if (label.endsWith(`_${toolId}`) && toolId.length > (longest?.length ?? 0)) {
-        longest = toolId;
-      }
-    }
-    if (longest !== null) {
-      return { toolId: longest, hasExplicitPrefix: true };
-    }
-  }
-
-  return null;
-}
-
-function humanizeUnknownMcpTool(toolId: string): string {
-  const cleaned = toolId
-    .replace(/^hobotnica[-_]/iu, "")
-    .replace(/[_-]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-  if (cleaned.length === 0) return "Tool";
-  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-}
-
-function extractTargetArgDetail(input: unknown, projectRoot?: string | null): string | null {
-  const record = parseInputRecord(input);
-  if (record === null) return null;
-
-  const pickString = (key: string): string | null => {
-    const value = record[key];
-    if (typeof value !== "string") return null;
-    const trimmed = value.trim().replace(/\s+/gu, " ");
-    return trimmed.length > 0 ? trimmed : null;
-  };
-
-  const rawPath = pickString("path") ?? pickString("Path") ?? pickString("file_path");
-  if (rawPath !== null) {
-    const rel = relativizePath(rawPath, projectRoot);
-    return rel.length > 64 ? `…${rel.slice(-63)}` : rel;
-  }
-  const query = pickString("query");
-  if (query !== null) {
-    return query.length > 56 ? `${query.slice(0, 55)}…` : query;
-  }
-  const url = pickString("url");
-  if (url !== null) {
-    try {
-      const parsed = new URL(url);
-      const compact = `${parsed.hostname.replace(/^www\./u, "")}${parsed.pathname === "/" ? "" : parsed.pathname}`;
-      return compact.length > 56 ? `${compact.slice(0, 55)}…` : compact;
-    } catch {
-      return url.length > 56 ? `${url.slice(0, 55)}…` : url;
-    }
-  }
-  const title = pickString("title");
-  if (title !== null) {
-    return title.length > 56 ? `${title.slice(0, 55)}…` : title;
-  }
-  return null;
-}
-
-function resolveHobotnicaMcpToolLabel(
-  toolName: string | null | undefined,
-  input?: unknown,
-  status?: WireOrchestrationV2TurnItem["status"],
-): string | null {
-  if (!toolName) return null;
-  const parsed = parseHobotnicaMcpToolName(toolName);
-  if (parsed === null) return null;
-
-  const inputRecord = parseInputRecord(input);
-  let resolvedId = parsed.toolId;
-
-  const action = inputRecord?.action;
-  if (typeof action === "string") {
-    const mapped = ACTION_TOOL_RESOLVERS[resolvedId]?.(action);
-    if (mapped && Object.hasOwn(HOBOTNICA_MCP_TOOL_LABELS, mapped)) {
-      resolvedId = mapped;
-    }
-  } else if (
-    resolvedId === "hobotnica_thread_configure" &&
-    inputRecord?.modelSelection === undefined
-  ) {
-    resolvedId = "hobotnica_thread_configuration";
-  }
-
-  const labels = HOBOTNICA_MCP_TOOL_LABELS[resolvedId];
-  if (labels) {
-    if (status === "running" || status === "pending") return labels[1];
-    if (status === "completed") return labels[2];
-    return labels[0];
-  }
-
-  return parsed.hasExplicitPrefix ? humanizeUnknownMcpTool(resolvedId) : null;
-}
-
-export function resolveDynamicToolDisplayLabel(
-  item: WireOrchestrationV2DynamicToolTurnItem,
-  options?: {
-    readonly showRawToolName?: boolean | undefined;
-    readonly includeInputDetail?: boolean | undefined;
-    readonly projectRoot?: string | null | undefined;
-  },
-): string {
-  if (options?.showRawToolName) return item.title || item.toolName || "Tool";
-
-  const trimmedTitle = item.title?.trim() ?? "";
-  const trimmedToolName = item.toolName?.trim() ?? "";
-
-  const appendDetail = (baseLabel: string): string => {
-    const detail = extractTargetArgDetail(item.input, options?.projectRoot);
-    if (detail === null) return baseLabel;
-    if (baseLabel.toLowerCase().includes(detail.toLowerCase())) return baseLabel;
-    return `${baseLabel} · ${detail}`;
-  };
-
-  if (trimmedTitle.length > 0 && parseHobotnicaMcpToolName(trimmedTitle) === null) {
-    return appendDetail(trimmedTitle);
-  }
-
-  const resolvedMcp = resolveHobotnicaMcpToolLabel(
-    trimmedToolName || trimmedTitle,
-    item.input,
-    item.status,
-  );
-  if (resolvedMcp !== null) {
-    const targetDetail = extractTargetArgDetail(item.input, options?.projectRoot);
-    if (targetDetail !== null && !resolvedMcp.toLowerCase().includes(targetDetail.toLowerCase())) {
-      return `${resolvedMcp} · ${targetDetail}`;
-    }
-    if (options?.includeInputDetail) {
-      const inputRecord = parseInputRecord(item.input);
-      const detailRole = typeof inputRecord?.role === "string" ? inputRecord.role.trim() : "";
-      if (detailRole.length > 0) return `${resolvedMcp} · ${detailRole}`;
-    }
-    return resolvedMcp;
-  }
-
-  return appendDetail(trimmedTitle || trimmedToolName || "Tool");
-}
-
 function workLogTriggerClass(options: {
   readonly failed?: boolean;
   readonly running?: boolean;
@@ -700,7 +171,7 @@ function formatResetAtHint(resetAt: string | null | undefined): string | null {
 }
 
 function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem }) {
-  const { copied, copy } = useCopyState();
+  const { copied, copy } = useCopyFeedback();
   const resetHint = formatResetAtHint(item.failure.resetAt);
   const retryDelayHint =
     item.retry?.retryDelayMs !== null &&
@@ -793,7 +264,7 @@ function ProposedPlanCard({
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
-  const { copied, copy } = useCopyState();
+  const { copied, copy } = useCopyFeedback();
 
   return (
     <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
@@ -865,7 +336,7 @@ function SentMessageCard({
   readonly onToggleInspect: () => void;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
-  const { copied, copy } = useCopyState();
+  const { copied, copy } = useCopyFeedback();
   return (
     <div className="group/sent relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3.5 py-2.5 shadow-[var(--edge-light)]">
       <div

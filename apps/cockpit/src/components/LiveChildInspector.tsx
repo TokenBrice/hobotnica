@@ -41,6 +41,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
 
 import {
   BoardFeedbackRoutingContext,
@@ -309,18 +310,7 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
   readonly projectRoot: string | null;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const copyRequestRef = useRef(0);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- releases clipboard feedback timer and invalidates pending writes on unmount
-  useEffect(
-    () => () => {
-      copyRequestRef.current += 1;
-      clearTimeout(copyTimerRef.current);
-    },
-    [],
-  );
+  const { copied, copy } = useCopyFeedback(1_600);
 
   if (!markdown || markdown.trim().length === 0) {
     return (
@@ -330,23 +320,13 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
     );
   }
 
-  const handleCopy = () => {
-    const request = ++copyRequestRef.current;
-    void globalThis.navigator?.clipboard?.writeText(markdown).then(() => {
-      if (request !== copyRequestRef.current) return;
-      clearTimeout(copyTimerRef.current);
-      setCopied(true);
-      copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
-    });
-  };
-
   return (
     <div className="space-y-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5">
       <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 pb-1.5 text-2xs">
         <span className="font-medium text-[var(--ink-secondary)]">{headingLabel}</span>
         <button
           type="button"
-          onClick={handleCopy}
+          onClick={() => copy(markdown)}
           aria-label={`Copy ${headingLabel.toLowerCase()}`}
           className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
@@ -476,9 +456,9 @@ function LiveChildInspectorBody({
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const [cvBusy, setCvBusy] = useState(false);
-  const [cvFeedback, setCvFeedback] = useState<string | null>(null);
+  const { feedback: cvFeedback, showFeedback: showCvFeedback } =
+    useTimedFeedback<string>(CV_FEEDBACK_DURATION_MS);
 
-  const cvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const moreMenuContainerRef = useRef<HTMLDivElement | null>(null);
   const moreMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuListRef = useRef<HTMLDivElement | null>(null);
@@ -503,15 +483,6 @@ function LiveChildInspectorBody({
       globalThis.window?.removeEventListener("resize", handleResize);
     };
   }, [onBack, showNavToggle]);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending feedback timer on unmount
-  useEffect(() => {
-    return () => {
-      if (cvTimerRef.current !== null) {
-        clearTimeout(cvTimerRef.current);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -879,17 +850,6 @@ function LiveChildInspectorBody({
     if (next) switchToSibling(next);
   };
 
-  const showCvFeedback = (message: string) => {
-    setCvFeedback(message);
-    if (cvTimerRef.current !== null) {
-      clearTimeout(cvTimerRef.current);
-    }
-    cvTimerRef.current = setTimeout(() => {
-      setCvFeedback(null);
-      cvTimerRef.current = null;
-    }, CV_FEEDBACK_DURATION_MS);
-  };
-
   const handleFocusClaudeVille = async () => {
     if (cvBusy) return;
     setCvBusy(true);
@@ -909,9 +869,7 @@ function LiveChildInspectorBody({
   };
 
   const handleCopySubagentId = () => {
-    void globalThis.navigator?.clipboard?.writeText(target.subagentId).then(() => {
-      showCvFeedback("Copied ID");
-    });
+    void copyWithFeedback(target.subagentId, () => showCvFeedback("Copied ID"));
   };
 
   const resolveStopRunId = (): string | null => {

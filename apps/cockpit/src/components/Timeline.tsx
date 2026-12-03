@@ -33,6 +33,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import {
   formatRelativeAge,
@@ -240,21 +241,10 @@ const UserMessageRow = memo(function UserMessageRow({
     lineCount > USER_MESSAGE_COLLAPSE_LINE_THRESHOLD;
 
   const textRef = useRef<HTMLDivElement | null>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [isOverflowing, setIsOverflowing] = useState(heuristicLongPrompt);
   const [hiddenLines, setHiddenLines] = useState(() => Math.max(1, lineCount - 8));
-  const [copied, setCopied] = useState(false);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
+  const { copied, copy } = useCopyFeedback();
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- measures real prompt DOM overflow height while falling back deterministically when layout metrics are zero
   useLayoutEffect(() => {
@@ -272,19 +262,6 @@ const UserMessageRow = memo(function UserMessageRow({
       setHiddenLines(Math.max(1, lineCount - 8));
     }
   }, [heuristicLongPrompt, item.text.length, lineCount]);
-
-  const handleCopy = () => {
-    void globalThis.navigator?.clipboard?.writeText(item.text).then(() => {
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 1_500);
-    });
-  };
 
   const contextRecords = item.context?.records ?? [];
 
@@ -419,7 +396,7 @@ const UserMessageRow = memo(function UserMessageRow({
           {item.text ? (
             <button
               type="button"
-              onClick={handleCopy}
+              onClick={() => copy(item.text)}
               aria-label="Copy user message"
               className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
@@ -455,31 +432,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   readonly workedDuration: string | null;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const handleCopy = () => {
-    void globalThis.navigator?.clipboard?.writeText(item.text).then(() => {
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 1_500);
-    });
-  };
+  const { copied, copy } = useCopyFeedback();
 
   const relativeAge = formatRelativeAge(item.updatedAt);
 
@@ -526,7 +479,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
           ) : null}
           <button
             type="button"
-            onClick={handleCopy}
+            onClick={() => copy(item.text)}
             aria-label="Copy assistant response"
             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >

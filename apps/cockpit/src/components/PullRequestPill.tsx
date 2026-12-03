@@ -10,6 +10,7 @@ import type {
 import { GitMerge, GitPullRequest } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { resolveLegacyPullRequestLink } from "../state/legacyPullRequestLink.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import type { PullRequestPrimarySnapshotUpdate } from "./PullRequestPopover.tsx";
 
@@ -45,26 +46,8 @@ function resolveThreadPullRequests(
     const rest = links.filter((link) => link.snapshot?.state !== "open");
     return [...openFirst, ...rest];
   }
-  const legacy = thread.linkedPullRequest ?? thread.branchPullRequest ?? null;
-  if (legacy === null) return [];
-  let host = "unknown";
-  try {
-    host = new URL(legacy.url).hostname.toLowerCase();
-  } catch {
-    host = "unknown";
-  }
-  return [
-    {
-      host,
-      repository: legacy.repository,
-      number: legacy.number,
-      url: legacy.url,
-      source: "manual",
-      linkedAt: thread.updatedAt,
-      snapshot: null,
-      stack: null,
-    },
-  ];
+  const legacy = resolveLegacyPullRequestLink(thread);
+  return legacy ? [legacy] : [];
 }
 
 export function buildPullRequestRef(

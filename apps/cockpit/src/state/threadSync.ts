@@ -15,7 +15,7 @@ import type {
   WireOrchestrationV2UserInputRequestTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { restoreSnapshotBodies } from "./dedupedBodies.ts";
+import { restoreSnapshotBodies } from "@hobotnica/shared/orchestrationV2DedupedBodies";
 import {
   applyOrchestrationV2ProjectionEvent,
   getProjectionTurnItemTypeKey,

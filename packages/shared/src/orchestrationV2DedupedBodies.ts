@@ -1,10 +1,7 @@
-import {
-  type MessageId,
-  type NodeId,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-} from "@hobotnica/contracts";
+import type {
+  WireOrchestrationV2Subagent,
+  WireOrchestrationV2TurnItem,
+} from "@hobotnica/contracts/cockpitWireTypes";
 
 /**
  * For clients that opt in, the server blanks a turn item's body that its record already carries
@@ -12,12 +9,15 @@ import {
  * copies the value back from the record. Only a body equal to the record's is blanked, so the
  * restore is exact.
  */
-export interface DedupedBodySource {
+export interface DedupedBodySource<
+  MessageId extends string = string,
+  NodeId extends string = string,
+> {
   readonly messageText: (id: MessageId) => string | undefined;
   readonly subagent: (id: NodeId) => WithSubagentBodies | undefined;
 }
 
-type SubagentBodies = Pick<OrchestrationV2Subagent, "prompt" | "result">;
+type SubagentBodies = Pick<WireOrchestrationV2Subagent, "prompt" | "result">;
 type WithSubagentBodies = SubagentBodies & {
   readonly promptOmitted?: true;
   readonly resultOmitted?: true;
@@ -59,10 +59,23 @@ export function restoreSubagentBodies<T extends WithSubagentBodies>(
   } as T;
 }
 
-export function dedupeTurnItemBodies(
-  item: OrchestrationV2TurnItem,
-  source: DedupedBodySource,
-): OrchestrationV2TurnItem {
+type MessageItem = Extract<
+  WireOrchestrationV2TurnItem,
+  { type: "user_message" | "assistant_message" }
+>;
+
+type TurnItem<MessageId extends string, NodeId extends string> =
+  | (Pick<MessageItem, "type" | "text" | "textOmitted"> & { readonly messageId: MessageId })
+  | (WithSubagentBodies & { readonly type: "subagent"; readonly subagentId: NodeId })
+  | {
+      readonly type: Exclude<WireOrchestrationV2TurnItem["type"], MessageItem["type"] | "subagent">;
+    };
+
+export function dedupeTurnItemBodies<
+  MessageId extends string,
+  NodeId extends string,
+  Item extends SnapshotItem,
+>(item: Item & TurnItem<MessageId, NodeId>, source: DedupedBodySource<MessageId, NodeId>): Item {
   switch (item.type) {
     case "user_message":
     case "assistant_message":
@@ -76,17 +89,18 @@ export function dedupeTurnItemBodies(
   }
 }
 
-function restoreTurnItemBodies(
-  item: OrchestrationV2TurnItem,
-  source: DedupedBodySource,
-): OrchestrationV2TurnItem {
+export function restoreTurnItemBodies<
+  MessageId extends string,
+  NodeId extends string,
+  Item extends SnapshotItem,
+>(item: Item & TurnItem<MessageId, NodeId>, source: DedupedBodySource<MessageId, NodeId>): Item {
   switch (item.type) {
     case "user_message":
     case "assistant_message": {
       const text = item.textOmitted === true ? source.messageText(item.messageId) : undefined;
       if (text === undefined) return item;
       const { textOmitted: _textOmitted, ...rest } = item;
-      return { ...rest, text };
+      return { ...rest, text } as Item;
     }
     case "subagent":
       return item.promptOmitted === true || item.resultOmitted === true
@@ -97,10 +111,24 @@ function restoreTurnItemBodies(
   }
 }
 
+type SnapshotItem = TurnItem<string, string>;
+
+interface SnapshotBodies {
+  readonly thread: { readonly id: string };
+  readonly messages: ReadonlyArray<{ readonly id: string; readonly text: string }>;
+  readonly subagents: ReadonlyArray<WithSubagentBodies & { readonly id: string }>;
+  readonly turnItems: ReadonlyArray<SnapshotItem>;
+  readonly visibleTurnItems: ReadonlyArray<{
+    readonly visibility: string;
+    readonly sourceThreadId: string;
+    readonly item: SnapshotItem;
+  }>;
+}
+
 /** Builds each index on first lookup, so a snapshot without marked items builds none. */
-function snapshotBodySource(projection: OrchestrationV2ThreadProjection): DedupedBodySource {
-  let messages: Map<MessageId, string> | undefined;
-  let subagents: Map<NodeId, OrchestrationV2Subagent> | undefined;
+function snapshotBodySource(projection: SnapshotBodies): DedupedBodySource {
+  let messages: Map<string, string> | undefined;
+  let subagents: Map<string, WithSubagentBodies> | undefined;
   return {
     messageText: (id) =>
       (messages ??= new Map(projection.messages.map((message) => [message.id, message.text]))).get(
@@ -117,13 +145,13 @@ function snapshotBodySource(projection: OrchestrationV2ThreadProjection): Dedupe
  * Inherited rows belong to another thread, whose records this projection lacks. Maps each item
  * once, so an item shared by `visibleTurnItems` and `turnItems` stays one object.
  */
-function mapLocalTurnItems(
-  projection: OrchestrationV2ThreadProjection,
-  map: (item: OrchestrationV2TurnItem) => OrchestrationV2TurnItem,
-): OrchestrationV2ThreadProjection {
-  const mapped = new Map<OrchestrationV2TurnItem, OrchestrationV2TurnItem>();
+function mapLocalTurnItems<Projection extends SnapshotBodies>(
+  projection: Projection,
+  map: (item: SnapshotItem) => SnapshotItem,
+): Projection {
+  const mapped = new Map<SnapshotItem, SnapshotItem>();
   let changed = false;
-  const once = (item: OrchestrationV2TurnItem) => {
+  const once = (item: SnapshotItem) => {
     let next = mapped.get(item);
     if (next === undefined) {
       next = map(item);
@@ -141,17 +169,17 @@ function mapLocalTurnItems(
   return changed ? { ...projection, visibleTurnItems, turnItems } : projection;
 }
 
-export function dedupeSnapshotBodies(
-  projection: OrchestrationV2ThreadProjection,
-): OrchestrationV2ThreadProjection {
+export function dedupeSnapshotBodies<Projection extends SnapshotBodies>(
+  projection: Projection,
+): Projection {
   const source = snapshotBodySource(projection);
   return mapLocalTurnItems(projection, (item) => dedupeTurnItemBodies(item, source));
 }
 
 /** Call on every decoded snapshot before reducers or caches see it. */
-export function restoreSnapshotBodies(
-  projection: OrchestrationV2ThreadProjection,
-): OrchestrationV2ThreadProjection {
+export function restoreSnapshotBodies<Projection extends SnapshotBodies>(
+  projection: Projection,
+): Projection {
   const source = snapshotBodySource(projection);
   return mapLocalTurnItems(projection, (item) => restoreTurnItemBodies(item, source));
 }

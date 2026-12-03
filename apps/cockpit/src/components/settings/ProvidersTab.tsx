@@ -19,6 +19,7 @@ import {
 } from "../ProviderInstanceConfigForm.tsx";
 import { QuotasAndFailover } from "./QuotasAndFailover.tsx";
 import { CANONICAL_SETTINGS_PROVIDERS } from "./shared.tsx";
+import { copyWithFeedback, useTimedFeedback } from "../useTimedFeedback.ts";
 
 const DEFAULT_GLM_INSTANCE_ID = "glm-acp";
 const DEFAULT_DEEPSEEK_INSTANCE_ID = "deepseek";
@@ -198,7 +199,7 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
     null,
   );
   const [refreshingInstanceId, setRefreshingInstanceId] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const { feedback: copiedKey, showFeedback } = useTimedFeedback<string>(1_600);
 
   const canonicalRows = useMemo(
     () =>
@@ -249,10 +250,7 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
 
   const handleCopyLogin = (key: string, command: string) => {
     if (!command) return;
-    void globalThis.navigator?.clipboard?.writeText(command).then(() => {
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1600);
-    });
+    void copyWithFeedback(command, () => showFeedback(key));
   };
 
   const handleRefreshOne = async (instanceId: string) => {

@@ -1,6 +1,7 @@
 import DOMPurify, { type DOMPurify as DOMPurifyInstance } from "dompurify";
 import { Check, Code2, Copy, Eye, Maximize2, Minimize2 } from "lucide-react";
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 type PeleLazyModule = typeof import("pele/lazy");
 type PeleDiagramType = import("pele/lazy").DiagramType;
@@ -155,10 +156,9 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const hasValidRenderRef = useRef(false);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showSource, setShowSource] = useState(false);
   const [fitToWidth, setFitToWidth] = useState(true);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(1_600);
   const [diagramType, setDiagramType] = useState<string | null>(null);
   const [renderState, setRenderState] = useState<"loading" | "ready" | "error">("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -169,10 +169,6 @@ export const MermaidDiagram = memo(function MermaidDiagram({
       if (errorTimerRef.current !== null) {
         clearTimeout(errorTimerRef.current);
         errorTimerRef.current = null;
-      }
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
       }
       hasValidRenderRef.current = false;
       hostRef.current?.replaceChildren();
@@ -283,19 +279,6 @@ export const MermaidDiagram = memo(function MermaidDiagram({
     };
   }, [source, streaming]);
 
-  const handleCopy = () => {
-    void globalThis.navigator?.clipboard?.writeText(source).then(() => {
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 1600);
-    });
-  };
-
   const showingFallbackSource = showSource || renderState === "error";
 
   return (
@@ -340,7 +323,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
           ) : null}
           <button
             type="button"
-            onClick={handleCopy}
+            onClick={() => copy(source)}
             aria-label="Copy Mermaid source"
             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
           >

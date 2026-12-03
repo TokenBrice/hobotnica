@@ -21,7 +21,7 @@ import {
   restoreSubagentBodies,
   restoreTurnItemBodies,
   type DedupedBodySource,
-} from "./dedupedBodies.ts";
+} from "@hobotnica/shared/orchestrationV2DedupedBodies";
 import { applyThreadPullRequestLinkUpdate } from "./threadPullRequests.ts";
 
 export type ApplyOrchestrationV2ProjectionEventOptions = {

@@ -17,6 +17,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import {
   getCachedAnsiRenderer,
@@ -38,36 +39,6 @@ const UnifiedDiffView = retryableLazy(() =>
 
 const EXPANDED_PANEL_CLASS =
   "mt-1 ml-7 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-2.5 shadow-[var(--edge-light)]";
-
-function useCopyState() {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-    };
-  }, []);
-
-  const copy = useCallback((text: string) => {
-    void globalThis.navigator?.clipboard?.writeText(text).then(() => {
-      setCopied(true);
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null;
-        setCopied(false);
-      }, 1_500);
-    });
-  }, []);
-
-  return { copied, copy };
-}
 
 function formatJsonPreview(value: unknown): string {
   if (value === undefined) return "";
@@ -273,8 +244,8 @@ function CommandExecutionExpanded({
   const [ansiRenderer, setAnsiRenderer] = useState<AnsiRenderer | null>(() =>
     getCachedAnsiRenderer(),
   );
-  const cmdCopy = useCopyState();
-  const outCopy = useCopyState();
+  const cmdCopy = useCopyFeedback();
+  const outCopy = useCopyFeedback();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const followTailRef = useRef(true);
 
@@ -473,8 +444,8 @@ function DynamicToolExpanded({
   const [hydrateError, setHydrateError] = useState<string | null>(null);
   const [hydratedOnce, setHydratedOnce] = useState(false);
   const tokenRef = useRef(0);
-  const inputCopy = useCopyState();
-  const outputCopy = useCopyState();
+  const inputCopy = useCopyFeedback();
+  const outputCopy = useCopyFeedback();
 
   const requestHydration = useCallback(() => {
     const token = ++tokenRef.current;

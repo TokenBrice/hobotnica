@@ -1,5 +1,6 @@
 import { Check, Copy, WrapText } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useState } from "react";
+import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import "../styles/diff.css";
 
@@ -305,20 +306,9 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   fileName,
   onOpenFile,
 }: UnifiedDiffViewProps) {
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [wrapped, setWrapped] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(1_600);
   const [showFull, setShowFull] = useState(false);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
 
   const parsedLines = useMemo(
     () => parseUnifiedDiffLines({ diffStr, oldStr, newStr }),
@@ -349,19 +339,6 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   const isFoldable = parsedLines.length > DIFF_FOLD_THRESHOLD;
   const visibleLines =
     isFoldable && !showFull ? parsedLines.slice(0, DIFF_FOLD_THRESHOLD) : parsedLines;
-
-  const handleCopy = () => {
-    void globalThis.navigator?.clipboard?.writeText(copyPayload).then(() => {
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 1600);
-    });
-  };
 
   return (
     <div className="group/diff overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]">
@@ -416,7 +393,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
           </button>
           <button
             type="button"
-            onClick={handleCopy}
+            onClick={() => copy(copyPayload)}
             aria-label="Copy diff"
             className={`inline-flex h-6 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               copied ? "px-1.5 text-[var(--status-success)]" : "w-6"

@@ -11,6 +11,7 @@ import {
   type ReactNode,
   type TdHTMLAttributes,
 } from "react";
+import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
 import { createMarkdownSegmentCache } from "../markdown/markdownSegmentCache.ts";
@@ -608,25 +609,14 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   readonly language: string;
   readonly streaming?: boolean | undefined;
 }) {
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const blockRef = useRef<HTMLDivElement | null>(null);
   const [highlightsEngine, setHighlightsEngine] = useState<HighlightsEngine | null>(() =>
     getLoadedHighlightsEngine(),
   );
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(1_600);
   const [wrapped, setWrapped] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [expanded, setExpanded] = useState(false);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending copy confirmation timer on unmount
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- lazily loads highlightBridge and the WASM syntax highlighter for fenced code blocks on cold first mount
   useEffect(() => {
@@ -695,19 +685,6 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   const actionsPinned = copied || wrapped || showLineNumbers;
   const gutterWidthClass = lineCount >= 1000 ? "w-11" : lineCount >= 100 ? "w-9" : "w-7";
 
-  const handleCopy = () => {
-    void globalThis.navigator?.clipboard?.writeText(displayCode).then(() => {
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 1600);
-    });
-  };
-
   return (
     <div
       ref={blockRef}
@@ -754,7 +731,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
           </button>
           <button
             type="button"
-            onClick={handleCopy}
+            onClick={() => copy(displayCode)}
             aria-label="Copy code"
             className={`inline-flex h-6 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               copied ? "px-1.5 text-[var(--status-success)]" : "w-6"

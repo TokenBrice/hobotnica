@@ -1,5 +1,6 @@
 import { Check, Copy, Eye, EyeOff, KeyRound, RefreshCw, Terminal } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 
@@ -13,7 +14,7 @@ export function AuthTokenForm() {
   const [submitting, setSubmitting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const { copied: copiedCmd, copy } = useCopyFeedback(1_800);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -42,13 +43,6 @@ export function AuthTokenForm() {
     } finally {
       setRetrying(false);
     }
-  };
-
-  const handleCopyCommand = () => {
-    void globalThis.navigator?.clipboard?.writeText("hobotnica open").then(() => {
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1800);
-    });
   };
 
   return (
@@ -143,7 +137,7 @@ export function AuthTokenForm() {
               <code className="font-mono text-xs text-[var(--ink-primary)]">hobotnica open</code>
               <button
                 type="button"
-                onClick={handleCopyCommand}
+                onClick={() => copy("hobotnica open")}
                 aria-label="Copy hobotnica open command"
                 className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
               >

@@ -508,24 +508,6 @@ function InlineTitleRenameForm({
   );
 }
 
-function useRowDeleteFocus(confirmDelete: boolean) {
-  const cancelDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
-  const deleteTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
-  const restoreDeleteFocusRef = useRef(false);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps keyboard focus inside row delete confirmation and restores focus to delete trigger on cancel
-  useEffect(() => {
-    if (confirmDelete) {
-      cancelDeleteButtonRef.current?.focus();
-    } else if (restoreDeleteFocusRef.current) {
-      restoreDeleteFocusRef.current = false;
-      deleteTriggerButtonRef.current?.focus();
-    }
-  }, [confirmDelete]);
-
-  return { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef };
-}
-
 // Rows publish their opaque fill as --row-bg so hover actions mask text without a translucent notch.
 const ROW_BG_SELECTED_CLASS = "bg-[var(--row-bg)] [--row-bg:var(--surface-rail-active)]";
 const ROW_BG_IDLE_CLASS =
@@ -581,6 +563,98 @@ function RowDeleteConfirm({
   );
 }
 
+function ThreadRowActions({
+  threadId,
+  settled,
+  confirmDelete,
+  hideActions,
+  positionClassName,
+  onFocusChange,
+  onToggleSettle,
+  onConfirmDeleteChange,
+  onDelete,
+}: {
+  readonly threadId: string;
+  readonly settled: boolean;
+  readonly confirmDelete: boolean;
+  readonly hideActions: boolean;
+  readonly positionClassName: string;
+  readonly onFocusChange: (focused: boolean) => void;
+  readonly onToggleSettle: (threadId: string, settled: boolean) => void;
+  readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
+  readonly onDelete: (threadId: string) => void;
+}) {
+  const cancelDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const deleteTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDeleteFocusRef = useRef(false);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps keyboard focus inside row delete confirmation and restores focus to delete trigger on cancel
+  useEffect(() => {
+    if (confirmDelete) {
+      cancelDeleteButtonRef.current?.focus();
+    } else if (restoreDeleteFocusRef.current) {
+      restoreDeleteFocusRef.current = false;
+      deleteTriggerButtonRef.current?.focus();
+    }
+  }, [confirmDelete]);
+
+  if (confirmDelete) {
+    return (
+      <RowDeleteConfirm
+        className={positionClassName}
+        cancelButtonRef={cancelDeleteButtonRef}
+        onConfirm={() => {
+          onConfirmDeleteChange(threadId, false);
+          onDelete(threadId);
+        }}
+        onCancel={() => {
+          restoreDeleteFocusRef.current = true;
+          onConfirmDeleteChange(threadId, false);
+        }}
+      />
+    );
+  }
+  if (hideActions) return null;
+
+  return (
+    <div
+      data-thread-row-actions="true"
+      onFocus={() => onFocusChange(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          onFocusChange(false);
+        }
+      }}
+      className={`pointer-events-none absolute z-10 flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS} ${positionClassName}`}
+    >
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggleSettle(threadId, settled);
+        }}
+        aria-label={settled ? "Move thread to active" : "Settle thread"}
+        className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+      >
+        {settled ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
+      </button>
+      <button
+        ref={deleteTriggerButtonRef}
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          onFocusChange(false);
+          onConfirmDeleteChange(threadId, true);
+        }}
+        aria-label="Delete thread"
+        className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
+      >
+        <Trash2 className="h-3 w-3" />
+      </button>
+    </div>
+  );
+}
+
 const ThreadCard = memo(function ThreadCard({
   summary,
   telemetrySummary,
@@ -625,8 +699,6 @@ const ThreadCard = memo(function ThreadCard({
   readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
 }) {
   const [actionsFocused, setActionsFocused] = useState(false);
-  const { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef } =
-    useRowDeleteFocus(confirmDelete);
 
   const { thread, project, settled, activeSubagentCount, primaryPullRequest } = summary;
   const effectiveActiveChildCount = Math.max(
@@ -886,56 +958,17 @@ const ThreadCard = memo(function ThreadCard({
         </button>
       )}
 
-      {confirmDelete ? (
-        <RowDeleteConfirm
-          className="top-2 right-2"
-          cancelButtonRef={cancelDeleteButtonRef}
-          onConfirm={() => {
-            onConfirmDeleteChange(thread.id, false);
-            onDelete(thread.id);
-          }}
-          onCancel={() => {
-            restoreDeleteFocusRef.current = true;
-            onConfirmDeleteChange(thread.id, false);
-          }}
-        />
-      ) : isRenaming || isAnyDragging ? null : (
-        <div
-          data-thread-row-actions="true"
-          onFocus={() => setActionsFocused(true)}
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              setActionsFocused(false);
-            }
-          }}
-          className={`pointer-events-none absolute top-2 right-2 z-10 flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS}`}
-        >
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleSettle(thread.id, summary.settled);
-            }}
-            aria-label={settled ? "Move thread to active" : "Settle thread"}
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-          >
-            {settled ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
-          </button>
-          <button
-            ref={deleteTriggerButtonRef}
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setActionsFocused(false);
-              onConfirmDeleteChange(thread.id, true);
-            }}
-            aria-label="Delete thread"
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
-        </div>
-      )}
+      <ThreadRowActions
+        threadId={thread.id}
+        settled={settled}
+        confirmDelete={confirmDelete}
+        hideActions={isRenaming || isAnyDragging}
+        positionClassName="top-2 right-2"
+        onFocusChange={setActionsFocused}
+        onToggleSettle={onToggleSettle}
+        onConfirmDeleteChange={onConfirmDeleteChange}
+        onDelete={onDelete}
+      />
     </div>
   );
 });
@@ -972,8 +1005,6 @@ function SettledThreadRow({
   readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
 }) {
   const [actionsFocused, setActionsFocused] = useState(false);
-  const { cancelDeleteButtonRef, deleteTriggerButtonRef, restoreDeleteFocusRef } =
-    useRowDeleteFocus(confirmDelete);
 
   const { thread, project } = summary;
   const ageTimestamp = thread.settledAt ?? thread.updatedAt;
@@ -1080,56 +1111,17 @@ function SettledThreadRow({
         </button>
       )}
 
-      {confirmDelete ? (
-        <RowDeleteConfirm
-          className="top-1.5 right-1.5"
-          cancelButtonRef={cancelDeleteButtonRef}
-          onConfirm={() => {
-            onConfirmDeleteChange(thread.id, false);
-            onDelete(thread.id);
-          }}
-          onCancel={() => {
-            restoreDeleteFocusRef.current = true;
-            onConfirmDeleteChange(thread.id, false);
-          }}
-        />
-      ) : isRenaming ? null : (
-        <div
-          data-thread-row-actions="true"
-          onFocus={() => setActionsFocused(true)}
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              setActionsFocused(false);
-            }
-          }}
-          className={`pointer-events-none absolute top-1.5 right-1.5 z-10 flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS}`}
-        >
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleSettle(thread.id, summary.settled);
-            }}
-            aria-label="Move thread to active"
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-          >
-            <ArchiveRestore className="h-3 w-3" />
-          </button>
-          <button
-            ref={deleteTriggerButtonRef}
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setActionsFocused(false);
-              onConfirmDeleteChange(thread.id, true);
-            }}
-            aria-label="Delete thread"
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
-        </div>
-      )}
+      <ThreadRowActions
+        threadId={thread.id}
+        settled={summary.settled}
+        confirmDelete={confirmDelete}
+        hideActions={isRenaming}
+        positionClassName="top-1.5 right-1.5"
+        onFocusChange={setActionsFocused}
+        onToggleSettle={onToggleSettle}
+        onConfirmDeleteChange={onConfirmDeleteChange}
+        onDelete={onDelete}
+      />
     </div>
   );
 }

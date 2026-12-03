@@ -1,4 +1,7 @@
+import type { WireOrchestrationV2TurnItemStatus } from "@hobotnica/contracts/cockpitWireTypes";
+
 import {
+  ANTIGRAVITY_MCP_TITLE_PATTERN,
   HISTORICAL_MCP_TOOL_NAMES,
   KNOWN_HOBOTNICA_TOOLS,
   MCP_SERVER_ALIASES,
@@ -176,7 +179,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "pull-request",
   ),
   orchestrator_capabilities: tool(
-    ["Get", "Getting", "Got", "orchestration capabilities"],
+    ["Check", "Checking", "Checked", "model capabilities"],
     "capabilities",
   ),
   delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),
@@ -190,12 +193,9 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
   request_secret: tool(["Ask for", "Asking for", "Asked for", "a secret"], "secret-request"),
   create_threads: tool(["Create", "Creating", "Created", "Hobotnica threads"], "thread-create"),
   hobotnica_thread_list: tool(["List", "Listing", "Listed", "Hobotnica threads"], "thread-list"),
-  hobotnica_thread_read: tool(["Read", "Reading", "Read", "a Hobotnica thread"], "thread-read"),
+  hobotnica_thread_read: tool(["Read", "Reading", "Read", "a thread"], "thread-read"),
   hobotnica_thread_send: tool(["Send", "Sending", "Sent", "to a Hobotnica thread"], "thread-send"),
-  hobotnica_thread_wait: tool(
-    ["Wait", "Waiting", "Waited", "for a Hobotnica thread"],
-    "thread-wait",
-  ),
+  hobotnica_thread_wait: tool(["Wait for", "Waiting for", "Waited for", "a thread"], "thread-wait"),
   hobotnica_background_wait: tool(
     ["Update", "Updating", "Updated", "background waits"],
     "background-wait",
@@ -230,11 +230,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "worktree-status",
   ),
   preview_status: tool(["Get", "Getting", "Got", "preview browser status"], "browser", "browser"),
-  preview_open: tool(
-    ["Open", "Opening", "Opened", "a page in the preview browser"],
-    "browser",
-    "browser",
-  ),
+  preview_open: tool(["Open", "Opening", "Opened", "a preview page"], "browser", "browser"),
   preview_navigate: tool(
     ["Navigate", "Navigating", "Navigated", "the preview browser"],
     "browser",
@@ -367,7 +363,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "thread-configuration",
   ),
   hobotnica_thread_configure: tool(
-    ["Use", "Using", "Used", "thread model settings"],
+    ["Update", "Updating", "Updated", "thread model settings"],
     "thread-configure",
   ),
   hobotnica_thread_transfer: tool(["Use", "Using", "Used", "thread transfers"], "thread-fork"),
@@ -448,13 +444,18 @@ function normalizeHobotnicaMcpToolLabel(value: string): string {
   return value.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
 }
 
+interface ParsedMcpToolName {
+  readonly toolId: string;
+  readonly hasExplicitPrefix: boolean;
+}
+
 // Timelines resolve every work row's tool name on each update; names repeat across updates.
 // ACP titles can carry whole commands, so long labels are parsed but not kept.
-const toolNameCache = new Map<string, string | null>();
+const toolNameCache = new Map<string, ParsedMcpToolName | null>();
 const TOOL_NAME_CACHE_LIMIT = 10_000;
 const TOOL_NAME_CACHE_MAX_KEY_LENGTH = 256;
 
-function resolveHobotnicaMcpToolName(value: string): string | null {
+function resolveHobotnicaMcpToolName(value: string): ParsedMcpToolName | null {
   if (value.length > TOOL_NAME_CACHE_MAX_KEY_LENGTH) return parseHobotnicaMcpToolName(value);
   const cached = toolNameCache.get(value);
   if (cached !== undefined) return cached;
@@ -464,56 +465,74 @@ function resolveHobotnicaMcpToolName(value: string): string | null {
   return name;
 }
 
-// ACP tool prefixes vary; check exact known tools BEFORE server-prefix stripping so GLM's bare
-// `hobotnica_thread_read` is never misparsed as server="hobotnica" + tool="thread_read".
-function parseHobotnicaMcpToolName(value: string): string | null {
+function prefixedTool(toolId: string | undefined): ParsedMcpToolName | null {
+  return toolId ? { toolId, hasExplicitPrefix: true } : null;
+}
+
+// Check bare tools first so GLM's `hobotnica_thread_read` keeps its full name.
+function parseHobotnicaMcpToolName(value: string): ParsedMcpToolName | null {
   const label = normalizeHobotnicaMcpToolLabel(value);
   if (isKnownPresentationTool(label)) {
-    return label;
+    return { toolId: label, hasExplicitPrefix: false };
   }
 
-  const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/i.exec(label);
+  const antigravity = ANTIGRAVITY_MCP_TITLE_PATTERN.exec(label);
+  if (antigravity) return prefixedTool(antigravity.groups?.tool);
+
+  const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/iu.exec(label);
   if (mcpMatch?.groups) {
     const { server, tool } = mcpMatch.groups;
-    return server !== undefined &&
-      tool !== undefined &&
-      MCP_SERVER_ALIASES.has(server.toLowerCase())
-      ? tool
+    return server !== undefined && MCP_SERVER_ALIASES.has(server.toLowerCase())
+      ? prefixedTool(tool)
       : null;
   }
 
-  const namespaceMatch =
-    /^(?<server>hobotnica[-_]direct|hobotnica)(?:[.:/]|\s*·\s*)(?<tool>.+)$/i.exec(label);
-  if (namespaceMatch?.groups) {
-    return namespaceMatch.groups.tool ?? null;
-  }
-
-  const prefixed = /^(?:mcp[-_]{1,2})?hobotnica(?:[-_]direct)?(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(
+  const namespaceMatch = /^@?(?:hobotnica[-_]direct|hobotnica)(?:[.:/]|\s*·\s*)(?<tool>.+)$/iu.exec(
     label,
   );
-  if (prefixed?.groups?.tool !== undefined) {
-    const candidate = prefixed.groups.tool;
-    if (isKnownPresentationTool(candidate)) return candidate;
-  }
+  if (namespaceMatch) return prefixedTool(namespaceMatch.groups?.tool);
+
+  const prefixed = /^(?:@|mcp[-_]{1,2})?hobotnica(?:[-_]direct)?(?:__|[-_.:/ ])(?<tool>.+)$/iu.exec(
+    label,
+  );
+  const candidate = prefixed?.groups?.tool;
+  if (candidate !== undefined && isKnownPresentationTool(candidate)) return prefixedTool(candidate);
 
   // OpenCode 2 thread prefixes can contain underscores; choose the longest known tool-name suffix.
-  if (!/^hobotnica-/i.test(label)) return null;
-  let longest: string | null = null;
+  if (!/^hobotnica-/iu.test(label)) return null;
+  let longest: string | undefined;
   for (const tool of Object.keys(HOBOTNICA_MCP_TOOLS)) {
     if (label.endsWith(`_${tool}`) && tool.length > (longest?.length ?? 0)) longest = tool;
   }
-  return longest;
+  return prefixedTool(longest);
 }
 
 export function resolveHobotnicaMcpToolId(toolName: string | null | undefined): string | null {
-  const name = toolName == null ? null : resolveHobotnicaMcpToolName(toolName);
-  return name !== null && Object.hasOwn(HOBOTNICA_MCP_TOOLS, name) ? name : null;
+  const name = toolName == null ? undefined : resolveHobotnicaMcpToolName(toolName)?.toolId;
+  return name !== undefined && Object.hasOwn(HOBOTNICA_MCP_TOOLS, name) ? name : null;
 }
 
-type SummaryInput = Readonly<Record<string, unknown>>;
+export function isHobotnicaMcpToolName(name: string): boolean {
+  return resolveHobotnicaMcpToolName(name) !== null;
+}
 
-const asSummaryInput = (input: unknown): SummaryInput | undefined =>
-  typeof input === "object" && input !== null ? (input as SummaryInput) : undefined;
+type McpToolInput = Readonly<Record<string, unknown>>;
+
+export function parseMcpToolInput(input: unknown): McpToolInput | undefined {
+  let value = input;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return undefined;
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as McpToolInput)
+    : undefined;
+}
 
 /** Action tools present each call as the single-purpose tool its action replaced. */
 const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
@@ -535,11 +554,46 @@ export function resolveHobotnicaMcpToolDefinition(
   toolName: string | null | undefined,
   input?: unknown,
 ): HobotnicaMcpToolDefinition | null {
-  const name = toolName == null ? null : resolveHobotnicaMcpToolName(toolName);
-  if (name === null || !Object.hasOwn(HOBOTNICA_MCP_TOOLS, name)) return null;
-  const action = asSummaryInput(input)?.action;
-  const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
-  return actionTool !== undefined && Object.hasOwn(HOBOTNICA_MCP_TOOLS, actionTool)
-    ? HOBOTNICA_MCP_TOOLS[actionTool]!
-    : HOBOTNICA_MCP_TOOLS[name]!;
+  const name = resolveHobotnicaMcpToolId(toolName);
+  if (name === null) return null;
+  const args = parseMcpToolInput(input);
+  const action = args?.action;
+  if (typeof action === "string") {
+    const actionTool = Object.hasOwn(ACTION_TOOLS, name) ? ACTION_TOOLS[name]?.(action) : undefined;
+    if (actionTool !== undefined && Object.hasOwn(HOBOTNICA_MCP_TOOLS, actionTool)) {
+      return HOBOTNICA_MCP_TOOLS[actionTool]!;
+    }
+  } else if (name === "hobotnica_thread_configure" && args?.modelSelection === undefined) {
+    return HOBOTNICA_MCP_TOOLS.hobotnica_thread_configuration!;
+  }
+  return HOBOTNICA_MCP_TOOLS[name]!;
+}
+
+function humanizeUnknownMcpTool(toolId: string): string {
+  const cleaned = toolId
+    .replace(/^hobotnica[-_]/iu, "")
+    .replace(/[_-]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return cleaned.length === 0 ? "Tool" : cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export function resolveHobotnicaMcpToolLabel(
+  name: string,
+  input?: unknown,
+  status?: WireOrchestrationV2TurnItemStatus,
+): string | null {
+  const definition = resolveHobotnicaMcpToolDefinition(name, input);
+  if (definition) {
+    const [action, running, completed, detail] = definition.labels;
+    const verb =
+      status === "running" || status === "pending"
+        ? running
+        : status === "completed"
+          ? completed
+          : action;
+    return `${verb} ${detail.replace(/^(?:a|an|the) /u, "")}`;
+  }
+  const parsed = resolveHobotnicaMcpToolName(name);
+  return parsed?.hasExplicitPrefix ? humanizeUnknownMcpTool(parsed.toolId) : null;
 }

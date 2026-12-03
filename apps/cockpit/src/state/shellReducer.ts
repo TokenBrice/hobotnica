@@ -12,6 +12,7 @@ import type {
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { resolveLegacyPullRequestLink } from "./legacyPullRequestLink.ts";
 import { activeOrderTier, compareOrderKey } from "./threadOrder.ts";
 import { parseIsoMs } from "./valueHelpers.ts";
 
@@ -639,27 +640,8 @@ function resolvePrimaryPullRequest(thread: WireOrchestrationV2ThreadShell): {
     const open = links.find((link) => link.snapshot?.state === "open");
     return { primary: open ?? links[0] ?? null, count: links.length };
   }
-  const legacy = thread.linkedPullRequest ?? thread.branchPullRequest ?? null;
-  if (legacy === null) return { primary: null, count: 0 };
-  let host = "unknown";
-  try {
-    host = new URL(legacy.url).hostname.toLowerCase();
-  } catch {
-    host = "unknown";
-  }
-  return {
-    primary: {
-      host,
-      repository: legacy.repository,
-      number: legacy.number,
-      url: legacy.url,
-      source: "manual",
-      linkedAt: thread.updatedAt,
-      snapshot: null,
-      stack: null,
-    },
-    count: 1,
-  };
+  const primary = resolveLegacyPullRequestLink(thread);
+  return { primary, count: primary === null ? 0 : 1 };
 }
 
 export type ThreadCardStatusKind =

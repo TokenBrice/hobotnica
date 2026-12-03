@@ -35,6 +35,7 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 
 import { newClientId } from "../state/cockpitHelpers.ts";
@@ -591,6 +592,60 @@ function ApprovalCard({
   );
 }
 
+function TrayResponseFooter({
+  error,
+  busy,
+  onRetry,
+  onDismiss,
+  dismissLabel = "Dismiss",
+  children,
+}: {
+  readonly error: string | null;
+  readonly busy: boolean;
+  readonly onRetry?: (() => void) | undefined;
+  readonly onDismiss: () => void;
+  readonly dismissLabel?: "Dismiss" | "Decline";
+  readonly children?: ReactNode;
+}) {
+  return (
+    <>
+      {error ? (
+        <p role="alert" className="text-2xs text-[var(--status-failed)]">
+          {error}
+        </p>
+      ) : null}
+      <div
+        className={`flex items-center border-t border-[var(--hairline-subtle)] pt-2 ${children ? "justify-between gap-2" : "gap-1.5"}`}
+      >
+        {onRetry ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onRetry}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
+          >
+            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+            Retry
+          </button>
+        ) : null}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onDismiss}
+          className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors disabled:opacity-50 ${
+            dismissLabel === "Decline"
+              ? "hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)]"
+              : "hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          }`}
+        >
+          {dismissLabel}
+        </button>
+        {children}
+      </div>
+    </>
+  );
+}
+
 function QuestionCard({
   threadId,
   request,
@@ -850,32 +905,12 @@ function QuestionCard({
             ? `Request details unavailable${itemLoadError ? `: ${itemLoadError}` : "."}`
             : fallbackSummary || "Loading question details..."}
         </p>
-        {validationError ? (
-          <p role="alert" className="text-2xs text-[var(--status-failed)]">
-            {validationError}
-          </p>
-        ) : null}
-        <div className="flex items-center gap-1.5 border-t border-[var(--hairline-subtle)] pt-2">
-          {isUnavailable && onRetryLoad ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onRetryLoad}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
-            >
-              <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              Retry
-            </button>
-          ) : null}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleDismiss()}
-            className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-          >
-            Dismiss
-          </button>
-        </div>
+        <TrayResponseFooter
+          error={validationError}
+          busy={busy}
+          onRetry={isUnavailable ? onRetryLoad : undefined}
+          onDismiss={() => void handleDismiss()}
+        />
       </div>
     );
   }
@@ -1130,22 +1165,11 @@ function QuestionCard({
         </div>
       ) : null}
 
-      {validationError ? (
-        <p role="alert" className="text-2xs text-[var(--status-failed)]">
-          {validationError}
-        </p>
-      ) : null}
-
-      <div className="flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-2">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleDismiss()}
-          className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-        >
-          Dismiss
-        </button>
-
+      <TrayResponseFooter
+        error={validationError}
+        busy={busy}
+        onDismiss={() => void handleDismiss()}
+      >
         <div className="flex items-center gap-1.5">
           {safeIndex < questions.length - 1 ? (
             <button
@@ -1172,7 +1196,7 @@ function QuestionCard({
             {busy ? "Sending..." : isMessageMode ? "Send Answer" : "Submit"}
           </button>
         </div>
-      </div>
+      </TrayResponseFooter>
     </form>
   );
 }
@@ -1274,32 +1298,13 @@ function SecretRequestCard({
             ? `Request details unavailable${itemLoadError ? `: ${itemLoadError}` : "."}`
             : "Loading secret request details..."}
         </p>
-        {errorText ? (
-          <p role="alert" className="text-2xs text-[var(--status-failed)]">
-            {errorText}
-          </p>
-        ) : null}
-        <div className="flex items-center gap-1.5 border-t border-[var(--hairline-subtle)] pt-2">
-          {isUnavailable && onRetryLoad ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onRetryLoad}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
-            >
-              <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              Retry
-            </button>
-          ) : null}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleDecline()}
-            className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-50"
-          >
-            Decline
-          </button>
-        </div>
+        <TrayResponseFooter
+          error={errorText}
+          busy={busy}
+          onRetry={isUnavailable ? onRetryLoad : undefined}
+          onDismiss={() => void handleDecline()}
+          dismissLabel="Decline"
+        />
       </div>
     );
   }
@@ -1417,21 +1422,12 @@ function SecretRequestCard({
         <span>Kept in memory only · never saved to browser storage</span>
       </p>
 
-      {errorText ? (
-        <p role="alert" className="text-2xs text-[var(--status-failed)]">
-          {errorText}
-        </p>
-      ) : null}
-
-      <div className="flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-2">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleDecline()}
-          className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-50"
-        >
-          Decline
-        </button>
+      <TrayResponseFooter
+        error={errorText}
+        busy={busy}
+        onDismiss={() => void handleDecline()}
+        dismissLabel="Decline"
+      >
         <button
           type="submit"
           disabled={busy || answer === null}
@@ -1439,7 +1435,7 @@ function SecretRequestCard({
         >
           {busy ? "Saving..." : "Submit"}
         </button>
-      </div>
+      </TrayResponseFooter>
     </form>
   );
 }

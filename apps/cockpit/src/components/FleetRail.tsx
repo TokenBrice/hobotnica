@@ -21,6 +21,7 @@ import {
   type RefObject,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { useTimedFeedback } from "./useTimedFeedback.ts";
 
 import {
   formatCompactTokens,
@@ -119,21 +120,12 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const [cvBusy, setCvBusy] = useState(false);
-  const [cvFeedback, setCvFeedback] = useState<string | null>(null);
+  const { feedback: cvFeedback, showFeedback: showCvFeedback } =
+    useTimedFeedback<string>(CV_FEEDBACK_DURATION_MS);
   const [menuOpen, setMenuOpen] = useState(false);
-  const cvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const menuListRef = useRef<HTMLDivElement | null>(null);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears pending ClaudeVille status feedback timer on unmount
-  useEffect(() => {
-    return () => {
-      if (cvTimerRef.current !== null) {
-        clearTimeout(cvTimerRef.current);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -165,17 +157,6 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const firstOpPending = agent.operatorPendingActions[0] ?? null;
   const awaitingAge =
     firstOpPending !== null ? formatRelativeAge(firstOpPending.awaitingSinceMs) : "";
-
-  const showCvFeedback = (message: string) => {
-    setCvFeedback(message);
-    if (cvTimerRef.current !== null) {
-      clearTimeout(cvTimerRef.current);
-    }
-    cvTimerRef.current = setTimeout(() => {
-      setCvFeedback(null);
-      cvTimerRef.current = null;
-    }, CV_FEEDBACK_DURATION_MS);
-  };
 
   const handleStop = async () => {
     if (stopping) return;

@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import {
   formatCompactTokens,
@@ -322,7 +323,7 @@ export function CouncilCompare({
   const [openOutlineBySeatKey, setOpenOutlineBySeatKey] = useState<
     Readonly<Record<string, boolean>>
   >({});
-  const [copiedDigest, setCopiedDigest] = useState(false);
+  const { copied: copiedDigest, copy } = useCopyFeedback(1_600);
 
   const sectionRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
@@ -687,10 +688,7 @@ export function CouncilCompare({
   const handleCopyDigest = () => {
     const digest = buildCouncilCompareDigest(seats, unresolvedSeatKeys);
     if (!digest) return;
-    void globalThis.navigator?.clipboard?.writeText(digest).then(() => {
-      setCopiedDigest(true);
-      setTimeout(() => setCopiedDigest(false), 1600);
-    });
+    copy(digest);
   };
 
   const handleInsertDigest = () => {

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   resolveHobotnicaMcpToolDefinition,
   resolveHobotnicaMcpToolId,
+  resolveHobotnicaMcpToolLabel,
 } from "./hobotnicaMcpToolPresentation.ts";
 import { KNOWN_HOBOTNICA_TOOLS } from "./mcpIdentity.ts";
 
@@ -82,6 +83,20 @@ describe("hobotnicaMcpToolPresentation", () => {
     expect(resolveHobotnicaMcpToolId(undefined)).toBeNull();
   });
 
+  it("presents Antigravity permission prompts as tool activity", () => {
+    const name = "Run mcp_hobotnica_preview_open?";
+    expect(resolveHobotnicaMcpToolId(name)).toBe("preview_open");
+    expect(resolveHobotnicaMcpToolLabel(name, undefined, "pending")).toBe("Opening preview page");
+  });
+
+  it("humanizes unknown tools with an explicit Hobotnica namespace", () => {
+    expect(resolveHobotnicaMcpToolLabel("@hobotnica/preview_custom_action")).toBe(
+      "Preview custom action",
+    );
+    expect(resolveHobotnicaMcpToolLabel("hobotnica_preview_custom_action")).toBeNull();
+    expect(resolveHobotnicaMcpToolLabel("mcp__other-server__preview_custom_action")).toBeNull();
+  });
+
   it("resolves action-scoped definitions", () => {
     expect(resolveHobotnicaMcpToolDefinition("hobotnica_queue", { action: "reorder" })).toEqual(
       resolveHobotnicaMcpToolDefinition("hobotnica_queue_reorder"),
@@ -89,5 +104,18 @@ describe("hobotnicaMcpToolPresentation", () => {
     expect(
       resolveHobotnicaMcpToolDefinition("hobotnica_thread_transfer", { action: "fork" }),
     ).toEqual(resolveHobotnicaMcpToolDefinition("hobotnica_thread_fork"));
+    expect(
+      resolveHobotnicaMcpToolLabel(
+        "@hobotnica/watch_pull_request",
+        '{"action":"unwatch"}',
+        "completed",
+      ),
+    ).toBe("Stopped watching pull request");
+    expect(resolveHobotnicaMcpToolLabel("hobotnica_thread_configure", "{}", "completed")).toBe(
+      "Read thread configuration",
+    );
+    expect(
+      resolveHobotnicaMcpToolLabel("hobotnica_thread_configure", { modelSelection: {} }, "running"),
+    ).toBe("Updating thread model settings");
   });
 });

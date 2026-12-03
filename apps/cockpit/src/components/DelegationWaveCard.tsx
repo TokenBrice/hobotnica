@@ -45,7 +45,7 @@ import {
 import { selectPendingOperatorActions } from "../state/threadSync.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
-import { resolveDynamicToolDisplayLabel } from "./CommandRow.tsx";
+import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { ModalShell } from "./ModalShell.tsx";
 import { PausedTaskContinue } from "./PausedTaskContinue.tsx";
