@@ -754,7 +754,9 @@ describe("planChecks test selection", () => {
       "apps/server/src/htmlRender/HtmlRender.test.ts",
       ...broadTests["packages/shared"],
     ]);
-    assert.notInclude(vitestArgs(plan), "apps/server/src/git/GitManager.test.ts");
+    assert.isFalse(
+      vitestArgs(plan).some((file) => file.startsWith("apps/server/src/git/GitManager.")),
+    );
   });
 
   it("does not run an unfiltered command for an empty suite", async () => {
