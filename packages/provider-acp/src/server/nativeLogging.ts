@@ -27,30 +27,31 @@ function formatRequestLogPayload(event: AcpSessionRuntime.AcpSessionRequestLogEv
   };
 }
 
-export const makeAcpNativeLoggerFactory = Effect.fn("makeAcpNativeLoggerFactory")(function* () {
+export const makeAcpNativeLoggerFactory = Effect.fn("makeAcpNativeLoggerFactory")(function* (
+  provider: ProviderDriverKind,
+  nativeEventLogger: ProviderEventLoggers.EventNdjsonLogger | undefined,
+) {
   const random = yield* SecureRandom.SecureRandom;
-  return (input: {
-    readonly nativeEventLogger: ProviderEventLoggers.EventNdjsonLogger | undefined;
-    readonly provider: ProviderDriverKind;
-    readonly threadId: ThreadId;
-  }): Pick<AcpSessionRuntime.AcpSessionRuntimeOptions, "requestLogger" | "protocolLogging"> => {
+  return (
+    threadId: ThreadId,
+  ): Pick<AcpSessionRuntime.AcpSessionRuntimeOptions, "requestLogger" | "protocolLogging"> => {
     const writeNativeAcpLog = Effect.fn("AcpNativeLogging.writeNativeAcpLog")(
       function* (logInput: { readonly kind: "request"; readonly payload: unknown }) {
-        if (!input.nativeEventLogger) return;
+        if (!nativeEventLogger) return;
         const observedAt = DateTime.formatIso(yield* DateTime.now);
-        yield* input.nativeEventLogger.write(
+        yield* nativeEventLogger.write(
           {
             observedAt,
             event: {
               id: yield* random.uuidV4(),
               kind: logInput.kind,
-              provider: input.provider,
+              provider,
               createdAt: observedAt,
-              threadId: input.threadId,
+              threadId,
               payload: logInput.payload,
             },
           },
-          input.threadId,
+          threadId,
         );
       },
       Effect.catchCause((cause) =>
@@ -59,8 +60,8 @@ export const makeAcpNativeLoggerFactory = Effect.fn("makeAcpNativeLoggerFactory"
           : Effect.logWarning("Failed to write native ACP event log.", {
               errorTag: causeErrorTag(cause),
               reasonCount: cause.reasons.length,
-              provider: input.provider,
-              threadId: input.threadId,
+              provider,
+              threadId,
             }),
       ),
     );

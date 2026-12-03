@@ -558,7 +558,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
           "callback",
           "ChatGPT registration is incomplete. Start sign-in again.",
         );
-      yield* context.verifying;
+      yield* context.verifying();
       const tokens = yield* exchange(
         new URLSearchParams({
           grant_type: "authorization_code",

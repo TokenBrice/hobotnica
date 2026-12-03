@@ -1,11 +1,11 @@
-import type {
-  BranchNamingOptions,
-  ChatAttachment,
-  ModelSelection,
-  ProjectId,
+import {
+  type BranchNamingOptions,
+  type ChatAttachment,
+  type ModelSelection,
+  type ProjectId,
   TextGenerationError,
 } from "@hobotnica/contracts";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
 import type { ChangeProducer, ThreadTitleForkSource } from "./textGenerationPrompts.ts";
@@ -94,4 +94,15 @@ export interface ProviderTextGeneration {
   readonly generateThreadTitle: (
     input: ThreadTitleGenerationInput,
   ) => Effect.Effect<ThreadTitleGenerationResult, TextGenerationError>;
+}
+
+export function unsupportedTextGeneration(detail: string): ProviderTextGeneration {
+  const unsupported = (operation: keyof ProviderTextGeneration) => () =>
+    Effect.fail(new TextGenerationError({ operation, detail }));
+  return {
+    generateCommitMessage: unsupported("generateCommitMessage"),
+    generatePrContent: unsupported("generatePrContent"),
+    generateBranchName: unsupported("generateBranchName"),
+    generateThreadTitle: unsupported("generateThreadTitle"),
+  };
 }

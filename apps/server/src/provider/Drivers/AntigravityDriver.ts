@@ -146,7 +146,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER);
     const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-    const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
+    const nativeLogging = yield* makeAcpNativeLoggerFactory(DRIVER, loggers.native);
     const settings = { ...config, enabled } satisfies AntigravitySettings;
     const auth: AntigravityAuthConfig = {
       authMethod: settings.authMethod,
@@ -637,12 +637,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
           : Effect.void;
       },
       continuationRequests,
-      nativeLogging: (threadId) =>
-        makeNativeLogger({
-          nativeEventLogger: loggers.native,
-          provider: DRIVER,
-          threadId,
-        }),
+      nativeLogging,
     });
     const textGeneration = yield* makeAntigravityTextGeneration({
       profileDirectory,

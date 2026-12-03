@@ -72,7 +72,7 @@ const makeHarness = Effect.gen(function* () {
         );
         yield* Deferred.succeed(started, undefined);
         yield* Deferred.await(approved);
-        yield* context.verifying;
+        yield* context.verifying();
         yield* Deferred.await(verified);
       }),
     logout: Effect.void,
@@ -205,7 +205,7 @@ it.effect.each([
               Deferred.succeed(received, response).pipe(Effect.asVoid),
             );
             yield* Deferred.await(received);
-            yield* context.verifying;
+            yield* context.verifying();
             return yield* Effect.never;
           }),
         logout: Effect.void,
@@ -492,5 +492,141 @@ it.effect("rebuilding a controller leaves sessions it admitted to their owners",
     );
     yield* Scope.close(scope, Exit.void);
     assert.isFalse(closed);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect.each(["cancel", "delivery failure"] as const)(
+  "settles a claimed browser callback after requester disconnect: %s",
+  (action) =>
+    Effect.gen(function* () {
+      const forwarding = yield* Deferred.make<void>();
+      const authClosed = yield* Deferred.make<void>();
+      const deliveryClosed = yield* Deferred.make<void>();
+      const error = new ProviderSetupError({
+        instanceId,
+        operation: "complete",
+        detail: "The callback failed.",
+      });
+      const finishDelivery = yield* Deferred.make<void, ProviderSetupError>();
+      const controller = yield* ProviderAuthFlow.make({
+        instanceId,
+        methods: Effect.succeed([method]),
+        authenticate: (_, context) =>
+          Effect.gen(function* () {
+            yield* Effect.addFinalizer(() => Deferred.succeed(authClosed, undefined));
+            yield* context.setInteraction(
+              {
+                type: "browser",
+                id: "callback",
+                url: "https://example.com/login",
+                requiresConsent: false,
+                acceptsCallback: true,
+              },
+              undefined,
+              {
+                prepare: (url) =>
+                  url !== "https://example.com/return"
+                    ? Effect.fail(error)
+                    : Effect.succeed(
+                        Deferred.succeed(forwarding, undefined).pipe(
+                          Effect.andThen(Deferred.await(finishDelivery)),
+                          Effect.ensuring(Deferred.succeed(deliveryClosed, undefined)),
+                        ),
+                      ),
+              },
+            );
+            return yield* Effect.never;
+          }),
+        logout: Effect.void,
+      });
+      const phase = (value: ProviderAuthState["phase"]) =>
+        controller.subscribe("owner").pipe(
+          Stream.filter((state) => state.phase === value),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+      const start = yield* controller.start("owner");
+      const input = { flowId: start.flowId!, callbackUrl: "https://example.com/return" };
+      yield* phase("waiting");
+      yield* Effect.flip(controller.complete("owner", { ...input, callbackUrl: "bad" }));
+      const request = yield* controller.complete("owner", input).pipe(Effect.forkChild);
+      yield* Deferred.await(forwarding);
+      yield* Effect.flip(controller.complete("owner", input));
+      yield* Fiber.interrupt(request);
+
+      if (action === "cancel") {
+        assert.equal((yield* controller.cancel("owner", input.flowId)).phase, "cancelled");
+      } else {
+        yield* Deferred.fail(finishDelivery, error);
+        assert.equal((yield* phase("failed")).message, error.detail);
+      }
+      assert.isTrue(yield* Deferred.isDone(deliveryClosed));
+      assert.isTrue(yield* Deferred.isDone(authClosed));
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("admits a configured method and shows its link with the credentials form", () =>
+  Effect.gen(function* () {
+    const url = "https://example.com/login";
+    const interaction: ProviderAuthInteraction = { type: "credentials", id: "code", fields: [] };
+    const controller = yield* ProviderAuthFlow.make({
+      instanceId,
+      methods: Effect.undefined,
+      resolveMethod: () => Effect.succeed("configured"),
+      authenticate: (selected, context) =>
+        context
+          .setInteraction(interaction, undefined, undefined, {
+            authorizationUrl: url,
+            message: selected,
+          })
+          .pipe(Effect.andThen(Effect.never)),
+      logout: Effect.void,
+    });
+    yield* controller.start("owner");
+    const waiting = yield* controller.subscribe("owner").pipe(
+      Stream.filter((state) => state.phase === "waiting"),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+    );
+    assert.isUndefined(waiting.methods);
+    assert.equal(waiting.authorizationUrl, url);
+    assert.deepEqual(waiting.interaction, interaction);
+    assert.equal(waiting.message, "configured");
+    const other = yield* controller
+      .subscribe("other")
+      .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+    assert.isNull(other.interaction);
+    assert.isNull(other.authorizationUrl);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("closing an instance stops owned processes and ends auth subscriptions", () =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const controller = yield* ProviderAuthFlow.make({
+      instanceId,
+      methods: Effect.succeed([method]),
+      authenticate: () => Effect.void,
+      logout: Effect.void,
+      stopSessionsOnClose: true,
+    }).pipe(Scope.provide(scope));
+    const startupClosed = yield* Deferred.make<void>();
+    const processStopped = yield* Deferred.make<void>();
+    const subscribed = yield* Deferred.make<void>();
+    const subscription = yield* controller.subscribe("owner").pipe(
+      Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+      Stream.runDrain,
+      Effect.forkChild,
+    );
+    yield* controller.withAccess(
+      Effect.addFinalizer(() => Deferred.succeed(startupClosed, undefined)),
+      Deferred.succeed(processStopped, undefined).pipe(Effect.asVoid),
+    );
+    yield* Deferred.await(subscribed);
+    yield* Scope.close(scope, Exit.void);
+    assert.isTrue(yield* Deferred.isDone(startupClosed));
+    assert.isTrue(yield* Deferred.isDone(processStopped));
+    yield* Fiber.await(subscription);
+    yield* Effect.flip(controller.withAccess(Effect.void));
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

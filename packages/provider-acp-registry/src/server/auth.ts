@@ -336,7 +336,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
           // Terminal login is a separate invocation. Reconnect after it exits so
           // the ACP process reads the credentials its login command persisted.
           const verifiedRuntime = yield* makeRuntime(resolved.spawn);
-          yield* context.verifying;
+          yield* context.verifying();
           yield* verifiedRuntime
             .start()
             .pipe(
@@ -362,7 +362,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
           }
           // Legacy env_var methods use the secret-backed environment fields in
           // provider settings. Never send their ID to authenticate.
-          yield* context.verifying;
+          yield* context.verifying();
           yield* runtime
             .start()
             .pipe(

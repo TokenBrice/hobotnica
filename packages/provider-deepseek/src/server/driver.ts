@@ -1,4 +1,4 @@
-import { TextGenerationError, type ServerProviderModel } from "@hobotnica/contracts";
+import type { ServerProviderModel } from "@hobotnica/contracts";
 import * as ModelCatalog from "@hobotnica/provider-core/server/ModelCatalog";
 import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
@@ -16,7 +16,7 @@ import {
   haveProviderSnapshotSettingsChanged,
   makeProviderSnapshotSettingsSource,
 } from "@hobotnica/provider-core/server/snapshotSettings";
-import type { ProviderTextGeneration } from "@hobotnica/provider-core/server/textGeneration";
+import { unsupportedTextGeneration } from "@hobotnica/provider-core/server/textGeneration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -47,19 +47,9 @@ const maintenance = makeManualOnlyProviderMaintenanceCapabilities({
   manualCommand: "npm install -g @deepseek-ai/dsh",
 });
 
-const unsupported = (operation: keyof ProviderTextGeneration) => () =>
-  Effect.fail(
-    new TextGenerationError({
-      operation,
-      detail: "DeepSeek does not support background text generation.",
-    }),
-  );
-const textGeneration: ProviderTextGeneration = {
-  generateCommitMessage: unsupported("generateCommitMessage"),
-  generatePrContent: unsupported("generatePrContent"),
-  generateBranchName: unsupported("generateBranchName"),
-  generateThreadTitle: unsupported("generateThreadTitle"),
-};
+const textGeneration = unsupportedTextGeneration(
+  "DeepSeek does not support background text generation.",
+);
 
 const create = Effect.fn("DeepSeekDriver.create")(
   function* (input: ProviderDriverCreateInput<DeepSeekSettings>) {
@@ -81,7 +71,10 @@ const create = Effect.fn("DeepSeekDriver.create")(
     const environment = yield* deepSeekEnvironment(input.environment);
     const command = yield* resolveDeepSeekBinary(config.binaryPath, environment, paths.cwd);
     const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
-    const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
+    const nativeLogging = yield* makeAcpNativeLoggerFactory(
+      driverKind,
+      providerEventLoggers.native,
+    );
     const orchestrationAdapter = yield* makeDeepSeekAdapter({
       instanceId,
       command,
@@ -89,12 +82,7 @@ const create = Effect.fn("DeepSeekDriver.create")(
       location,
       maxSessionsPerProcess: config.maxSessionsPerProcess,
       enableUsagePatchPlugin: config.enableUsagePatchPlugin,
-      nativeLogging: (threadId) =>
-        makeNativeLogger({
-          nativeEventLogger: providerEventLoggers.native,
-          provider: driverKind,
-          threadId,
-        }),
+      nativeLogging,
       onSessionConfigurationUpdate: (options) =>
         SubscriptionRef.update(live, (current) => deepSeekLiveModels(options, current, offline)),
       probedExecutable: Ref.get(executable),

@@ -24,12 +24,11 @@ nodeServicesIt("ACP native logging", (it) => {
         write: (event) => Effect.sync(() => void records.push(event)),
         close: () => Effect.void,
       };
-      const makeLogger = yield* makeAcpNativeLoggerFactory();
-      const logger = makeLogger({
+      const makeLogger = yield* makeAcpNativeLoggerFactory(
+        ProviderDriverKind.make("cursor"),
         nativeEventLogger,
-        provider: ProviderDriverKind.make("cursor"),
-        threadId: ThreadId.make("thread-1"),
-      });
+      );
+      const logger = makeLogger(ThreadId.make("thread-1"));
       const secret = "secret-token-value";
       const requestLogger = logger.requestLogger;
       assert.exists(requestLogger);
@@ -51,16 +50,12 @@ nodeServicesIt("ACP native logging", (it) => {
 
   it.effect("preserves native writer interruption", () =>
     Effect.gen(function* () {
-      const makeLogger = yield* makeAcpNativeLoggerFactory();
-      const logger = makeLogger({
-        nativeEventLogger: {
-          filePath: "/tmp/provider-native.ndjson",
-          write: () => Effect.interrupt,
-          close: () => Effect.void,
-        },
-        provider: ProviderDriverKind.make("cursor"),
-        threadId: ThreadId.make("thread-1"),
+      const makeLogger = yield* makeAcpNativeLoggerFactory(ProviderDriverKind.make("cursor"), {
+        filePath: "/tmp/provider-native.ndjson",
+        write: () => Effect.interrupt,
+        close: () => Effect.void,
       });
+      const logger = makeLogger(ThreadId.make("thread-1"));
       const requestLogger = logger.requestLogger;
       assert.exists(requestLogger);
       if (!requestLogger) return;

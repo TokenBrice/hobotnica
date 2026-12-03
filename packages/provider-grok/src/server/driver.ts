@@ -1,4 +1,3 @@
-import { TextGenerationError } from "@hobotnica/contracts";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
 import {
   defaultProviderContinuationIdentity,
@@ -13,7 +12,7 @@ import {
   haveProviderSnapshotSettingsChanged,
   makeProviderSnapshotSettingsSource,
 } from "@hobotnica/provider-core/server/snapshotSettings";
-import type { ProviderTextGeneration } from "@hobotnica/provider-core/server/textGeneration";
+import { unsupportedTextGeneration } from "@hobotnica/provider-core/server/textGeneration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -32,20 +31,9 @@ const maintenance = makeManualOnlyProviderMaintenanceCapabilities({
   manualCommand: "grok update",
 });
 
-const unsupportedTextGeneration = (operation: keyof ProviderTextGeneration) => () =>
-  Effect.fail(
-    new TextGenerationError({
-      operation,
-      detail: "Grok does not support background text generation.",
-    }),
-  );
-
-const textGeneration: ProviderTextGeneration = {
-  generateCommitMessage: unsupportedTextGeneration("generateCommitMessage"),
-  generatePrContent: unsupportedTextGeneration("generatePrContent"),
-  generateBranchName: unsupportedTextGeneration("generateBranchName"),
-  generateThreadTitle: unsupportedTextGeneration("generateThreadTitle"),
-};
+const textGeneration = unsupportedTextGeneration(
+  "Grok does not support background text generation.",
+);
 
 export type GrokDriverEnv = GrokAdapterV2DriverEnv;
 

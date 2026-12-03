@@ -602,6 +602,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
   it.effect("sign-out closes admission and every process before fresh native logout", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
+      assert.isUndefined(harness.auth.controller.credentialBinding);
+      assert.isUndefined(harness.auth.controller.withAccess);
       const processScope = yield* Scope.make();
       yield* Effect.addFinalizer(() => Scope.close(processScope, Exit.void));
       const stop = Effect.gen(function* () {
