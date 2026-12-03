@@ -1,18 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import {
-  diffFileSection,
-  parseDiffFilePaths,
-  parseDiffFileRevisions,
-} from "./diffFileRevisions.ts";
+import { diffFileSection, parseDiffFilePaths } from "./diffFileRevisions.ts";
 
 function patchOf(...lines: ReadonlyArray<string>): string {
   return `${lines.join("\n")}\n`;
 }
 
-describe("parseDiffFileRevisions", () => {
-  it("reads the head id of a changed file off its index line", () => {
-    const revisions = parseDiffFileRevisions(
+describe("parseDiffFilePaths", () => {
+  it("reads both paths of a changed file", () => {
+    const paths = parseDiffFilePaths(
       patchOf(
         "diff --git a/src/a.ts b/src/a.ts",
         "index 7f2aa0ab6..b4a2a7c9a 100644",
@@ -24,11 +20,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["src/a.ts", "b4a2a7c9a"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "src/a.ts", newPath: "src/a.ts" }]);
   });
 
-  it("names a deletion by the path it had, which is the one still on screen", () => {
-    const revisions = parseDiffFileRevisions(
+  it("names a deletion by its old path", () => {
+    const paths = parseDiffFilePaths(
       patchOf(
         "diff --git a/gone.ts b/gone.ts",
         "deleted file mode 100644",
@@ -40,11 +36,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["gone.ts", "0000000"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "gone.ts", newPath: null }]);
   });
 
-  it("names a rename by where it moved to", () => {
-    const revisions = parseDiffFileRevisions(
+  it("reads both paths of a modified rename", () => {
+    const paths = parseDiffFilePaths(
       patchOf(
         "diff --git a/old.ts b/new.ts",
         "similarity index 90%",
@@ -59,11 +55,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["new.ts", "3333333"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "old.ts", newPath: "new.ts" }]);
   });
 
-  it("names a rename that changed nothing, which states no paths of its own", () => {
-    const revisions = parseDiffFileRevisions(
+  it("reads both paths of a rename without file headers", () => {
+    const paths = parseDiffFilePaths(
       patchOf(
         "diff --git a/old.ts b/new.ts",
         "similarity index 100%",
@@ -73,11 +69,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["new.ts", "2222222"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "old.ts", newPath: "new.ts" }]);
   });
 
-  it("keeps a leading U+FEFF in a quoted rename's revision key", () => {
-    const revisions = parseDiffFileRevisions(
+  it("keeps a leading U+FEFF in a quoted rename's path", () => {
+    const paths = parseDiffFilePaths(
       patchOf(
         'diff --git a/old.txt "b/\\357\\273\\277note.txt"',
         "similarity index 100%",
@@ -87,11 +83,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["\uFEFFnote.txt", "2222222"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "old.txt", newPath: "\uFEFFnote.txt" }]);
   });
 
-  it("leaves out a file Bitbucket excluded, which it gives no index line for", () => {
-    const revisions = parseDiffFileRevisions(
+  it("reads paths even when an entry has no index line", () => {
+    const paths = parseDiffFilePaths(
       patchOf(
         "diff --git a/package.json b/package.json",
         "index 7f2aa0ab6..b4a2a7c9a 100644",
@@ -105,11 +101,14 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["package.json", "b4a2a7c9a"]]);
+    assert.deepStrictEqual(paths, [
+      { oldPath: "package.json", newPath: "package.json" },
+      { oldPath: "yarn.lock", newPath: "yarn.lock" },
+    ]);
   });
 
   it("stops reading headers at the first hunk, so content cannot pose as one", () => {
-    const revisions = parseDiffFileRevisions(
+    const paths = parseDiffFilePaths(
       patchOf(
         "diff --git a/notes.md b/notes.md",
         "index aaaaaaa..bbbbbbb 100644",
@@ -122,11 +121,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["notes.md", "bbbbbbb"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "notes.md", newPath: "notes.md" }]);
   });
 
   it("splits a header whose paths contain the separator, by the sides agreeing", () => {
-    const revisions = parseDiffFileRevisions(
+    const paths = parseDiffFilePaths(
       patchOf(
         "diff --git a/one b/two.ts b/one b/two.ts",
         "index eeeeeee..fffffff 100644",
@@ -134,11 +133,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["one b/two.ts", "fffffff"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "one b/two.ts", newPath: "one b/two.ts" }]);
   });
 
   it("reads a name git had to quote, here one holding a tab", () => {
-    const revisions = parseDiffFileRevisions(
+    const paths = parseDiffFilePaths(
       patchOf(
         'diff --git "a/we\\tird.ts" "b/we\\tird.ts"',
         "index 4444444..5555555 100644",
@@ -150,11 +149,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["we\tird.ts", "5555555"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "we\tird.ts", newPath: "we\tird.ts" }]);
   });
 
   it("rejoins the octal bytes git writes for a name outside ASCII", () => {
-    const revisions = parseDiffFileRevisions(
+    const paths = parseDiffFilePaths(
       patchOf(
         'diff --git "a/caf\\303\\251/r\\303\\251sum\\303\\251.ts" "b/caf\\303\\251/r\\303\\251sum\\303\\251.ts"',
         "index 6666666..7777777 100644",
@@ -162,11 +161,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["café/résumé.ts", "7777777"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "café/résumé.ts", newPath: "café/résumé.ts" }]);
   });
 
   it("splits a rename header where git quoted only the side that needed it", () => {
-    const revisions = parseDiffFileRevisions(
+    const paths = parseDiffFilePaths(
       patchOf(
         'diff --git a/old.ts "b/new\\tname.ts"',
         "similarity index 90%",
@@ -181,11 +180,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["new\tname.ts", "9999999"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "old.ts", newPath: "new\tname.ts" }]);
   });
 
   it("keeps a character from outside the basic plane that git left unescaped", () => {
-    const revisions = parseDiffFileRevisions(
+    const paths = parseDiffFilePaths(
       patchOf(
         'diff --git "a/we\\tird-\u{1f680}.ts" "b/we\\tird-\u{1f680}.ts"',
         "index aaaaaaa..bbbbbbb 100644",
@@ -193,11 +192,13 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["we\tird-\u{1f680}.ts", "bbbbbbb"]]);
+    assert.deepStrictEqual(paths, [
+      { oldPath: "we\tird-\u{1f680}.ts", newPath: "we\tird-\u{1f680}.ts" },
+    ]);
   });
 
   it("drops the tab git ends a name holding a space with", () => {
-    const revisions = parseDiffFileRevisions(
+    const paths = parseDiffFilePaths(
       patchOf(
         "diff --git a/with space.txt b/with space.txt",
         "index 1111111..6178079 100644",
@@ -209,11 +210,11 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["with space.txt", "6178079"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "with space.txt", newPath: "with space.txt" }]);
   });
 
   it("drops the timestamp other producers of the format write past that tab", () => {
-    const revisions = parseDiffFileRevisions(
+    const paths = parseDiffFilePaths(
       patchOf(
         "diff --git a/stamped.ts b/stamped.ts",
         "index 4444444..5555555 100644",
@@ -225,11 +226,9 @@ describe("parseDiffFileRevisions", () => {
       ),
     );
 
-    assert.deepStrictEqual([...revisions], [["stamped.ts", "5555555"]]);
+    assert.deepStrictEqual(paths, [{ oldPath: "stamped.ts", newPath: "stamped.ts" }]);
   });
-});
 
-describe("parseDiffFilePaths", () => {
   it("names both sides of each file, with no side for an added or deleted one", () => {
     const paths = parseDiffFilePaths(
       [

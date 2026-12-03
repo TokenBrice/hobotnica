@@ -1,13 +1,8 @@
-import {
-  GitCommandError,
-  type OrchestrationV2ThreadShell,
-  type ProjectId,
-} from "@hobotnica/contracts";
+import { type OrchestrationV2ThreadShell, type ProjectId } from "@hobotnica/contracts";
 import { normalizeProjectPathForComparison } from "@hobotnica/shared/path";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
-import * as GitWorkflowService from "./GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 
@@ -30,15 +25,6 @@ export function busyThreadsInCheckout<T extends CheckoutThread>(input: {
         ? input.projectIds.has(thread.projectId)
         : checkoutPaths.has(normalizeProjectPathForComparison(thread.worktreePath))),
   );
-}
-
-function describeBusyCheckout(titles: ReadonlyArray<string>): string {
-  const quoted = titles.map((title) => `'${title}'`);
-  const names =
-    quoted.length <= 2
-      ? quoted.join(" and ")
-      : `${quoted.slice(0, 2).join(", ")} and ${quoted.length - 2} more`;
-  return `${names} ${quoted.length === 1 ? "is" : "are"} still working in this checkout. Wait for ${quoted.length === 1 ? "it" : "them"} to finish, or use a worktree for a separate branch.`;
 }
 
 export const findBusyCheckoutThreads = Effect.fn("sharedCheckoutGuard.findBusyCheckoutThreads")(
@@ -101,20 +87,3 @@ export const findBusyCheckoutThreads = Effect.fn("sharedCheckoutGuard.findBusyCh
     return [...new Map(busy.map((thread) => [thread.id, thread])).values()];
   },
 );
-
-/** Switching a shared checkout's ref moves every thread working in it, mid-turn included. */
-export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutIdle")(function* (
-  operation: string,
-  cwd: string,
-) {
-  const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
-  const busy = yield* findBusyCheckoutThreads(cwd, gitWorkflow.repositoryRoot);
-  const titles = busy.map((thread) => thread.title);
-  if (titles.length === 0) return;
-  return yield* new GitCommandError({
-    operation,
-    command: "git checkout",
-    cwd,
-    detail: describeBusyCheckout(titles),
-  });
-});

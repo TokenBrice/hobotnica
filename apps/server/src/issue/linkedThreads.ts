@@ -12,7 +12,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 const decodeLinkedThreads = Schema.decodeUnknownEffect(IssueLinkedThreadsResult);
 
-/** The threads an issue is linked to; the rows and filters `linkedThreads` uses for pull requests. */
 export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
   function* (key: ThreadIssueKey) {
     const sql = yield* SqlClient.SqlClient;

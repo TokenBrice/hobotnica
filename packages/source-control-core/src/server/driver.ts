@@ -31,7 +31,7 @@ export interface SourceControlMediaRequest {
   readonly repository?: string;
 }
 
-/** The server side of a definition's `credentials.appSignIn`. */
+/** The driver operations for signing in through a forge app. */
 export interface SourceControlSignIn {
   /** Replaces any sign-in already pending for `host`; the driver finishes it on its own. */
   readonly start: (

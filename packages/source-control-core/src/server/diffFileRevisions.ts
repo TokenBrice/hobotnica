@@ -10,8 +10,6 @@ const QUOTE = '"';
 interface Entry {
   oldPath: string | null;
   newPath: string | null;
-  deleted: boolean;
-  revision: string | null;
   /** After the first hunk, content can resemble file headers. */
   inBody: boolean;
 }
@@ -63,23 +61,13 @@ function headerPaths(rest: string): readonly [string | null, string | null] {
   return chosen === undefined ? [null, null] : [rest.slice(2, chosen), rest.slice(chosen + 3)];
 }
 
-function headRevision(rest: string): string | null {
-  const gap = rest.indexOf("..");
-  if (gap === -1) return null;
-  const after = rest.slice(gap + 2);
-  const end = after.indexOf(" ");
-  const head = end === -1 ? after : after.slice(0, end);
-  return head.length === 0 ? null : head;
-}
-
 function parseEntries(patch: string): ReadonlyArray<Omit<Entry, "inBody">> {
   const entries: Array<Omit<Entry, "inBody">> = [];
   let entry: Entry | null = null;
 
   const close = () => {
     if (entry === null) return;
-    const { inBody: _inBody, ...closed } = entry;
-    entries.push(closed);
+    entries.push({ oldPath: entry.oldPath, newPath: entry.newPath });
     entry = null;
   };
 
@@ -87,16 +75,12 @@ function parseEntries(patch: string): ReadonlyArray<Omit<Entry, "inBody">> {
     if (line.startsWith(ENTRY)) {
       close();
       const [oldPath, newPath] = headerPaths(line.slice(ENTRY.length));
-      entry = { oldPath, newPath, deleted: false, revision: null, inBody: false };
+      entry = { oldPath, newPath, inBody: false };
       continue;
     }
     if (entry === null || entry.inBody) continue;
     if (line.startsWith("@@")) {
       entry.inBody = true;
-    } else if (line.startsWith("index ")) {
-      entry.revision = headRevision(line.slice("index ".length));
-    } else if (line.startsWith("deleted file mode")) {
-      entry.deleted = true;
     } else if (line.startsWith("rename from ")) {
       entry.oldPath = unquoteGitPatchPath(line.slice("rename from ".length));
     } else if (line.startsWith("rename to ")) {
@@ -104,25 +88,11 @@ function parseEntries(patch: string): ReadonlyArray<Omit<Entry, "inBody">> {
     } else if (line.startsWith("--- ")) {
       entry.oldPath = sidePath(line.slice(4), "a/");
     } else if (line.startsWith("+++ ")) {
-      const side = sidePath(line.slice(4), "b/");
-      entry.newPath = side;
-      if (side === null) entry.deleted = true;
+      entry.newPath = sidePath(line.slice(4), "b/");
     }
   }
   close();
   return entries;
-}
-
-/** Head blob IDs by head path (old path for deletions); omit files without index lines. */
-export function parseDiffFileRevisions(patch: string): ReadonlyMap<string, string> {
-  const revisions = new Map<string, string>();
-  for (const entry of parseEntries(patch)) {
-    const path = entry.deleted ? entry.oldPath : (entry.newPath ?? entry.oldPath);
-    if (path !== null && path.length > 0 && entry.revision !== null) {
-      revisions.set(path, entry.revision);
-    }
-  }
-  return revisions;
 }
 
 export function parseDiffFilePaths(

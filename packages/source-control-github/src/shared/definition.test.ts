@@ -1,4 +1,4 @@
-import { recognizeRemoteWith } from "@hobotnica/source-control-core/shared/definition";
+import { parseGitRemoteHost } from "@hobotnica/source-control-core/shared/definition";
 import { describe, expect, it } from "vite-plus/test";
 
 import { definition } from "./definition.ts";
@@ -81,19 +81,6 @@ describe("GitHub change request URLs", () => {
       expect(definition.changeRequestUrl({ host, repository, number })).toBeNull();
     }
   });
-
-  it("turns GitHub's shared issue route into a pull request candidate", () => {
-    const candidate = (url: string) =>
-      definition.changeRequestUrlFromReferenceAutolink(new URL(url));
-    expect(candidate("https://github.com/pingdotgg/t3code/issues/8600#issuecomment-1")).toBe(
-      "https://github.com/pingdotgg/t3code/pull/8600#issuecomment-1",
-    );
-    expect(candidate("https://code.github.example.com/acme/web/issues/42")).toBe(
-      "https://code.github.example.com/acme/web/pull/42",
-    );
-    expect(candidate("https://github.com/pingdotgg/t3code/issues/not-a-number")).toBeNull();
-    expect(candidate("https://code.example.test/acme/web/issues/42")).toBeNull();
-  });
 });
 
 describe("GitHub CLI commands", () => {
@@ -105,16 +92,11 @@ describe("GitHub CLI commands", () => {
   });
 });
 
-describe("GitHub repository pages", () => {
-  it("leaves the tree route on other hosts to them", () => {
-    expect(
-      definition.repositoryUrlFromPage?.(new URL("https://scm.example.test/o/r/tree/main")),
-    ).toBeNull();
-  });
-});
-
 describe("GitHub remotes", () => {
-  const recognize = (url: string) => recognizeRemoteWith(definition, url);
+  const recognize = (url: string) => {
+    const remote = parseGitRemoteHost(url);
+    return remote === null ? null : definition.recognizeRemote(remote);
+  };
 
   it("recognises github.com, ghe.com subdomains and hosts with a github label", () => {
     expect(recognize("deploy@github.com:owner/repo.git")).toEqual({
@@ -193,20 +175,5 @@ describe("GitHub media URLs", () => {
     ]) {
       expect(media(url), url).toBeNull();
     }
-  });
-
-  it("addresses a committed file at a full SHA as immutable credentialed media", () => {
-    const sha = "0123456789abcdef0123456789abcdef01234567";
-    const rawFileUrl = (repositoryUrl: string, path: string, revision = sha) =>
-      definition.rawFileUrl?.({ repositoryUrl, sha: revision, path }) ?? null;
-    const url = rawFileUrl("https://github.com/owner/repo", "docs/a #1?.png");
-    expect(url).toBe(`https://github.com/owner/repo/raw/${sha}/docs/a%20%231%3F.png`);
-    expect(media(url ?? "")).toEqual({
-      fetchUrl: `https://raw.githubusercontent.com/owner/repo/${sha}/docs/a%20%231%3F.png`,
-      fileName: "a #1?.png",
-      immutable: true,
-    });
-    expect(rawFileUrl("https://github.com/owner/repo", "a.png", "main")).toBeNull();
-    expect(rawFileUrl("https://github.example.com/owner/repo", "a.png")).toBeNull();
   });
 });

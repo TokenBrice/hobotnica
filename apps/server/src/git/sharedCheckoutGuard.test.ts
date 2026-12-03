@@ -1,18 +1,10 @@
 import { ProjectId, ThreadId } from "@hobotnica/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as NodePath from "@effect/platform-node/NodePath";
 
-import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as ProjectService from "../project/ProjectService.ts";
-import * as GitWorkflowService from "./GitWorkflowService.ts";
-import { assertCheckoutIdle, busyThreadsInCheckout } from "./sharedCheckoutGuard.ts";
+import { busyThreadsInCheckout } from "./sharedCheckoutGuard.ts";
 
 const projectId = ProjectId.make("project-a");
 const otherProjectId = ProjectId.make("project-b");
-const nestedProjectId = ProjectId.make("project-nested");
-const childRepositoryProjectId = ProjectId.make("project-child-repository");
 
 const thread = (
   title: string,
@@ -20,10 +12,8 @@ const thread = (
     readonly projectId?: ProjectId;
     readonly worktreePath?: string | null;
     readonly activityRunStatus?: "preparing" | "starting" | "running" | "waiting" | null;
-    readonly archived?: boolean;
   } = {},
 ) => ({
-  archived: overrides.archived ?? false,
   id: ThreadId.make(title),
   title,
   projectId: overrides.projectId ?? projectId,
@@ -72,137 +62,4 @@ describe("busyThreadsInCheckout", () => {
       }),
     ).toEqual([busy]);
   });
-});
-
-describe("assertCheckoutIdle", () => {
-  const guardLayer = (input: {
-    readonly repositoryRoot: string;
-    readonly threads: ReadonlyArray<ReturnType<typeof thread>>;
-    readonly failWorktreeLookup?: boolean;
-    readonly windows?: boolean;
-  }) =>
-    Layer.mergeAll(
-      input.windows ? NodePath.layerWin32 : NodePath.layerPosix,
-      Layer.mock(GitWorkflowService.GitWorkflowService)({
-        repositoryRoot: (cwd) =>
-          Effect.succeed(
-            cwd.endsWith("/child") ? `${input.repositoryRoot}/child` : input.repositoryRoot,
-          ),
-      }),
-      Layer.mock(ProjectService.ProjectService)({
-        snapshot: Effect.succeed({
-          projects: [
-            { id: projectId, workspaceRoot: input.repositoryRoot },
-            {
-              id: nestedProjectId,
-              workspaceRoot: input.windows ? "c:/repo/packages\\app" : "/repo/packages/app",
-            },
-            { id: childRepositoryProjectId, workspaceRoot: `${input.repositoryRoot}/child` },
-            { id: otherProjectId, workspaceRoot: "/other" },
-          ],
-        } as never),
-      }),
-      Layer.mock(ThreadManagementService.ThreadManagementService)({
-        getShellSnapshot: (options) =>
-          options?.worktreePath !== undefined && input.failWorktreeLookup
-            ? Effect.fail("worktree lookup failed" as never)
-            : Effect.succeed(
-                (() => {
-                  const matching = input.threads.filter(
-                    (candidate) =>
-                      (options?.projectId === undefined ||
-                        candidate.projectId === options.projectId) &&
-                      (options?.worktreePath === undefined ||
-                        candidate.worktreePath === options.worktreePath),
-                  );
-                  return {
-                    threads: matching.filter((candidate) => !candidate.archived),
-                    archivedThreads: matching.filter((candidate) => candidate.archived),
-                  } as never;
-                })(),
-              ),
-      }),
-    );
-
-  it.effect("refuses a switch from a subdirectory of a busy checkout", () =>
-    Effect.gen(function* () {
-      const error = yield* assertCheckoutIdle("test", "/repo/src").pipe(
-        Effect.flip,
-        Effect.provide(guardLayer({ repositoryRoot: "/repo", threads: [thread("local running")] })),
-      );
-      expect(error.detail).toContain("'local running'");
-    }),
-  );
-
-  it.effect("keeps a busy thread when another lookup fails", () =>
-    Effect.gen(function* () {
-      const error = yield* assertCheckoutIdle("test", "/repo").pipe(
-        Effect.flip,
-        Effect.provide(
-          guardLayer({
-            repositoryRoot: "/repo",
-            threads: [thread("local running")],
-            failWorktreeLookup: true,
-          }),
-        ),
-      );
-      expect(error.detail).toContain("'local running'");
-    }),
-  );
-
-  it.effect("refuses a switch while a nested project or archived thread is working", () =>
-    Effect.gen(function* () {
-      const error = yield* assertCheckoutIdle("test", "/repo").pipe(
-        Effect.flip,
-        Effect.provide(
-          guardLayer({
-            repositoryRoot: "/repo",
-            threads: [
-              thread("nested running", { projectId: nestedProjectId }),
-              thread("archived running", { archived: true }),
-              thread("other running", { projectId: otherProjectId }),
-              thread("child repository running", { projectId: childRepositoryProjectId }),
-            ],
-          }),
-        ),
-      );
-      // Exactly these two: a third busy thread would read "and 1 more".
-      expect(error.detail).toMatch(
-        /^'(nested|archived) running' and '(nested|archived) running' are still working/,
-      );
-    }),
-  );
-
-  it.effect(
-    "finds Windows subdirectories with mixed separators and excludes nested repositories",
-    () =>
-      Effect.gen(function* () {
-        const repositoryRoot = "C:\\repo";
-        const error = yield* assertCheckoutIdle("test", repositoryRoot).pipe(
-          Effect.flip,
-          Effect.provide(
-            guardLayer({
-              repositoryRoot,
-              windows: true,
-              threads: [
-                thread("nested running", { projectId: nestedProjectId }),
-                thread("child repository running", { projectId: childRepositoryProjectId }),
-              ],
-            }),
-          ),
-        );
-        expect(error.detail).toMatch(/^'nested running' is still working/);
-      }),
-  );
-
-  it.effect("allows a switch when no thread is working", () =>
-    assertCheckoutIdle("test", "/repo").pipe(
-      Effect.provide(
-        guardLayer({
-          repositoryRoot: "/repo",
-          threads: [thread("local idle", { activityRunStatus: null })],
-        }),
-      ),
-    ),
-  );
 });
