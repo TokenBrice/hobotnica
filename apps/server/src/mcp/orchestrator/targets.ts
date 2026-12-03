@@ -49,15 +49,10 @@ interface ResolvedTarget {
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
 }
 
-/**
- * Large catalogs (OpenCode, Cursor, Pi) can list hundreds of models, so agents
- * get a short list by default and search for the rest. These providers have
- * small official catalogs, so all their current models are listed.
- */
+// Providers with small official catalogs list all their current models.
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set([
   "codex",
   "claudeAgent",
-  "muse",
   "grok",
   "deepseek",
 ]);

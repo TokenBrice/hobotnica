@@ -334,35 +334,6 @@ export function homebrewOwnershipFromCommandPath(
   };
 }
 
-const HomebrewInfoResponse = Schema.Struct({
-  formulae: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        versions: Schema.optional(Schema.Struct({ stable: Schema.optional(Schema.String) })),
-      }),
-    ),
-  ),
-  casks: Schema.optional(Schema.Array(Schema.Struct({ version: Schema.optional(Schema.String) }))),
-});
-
-const decodeHomebrewInfo = Schema.decodeUnknownOption(Schema.fromJsonString(HomebrewInfoResponse));
-
-export function parseHomebrewLatestVersion(
-  infoJson: string,
-  ownership: HomebrewOwnership,
-): string | null {
-  const decoded = decodeHomebrewInfo(infoJson);
-  if (Option.isNone(decoded)) {
-    return null;
-  }
-  const raw =
-    ownership.kind === "formula"
-      ? decoded.value.formulae?.[0]?.versions?.stable
-      : decoded.value.casks?.[0]?.version?.split(",", 1)[0];
-  const version = nonEmptyString(raw);
-  return version === "latest" ? null : version;
-}
-
 const runProbe = Effect.fn("runProbe")(function* (
   command: string,
   args: ReadonlyArray<string>,

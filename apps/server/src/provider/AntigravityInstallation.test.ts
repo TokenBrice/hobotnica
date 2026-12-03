@@ -50,7 +50,7 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
     readonly baseDir?: string;
     readonly path?: string;
     readonly previous?: boolean;
-    readonly manifest?: Effect.Effect<ModelManifest.ModelManifestData>;
+    readonly manifest?: ModelManifest.ModelManifestData;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -88,11 +88,7 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
     baseDir,
   }).pipe(
     Effect.provideService(ModelManifest.ModelManifest, {
-      current: options.manifest ?? Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
-      refresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
-      forceRefresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
-      refreshOnDemand: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
-      refreshInBackground: Effect.void,
+      current: options.manifest ?? ModelManifest.BUNDLED_MODEL_MANIFEST,
     }),
     Effect.provideService(HostProcess.Platform, hostPlatform),
     Effect.provideService(HostProcess.Architecture, arch),
@@ -187,7 +183,7 @@ it.layer(NodeServices.layer)("AntigravityInstallation (offline)", (it) => {
     Effect.gen(function* () {
       const { installation } = yield* makeHarness({
         previous: true,
-        manifest: Effect.succeed({
+        manifest: {
           ...ModelManifest.BUNDLED_MODEL_MANIFEST,
           compatibility: [
             {
@@ -196,7 +192,7 @@ it.layer(NodeServices.layer)("AntigravityInstallation (offline)", (it) => {
               ranges: [{ range: "<=1.5.5", status: "broken" }],
             },
           ],
-        } as ModelManifest.ModelManifestData),
+        },
       });
       const error = yield* installation.resolve().pipe(Effect.flip);
       expect(error.operation).toBe("resolve");

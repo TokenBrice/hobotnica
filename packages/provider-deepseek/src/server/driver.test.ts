@@ -39,7 +39,6 @@ const catalogLayer = Layer.succeed(ModelCatalog.ModelCatalog, {
       },
     ],
   }),
-  refreshInBackground: Effect.void,
 });
 const layerTest = Layer.merge(layerDriverTest(), catalogLayer);
 

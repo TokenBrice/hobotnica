@@ -30,13 +30,9 @@ const mergeProviderModels = (
 const BUILT_IN_DRIVER_ORDER: ReadonlyArray<string> = [
   "codex",
   "claudeAgent",
-  "cursor",
   "grok",
   "deepseek",
-  "opencode",
   "antigravity",
-  "fx",
-  "kiro",
 ];
 
 const driverRank = (driver: string): number => {

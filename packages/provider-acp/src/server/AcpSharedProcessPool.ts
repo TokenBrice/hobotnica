@@ -107,7 +107,9 @@ interface LeaseInput {
 }
 
 export interface PooledAcpSessionLease {
-  readonly client: Client;
+  readonly client: Omit<Client, "agent"> & {
+    readonly agent: Omit<Client["agent"], "listSessions">;
+  };
   readonly beginPromptUsage?: NonNullable<AcpPoolSideband["beginPromptUsage"]>;
   readonly retire: (error: Errors.AcpError) => Effect.Effect<void>;
   readonly closeSession: (
@@ -1271,7 +1273,7 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
               ),
             );
 
-        const pooledClient: Client = {
+        const pooledClient: PooledAcpSessionLease["client"] = {
           raw: { notifications: Stream.empty, request: unsupported, notify: unsupported },
           agent: {
             initialize: () => initialize,
@@ -1297,7 +1299,6 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
             setSessionMode: bound(client.agent.setSessionMode),
             setSessionModel: bound(client.agent.setSessionModel),
             loadSession: unsupported,
-            listSessions: unsupported,
             forkSession: unsupported,
             deleteSession: unsupported,
             listProviders: unsupported,

@@ -241,7 +241,7 @@ export function makeAcpSessionOperations(
               .restartRuntimeAfterTeardownIfRequired(threadInput.providerThread.appThreadId)
               .pipe(Effect.tapError(() => restorePreviousItemIdentity));
             if ((yield* Ref.get(activeSessionId)) !== sessionId || restartAfterInterrupt) {
-              yield* Ref.set(snapshot, emptySnapshotState());
+              if (snapshot !== undefined) yield* Ref.set(snapshot, emptySnapshotState());
               const activated = yield* ctx.ops
                 .activateSession(sessionId, threadInput.providerThread.appThreadId)
                 .pipe(Effect.tapError(() => restorePreviousItemIdentity));

@@ -32,13 +32,13 @@ export const layer = Layer.effect(
     // Optional like the services above; without it the bundled policy still applies.
     const manifest = yield* Effect.serviceOption(ModelManifest.ModelManifest);
     const currentManifest = Option.match(manifest, {
-      onNone: () => Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+      onNone: () => ModelManifest.BUNDLED_MODEL_MANIFEST,
       onSome: (service) => service.current,
     });
     return ProviderHost.ProviderHost.of({
-      compatibility: Effect.fn("ProviderHost.compatibility")(function* (driver, version) {
-        return ModelManifest.providerCompatibility(yield* currentManifest, driver, version);
-      }),
+      compatibility: Effect.fn("ProviderHost.compatibility")((driver, version) =>
+        Effect.succeed(ModelManifest.providerCompatibility(currentManifest, driver, version)),
+      ),
       paths: {
         cwd: config.cwd,
         baseDir: config.baseDir,

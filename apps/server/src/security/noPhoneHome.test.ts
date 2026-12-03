@@ -3,6 +3,8 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ProviderDriverKind } from "@hobotnica/contracts";
+import * as ModelCatalog from "@hobotnica/provider-core/server/ModelCatalog";
 import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -247,43 +249,45 @@ describe("zero-phone-home audit", () => {
     },
   );
 
-  it.effect(
-    "ModelManifest.layerBundledOnly and ProviderLatestVersions make zero HTTP calls",
-    () => {
-      let httpCalls = 0;
-      const trapHttp = Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make(() => {
-          httpCalls += 1;
-          return Effect.die("Offline layers must never make HTTP calls");
+  it.effect("the bundled model catalog and ProviderLatestVersions make zero HTTP calls", () => {
+    let httpCalls = 0;
+    const trapHttp = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => {
+        httpCalls += 1;
+        return Effect.die("Offline layers must never make HTTP calls");
+      }),
+    );
+
+    return Effect.gen(function* () {
+      const catalog = yield* ModelCatalog.ModelCatalog;
+      const codex = ProviderDriverKind.make("codex");
+      const models = (yield* catalog.current(codex))?.models;
+      expect(models?.length).toBeGreaterThan(0);
+      expect(catalog.bundled(codex)?.models.map(({ slug }) => slug)).toEqual(
+        models?.map(({ slug }) => slug),
+      );
+
+      const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
+      let lookupExecuted = false;
+      const version = yield* latestVersions.cached(
+        "@openai/codex",
+        Effect.sync(() => {
+          lookupExecuted = true;
+          return "9.9.9";
         }),
       );
-
-      return Effect.gen(function* () {
-        const manifest = yield* ModelManifest.ModelManifest;
-        expect(yield* manifest.current).toEqual(ModelManifest.BUNDLED_MODEL_MANIFEST);
-        expect(yield* manifest.refresh).toEqual(ModelManifest.BUNDLED_MODEL_MANIFEST);
-        expect(yield* manifest.forceRefresh).toEqual(ModelManifest.BUNDLED_MODEL_MANIFEST);
-        expect(yield* manifest.refreshOnDemand).toEqual(ModelManifest.BUNDLED_MODEL_MANIFEST);
-        yield* manifest.refreshInBackground;
-
-        const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
-        let lookupExecuted = false;
-        const version = yield* latestVersions.cached(
-          "@openai/codex",
-          Effect.sync(() => {
-            lookupExecuted = true;
-            return "9.9.9";
-          }),
-        );
-        expect(version).toBeNull();
-        expect(lookupExecuted).toBe(false);
-        expect(httpCalls).toBe(0);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(ModelManifest.layerBundledOnly, ProviderLatestVersions.layer, trapHttp),
+      expect(version).toBeNull();
+      expect(lookupExecuted).toBe(false);
+      expect(httpCalls).toBe(0);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ModelManifest.layerModelCatalog.pipe(Layer.provide(ModelManifest.layerBundledOnly)),
+          ProviderLatestVersions.layer,
+          trapHttp,
         ),
-      );
-    },
-  );
+      ),
+    );
+  });
 });

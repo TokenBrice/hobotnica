@@ -100,10 +100,10 @@ several logical ACP sessions share one agent process. DeepSeek is its only user 
 ## Model manifest
 
 The bundled [`model-manifest.json`](../../apps/server/src/provider/model-manifest.json) provides
-offline model metadata (Hobotnica enforces zero phone-home to remote manifest hosts). Declare
-broken-version minimums in the manifest policy rather than as driver constants. Test catalog and
-adapter semantics with synthetic model names so adding a model never requires duplicating config in
-tests.
+model metadata and CLI compatibility policy. The manifest is validated and loaded locally, and its
+metadata changes with Hobotnica releases. Explicit model refreshes still probe provider drivers.
+Declare broken-version minimums in the manifest policy. Test catalog and adapter semantics with
+synthetic model names.
 
 ## Cross-provider traps and testing
 

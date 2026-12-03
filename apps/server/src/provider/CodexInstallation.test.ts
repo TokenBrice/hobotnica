@@ -66,7 +66,7 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
       readonly versionFails?: boolean;
     };
     readonly managedVersion?: string;
-    readonly manifest?: Effect.Effect<ModelManifest.ModelManifestData>;
+    readonly manifest?: ModelManifest.ModelManifestData;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -88,11 +88,7 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   }
   const installation = yield* CodexInstallation.makeCodexInstallation({ baseDir }).pipe(
     Effect.provideService(ModelManifest.ModelManifest, {
-      current: input.manifest ?? Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
-      refresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
-      forceRefresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
-      refreshOnDemand: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
-      refreshInBackground: Effect.void,
+      current: input.manifest ?? ModelManifest.BUNDLED_MODEL_MANIFEST,
     }),
     Effect.provideService(HostProcess.Platform, hostPlatform),
     Effect.provideService(HostProcess.Architecture, "x64"),

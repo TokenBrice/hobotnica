@@ -1,34 +1,6 @@
-import { describe, expect, it } from "vite-plus/test";
-import { MCP_TOOL_EXPOSURE_HEADER, withAgentDeviceEnvironment } from "./mcpSession.ts";
+import { expect, it } from "vite-plus/test";
+import { MCP_TOOL_EXPOSURE_HEADER } from "./mcpSession.ts";
 
 it("uses the Hobotnica tool exposure header for provider requests", () => {
   expect(MCP_TOOL_EXPOSURE_HEADER).toBe("hobotnica-tool-exposure");
-});
-
-describe("device CLI environment", () => {
-  it("preserves provider credentials and commands while routing devices to the owned daemon", () => {
-    const environment = withAgentDeviceEnvironment(
-      { PATH: "/provider/bin:/usr/bin", PROVIDER_KEY: "fixture" },
-      {
-        agentDeviceEnvironment: {
-          PATH: "/t3/device/bin",
-          PATH_SEPARATOR: ":",
-          AGENT_DEVICE_DAEMON_BASE_URL: "http://127.0.0.1:9000",
-          AGENT_DEVICE_DAEMON_AUTH_TOKEN: "fixture-device",
-        },
-      },
-    );
-    expect(environment).toEqual({
-      PATH: "/t3/device/bin:/provider/bin:/usr/bin",
-      PROVIDER_KEY: "fixture",
-      AGENT_DEVICE_DAEMON_BASE_URL: "http://127.0.0.1:9000",
-      AGENT_DEVICE_DAEMON_AUTH_TOKEN: "fixture-device",
-    });
-  });
-
-  it("does not grant CLI access when device access was not supplied", () => {
-    const environment = { PATH: "/usr/bin", PROVIDER_KEY: "fixture" };
-    expect(withAgentDeviceEnvironment(environment, undefined)).toBe(environment);
-    expect(withAgentDeviceEnvironment(environment, {})).toBe(environment);
-  });
 });

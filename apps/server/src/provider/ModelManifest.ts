@@ -142,25 +142,11 @@ export function resolveProviderCatalog(
 export class ModelManifest extends Context.Service<
   ModelManifest,
   {
-    readonly current: Effect.Effect<ModelManifestData>;
-    readonly refresh: Effect.Effect<ModelManifestData>;
-    readonly forceRefresh: Effect.Effect<ModelManifestData>;
-    readonly refreshOnDemand: Effect.Effect<ModelManifestData>;
-    readonly refreshInBackground: Effect.Effect<void>;
+    readonly current: ModelManifestData;
   }
 >()("hobotnica/provider/ModelManifest") {}
 
-const BundledOnlyModelManifest: ModelManifest["Service"] = {
-  current: Effect.succeed(BUNDLED_MODEL_MANIFEST),
-  refresh: Effect.succeed(BUNDLED_MODEL_MANIFEST),
-  forceRefresh: Effect.succeed(BUNDLED_MODEL_MANIFEST),
-  refreshOnDemand: Effect.succeed(BUNDLED_MODEL_MANIFEST),
-  refreshInBackground: Effect.void,
-};
-
-export const layerBundledOnly = Layer.succeed(ModelManifest, BundledOnlyModelManifest);
-
-export const make = Effect.succeed(ModelManifest.of(BundledOnlyModelManifest));
+export const layerBundledOnly = Layer.succeed(ModelManifest, { current: BUNDLED_MODEL_MANIFEST });
 
 export const layerTest = Layer.suspend(() =>
   layerModelCatalog.pipe(Layer.provideMerge(layerBundledOnly)),
@@ -172,13 +158,11 @@ export const layerModelCatalog = Layer.effect(
     const manifest = yield* ModelManifest;
     return ModelCatalog.ModelCatalog.of({
       current: Effect.fn("ModelCatalog.current")(function* (driverKind: ProviderDriverKind) {
-        const data = yield* manifest.current;
         const nowMs = yield* Clock.currentTimeMillis;
-        return resolveProviderCatalog(data, driverKind, nowMs) ?? undefined;
+        return resolveProviderCatalog(manifest.current, driverKind, nowMs) ?? undefined;
       }),
       bundled: (driverKind) =>
         resolveProviderCatalog(BUNDLED_MODEL_MANIFEST, driverKind) ?? undefined,
-      refreshInBackground: manifest.refreshInBackground,
     });
   }),
 );

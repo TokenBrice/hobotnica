@@ -10,11 +10,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
-import {
-  capabilityQuotaHeadroom,
-  providerQuotaBlockedUntil,
-  selectQuotaFailoverCandidates,
-} from "./QuotaRoutingService.ts";
+import { capabilityQuotaHeadroom, selectQuotaFailoverCandidates } from "./QuotaRoutingService.ts";
 import { providerRuntimeMode } from "./RuntimePolicy.ts";
 
 const codex = ProviderInstanceId.make("codex");
@@ -113,104 +109,6 @@ it("reports only numeric headroom from quota telemetry", () => {
       remainingPercent: 81,
       modelBlocks: [{ model: "model", blockedUntil: reset }],
     },
-  );
-});
-
-it("reports an exhausted OpenCode Go window only for Go models", () => {
-  const model = "opencode-go/big-pickle";
-  const openCode = provider(ProviderInstanceId.make("opencode"), 0, {
-    driver: ProviderDriverKind.make("opencode"),
-    usageLimits: {
-      checkedAt: start,
-      windows: [
-        { id: "go_weekly", kind: "weekly", label: "Go", usedPercent: 100, resetsAt: reset },
-      ],
-    },
-  });
-  assert.deepEqual(
-    capabilityQuotaHeadroom(openCode, [model, "other/big-pickle"], Date.parse(start)),
-    { modelBlocks: [{ model, blockedUntil: reset }] },
-  );
-});
-
-it("reports a Cursor-wide block only when neither split allowance has headroom", () => {
-  const blocked = (apiUsed: number) =>
-    providerQuotaBlockedUntil(
-      provider(ProviderInstanceId.make("cursor"), 100, {
-        driver: ProviderDriverKind.make("cursor"),
-        usageLimits: {
-          checkedAt: start,
-          windows: [
-            ...(apiUsed === 100
-              ? []
-              : [
-                  {
-                    id: "totalPercentUsed",
-                    kind: "monthly" as const,
-                    label: "Total",
-                    usedPercent: 100,
-                    resetsAt: reset,
-                  },
-                ]),
-            {
-              id: "autoPercentUsed",
-              kind: "monthly",
-              label: "Cursor",
-              usedPercent: 100,
-              resetsAt: reset,
-            },
-            { id: "apiPercentUsed", kind: "monthly", label: "API", usedPercent: apiUsed },
-          ],
-        },
-      }),
-      Date.parse(start),
-    );
-  assert.equal(blocked(100), reset);
-  assert.isUndefined(blocked(20));
-});
-
-it("reports Cursor split allowances per model in capabilities", () => {
-  const split = (autoUsed: number, apiUsed: number) =>
-    provider(ProviderInstanceId.make("cursor"), 0, {
-      driver: ProviderDriverKind.make("cursor"),
-      usageLimits: {
-        checkedAt: start,
-        windows: [
-          {
-            id: "autoPercentUsed",
-            kind: "monthly",
-            label: "Cursor",
-            usedPercent: autoUsed,
-            resetsAt: reset,
-          },
-          {
-            id: "apiPercentUsed",
-            kind: "monthly",
-            label: "API",
-            usedPercent: apiUsed,
-            resetsAt: reset,
-          },
-        ],
-      },
-    });
-  assert.deepEqual(
-    capabilityQuotaHeadroom(split(20, 100), ["composer-1", "claude-sonnet-4-6"], Date.parse(start)),
-    {
-      remainingPercent: 80,
-      modelBlocks: [{ model: "claude-sonnet-4-6", blockedUntil: reset }],
-    },
-  );
-  assert.deepEqual(
-    capabilityQuotaHeadroom(
-      split(100, 100),
-      ["composer-1", "claude-sonnet-4-6"],
-      Date.parse(start),
-    ),
-    { remainingPercent: 0 },
-  );
-  assert.deepEqual(
-    capabilityQuotaHeadroom(split(100, 20), ["composer-1", "claude-sonnet-4-6"], Date.parse(start)),
-    { remainingPercent: 80 },
   );
 });
 

@@ -21,8 +21,6 @@ import {
   applicableUsageWindows,
   collectLimitAccounts,
   collectLimitPools,
-  cursorProviderBlockedUntil,
-  exhaustedUsageWindow,
   resolveProviderQuotaBuckets,
   usageHeadroom,
 } from "../lib/usageLimits.ts";
@@ -104,47 +102,28 @@ export function capabilityQuotaHeadroom(
           (window) => window.resetsAt === undefined || Date.parse(window.resetsAt) > now,
         );
   const general = currentWindows();
-  const cursorSplit =
-    provider.driver === "cursor"
-      ? general.filter(({ id }) => id === "autoPercentUsed" || id === "apiPercentUsed")
-      : [];
   const remainingPercent = limits?.zeroSpendCap
     ? 0
-    : cursorSplit.length > 0
-      ? Math.max(...cursorSplit.map(({ usedPercent }) => 100 - usedPercent))
-      : general.length === 0
-        ? undefined
-        : Math.min(...general.map(({ usedPercent }) => 100 - usedPercent));
-  const providerBlocked = providerQuotaBlockedUntil(provider, now) !== undefined;
+    : general.length === 0
+      ? undefined
+      : Math.min(...general.map(({ usedPercent }) => 100 - usedPercent));
   const modelBlocks =
     limits === undefined || limits.unavailable || limits.lastProbeFailed || limits.zeroSpendCap
       ? []
-      : provider.driver === "cursor"
-        ? providerBlocked
-          ? []
-          : models.flatMap((model) => {
-              const blocked = exhaustedUsageWindow(provider, now, model);
-              if (blocked === undefined) return [];
-              const blockedUntil =
-                blocked.resetsAt === undefined
-                  ? null
-                  : DateTime.formatIso(DateTime.makeUnsafe(Date.parse(blocked.resetsAt)));
-              return [{ model, blockedUntil }];
-            })
-        : models.flatMap((model) => {
-            const blocks = currentWindows(model).filter(
-              (window) => window.usedPercent >= 100 && !general.includes(window),
-            );
-            if (blocks.length === 0) return [];
-            const blockedUntil = blocks.some(({ resetsAt }) => resetsAt === undefined)
-              ? null
-              : DateTime.formatIso(
-                  DateTime.makeUnsafe(
-                    Math.max(...blocks.map(({ resetsAt }) => Date.parse(resetsAt!))),
-                  ),
-                );
-            return [{ model, blockedUntil }];
-          });
+      : models.flatMap((model) => {
+          const blocks = currentWindows(model).filter(
+            (window) => window.usedPercent >= 100 && !general.includes(window),
+          );
+          if (blocks.length === 0) return [];
+          const blockedUntil = blocks.some(({ resetsAt }) => resetsAt === undefined)
+            ? null
+            : DateTime.formatIso(
+                DateTime.makeUnsafe(
+                  Math.max(...blocks.map(({ resetsAt }) => Date.parse(resetsAt!))),
+                ),
+              );
+          return [{ model, blockedUntil }];
+        });
   return {
     ...(remainingPercent === undefined ? {} : { remainingPercent }),
     ...(modelBlocks.length === 0 ? {} : { modelBlocks }),
@@ -155,7 +134,6 @@ export function providerQuotaBlockedUntil(provider: ServerProvider, now: number)
   const limits = provider.usageLimits;
   if (!limits || limits.unavailable || limits.lastProbeFailed) return undefined;
   if (limits.zeroSpendCap) return null;
-  if (provider.driver === "cursor") return cursorProviderBlockedUntil(limits.windows, now);
   let latestReset: number | undefined;
   for (const window of applicableUsageWindows(provider)) {
     if (window.usedPercent < 100) continue;

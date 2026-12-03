@@ -282,8 +282,6 @@ export class AcpSessionRuntime extends Context.Service<
     readonly drainEvents: Effect.Effect<void>;
     readonly getModeState: Effect.Effect<AcpSessionModeState | undefined>;
     readonly getConfigOptions: Effect.Effect<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>;
-    /** The current configuration options, then each later change. */
-    readonly configOptionChanges: Stream.Stream<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>;
     readonly loadSession: (
       sessionId: string,
       options?: AcpSessionActivationOptions,
@@ -297,9 +295,6 @@ export class AcpSessionRuntime extends Context.Service<
       options?: AcpSessionActivationOptions,
       meta?: NonNullable<EffectAcpSchema.ForkSessionRequest["_meta"]>,
     ) => Effect.Effect<AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>;
-    readonly listSessions: (
-      cursor?: string,
-    ) => Effect.Effect<EffectAcpSchema.ListSessionsResponse, EffectAcpErrors.AcpError>;
     readonly closeSession: (
       sessionId?: string,
     ) => Effect.Effect<EffectAcpSchema.CloseSessionResponse, EffectAcpErrors.AcpError>;
@@ -1714,7 +1709,6 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     drainEvents,
     getModeState: Ref.get(modeStateRef),
     getConfigOptions: SubscriptionRef.get(configOptionsRef),
-    configOptionChanges: SubscriptionRef.changes(configOptionsRef),
     loadSession: (sessionId, activationOptions) =>
       start.pipe(
         Effect.flatMap((started) => {
@@ -1766,25 +1760,6 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
         }),
         Effect.flatMap((response) => adoptSession(response.sessionId, response)),
       ),
-    listSessions: (cursor) => {
-      const requestPayload = {
-        cwd: options.cwd,
-        ...(cursor === undefined ? {} : { cursor }),
-      } satisfies EffectAcpSchema.ListSessionsRequest;
-      return initialize.pipe(
-        Effect.filterOrFail(
-          (initialized) => initialized.agentCapabilities?.sessionCapabilities?.list != null,
-          () =>
-            new EffectAcpErrors.AcpRequestError({
-              code: -32601,
-              errorMessage: "ACP agent does not advertise session/list support",
-            }),
-        ),
-        Effect.andThen(
-          runLoggedRequest("session/list", requestPayload, acp.agent.listSessions(requestPayload)),
-        ),
-      );
-    },
     closeSession:
       pooled?.closeSession ??
       ((sessionId) =>

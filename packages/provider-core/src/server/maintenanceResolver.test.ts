@@ -28,7 +28,6 @@ import {
   makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
   npmGlobalPrefixFromCommandPath,
-  parseHomebrewLatestVersion,
   resolveLatestProviderVersion,
   resolvePackageManagedProviderMaintenance,
   resolveProviderMaintenanceCapabilitiesEffect,
@@ -1118,19 +1117,6 @@ it.layer(
         });
       }),
   );
-
-  it("reads the stable formula version from brew info", () => {
-    const info = JSON.stringify({ formulae: [{ versions: { stable: "2.1.5" } }] });
-    const formula = { kind: "formula", name: "claude-code", prefix: "/opt/homebrew" } as const;
-    expect(parseHomebrewLatestVersion(info, formula)).toBe("2.1.5");
-    expect(parseHomebrewLatestVersion("not json", formula)).toBeNull();
-  });
-
-  it("treats Homebrew's latest cask version as unknown", () => {
-    const info = JSON.stringify({ casks: [{ version: "latest" }] });
-    const cask = { kind: "cask", name: "package-tool", prefix: "/opt/homebrew" } as const;
-    expect(parseHomebrewLatestVersion(info, cask)).toBeNull();
-  });
 
   it.effect.skipIf(windowsHost)(
     "disables one-click updates for explicit custom binary paths it cannot safely map",

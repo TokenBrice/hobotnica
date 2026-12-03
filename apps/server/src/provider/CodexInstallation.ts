@@ -212,9 +212,9 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     return yield* fromDirectory(directory, version, record.target);
   });
 
-  const compatibility = Effect.fn("CodexInstallation.compatibility")(function* (version: string) {
-    return ModelManifest.providerCompatibility(yield* manifestService.current, DRIVER, version);
-  });
+  const compatibility = Effect.fn("CodexInstallation.compatibility")((version: string) =>
+    Effect.succeed(ModelManifest.providerCompatibility(manifestService.current, DRIVER, version)),
+  );
 
   const resolveManaged = Effect.fn("CodexInstallation.resolveManaged")(
     function* () {

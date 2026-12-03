@@ -11,12 +11,14 @@ export function makeAcpSnapshotOps(ctx: AcpSessionContext) {
   const { snapshot } = ctx.state;
 
   const rememberSnapshotMessage = (message: OrchestrationV2ConversationMessage) =>
-    Ref.update(snapshot, (current) => {
-      const key = String(message.id);
-      if (!current.messages.has(key)) current.order.push(key);
-      current.messages.set(key, message);
-      return current;
-    });
+    snapshot === undefined
+      ? Effect.void
+      : Ref.update(snapshot, (current) => {
+          const key = String(message.id);
+          if (!current.messages.has(key)) current.order.push(key);
+          current.messages.set(key, message);
+          return current;
+        });
   return { rememberSnapshotMessage } satisfies Pick<AcpOps, "rememberSnapshotMessage">;
 }
 
@@ -33,7 +35,7 @@ export function makeAcpLoadedHistoryOps(ctx: AcpSessionContext) {
       text: string,
       replace = false,
     ) {
-      if (text.length === 0 && !replace) return;
+      if (snapshot === undefined || (text.length === 0 && !replace)) return;
       const now = yield* DateTime.now;
       yield* Ref.update(snapshot, (current) => {
         const update = notification.update;
@@ -113,7 +115,11 @@ export function makeAcpLoadedHistoryOps(ctx: AcpSessionContext) {
           );
         }
       }
-      if (lateBackgroundMutations.length === 0 && !acpIsMonitorChatter(text)) {
+      if (
+        snapshot !== undefined &&
+        lateBackgroundMutations.length === 0 &&
+        !acpIsMonitorChatter(text)
+      ) {
         yield* appendLoadedHistory(
           notification,
           update.sessionUpdate === "user_message_chunk"
@@ -129,7 +135,7 @@ export function makeAcpLoadedHistoryOps(ctx: AcpSessionContext) {
       update.sessionUpdate === "agent_message" ||
       update.sessionUpdate === "agent_thought"
     ) {
-      if (update.content === undefined) return;
+      if (snapshot === undefined || update.content === undefined) return;
       const text = (update.content ?? [])
         .flatMap((content) => {
           const display = acpContentBlockDisplayText(content);
@@ -153,6 +159,7 @@ export function makeAcpLoadedHistoryOps(ctx: AcpSessionContext) {
       update.sessionUpdate === "plan_update" ||
       update.sessionUpdate === "plan_removed"
     ) {
+      if (snapshot === undefined) return;
       yield* Ref.update(snapshot, (current) => ({
         ...current,
         loadingRole: null,

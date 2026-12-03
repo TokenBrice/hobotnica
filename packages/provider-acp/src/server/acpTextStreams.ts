@@ -118,7 +118,9 @@ export function makeAcpTextStreamOps(ctx: AcpSessionContext) {
                 streaming: !completed,
               },
       });
-      if (completed) yield* ctx.ops.rememberSnapshotMessage(message);
+      if (completed && ctx.state.snapshot !== undefined) {
+        yield* ctx.ops.rememberSnapshotMessage(message);
+      }
       return;
     }
     yield* ctx.ops.emitProviderEvent({

@@ -707,26 +707,27 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext, steersWithPrompt: 
         driver,
         providerThread: activeProviderThread,
       });
-      yield* ctx.ops.rememberSnapshotMessage({
-        createdBy: turnInput.message.createdBy,
-        creationSource: turnInput.message.creationSource,
-        ...(turnInput.message.scheduledTaskId === undefined
-          ? {}
-          : { scheduledTaskId: turnInput.message.scheduledTaskId }),
-        ...(turnInput.message.senderThreadId === undefined
-          ? {}
-          : { senderThreadId: turnInput.message.senderThreadId }),
-        id: turnInput.message.messageId,
-        threadId: turnInput.threadId,
-        runId: turnInput.runId,
-        nodeId: turnInput.rootNodeId,
-        role: "user",
-        text: turnInput.message.text,
-        attachments: [...turnInput.message.attachments],
-        streaming: false,
-        createdAt: startedAt,
-        updatedAt: startedAt,
-      });
+      if (ctx.state.snapshot !== undefined)
+        yield* ctx.ops.rememberSnapshotMessage({
+          createdBy: turnInput.message.createdBy,
+          creationSource: turnInput.message.creationSource,
+          ...(turnInput.message.scheduledTaskId === undefined
+            ? {}
+            : { scheduledTaskId: turnInput.message.scheduledTaskId }),
+          ...(turnInput.message.senderThreadId === undefined
+            ? {}
+            : { senderThreadId: turnInput.message.senderThreadId }),
+          id: turnInput.message.messageId,
+          threadId: turnInput.threadId,
+          runId: turnInput.runId,
+          nodeId: turnInput.rootNodeId,
+          role: "user",
+          text: turnInput.message.text,
+          attachments: [...turnInput.message.attachments],
+          streaming: false,
+          createdAt: startedAt,
+          updatedAt: startedAt,
+        });
       const attached = ctx.cell.turnAttached;
       ctx.cell.turnAttached = yield* Deferred.make<boolean>();
       yield* Deferred.succeed(attached, true);

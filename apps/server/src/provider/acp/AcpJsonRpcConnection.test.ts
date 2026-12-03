@@ -1073,21 +1073,17 @@ describe("AcpSessionRuntime", () => {
     ),
   );
 
-  it.effect("supports negotiated ACP session list, fork, resume, and close methods", () => {
+  it.effect("supports negotiated ACP session fork, resume, and close methods", () => {
     const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
     return Effect.gen(function* () {
       const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
       const started = yield* runtime.start();
       expect(started.initializeResult.agentCapabilities?.sessionCapabilities).toMatchObject({
-        list: {},
         fork: {},
         resume: {},
         close: {},
       });
       expect(started.initializeResult.agentCapabilities?.auth).toMatchObject({ logout: {} });
-
-      const listed = yield* runtime.listSessions();
-      expect(listed.sessions.map((session) => session.sessionId)).toEqual(["mock-session-1"]);
 
       const forked = yield* runtime.forkSession(started.sessionId);
       expect(forked.sessionId).toBe("mock-session-1-fork");
@@ -1106,13 +1102,7 @@ describe("AcpSessionRuntime", () => {
       expect(
         requestEvents.filter((event) => event.status === "started").map((event) => event.method),
       ).toEqual(
-        expect.arrayContaining([
-          "session/list",
-          "session/fork",
-          "session/resume",
-          "session/close",
-          "logout",
-        ]),
+        expect.arrayContaining(["session/fork", "session/resume", "session/close", "logout"]),
       );
       // Omitted roots clear an agent's stored ones, so every activation resends them.
       for (const method of ["session/new", "session/fork", "session/resume"]) {
@@ -1157,12 +1147,6 @@ describe("AcpSessionRuntime", () => {
     Effect.gen(function* () {
       const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
       yield* runtime.start();
-
-      const listError = yield* runtime.listSessions().pipe(Effect.flip);
-      expect(listError._tag).toBe("AcpRequestError");
-      if (listError._tag === "AcpRequestError") {
-        expect(listError.code).toBe(-32000);
-      }
 
       const forkError = yield* runtime.forkSession("mock-session-1").pipe(Effect.flip);
       expect(forkError._tag).toBe("AcpRequestError");

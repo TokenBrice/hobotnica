@@ -375,7 +375,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     yield* Ref.set(deliveredAppContext, new Map());
     yield* Ref.set(compactionMarkers, new Map());
     yield* Ref.set(completedCompactionIds, new Set());
-    yield* Ref.set(snapshot, emptySnapshotState());
+    if (snapshot !== undefined) yield* Ref.set(snapshot, emptySnapshotState());
     yield* continuationPermit.withPermit(
       Effect.gen(function* () {
         yield* Ref.update(continuationGeneration, (value) => value + 1);
@@ -420,7 +420,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     yield* Ref.set(deliveredAppContext, new Map());
     yield* Ref.set(compactionMarkers, new Map());
     yield* Ref.set(completedCompactionIds, new Set());
-    yield* Ref.set(snapshot, emptySnapshotState());
+    if (snapshot !== undefined) yield* Ref.set(snapshot, emptySnapshotState());
     return true;
   });
   return {

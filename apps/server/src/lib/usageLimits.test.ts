@@ -13,7 +13,6 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   exhaustedUsageWindow,
-  usageHeadroom,
 } from "./usageLimits.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
@@ -66,12 +65,7 @@ describe("exhausted usage windows", () => {
     ).toBeDefined();
   });
   it.each([
-    ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
-    ["cursor", ["autoPercentUsed"], "composer-2.5", false, undefined, undefined],
-    ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
-    ["opencode", ["go_weekly"], "opencode/big-pickle", false, undefined, undefined],
-    ["opencode", ["go_weekly"], "opencode-go/big-pickle", true, undefined, undefined],
     ["opencode", ["budget_model"], "opencode/other", false, ["opencode/limited"], undefined],
     ["opencode", ["budget_model"], "opencode/limited", true, ["opencode/limited"], undefined],
     [
@@ -136,15 +130,6 @@ describe("exhausted usage windows", () => {
       expect(exhaustedUsageWindow(snapshot, now, model) !== undefined).toBe(usesFallback);
     },
   );
-});
-
-it("requires a relevant Cursor allowance to confirm headroom", () => {
-  const cursor = provider({
-    driver: ProviderDriverKind.make("cursor"),
-    usageLimits: { checkedAt: window.resetsAt, windows: [{ ...window, id: "autoPercentUsed" }] },
-  });
-  expect(usageHeadroom(cursor, now, "claude-opus-5-5")).toBe("unknown");
-  expect(usageHeadroom(cursor, now, "composer-2.5")).toBe("available");
 });
 
 describe("pools", () => {

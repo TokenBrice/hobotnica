@@ -79,28 +79,27 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
               return new ProviderAdapterRegistryLookupError({ instanceId });
             const adapter = instance.orchestrationAdapter;
             const auth = instance.auth;
-            const refuseBroken = Effect.fnUntraced(function* (snapshot: ServerProvider) {
-              return snapshot.version
+            const refuseBroken = (snapshot: ServerProvider) =>
+              snapshot.version
                 ? brokenRuntimeError({
                     instanceId,
                     name: snapshot.displayName ?? instance.displayName ?? adapter.driver,
                     version: snapshot.version,
                     advisory: ModelManifest.providerCompatibility(
-                      yield* manifest.current,
+                      manifest.current,
                       adapter.driver,
                       snapshot.version,
                     ),
                   })
                 : undefined;
-            });
             return Effect.succeed({
               ...adapter,
               openSession: (input) => {
                 const open = Effect.gen(function* () {
                   if (!adapter.checksVersionAtHandshake) {
-                    let refused = yield* refuseBroken(yield* instance.snapshot.getSnapshot);
+                    let refused = refuseBroken(yield* instance.snapshot.getSnapshot);
                     // The last probe may predate an update, so look again before refusing.
-                    if (refused) refused = yield* refuseBroken(yield* instance.snapshot.refresh);
+                    if (refused) refused = refuseBroken(yield* instance.snapshot.refresh);
                     if (refused) return yield* refused;
                   }
                   if (!auth) return yield* adapter.openSession(input);

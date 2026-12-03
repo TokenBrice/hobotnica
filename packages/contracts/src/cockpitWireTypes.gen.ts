@@ -5169,7 +5169,6 @@ export interface WireServerRefreshProvidersInput {
   readonly cwd?: string;
   readonly fresh?: boolean;
   readonly refreshModels?: boolean;
-  readonly modelCatalogOnly?: boolean;
   readonly workspaceSnapshotsOnDemand?: boolean;
   readonly usageLimitsCommand?: boolean;
   readonly providerCatalogsOnDemand?: boolean;

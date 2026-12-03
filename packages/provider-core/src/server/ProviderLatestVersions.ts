@@ -11,14 +11,12 @@ export class ProviderLatestVersions extends Context.Service<
       options?: { readonly fresh?: boolean },
     ) => Effect.Effect<string | null, E, R>;
     readonly invalidate: (key: string) => Effect.Effect<void>;
-    readonly invalidateAll: Effect.Effect<void>;
   }
 >()("@hobotnica/provider-core/server/ProviderLatestVersions") {}
 
 const OfflineProviderLatestVersions: ProviderLatestVersions["Service"] = {
   cached: () => Effect.succeed(null),
   invalidate: () => Effect.void,
-  invalidateAll: Effect.void,
 };
 
 export const make = (

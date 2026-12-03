@@ -12,8 +12,6 @@ import {
   type UsageLimitSourceSnapshots,
 } from "@hobotnica/contracts";
 
-import * as DateTime from "effect/DateTime";
-
 import { isLocalLoopbackHost, isWildcardHost } from "@hobotnica/shared/hostClassification";
 
 const MINUTE = 60_000;
@@ -28,47 +26,13 @@ export function applicableUsageWindows(provider: ServerProvider | undefined, mod
       (window.modelIds === undefined || (model !== undefined && window.modelIds.includes(model))) &&
       (window.providerIds === undefined ||
         (model !== undefined && window.providerIds.includes(model.split("/")[0] ?? ""))) &&
-      (!hasCodexPlanWindows || window.id !== "individual") &&
-      (provider?.driver !== "opencode" ||
-        !window.id.startsWith("go_") ||
-        model?.startsWith("opencode-go/")),
+      (!hasCodexPlanWindows || window.id !== "individual"),
   );
 }
-
-const isCursorAutoModel = (model: string) => /^(auto|default|grok|composer)/.test(model);
 
 function isExhausted(window: ServerProviderUsageWindow, now: number) {
   const reset = Date.parse(window.resetsAt ?? "");
   return window.usedPercent >= 100 && (!Number.isFinite(reset) || reset > now);
-}
-
-function cursorExhaustedAllowances(exhausted: readonly ServerProviderUsageWindow[]) {
-  const auto = exhausted.find(({ id }) => id === "autoPercentUsed");
-  const api = exhausted.find(({ id }) => id === "apiPercentUsed");
-  return auto && api ? ([auto, api] as const) : undefined;
-}
-
-export function cursorProviderBlockedUntil(
-  windows: readonly ServerProviderUsageWindow[],
-  now: number,
-) {
-  const unscoped = windows.filter(
-    ({ modelIds, providerIds }) => modelIds === undefined && providerIds === undefined,
-  );
-  const exhausted = unscoped.filter((window) => isExhausted(window, now));
-  const hasSplitAllowances = unscoped.some(
-    ({ id }) => id === "autoPercentUsed" || id === "apiPercentUsed",
-  );
-  const blocked = hasSplitAllowances
-    ? cursorExhaustedAllowances(exhausted)
-    : exhausted.filter(({ id }) => id === "totalPercentUsed");
-  if (!blocked?.length) return undefined;
-  // Either allowance resetting lets Cursor's own models run again.
-  const resets = blocked.flatMap(({ resetsAt }) => {
-    const reset = Date.parse(resetsAt ?? "");
-    return Number.isFinite(reset) ? [reset] : [];
-  });
-  return resets.length === 0 ? null : DateTime.formatIso(DateTime.makeUnsafe(Math.min(...resets)));
 }
 
 export function exhaustedUsageWindow(
@@ -80,28 +44,14 @@ export function exhaustedUsageWindow(
     model === undefined
       ? (provider?.usageLimits?.windows ?? [])
       : applicableUsageWindows(provider, model);
-  const exhausted = windows.filter((window) => isExhausted(window, now));
-  if (provider?.driver === "cursor" && model !== undefined) {
-    return isCursorAutoModel(model)
-      ? cursorExhaustedAllowances(exhausted)?.[1]
-      : exhausted.find(({ id }) => id === "apiPercentUsed");
-  }
-  return exhausted[0];
+  return windows.find((window) => isExhausted(window, now));
 }
 
 export function usageHeadroom(provider: ServerProvider, now: number, model: string) {
   const limits = provider.usageLimits;
   if (!limits || limits.unavailable || limits.lastProbeFailed) return "unknown";
   if (limits.zeroSpendCap || exhaustedUsageWindow(provider, now, model)) return "exhausted";
-  const applicable = applicableUsageWindows(provider, model);
-  const windows =
-    provider.driver === "cursor"
-      ? applicable.filter(
-          (window) =>
-            window.id === "apiPercentUsed" ||
-            (isCursorAutoModel(model) && window.id === "autoPercentUsed"),
-        )
-      : applicable;
+  const windows = applicableUsageWindows(provider, model);
   return windows.some((window) => window.usedPercent < 100) &&
     windows.every((window) => window.resetsAt === undefined || Date.parse(window.resetsAt) > now)
     ? "available"

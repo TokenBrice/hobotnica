@@ -4,7 +4,6 @@ import * as ModelCatalog from "@hobotnica/provider-core/server/ModelCatalog";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient } from "effect/http";
 
 import * as ModelManifest from "./ModelManifest.ts";
 
@@ -50,7 +49,7 @@ describe("resolveProviderCatalog", () => {
     assert.strictEqual(catalog?.models[1]?.badge, undefined);
   });
 
-  it.effect("expires badges when rereading a cached manifest without a refresh", () => {
+  it.effect("expires badges when rereading the static catalog", () => {
     const manifest: ModelManifest.ModelManifestData = {
       version: 1,
       currentModels: {},
@@ -79,11 +78,7 @@ describe("resolveProviderCatalog", () => {
         ModelManifest.layerModelCatalog.pipe(
           Layer.provide(
             Layer.succeed(ModelManifest.ModelManifest, {
-              current: Effect.succeed(manifest),
-              refresh: Effect.die("Catalog reads must not refresh the manifest"),
-              forceRefresh: Effect.die("Catalog reads must not refresh the manifest"),
-              refreshOnDemand: Effect.die("Catalog reads must not refresh the manifest"),
-              refreshInBackground: Effect.die("Catalog reads must not refresh the manifest"),
+              current: manifest,
             }),
           ),
         ),
@@ -133,32 +128,5 @@ describe("resolveProviderCatalog", () => {
         ModelManifest.resolveProviderCatalog(invalid, ProviderDriverKind.make("synthetic")),
       );
     }
-  });
-});
-
-describe("ModelManifest bundled-only offline service", () => {
-  it.effect("serves the bundled manifest without making any HTTP requests", () => {
-    let httpCalls = 0;
-    const trapHttp = Layer.succeed(
-      HttpClient.HttpClient,
-      HttpClient.make(() => {
-        httpCalls += 1;
-        return Effect.die("ModelManifest must never perform remote HTTP fetches");
-      }),
-    );
-
-    return Effect.gen(function* () {
-      const manifest = yield* ModelManifest.ModelManifest;
-      assert.deepStrictEqual(yield* manifest.current, ModelManifest.BUNDLED_MODEL_MANIFEST);
-      assert.deepStrictEqual(yield* manifest.refresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
-      assert.deepStrictEqual(yield* manifest.forceRefresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
-      assert.deepStrictEqual(yield* manifest.refreshOnDemand, ModelManifest.BUNDLED_MODEL_MANIFEST);
-      yield* manifest.refreshInBackground;
-
-      const constructed = yield* ModelManifest.make;
-      assert.deepStrictEqual(yield* constructed.current, ModelManifest.BUNDLED_MODEL_MANIFEST);
-      assert.deepStrictEqual(yield* constructed.refresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
-      assert.strictEqual(httpCalls, 0);
-    }).pipe(Effect.provide(Layer.mergeAll(ModelManifest.layerBundledOnly, trapHttp)));
   });
 });

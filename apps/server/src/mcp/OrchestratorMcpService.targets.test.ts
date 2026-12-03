@@ -1002,7 +1002,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
-  it.effect("reports provider and OpenCode Go quota blocks in capabilities", () =>
+  it.effect("reports provider and model-specific quota blocks in capabilities", () =>
     Effect.gen(function* () {
       const checkedAt = "2026-09-13T00:00:00.000Z";
       const resetsAt = "2026-09-13T01:00:00.000Z";
@@ -1022,16 +1022,12 @@ describe("OrchestratorMcpService provider resolution", () => {
         failed: { ...timed, lastProbeFailed: true },
         model: { checkedAt, windows: [{ ...window, modelIds: ["codex-only"], resetsAt }] },
         upstream: { checkedAt, windows: [{ ...window, providerIds: ["upstream"] }] },
-        opencode: {
-          checkedAt,
-          windows: [{ ...window, id: "go_weekly", kind: "weekly", resetsAt }],
-        },
       } satisfies Record<string, ServerProvider["usageLimits"]>;
       const providers = Object.entries(limits).map(([id, usageLimits]) => ({
         ...providerSnapshot({
           instanceId: ProviderInstanceId.make(id),
-          driver: ProviderDriverKind.make(id === "opencode" ? "opencode" : "codex"),
-          model: id === "opencode" ? "opencode-go/big-pickle" : "gpt-5.4",
+          driver: ProviderDriverKind.make("codex"),
+          model: id === "model" ? "codex-only" : "gpt-5.4",
         }),
         ...(usageLimits === undefined ? {} : { usageLimits }),
       }));
@@ -1043,8 +1039,8 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
         ServerSettings.layerTest({
           providerInstances: {
-            [ProviderInstanceId.make("opencode")]: {
-              driver: ProviderDriverKind.make("opencode"),
+            [ProviderInstanceId.make("model")]: {
+              driver: ProviderDriverKind.make("codex"),
               enabled: true,
             },
           },
@@ -1070,9 +1066,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           ["resetless", null],
         ]);
         assert.deepEqual(
-          encoded.providers.find(({ providerInstanceId }) => providerInstanceId === "opencode")
+          encoded.providers.find(({ providerInstanceId }) => providerInstanceId === "model")
             ?.modelBlocks,
-          [{ model: "opencode-go/big-pickle", blockedUntil: resetsAt }],
+          [{ model: "codex-only", blockedUntil: resetsAt }],
         );
         const withoutQuota = {
           ...encoded,

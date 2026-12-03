@@ -164,11 +164,9 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     message: null,
   });
 
-  const compatibility = Effect.fn("AntigravityInstallation.compatibility")(function* (
-    version: string,
-  ) {
-    return ModelManifest.providerCompatibility(yield* manifestService.current, DRIVER, version);
-  });
+  const compatibility = Effect.fn("AntigravityInstallation.compatibility")((version: string) =>
+    Effect.succeed(ModelManifest.providerCompatibility(manifestService.current, DRIVER, version)),
+  );
   const isWithdrawn = Effect.fn("AntigravityInstallation.isWithdrawn")(function* (version: string) {
     const status = (yield* compatibility(version))?.status;
     return status === "broken" || status === "unsupported";

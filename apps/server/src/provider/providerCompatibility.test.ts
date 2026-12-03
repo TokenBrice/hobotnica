@@ -2,8 +2,6 @@ import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@hobotnica/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as Deferred from "effect/Deferred";
-import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -57,49 +55,6 @@ const provider: ServerProvider = {
 };
 
 describe("provider compatibility", () => {
-  it("keeps releases before V2 on the OpenCode 1 policy they shipped with", () => {
-    // Older builds fetch main's manifest; their V1 orchestrator cannot drive OpenCode 2.
-    const opencode = ProviderDriverKind.make("opencode");
-    for (const [version, expected] of [
-      ["1.14.19", "supported"],
-      ["2.0.18", "broken"],
-      ["1.14.18", "broken"],
-    ] as const) {
-      const advisory = resolveProviderCompatibility(
-        ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
-        opencode,
-        version,
-        "0.0.45",
-      );
-      assert.strictEqual(advisory?.status, expected, `OpenCode ${version} on 0.0.45`);
-      assert.strictEqual(advisory?.recommendedVersion, "1.14.19");
-    }
-    // The current policy rates a prerelease or build by its base version.
-    for (const [version, expected] of [
-      ["1.13.0-beta.1", "broken"],
-      ["1.13.0+abc123", "broken"],
-      ["2.1.0-rc.1", "supported"],
-    ] as const) {
-      assert.strictEqual(
-        resolveProviderCompatibility(
-          ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
-          opencode,
-          version,
-        )?.status,
-        expected,
-        `OpenCode ${version}`,
-      );
-    }
-    assert.isUndefined(
-      resolveProviderCompatibility(
-        ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
-        ProviderDriverKind.make("pi"),
-        "1.0.0",
-        "0.0.45",
-      ),
-    );
-  });
-
   it("compares Cursor build dates without treating semver prereleases as stable", () => {
     const cursor = ProviderDriverKind.make("cursor");
     const cursorPolicy: ProviderCompatibilityPolicy = {
@@ -236,20 +191,18 @@ describe("provider compatibility", () => {
   });
 });
 
-it.effect("a remote policy refresh preserves a newer health result on the registry stream", () =>
+it.effect("the static policy classifies provider health after a refresh", () =>
   Effect.gen(function* () {
-    const started = yield* Deferred.make<void>();
-    const release = yield* Deferred.make<void>();
     const health = yield* Ref.make<ServerProvider>({
       ...provider,
       status: "ready" as ServerProvider["status"],
       message: "Healthy",
     });
-    const manifest = yield* Ref.make<ModelManifest.ModelManifestData>({
+    const manifest: ModelManifest.ModelManifestData = {
       version: 1,
       currentModels: {},
       compatibility: [policy],
-    });
+    };
     const instance: ProviderInstance = {
       instanceId: provider.instanceId,
       driverKind: driver,
@@ -269,26 +222,9 @@ it.effect("a remote policy refresh preserves a newer health result on the regist
       orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
       textGeneration: {} as ProviderInstance["textGeneration"],
     };
-    const refresh = Deferred.succeed(started, undefined).pipe(
-      Effect.andThen(Deferred.await(release)),
-      Effect.andThen(
-        Ref.updateAndGet(manifest, (current) => ({
-          ...current,
-          compatibility: [
-            { ...policy, ranges: [{ range: ">=0.0.0", status: "supported" as const }] },
-          ],
-        })),
-      ),
-    );
     const layerDependencies = Layer.mergeAll(
       ProviderLatestVersions.layer,
-      Layer.succeed(ModelManifest.ModelManifest, {
-        current: Ref.get(manifest),
-        refresh,
-        forceRefresh: refresh,
-        refreshOnDemand: refresh,
-        refreshInBackground: Effect.void,
-      }),
+      Layer.succeed(ModelManifest.ModelManifest, { current: manifest }),
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
         getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
         listInstances: Effect.succeed([instance]),
@@ -302,25 +238,15 @@ it.effect("a remote policy refresh preserves a newer health result on the regist
     );
     yield* Effect.gen(function* () {
       const registry = yield* ProviderRegistry.ProviderRegistry;
-      yield* Deferred.await(started);
       assert.strictEqual(
         (yield* registry.getProviders)[0]?.compatibilityAdvisory?.status,
         "broken",
       );
-      yield* Ref.set(health, provider);
+      yield* Ref.set(health, { ...provider, version: "2.0.0" });
       const latestHealth = yield* registry.refreshInstance(provider.instanceId);
       assert.strictEqual(latestHealth[0]?.message, "Authentication failed");
-      const supported = yield* Stream.toPull(
-        registry.streamChanges.pipe(
-          Stream.filter((snapshots) => snapshots[0]?.compatibilityAdvisory?.status === "supported"),
-        ),
-      );
-      const subscribed = yield* supported.pipe(Effect.forkScoped({ startImmediately: true }));
-      yield* Deferred.succeed(release, undefined);
-      const updated = (yield* Fiber.join(subscribed))[0]?.[0];
-      assert.strictEqual(updated?.compatibilityAdvisory?.status, "supported");
-      assert.strictEqual(updated?.status, "error");
-      assert.strictEqual(updated?.message, "Authentication failed");
+      assert.strictEqual(latestHealth[0]?.status, "error");
+      assert.strictEqual(latestHealth[0]?.compatibilityAdvisory?.status, "supported");
     }).pipe(
       Effect.provide(
         ProviderRegistry.layer.pipe(
