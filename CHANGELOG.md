@@ -6,14 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Changed
-
-- **Resumable delegated execution timeouts and Cockpit timed-out status:** `delegate_task` and `delegate_wave` now describe `executionTimeoutMs` as an optional cap to omit unless bounded or requested. When a delegated child with a resumable native session hits `executionTimeoutMs`, it pauses (`reason: "execution_timeout"`) instead of immediately terminating, waking the parent and surfacing **Continue** and **Stop** controls in the Cockpit; explicitly resuming grants one fresh timeout budget window, while stopping or exhausting continuations settles terminally with `cancellationReason: "execution_timeout"`. Fleet Rail, Delegation Wave Cards, Needs You Tray, Live Child Inspector, and Council Compare now label timed-out pauses and cancellations as **Timed out** (with the configured budget when known) instead of generic **Stopped** or **Turn limit reached**.
-
-### Removed
-
-- **Startup Codex provider worker fencing:** Removes the temporary startup fencing path (`Fencing.ts`, `Scope.ts`, `FencedWorkerInstances`, and `ServerSecretStore.removeByPrefix`) retained in `v0.2.9` to stop leftover `v0.2.8` worker scopes, completing the two-release Codex worker pilot retirement.
-
 ## [0.2.9] - 2026-12-03
 
 > Upgrading from `v0.2.8`: SQLite migration `015_RetireTurnCheckpoints` settles any turn checkpoint capture or rewind left in progress (and resets a thread's provider session if a rewind was interrupted after changing provider state). Back up `userdata/statev2.sqlite*` before upgrading.
@@ -26,10 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Resumable delegated execution timeouts and Cockpit timed-out status:** `delegate_task` and `delegate_wave` now describe `executionTimeoutMs` as an optional cap to omit unless bounded or requested. When a delegated child with a resumable native session hits `executionTimeoutMs`, it pauses (`reason: "execution_timeout"`) instead of immediately terminating, waking the parent and surfacing **Continue** and **Stop** controls in the Cockpit; explicitly resuming grants one fresh timeout budget window, while stopping or exhausting continuations settles terminally with `cancellationReason: "execution_timeout"`. Fleet Rail, Delegation Wave Cards, Needs You Tray, Live Child Inspector, and Council Compare now label timed-out pauses and cancellations as **Timed out** (with the configured budget when known) instead of generic **Stopped** or **Turn limit reached**.
 - **Lean Markdown extractor (replaces `unified`/`remark`/`rehype`/`micromark`):** Replaces the legacy Markdown pipeline with a linear-time CommonMark extractor in `@hobotnica/shared/markdownText` backed by a 183-case golden corpus, preserving `<template>` inertness for inherited media authorization and dropping 15+ npm dependencies along with all five vendored Markdown pnpm patches.
-- **Cockpit store slicing, dedup, and bundle headroom:** Slices `cockpitStore`, extracts shared stream controllers, modal/form primitives and unified tool-row grouping (making the live child inspector fold tool rows with the same rules as the thread timeline), and lazy-loads `NavRail` and the new-thread draft banner, cutting Cockpit entry JS gzip by `26.4 KB` (`163.1 KB` to `136.7 KB`).
+- **Cockpit store slicing, dedup, and bundle headroom:** Slices `cockpitStore`, extracts shared stream controllers, modal/form primitives and unified tool-row grouping (making the live child inspector fold tool rows with the same rules as the thread timeline), and lazy-loads `NavRail` and the new-thread draft banner, cutting Cockpit entry JS gzip by `26.3 KB` (`163.1 KB` to `136.8 KB`).
 - **`html_preview` Chromium plumbing unified on `playwright-core`:** Replaces raw CDP/pipe browser process plumbing with `playwright-core` while preserving `publicProxy` socket-level SSRF isolation, launch-time Linux process-group leader verification for descendant retirement, and bounded, interruptible Playwright setup; folds `previewControls` into `preview`.
-- **Codex worker pilot Step 1 retirement:** Disables Codex worker pilot launches and adoption even when `HOBOTNICA_CODEX_WORKER_EXECUTION` is set and rejects legacy worker credentials, while retaining startup `Fencing` through `v0.2.9` to cleanly retire any leftover pre-upgrade worker.
 - **Server, provider, VCS, and schema consolidation (`-154.8k` source LOC):** Splits `Orchestrator` and `ProjectionStore`, extracts shared provider adapter primitives into `@hobotnica/provider-core` and splits the god adapters, collapses single-driver VCS layering while preserving explicit unsupported-kind refusal in `.hobotnica/vcs.json`, hash-consed and allowlisted Codex generated schemas (`56.6k` to `6.6k` lines), tree-shook ACP v1/v2 generated schemas, removes 31 dead server files, and deduplicates orchestration, Cockpit, and provider test suites.
 
 ### Fixed
@@ -40,6 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Queued `defer_start` option preservation:** Preserves `followsThreadSelection`, `workspacePreparation`, and `workspaceStrategy` when `dispatchMessage` takes the `defer_start` branch.
 
 ### Removed
+
+- **Codex worker pilot and startup worker fencing:** Retires Codex worker pilot launches, adoption, legacy worker credentials, and the temporary startup fencing path (`Fencing.ts`, `Scope.ts`, `FencedWorkerInstances`, and `ServerSecretStore.removeByPrefix`).
 
 - **CLI `thread` and `project` commands, `preview_recording`, and `VisualRoundCompare`:** Removes the `hobotnica thread` and `hobotnica project` CLI subcommand trees (keeping `serve`, `open`, `focus`, `update`, `doctor`, `browser`, and `__claude-history`), the `preview_recording` MCP tool and video recording controls (keeping all 10 other `preview_*` tools), and the Cockpit `VisualRoundCompare` modal (keeping `HtmlRenderFrame` and `ImageLightbox`).
 - **Desktop shell remote and HTTPS modes:** `hobotnica-desktop` now opens only a loopback `http://` server. It refuses `https://` and non-loopback `HOBOTNICA_URL` or `HOBOTNICA_HOST` values, ignores `HOBOTNICA_ALLOW_NON_LOOPBACK` (the server still honors it) and `HOBOTNICA_NODE_BIN`, and no longer runs a Node.js readiness probe. The shell now builds for Linux only. Use the Chromium fallback (`HOBOTNICA_LAUNCHER=chrome`) or a browser to reach a server behind a TLS proxy.
