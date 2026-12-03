@@ -16,6 +16,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderAuthFlow from "./providerAuthFlow.ts";
 
@@ -629,4 +630,58 @@ it.effect("closing an instance stops owned processes and ends auth subscriptions
     yield* Fiber.await(subscription);
     yield* Effect.flip(controller.withAccess(Effect.void));
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "logout immediately publishes cancelled state and bounds session shutdown with logoutTimeout",
+  () =>
+    Effect.gen(function* () {
+      const shutdownStarted = yield* Deferred.make<void>();
+      const controller = yield* ProviderAuthFlow.make({
+        instanceId,
+        methods: Effect.succeed([method]),
+        authenticate: (_, context) =>
+          context
+            .setInteraction({
+              type: "browser",
+              id: "google",
+              url: "https://example.com/google-signin",
+              requiresConsent: false,
+              acceptsCallback: true,
+            })
+            .pipe(Effect.andThen(Effect.never)),
+        logout: Effect.void,
+        logoutInInstanceScope: true,
+        logoutTimeout: { duration: "90 seconds", detail: "Antigravity sign-out timed out." },
+        stopSessionsOnClose: true,
+      });
+      yield* controller.start("owner");
+      const waiting = yield* controller.subscribe("owner").pipe(
+        Stream.filter((state) => state.phase === "waiting"),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      assert.equal(waiting.authorizationUrl, "https://example.com/google-signin");
+
+      const logoutFiber = yield* controller
+        .logout(Deferred.succeed(shutdownStarted, undefined).pipe(Effect.andThen(Effect.never)))
+        .pipe(Effect.exit, Effect.forkChild);
+
+      yield* Deferred.await(shutdownStarted);
+      const duringShutdown = yield* controller
+        .subscribe("owner")
+        .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+      assert.equal(duringShutdown.phase, "cancelled");
+      assert.isNull(duringShutdown.authorizationUrl);
+      assert.isNull(duringShutdown.interaction);
+
+      yield* TestClock.adjust("90 seconds");
+      const exit = yield* Fiber.join(logoutFiber);
+      assert.isTrue(Exit.isFailure(exit));
+      const afterTimeout = yield* controller
+        .subscribe("owner")
+        .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+      assert.equal(afterTimeout.phase, "failed");
+      yield* controller.withAccess(Effect.void);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

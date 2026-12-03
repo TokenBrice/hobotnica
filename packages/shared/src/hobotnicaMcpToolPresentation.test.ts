@@ -118,4 +118,61 @@ describe("hobotnicaMcpToolPresentation", () => {
       resolveHobotnicaMcpToolLabel("hobotnica_thread_configure", { modelSelection: {} }, "running"),
     ).toBe("Updating thread model settings");
   });
+
+  it("preserves Cockpit timeline copy across statuses", () => {
+    const cases: ReadonlyArray<readonly [string, readonly [string, string, string]]> = [
+      [
+        "task_status",
+        [
+          "Check delegated task status",
+          "Checking delegated task status",
+          "Checked delegated task status",
+        ],
+      ],
+      [
+        "task_cancel",
+        ["Cancel delegated task", "Canceling delegated task", "Canceled delegated task"],
+      ],
+      [
+        "hobotnica_thread_interrupt",
+        ["Interrupt thread", "Interrupting thread", "Interrupted thread"],
+      ],
+      [
+        "hobotnica_verify_gate",
+        ["Run verification gate", "Running verification gate", "Ran verification gate"],
+      ],
+      [
+        "preview_snapshot",
+        ["Snapshot preview page", "Taking preview snapshot", "Took preview snapshot"],
+      ],
+      [
+        "preview_click",
+        ["Click in preview browser", "Clicking in preview browser", "Clicked in preview browser"],
+      ],
+      ["preview_recording", ["Record preview", "Recording preview", "Updated preview recording"]],
+      [
+        "preview_recording_stop",
+        ["Stop preview recording", "Stopping preview recording", "Stopped preview recording"],
+      ],
+      [
+        "unlink_pull_requests",
+        ["Unlink pull requests", "Unlinking pull requests", "Unlinked pull requests"],
+      ],
+      [
+        "pull_request_respond",
+        ["Respond on pull request", "Responding on pull request", "Responded on pull request"],
+      ],
+      ["set_issue_state", ["Change issue state", "Changing issue state", "Changed issue state"]],
+      ["tool_search", ["Search tools", "Searching tools", "Searched tools"]],
+    ];
+    for (const [tool, [idle, running, completed]] of cases) {
+      expect(resolveHobotnicaMcpToolLabel(tool, undefined, "failed"), `${tool} idle`).toBe(idle);
+      expect(resolveHobotnicaMcpToolLabel(tool, undefined, "running"), `${tool} running`).toBe(
+        running,
+      );
+      expect(resolveHobotnicaMcpToolLabel(tool, undefined, "completed"), `${tool} completed`).toBe(
+        completed,
+      );
+    }
+  });
 });

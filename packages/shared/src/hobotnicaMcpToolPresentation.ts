@@ -115,7 +115,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "pull-request",
   ),
   unlink_pull_requests: tool(
-    ["Unlink", "Unlinking", "Unlinked", "pull requests by state"],
+    ["Unlink", "Unlinking", "Unlinked", "pull requests"],
     "unlink-pr",
     "pull-request",
   ),
@@ -141,7 +141,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     ["Comment on", "Commenting on", "Commented on", "an issue"],
     "comment-issue",
   ),
-  set_issue_state: tool(["Change", "Changing", "Changed", "an issue's state"], "set-issue-state"),
+  set_issue_state: tool(["Change", "Changing", "Changed", "issue state"], "set-issue-state"),
   link_issue: tool(["Link", "Linking", "Linked", "an issue"], "link-issue"),
   unlink_issue: tool(["Unlink", "Unlinking", "Unlinked", "an issue"], "unlink-issue"),
   list_thread_issues: tool(["Check", "Checking", "Checked", "linked issues"], "list-thread-issues"),
@@ -162,7 +162,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "pull-request",
   ),
   pull_request_respond: tool(
-    ["Respond", "Responding", "Responded", "on a pull request"],
+    ["Respond", "Responding", "Responded", "on pull request"],
     "respond-pr",
     "pull-request",
   ),
@@ -184,28 +184,25 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
   ),
   delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),
   delegate_wave: tool(["Delegate", "Delegating", "Delegated", "a wave of tasks"], "delegate"),
-  task_status: tool(["Get", "Getting", "Got", "delegated task status"], "task-status"),
-  task_cancel: tool(
-    ["Cancel", "Canceling", "Requested cancellation of", "a delegated task"],
-    "task-cancel",
-  ),
+  task_status: tool(["Check", "Checking", "Checked", "delegated task status"], "task-status"),
+  task_cancel: tool(["Cancel", "Canceling", "Canceled", "a delegated task"], "task-cancel"),
   task_resume: tool(["Resume", "Resuming", "Resumed", "a delegated task"], "task-resume"),
   request_secret: tool(["Ask for", "Asking for", "Asked for", "a secret"], "secret-request"),
-  create_threads: tool(["Create", "Creating", "Created", "Hobotnica threads"], "thread-create"),
-  hobotnica_thread_list: tool(["List", "Listing", "Listed", "Hobotnica threads"], "thread-list"),
+  create_threads: tool(["Create", "Creating", "Created", "threads"], "thread-create"),
+  hobotnica_thread_list: tool(["List", "Listing", "Listed", "threads"], "thread-list"),
   hobotnica_thread_read: tool(["Read", "Reading", "Read", "a thread"], "thread-read"),
-  hobotnica_thread_send: tool(["Send", "Sending", "Sent", "to a Hobotnica thread"], "thread-send"),
+  hobotnica_thread_send: tool(["Send", "Sending", "Sent", "to thread"], "thread-send"),
   hobotnica_thread_wait: tool(["Wait for", "Waiting for", "Waited for", "a thread"], "thread-wait"),
   hobotnica_background_wait: tool(
     ["Update", "Updating", "Updated", "background waits"],
     "background-wait",
   ),
   hobotnica_thread_interrupt: tool(
-    ["Interrupt", "Interrupting", "Requested an interrupt of", "a Hobotnica thread"],
+    ["Interrupt", "Interrupting", "Interrupted", "a thread"],
     "thread-interrupt",
   ),
   hobotnica_worktree_handoff: tool(
-    ["Hand off", "Handing off", "Handed off", "thread to a git worktree"],
+    ["Hand off", "Handing off", "Handed off", "to git worktree"],
     "worktree-handoff",
   ),
   hobotnica_worktree_cleanup: tool(
@@ -224,12 +221,16 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     ["List", "Listing", "Listed", "verification gates"],
     "verify-gate",
   ),
-  hobotnica_verify_gate: tool(["Verify", "Verifying", "Verified", "a gate"], "verify-gate"),
+  hobotnica_verify_gate: tool(["Run", "Running", "Ran", "verification gate"], "verify-gate"),
   hobotnica_worktree_status: tool(
-    ["Get", "Getting", "Got", "thread worktree status"],
+    ["Check", "Checking", "Checked", "worktree status"],
     "worktree-status",
   ),
-  preview_status: tool(["Get", "Getting", "Got", "preview browser status"], "browser", "browser"),
+  preview_status: tool(
+    ["Check", "Checking", "Checked", "preview browser status"],
+    "browser",
+    "browser",
+  ),
   preview_open: tool(["Open", "Opening", "Opened", "a preview page"], "browser", "browser"),
   preview_navigate: tool(
     ["Navigate", "Navigating", "Navigated", "the preview browser"],
@@ -237,46 +238,34 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "browser",
   ),
   preview_dialog: tool(
-    ["Respond", "Responding", "Responded", "to a preview browser dialog"],
+    ["Respond", "Responding", "Responded", "to preview dialog"],
     "browser",
     "browser",
   ),
   preview_snapshot: tool(
-    ["Take a snapshot of", "Taking a snapshot of", "Took a snapshot of", "the preview page"],
+    ["Snapshot preview page", "Taking preview snapshot", "Took preview snapshot", ""],
     "browser",
     "browser",
-    "Snapshot the preview page",
+    "Snapshot preview page",
   ),
   preview_act: tool(["Use", "Using", "Used", "the preview browser"], "browser", "browser"),
-  preview_click: tool(
-    ["Click", "Clicking", "Clicked", "in the preview browser"],
-    "browser",
-    "browser",
-  ),
+  preview_click: tool(["Click", "Clicking", "Clicked", "in preview browser"], "browser", "browser"),
   preview_press: tool(
-    ["Press", "Pressing", "Pressed", "a key in the preview browser"],
+    ["Press", "Pressing", "Pressed", "key in preview browser"],
     "browser",
     "browser",
   ),
   preview_fill: tool(["Fill", "Filling", "Filled", "a field in the preview"], "browser", "browser"),
-  preview_type: tool(["Type", "Typing", "Typed", "in the preview browser"], "browser", "browser"),
-  preview_hover: tool(
-    ["Hover", "Hovering", "Hovered", "in the preview browser"],
-    "browser",
-    "browser",
-  ),
+  preview_type: tool(["Type", "Typing", "Typed", "in preview browser"], "browser", "browser"),
+  preview_hover: tool(["Hover", "Hovering", "Hovered", "in preview browser"], "browser", "browser"),
   preview_select: tool(
-    ["Choose", "Choosing", "Chose", "an option in the preview browser"],
+    ["Choose", "Choosing", "Chose", "option in preview browser"],
     "browser",
     "browser",
   ),
-  preview_drag: tool(
-    ["Drag", "Dragging", "Dragged", "in the preview browser"],
-    "browser",
-    "browser",
-  ),
+  preview_drag: tool(["Drag", "Dragging", "Dragged", "in preview browser"], "browser", "browser"),
   preview_upload: tool(
-    ["Upload", "Uploading", "Uploaded", "files to the preview browser"],
+    ["Upload", "Uploading", "Uploaded", "files to preview browser"],
     "browser",
     "browser",
   ),
@@ -286,14 +275,15 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "browser",
   ),
   preview_configure: tool(
-    ["Configure", "Configuring", "Configured", "the preview browser"],
+    ["Configure", "Configuring", "Configured", "preview"],
     "browser",
     "browser",
   ),
   preview_recording: tool(
-    ["Record", "Recording", "Recorded", "the preview browser"],
+    ["Record preview", "Recording preview", "Updated preview recording", ""],
     "browser",
     "browser",
+    "Record preview",
   ),
   preview_resize: tool(
     ["Resize", "Resizing", "Resized", "the preview browser"],
@@ -301,27 +291,23 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "browser",
   ),
   preview_evaluate: tool(
-    ["Evaluate", "Evaluating", "Evaluated", "script in the preview browser"],
+    ["Evaluate", "Evaluating", "Evaluated", "script in preview browser"],
     "browser",
     "browser",
   ),
-  preview_wait_for: tool(
-    ["Wait", "Waiting", "Waited", "for the preview page"],
-    "browser",
-    "browser",
-  ),
+  preview_wait_for: tool(["Wait", "Waiting", "Waited", "for preview page"], "browser", "browser"),
   preview_set_appearance: tool(
-    ["Set", "Setting", "Set", "preview browser appearance"],
+    ["Set", "Setting", "Set", "preview appearance"],
     "browser",
     "browser",
   ),
   preview_recording_start: tool(
-    ["Start", "Starting", "Started", "recording the preview browser"],
+    ["Start", "Starting", "Started", "preview recording"],
     "browser",
     "browser",
   ),
   preview_recording_stop: tool(
-    ["Stop", "Stopping", "Stopped", "recording the preview browser"],
+    ["Stop", "Stopping", "Stopped", "preview recording"],
     "browser",
     "browser",
   ),
@@ -334,16 +320,13 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
   hobotnica_queue_list: tool(["List", "Listing", "Listed", "queued messages"], "queue-list"),
   hobotnica_queue_read: tool(["Read", "Reading", "Read", "a queued message"], "queue-read"),
   hobotnica_queue_edit: tool(["Edit", "Editing", "Edited", "a queued message"], "queue-edit"),
-  hobotnica_queue_cancel: tool(
-    ["Cancel", "Canceling", "Requested cancellation of", "a queued run"],
-    "queue-cancel",
-  ),
+  hobotnica_queue_cancel: tool(["Cancel", "Canceling", "Canceled", "a queued run"], "queue-cancel"),
   hobotnica_queue_reorder: tool(
     ["Reorder", "Reordering", "Reordered", "a queued run"],
     "queue-reorder",
   ),
   hobotnica_queue_promote_to_steer: tool(
-    ["Steer with", "Steering with", "Requested steering with", "a queued message"],
+    ["Steer with", "Steering with", "Steered with", "a queued message"],
     "queue-steer",
   ),
   hobotnica_pending_request_list: tool(
@@ -366,19 +349,16 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     ["Update", "Updating", "Updated", "thread model settings"],
     "thread-configure",
   ),
-  hobotnica_thread_transfer: tool(["Use", "Using", "Used", "thread transfers"], "thread-fork"),
-  hobotnica_thread_fork: tool(
-    ["Fork", "Forking", "Requested a fork of", "this thread"],
+  hobotnica_thread_transfer: tool(
+    ["Manage", "Managing", "Managed", "thread transfer"],
     "thread-fork",
   ),
+  hobotnica_thread_fork: tool(["Fork", "Forking", "Forked", "a thread"], "thread-fork"),
   hobotnica_thread_merge_back: tool(
-    ["Merge", "Merging", "Requested a merge of", "thread context"],
+    ["Merge", "Merging", "Merged", "thread context"],
     "thread-merge",
   ),
-  hobotnica_thread_search: tool(
-    ["Search", "Searching", "Searched", "thread content"],
-    "thread-search",
-  ),
+  hobotnica_thread_search: tool(["Search", "Searching", "Searched", "threads"], "thread-search"),
   hobotnica_thread_transfers: tool(
     ["Read", "Reading", "Read", "thread transfers"],
     "thread-transfers",
@@ -387,10 +367,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     ["Organize", "Organizing", "Organized", "a thread"],
     "thread-organize",
   ),
-  hobotnica_thread_update: tool(
-    ["Update", "Updating", "Updated", "Hobotnica thread metadata"],
-    "thread-update",
-  ),
+  hobotnica_thread_update: tool(["Update", "Updating", "Updated", "a thread"], "thread-update"),
   hobotnica_worktree_list: tool(
     ["List", "Listing", "Listed", "workspace branches"],
     "worktree-list",
@@ -429,7 +406,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
-  tool_search: tool(["Search", "Searching", "Searched", "Hobotnica tools"], "tool-search"),
+  tool_search: tool(["Search", "Searching", "Searched", "tools"], "tool-search"),
 };
 
 function isKnownPresentationTool(candidate: string): boolean {
@@ -592,7 +569,8 @@ export function resolveHobotnicaMcpToolLabel(
         : status === "completed"
           ? completed
           : action;
-    return `${verb} ${detail.replace(/^(?:a|an|the) /u, "")}`;
+    const noun = detail.replace(/^(?:a|an|the) /u, "");
+    return noun.length > 0 ? `${verb} ${noun}` : verb;
   }
   const parsed = resolveHobotnicaMcpToolName(name);
   return parsed?.hasExplicitPrefix ? humanizeUnknownMcpTool(parsed.toolId) : null;

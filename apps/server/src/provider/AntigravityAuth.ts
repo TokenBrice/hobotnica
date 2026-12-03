@@ -425,10 +425,6 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
     return "Signed out of Google.";
   }).pipe(
     Effect.scoped,
-    Effect.timeoutOrElse({
-      duration: "90 seconds",
-      orElse: () => Effect.fail(setupError("logout", "Antigravity sign-out timed out.")),
-    }),
     Effect.catchCause((cause) => {
       const error = Cause.findErrorOption(cause);
       return Effect.fail(
@@ -485,6 +481,10 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
     },
     logout,
     logoutInInstanceScope: true,
+    logoutTimeout: {
+      duration: "90 seconds",
+      detail: "Antigravity sign-out timed out.",
+    },
     stopSessionsOnClose: true,
     timeoutMs: AUTH_TIMEOUT_MS,
   });

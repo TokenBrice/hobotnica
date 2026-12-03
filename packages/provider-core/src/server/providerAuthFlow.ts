@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
@@ -115,6 +116,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
   ) => Effect.Effect<void | string, ProviderSetupError, Scope.Scope>;
   readonly logout: Effect.Effect<void | string, ProviderSetupError>;
   readonly logoutInInstanceScope?: boolean;
+  readonly logoutTimeout?: { readonly duration: Duration.Input; readonly detail: string };
   readonly stopSessionsOnClose?: boolean;
   readonly removeMethod?: (methodId: string) => Effect.Effect<void, ProviderSetupError>;
   readonly timeoutMs?: number;
@@ -241,9 +243,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
         );
         return yield* restore(Fiber.await(fiber)).pipe(
           Effect.flatten,
-          Effect.onExit((result) =>
-            Exit.isFailure(result) ? Scope.close(child, Exit.void) : Effect.void,
-          ),
+          Effect.onError(() => Scope.close(child, Exit.void)),
         );
       }),
     );
@@ -589,19 +589,39 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
               operation: "logout",
               detail: "Provider setup is already stopping.",
             });
-          operation = "stopping";
           const flow = active;
+          if (flow) {
+            yield* publish(flow, {
+              phase: "cancelled",
+              interaction: null,
+              authorizationUrl: null,
+              expiresAt: null,
+              message: "Sign-in cancelled by sign-out.",
+            });
+          }
+          operation = "stopping";
           active = undefined;
           return flow;
         }),
       );
-      yield* interruptFlow(flow);
+      const stopRemaining = interruptFlow(flow).pipe(Effect.andThen(stopOwnedSessions));
       const signOut = stopSessions.pipe(
-        Effect.ensuring(stopOwnedSessions),
+        Effect.ensuring(stopRemaining),
         Effect.andThen(options.logout),
       );
+      const boundedSignOut =
+        options.logoutTimeout === undefined
+          ? signOut
+          : signOut.pipe(
+              Effect.timeoutOrElse({
+                duration: options.logoutTimeout.duration,
+                orElse: () => Effect.fail(setupError("logout", options.logoutTimeout!.detail)),
+              }),
+            );
       const result = yield* (
-        options.logoutInInstanceScope ? Effect.interruptible(signOut) : signOut
+        options.logoutInInstanceScope || options.logoutTimeout !== undefined
+          ? Effect.interruptible(boundedSignOut)
+          : boundedSignOut
       ).pipe(Effect.exit);
       if (options.refreshMethodsAfterAuth) yield* refreshMethods;
       const state: ProviderAuthState = {
