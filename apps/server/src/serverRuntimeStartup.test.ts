@@ -142,7 +142,7 @@ it.effect.each([
           label: "Test environment",
           platform: { os: "linux", arch: "x64" },
           serverVersion: "0.0.0-test",
-          capabilities: { repositoryIdentity: true },
+          capabilities: {},
         }),
       }),
       Layer.mock(ProjectStore.ProjectStoreV2)({}),
@@ -428,7 +428,7 @@ const headlessDependencies = (input: {
           label: "Test environment",
           platform: { os: "linux", arch: "x64" },
           serverVersion: "0.0.0-test",
-          capabilities: { repositoryIdentity: true },
+          capabilities: {},
         }),
       }),
       Layer.mock(ProjectStore.ProjectStoreV2)({

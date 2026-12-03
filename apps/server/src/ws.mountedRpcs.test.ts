@@ -2,7 +2,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as SecretResolver from "@hobotnica/secret-provider-core/server/SecretResolver";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -570,7 +569,6 @@ describe("server.refreshProviders", () => {
       Layer.mock(PullRequestService.PullRequestService)({}),
       Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
       Layer.mock(SecretRequests.SecretRequests)({}),
-      Layer.mock(SecretResolver.SecretResolver)({}),
       options.startup ?? Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
       options.threadLaunch ?? Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(ThreadManagementService.ThreadManagementService)({}),

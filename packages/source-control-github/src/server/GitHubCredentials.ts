@@ -260,10 +260,7 @@ export const make = Effect.gen(function* () {
     const choice = settings.hosts[host];
     if (choice?.enabled === false) return yield* new GitHubHostDisabledError({ host });
 
-    const token = (yield* requireSettingsSecretLiteral(
-      settings.tokens[host],
-      current.secretProviders,
-    )).trim();
+    const token = (yield* requireSettingsSecretLiteral(settings.tokens[host])).trim();
     const saved =
       token === ""
         ? Option.none<GitHubCredential>()

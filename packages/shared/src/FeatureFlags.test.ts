@@ -10,18 +10,16 @@ it.effect("resolves T3CODE_FEATURE_FLAGS lists", () =>
       readonly [string | undefined, Partial<FeatureFlags.FeatureFlagValues>]
     > = [
       [undefined, {}],
-      [" secret_providers=1 ", { secretProviders: true }],
+      [" github_app_client_id=Iv23=x ", { githubAppClientId: Option.some("Iv23=x") }],
+      // The retired secret_providers flag and unknown names are ignored.
+      ["secret_providers,typo_flag", {}],
       [
-        "secret_providers=0,github_app_client_id=Iv23=x",
-        { githubAppClientId: Option.some("Iv23=x") },
+        "secret_providers=maybe,github_app_client_id=Iv23",
+        { githubAppClientId: Option.some("Iv23") },
       ],
-      ["secret_providers,typo_flag", { secretProviders: true }],
-      // One bad value turns every flag off rather than failing startup.
-      ["github_app_client_id=Iv23,secret_providers=maybe", {}],
     ];
     for (const [list, expected] of cases) {
       assert.deepStrictEqual(yield* FeatureFlags.resolve(list), {
-        secretProviders: false,
         githubAppClientId: Option.none(),
         ...expected,
       });

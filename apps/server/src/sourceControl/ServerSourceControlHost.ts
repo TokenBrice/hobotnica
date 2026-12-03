@@ -1,14 +1,11 @@
-import * as SecretResolver from "@hobotnica/secret-provider-core/server/SecretResolver";
 import * as SourceControlHost from "@hobotnica/source-control-core/server/SourceControlHost";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { resolveSourceControlHostSecrets } from "./sourceControlHostSecrets.ts";
 
 export const layer = Layer.effect(
   SourceControlHost.SourceControlHost,
@@ -17,25 +14,11 @@ export const layer = Layer.effect(
     const process = yield* VcsProcess.VcsProcess;
     const git = yield* GitVcsDriver.GitVcsDriver;
     const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
-    const secrets = yield* SecretResolver.SecretResolver;
     return SourceControlHost.SourceControlHost.of({
       settings: {
         get: serverSettings.getSourceControlSettings,
         getWithSecrets: (kind) =>
-          (kind === "github"
-            ? serverSettings.getSourceControlSettings
-            : serverSettings.getSettings
-          ).pipe(
-            Effect.flatMap((settings) =>
-              resolveSourceControlHostSecrets(secrets, settings.sourceControlHosts, kind).pipe(
-                Effect.map((sourceControlHosts) =>
-                  sourceControlHosts === settings.sourceControlHosts
-                    ? settings
-                    : { ...settings, sourceControlHosts },
-                ),
-              ),
-            ),
-          ),
+          kind === "github" ? serverSettings.getSourceControlSettings : serverSettings.getSettings,
         update: serverSettings.updateSettings,
         mutate: serverSettings.mutateSettings,
       },
@@ -58,4 +41,4 @@ export const layer = Layer.effect(
       },
     });
   }),
-).pipe(Layer.provide(SecretResolverLayer.layer));
+);

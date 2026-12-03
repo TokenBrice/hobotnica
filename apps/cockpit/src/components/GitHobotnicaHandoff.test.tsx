@@ -161,7 +161,7 @@ function seedServerConfig(availableEditors: WireServerConfig["availableEditors"]
           label: "Local",
           platform: { os: "linux", arch: "x64" },
           serverVersion: "1.1.0",
-          capabilities: { repositoryIdentity: true },
+          capabilities: {},
         },
         auth: {
           policy: "loopback-browser",

@@ -3,8 +3,6 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  SecretProviderId,
-  SecretProviderKind,
   ServerSettings,
   ServerSettingsPatch,
   type ServerProvider,
@@ -22,7 +20,6 @@ import {
   resolveModelPreferences,
   isModelSelectionProviderEnabled,
   parsePersistedServerObservabilitySettings,
-  resolveReviewGuideModelSelection,
   resolveSourceControlWriterModelSelection,
 } from "./serverSettings.ts";
 
@@ -427,7 +424,7 @@ describe("serverSettings helpers", () => {
     expect(settings.sourceControlWriterModelSelection).toBe(sourceControlWriterModelSelection);
   });
 
-  it("routes every text task but review guides to a text generator, until it is turned off", () => {
+  it("routes source control writing to a text generator, until it is turned off", () => {
     const generatorId = ProviderInstanceId.make("openrouter");
     const selection = createModelSelection(generatorId, "openai/gpt-5-mini");
     const settings = (enabled: boolean) => ({
@@ -441,19 +438,10 @@ describe("serverSettings helpers", () => {
         },
       },
       sourceControlWriterModelSelection: selection,
-      reviewGuideModelSelection: selection,
     });
     // A text generator has no provider snapshot; an empty list must not read as unusable.
     const on = settings(true);
     expect(resolveSourceControlWriterModelSelection(on, [], null)).toBe(selection);
-    expect(resolveReviewGuideModelSelection(on, [], null)).toBe(selection);
-    expect(
-      resolveReviewGuideModelSelection(
-        { ...on, sourceControlWriterModelSelection: null },
-        [],
-        null,
-      ),
-    ).toBe(on.textGenerationModelSelection);
 
     const off = settings(false);
     expect(resolveSourceControlWriterModelSelection(off, [], null)).toBe(
@@ -648,28 +636,6 @@ describe("serverSettings helpers", () => {
       newWorktreesStartFromOrigin: true,
       providerInstances: {},
     });
-  });
-
-  it("upserts and removes secretProviders per entry so concurrent edits cannot clobber", () => {
-    const personal = SecretProviderId.make("personal");
-    const work = SecretProviderId.make("work");
-    const onePassword = (label: string, account: string) => ({
-      kind: SecretProviderKind.make("one_password"),
-      label,
-      config: { account },
-    });
-    const current = {
-      ...DEFAULT_SERVER_SETTINGS,
-      secretProviders: { [personal]: onePassword("Personal", "my.1password.com") },
-    };
-
-    const added = applyServerSettingsPatch(current, {
-      secretProviders: { [work]: onePassword("Work", "team.1password.com") },
-    });
-    expect(Object.keys(added.secretProviders)).toEqual([personal, work]);
-
-    const removed = applyServerSettingsPatch(added, { secretProviders: { [personal]: null } });
-    expect(Object.keys(removed.secretProviders)).toEqual([work]);
   });
 
   it("replaces and removes individual usage prices without clobbering other models", () => {

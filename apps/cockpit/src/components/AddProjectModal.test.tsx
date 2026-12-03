@@ -39,7 +39,7 @@ function makeServerConfig(overrides?: Partial<WireServerConfig>): WireServerConf
       label: "Local",
       platform: { os: "linux", arch: "x64" },
       serverVersion: "1.0.0",
-      capabilities: { repositoryIdentity: true },
+      capabilities: {},
     },
     auth: {
       policy: "loopback-browser",

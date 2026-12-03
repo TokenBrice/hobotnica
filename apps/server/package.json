@@ -68,8 +68,6 @@
     "@hobotnica/cockpit": "workspace:*",
     "@hobotnica/contracts": "workspace:*",
     "@hobotnica/provider-testing": "workspace:*",
-    "@hobotnica/secret-provider-core": "workspace:*",
-    "@hobotnica/secret-provider-definitions": "workspace:*",
     "@hobotnica/shared": "workspace:*",
     "@hobotnica/source-control-testing": "workspace:*",
     "@types/node": "catalog:",

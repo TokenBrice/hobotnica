@@ -2563,17 +2563,9 @@ function buildCockpitWireGoldenFixtures() {
       serverVersion: "0.1.0",
       orchestrationProtocolVersion: 2,
       capabilities: {
-        repositoryIdentity: true,
-        connectionProbe: true,
-        attachmentUploads: true,
-        pullRequests: true,
-        pullRequestChecks: true,
-        threadSettlement: true,
-        threadPinning: true,
-        threadStop: true,
-        commandOutputStreaming: true,
-        shellThreadFamilies: true,
-        shellOlderSettled: true,
+        fileAttachments: { maxUploadBytes: 26_214_400 },
+        localServerStop: true,
+        agentFeedback: false,
       },
     },
     auth: {
@@ -2618,11 +2610,6 @@ function buildCockpitWireGoldenFixtures() {
         },
       ],
     },
-    shellResumeCompletionMarker: true,
-    shellThreadFamilies: true,
-    shellOlderSettled: true,
-    threadResumeCompletionMarker: true,
-    threadSnapshotPagination: true,
     serverTime: T0_ISO,
   };
 

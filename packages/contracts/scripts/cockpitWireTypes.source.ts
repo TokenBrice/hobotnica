@@ -326,7 +326,6 @@ import type {
   PullRequestUpdateMethod,
 } from "../src/pullRequest.ts";
 import type { WsRpcGroup } from "../src/rpc.ts";
-import type { SecretReference } from "../src/secretReference.ts";
 import type { SecretRequestAnswerInput } from "../src/secretRequest.ts";
 import type {
   EnvironmentTheme,
@@ -356,12 +355,11 @@ import type {
 import type {
   BackgroundActivityOverrides,
   BackgroundActivitySettings,
-  ClientServerSettingsPatch,
   ModelFavorite,
   ProjectSettingsOverrides,
   ProviderModelPreferences,
-  SecretProviderConfig,
   ServerSettings,
+  ServerSettingsPatch,
   SourceControlWritingStyleSettings,
   StorageCleanupSettings,
   TeamRoster,
@@ -1273,7 +1271,6 @@ export type WireServerObservability = JsonEmitted<typeof ServerObservability>;
 export type WireServerEventLoopStall = JsonEmitted<typeof ServerEventLoopStall>;
 export type WireEnvironmentTheme = JsonEmitted<typeof EnvironmentTheme>;
 export type WireManagedPolicySummary = JsonEmitted<typeof ManagedPolicySummary>;
-export type WireSecretReference = JsonEmitted<typeof SecretReference>;
 export type WireSettingsSecretValue = JsonEmitted<typeof SettingsSecretValue>;
 export type WireProviderInstanceEnvironmentVariable = PartialKeys<
   ProviderInstanceEnvironmentElement,
@@ -1301,7 +1298,6 @@ export type WireProjectSettingsOverrides = JsonEmitted<typeof ProjectSettingsOve
 export type WireUsageModelPriceOverride = JsonEmitted<typeof UsageModelPriceOverride>;
 export type WireUsageModelFilter = JsonEmitted<typeof UsageModelFilter>;
 export type WireTextGeneratorConfig = JsonEmitted<typeof TextGeneratorConfig>;
-export type WireSecretProviderConfig = JsonEmitted<typeof SecretProviderConfig>;
 export type WireTeamRosterSeat = JsonEmitted<typeof TeamRosterSeat>;
 export type WireTeamRoster = JsonEmitted<typeof TeamRoster>;
 /** Keys older servers may not send yet. */
@@ -1316,7 +1312,7 @@ export type WireServerSettings = PartialKeys<
 // Patches write canonical values: forward-compatible fields take their decoded type, and nested
 // settings keep the keys their decoded type requires. Project override entries round-trip keys
 // from other server versions.
-type ClientServerSettingsPatchJson = JsonEmitted<typeof ClientServerSettingsPatch>;
+type ClientServerSettingsPatchJson = JsonEmitted<typeof ServerSettingsPatch>;
 type ProjectSettingsOverridesPatchEntry = NonNullable<
   RecordValue<FieldOf<ClientServerSettingsPatchJson, "projectSettingsOverrides">>
 > & { readonly [key: string]: unknown };

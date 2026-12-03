@@ -4,8 +4,6 @@ import type {
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
   WireOrchestrationV2TurnItem,
-  WireServerConfig,
-  WireServerSettings,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -132,7 +130,7 @@ describe("NeedsYouTray question box", () => {
   });
 
   it.each([false, true])(
-    "gates secret card references and keeps settings refreshes from changing the answer (%s)",
+    "submits direct secret values and declines without a secret provider option (%s)",
     async (multiple) => {
       const question = makeQuestionProjection([]);
       const threadId = question.thread.id;
@@ -154,45 +152,12 @@ describe("NeedsYouTray question box", () => {
           : {}),
       } satisfies WireOrchestrationV2SecretRequestTurnItem;
       const answerSecretRequest = vi.fn(async () => undefined);
-      const { serverConfig } = useCockpitStore.getState();
-      const settings = {
-        secretProviders: {
-          vault: { kind: "onePassword", label: "Work vault" },
-          other: { kind: "onePassword", label: "Personal vault" },
-          unsupported: { kind: "unknown", label: "Unknown vault" },
-        },
-      } as unknown as WireServerSettings;
-      const enableReferences = (secretProviders: WireServerSettings["secretProviders"]) =>
-        act(() =>
-          useCockpitStore.setState({
-            serverConfig: {
-              ...serverConfig,
-              settings: { ...settings, secretProviders },
-              config: {
-                ...(multiple
-                  ? { secretRequestFieldReferences: true }
-                  : { secretRequestReferences: true }),
-                secretProviderKinds: ["onePassword"],
-              } as unknown as WireServerConfig,
-            },
-          }),
-        );
       useCockpitStore.setState({
         activeThreadId: threadId,
         activeThread: {
           ...createInitialActiveThreadState(),
           threadId,
           projection: { ...question, runtimeRequests: [], turnItems: [item] },
-        },
-        serverConfig: {
-          ...serverConfig,
-          settings,
-          config: {
-            ...(multiple
-              ? { secretRequestReferences: true }
-              : { secretRequestFieldReferences: true }),
-            secretProviderKinds: ["onePassword"],
-          } as unknown as WireServerConfig,
         },
         answerSecretRequest,
       });
@@ -207,25 +172,14 @@ describe("NeedsYouTray question box", () => {
           );
           input.dispatchEvent(new Event("input", { bubbles: true }));
         });
+      expect(button("Use secret provider")).toBeUndefined();
+      expect(container.querySelector("select")).toBeNull();
+      expect(button("Submit")?.disabled).toBe(true);
       const literalInputs = [
         ...container.querySelectorAll<HTMLInputElement>('input[type="password"]'),
       ];
       expect(literalInputs).toHaveLength(multiple ? 2 : 1);
       literalInputs.forEach((input, index) => fill(input, `literal-${index}`));
-      expect(button("Use secret provider")).toBeUndefined();
-      const { vault, unsupported } = settings.secretProviders;
-      enableReferences({ unsupported: unsupported! });
-      expect(button("Use secret provider")).toBeUndefined();
-      enableReferences(settings.secretProviders);
-      act(() => button("Use secret provider")!.click());
-      expect(container.querySelectorAll("select")).toHaveLength(multiple ? 2 : 1);
-      expect([...container.querySelector("select")!.options].map((option) => option.value)).toEqual(
-        ["vault", "other"],
-      );
-      act(() => button("Enter value manually")!.click());
-      expect(container.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(
-        "literal-0",
-      );
       await act(async () => button("Submit")!.click());
       expect(answerSecretRequest).toHaveBeenLastCalledWith({
         threadId,
@@ -234,56 +188,7 @@ describe("NeedsYouTray question box", () => {
           ? { type: "save", values: { login: "literal-0", token: "literal-1" } }
           : { type: "save", secret: "literal-0" },
       });
-      act(() => button("Use secret provider")!.click());
-      await act(async () => button("Submit")!.click());
-      expect(answerSecretRequest).toHaveBeenCalledTimes(1);
-      const provider = container.querySelector("select")!;
-      act(() => {
-        provider.value = "other";
-        provider.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-      const referenceInputs = [
-        ...container.querySelectorAll<HTMLInputElement>('input[placeholder="Provider reference"]'),
-      ];
-      referenceInputs.forEach((input, index) => fill(input, ` vault://item/${index} `));
-      enableReferences({ vault: vault! });
-      expect(provider.selectedOptions[0]?.textContent).toBe("Provider unavailable");
-      expect(button("Submit")?.disabled).toBe(true);
-      await act(async () => button("Submit")!.click());
-      expect(answerSecretRequest).toHaveBeenCalledTimes(1);
-      act(() => {
-        provider.value = "vault";
-        provider.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-      await act(async () => button("Submit")!.click());
-      const first = { provider: "vault", reference: "vault://item/0" };
-      expect(answerSecretRequest).toHaveBeenLastCalledWith({
-        threadId,
-        turnItemId: item.id,
-        answer: multiple
-          ? {
-              type: "reference",
-              references: {
-                login: first,
-                token: { provider: "vault", reference: "vault://item/1" },
-              },
-            }
-          : { type: "reference", reference: first },
-      });
-      act(() => button("Enter value manually")!.click());
-      [...container.querySelectorAll<HTMLInputElement>('input[type="password"]')].forEach((input) =>
-        fill(input, "earlier draft"),
-      );
-      act(() => button("Use secret provider")!.click());
-      enableReferences({ unsupported: unsupported! });
-      expect(container.querySelector("select")).toBeNull();
-      expect(container.querySelector('input[type="password"]')).toBeNull();
-      expect(button("Submit")?.disabled).toBe(true);
-      await act(async () => button("Submit")!.click());
-      expect(answerSecretRequest).toHaveBeenCalledTimes(2);
-      act(() => button("Enter value manually")!.click());
       expect(container.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
-      expect(button("Submit")?.disabled).toBe(true);
       await act(async () => button("Decline")!.click());
       expect(answerSecretRequest).toHaveBeenLastCalledWith({
         threadId,

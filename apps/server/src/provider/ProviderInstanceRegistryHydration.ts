@@ -8,10 +8,8 @@ import {
   type ProviderInstanceConfigMap,
   ServerSettings,
 } from "@hobotnica/contracts";
-import * as NodeUtil from "node:util";
 
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -20,7 +18,6 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import * as Settings from "../serverSettings.ts";
-import * as SecretResolver from "../secrets/SecretResolver.ts";
 import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "./builtInDrivers.ts";
 import {
   discoverLocalGlmAcpExecutable,
@@ -49,8 +46,6 @@ type ProviderInstanceRegistryHydrationEnv =
   | ServerConfig.ServerConfig
   | Path.Path
   | FileSystem.FileSystem
-  // Secret provider reads.
-  | SecureRandom.SecureRandom
   // Adapter ids read which subagent threads predate short ids.
   | SqlClient.SqlClient;
 
@@ -211,36 +206,18 @@ export const seedLocalGlmInstance = Effect.fn(
   return { updated, commandPath: discoveredPath as string | null };
 });
 
-// A label is display-only, so only kind and config can change what a vault returns.
-const vaultConfigs = (settings: ServerSettings) =>
-  Object.entries(settings.secretProviders).map(([id, { kind, config }]) => [id, kind, config]);
-
-export const layerSettingsWatcher = (
-  settingsChanges: Stream.Stream<ServerSettings>,
-  // The settings the registry was built from: a change queued during startup differs from these.
-  initialSettings: ServerSettings | undefined,
-) =>
+export const layerSettingsWatcher = (settingsChanges: Stream.Stream<ServerSettings>) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const mutator = yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
       const serverSettings = yield* Settings.ServerSettingsService;
-      let secretProviders = initialSettings && vaultConfigs(initialSettings);
       yield* settingsChanges.pipe(
         Stream.runForEach(() =>
           // The subscription predates the seed read, so a queued change can be
           // older than the seed. A failed current read must leave the registry intact.
           serverSettings.getSettings.pipe(
             Effect.flatMap((current) =>
-              Effect.gen(function* () {
-                yield* mutator.reconcile(deriveProviderInstanceConfigMap(current));
-                // Reconcile leaves instances parked on an unreadable secret alone,
-                // and a corrected secret provider is what can make them readable.
-                const next = vaultConfigs(current);
-                if (!NodeUtil.isDeepStrictEqual(secretProviders, next)) {
-                  secretProviders = next;
-                  yield* mutator.reloadSecrets();
-                }
-              }),
+              mutator.reconcile(deriveProviderInstanceConfigMap(current)),
             ),
             Effect.catchCause((cause) =>
               Effect.logError("ProviderInstanceRegistry reconcile failed", cause),
@@ -285,12 +262,9 @@ export const layer: Layer.Layer<
       Layer.provide(AcpRegistrySupport.layerFromHost),
       Layer.provide(ProviderHostLive.layer),
       Layer.provide(Layer.succeed(HostProcess.Environment, hostEnvironment)),
-      Layer.provide(SecretResolver.layer),
     );
 
-    return layerSettingsWatcher(settingsChanges, initialSettings).pipe(
-      Layer.provideMerge(layerMutable),
-    );
+    return layerSettingsWatcher(settingsChanges).pipe(Layer.provideMerge(layerMutable));
   }),
 ) as Layer.Layer<
   | ProviderInstanceRegistry.ProviderInstanceRegistry

@@ -920,7 +920,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         label: "local",
         platform: { os: "linux", arch: "x64" },
         serverVersion: "0.1.2",
-        capabilities: { repositoryIdentity: true },
+        capabilities: {},
       },
       providers: [
         makeProvider("codex", "codex", "Codex", "ready"),

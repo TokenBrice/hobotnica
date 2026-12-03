@@ -160,12 +160,6 @@ export const SourceControlProviderDiscoveryItem = Schema.Struct({
 });
 export type SourceControlProviderDiscoveryItem = typeof SourceControlProviderDiscoveryItem.Type;
 
-export const SourceControlDiscoveryResult = Schema.Struct({
-  versionControlSystems: Schema.Array(VcsDiscoveryItem),
-  sourceControlProviders: Schema.Array(SourceControlProviderDiscoveryItem),
-});
-export type SourceControlDiscoveryResult = typeof SourceControlDiscoveryResult.Type;
-
 export class SourceControlProviderError extends Schema.TaggedError<SourceControlProviderError>()(
   "SourceControlProviderError",
   {

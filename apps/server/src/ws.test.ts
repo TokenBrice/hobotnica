@@ -1,4 +1,3 @@
-import * as SecretResolver from "@hobotnica/secret-provider-core/server/SecretResolver";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Bind an isolated WebSocket negotiation fixture.
@@ -1031,7 +1030,6 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(PullRequestService.PullRequestService)({}),
   Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
-  Layer.mock(SecretResolver.SecretResolver)({}),
   Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
   Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
   Layer.mock(ThreadManagement.ThreadManagementService)({}),
@@ -1176,7 +1174,7 @@ it.effect("preserves initial config and updates through discovery and ACK", () =
           label: "Config test",
           platform: { os: "linux", arch: "x64" },
           serverVersion: "0.0.0",
-          capabilities: { repositoryIdentity: false },
+          capabilities: {},
         }),
       }),
       Layer.mock(LocalAuth.LocalAuth)({
@@ -1363,7 +1361,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
           label: "Config test",
           platform: { os: "linux", arch: "x64" },
           serverVersion: "0.0.0",
-          capabilities: { repositoryIdentity: false },
+          capabilities: {},
         }),
       }),
       Layer.mock(LocalAuth.LocalAuth)({
@@ -1412,9 +1410,6 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     });
     const snapshot = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
-    assert.isTrue(snapshot.config.secretRequestReferences);
-    assert.isTrue(snapshot.config.secretRequestFieldReferences);
-    assert.deepEqual(snapshot.config.secretProviderKinds, []);
     assert.isUndefined(snapshot.config.providers[0]?.workspaceSnapshots);
     // The cwd snapshot the client fetches carries the catalog, so only command names are sent.
     assert.deepEqual(snapshot.config.providers[0]?.slashCommands, [{ name: "machine-command" }]);

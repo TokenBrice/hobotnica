@@ -28,7 +28,7 @@ import { ModelCapabilities, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
-import { SecretProviderKind, ServerSettings } from "./settings.ts";
+import { ServerSettings } from "./settings.ts";
 
 const DesktopUpdateChannelSchema = Schema.Literals(["latest", "nightly"]);
 
@@ -423,19 +423,6 @@ export type ServerObservability = typeof ServerObservability.Type;
 export const OtlpSignal = Schema.Literals(["traces", "metrics", "logs"]);
 export type OtlpSignal = typeof OtlpSignal.Type;
 
-export const OtlpEndpointCheckInput = Schema.Struct({
-  signal: OtlpSignal,
-  url: TrimmedNonEmptyString.check(Schema.isPattern(/^https?:\/\/./i)),
-});
-export type OtlpEndpointCheckInput = typeof OtlpEndpointCheckInput.Type;
-
-export const OtlpEndpointCheckResult = Schema.Union([
-  Schema.TaggedStruct("Accepted", { latencyMs: Schema.Number }),
-  Schema.TaggedStruct("Rejected", { status: Schema.Number }),
-  Schema.TaggedStruct("Unreachable", { timedOut: Schema.Boolean }),
-]);
-export type OtlpEndpointCheckResult = typeof OtlpEndpointCheckResult.Type;
-
 /** The client tells the server what it is, so the triage context can name it. */
 export const ServerPrepareTriageInput = Schema.Struct({
   client: AuthClientPresentationMetadata,
@@ -721,12 +708,6 @@ export const ServerEventLoopStall = Schema.Struct({
 });
 export type ServerEventLoopStall = typeof ServerEventLoopStall.Type;
 
-/** The boolean `HOBOTNICA_FEATURE_FLAGS` a server started with. Unset flags are off. */
-export const ServerFeatureFlags = Schema.Struct({
-  secretProviders: Schema.optionalKey(Schema.Boolean),
-});
-export type ServerFeatureFlags = typeof ServerFeatureFlags.Type;
-
 export const ServerBuildInfo = Schema.Struct({
   commitSha: Schema.String,
   artifactId: Schema.String,
@@ -804,34 +785,8 @@ export const ServerConfig = Schema.Struct({
   settings: ServerSettings,
   /** Present when an administrator's policy file manages this environment. */
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
-  shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
-  /**
-   * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and
-   * `getThreadFamily` and `getWorktreeThreadIds` serve the rows it leaves out.
-   */
-  shellThreadFamilies: Schema.optionalKey(Schema.Boolean),
-  threadLinkMetadata: Schema.optionalKey(Schema.Boolean),
-  /**
-   * The shell can leave older settled threads out of snapshots (`omitOlderSettled`), and
-   * `getOlderSettledThreads` serves them. Only servers that also advertise `shellThreadFamilies`.
-   */
-  shellOlderSettled: Schema.optionalKey(Schema.Boolean),
   shellRevealInFileManager: Schema.optionalKey(Schema.Boolean),
   shellRevealInFileManagerKind: Schema.optionalKey(FileManagerRevealKind),
-  threadResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
-  /** Send window fields only when advertised. */
-  threadSnapshotPagination: Schema.optionalKey(Schema.Boolean),
-  threadFind: Schema.optionalKey(Schema.Boolean),
-  threadFindProgressive: Schema.optionalKey(Schema.Boolean),
-  featureFlags: Schema.optionalKey(ServerFeatureFlags),
-  /** Settings patches may carry `secretProviders`; older servers drop the key without an error. */
-  secretProviderSettings: Schema.optionalKey(Schema.Boolean),
-  /** Secret settings may point at a secret provider; older servers drop the reference. */
-  secretReferences: Schema.optionalKey(Schema.Boolean),
-  /** A secret request card may be answered with a secret provider reference. */
-  secretRequestReferences: Schema.optionalKey(Schema.Boolean),
-  secretRequestFieldReferences: Schema.optionalKey(Schema.Boolean),
-  secretProviderKinds: Schema.optionalKey(Schema.Array(SecretProviderKind)),
   scratchWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   newProjectsRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /**

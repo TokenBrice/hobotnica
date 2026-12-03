@@ -7,11 +7,7 @@ import * as Redacted from "effect/Redacted";
 import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
-import {
-  DEFAULT_SERVER_SETTINGS,
-  SecretProviderId,
-  SecretProviderKind,
-} from "@hobotnica/contracts";
+import { DEFAULT_SERVER_SETTINGS, SecretProviderId } from "@hobotnica/contracts";
 import type * as SourceControlHost from "@hobotnica/source-control-core/server/SourceControlHost";
 import { applyServerSettingsPatch } from "@hobotnica/shared/serverSettings";
 import * as TestSourceControlHost from "@hobotnica/source-control-testing/TestSourceControlHost";
@@ -166,15 +162,8 @@ describe("GitHubCredentials", () => {
       expect(Redacted.value(credential.token)).toBe("saved-token");
       expect(credential.source).toBe("settings");
 
-      // A reference left in place by getWithSecrets is one its secret provider could not read.
+      // A legacy secret provider reference can never be read, and gh or GH_TOKEN never stand in.
       yield* settings.update({
-        secretProviders: {
-          [SecretProviderId.make("vault")]: {
-            kind: SecretProviderKind.make("one_password"),
-            label: "Work vault",
-            config: {},
-          },
-        },
         sourceControlHosts: {
           github: {
             tokens: {
@@ -185,7 +174,7 @@ describe("GitHubCredentials", () => {
       });
       const error = yield* Effect.flip(credentials.get("github.com"));
       expect(error._tag).toBe("SettingsSecretUnresolvedError");
-      expect(error.message).toContain('"Work vault"');
+      expect(error.message).toContain('"vault"');
       expect(calls).toEqual([]);
     }).pipe(Effect.provide(layer));
   });

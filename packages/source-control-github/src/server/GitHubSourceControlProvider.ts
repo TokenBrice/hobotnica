@@ -258,10 +258,7 @@ export const makeDiscovery = Effect.gen(function* () {
         spec: { ...discovery, parseAuth: (input) => parseGitHubAuth(input, settings) },
       });
       const saved = yield* Effect.result(
-        requireSettingsSecretLiteral(
-          settings.tokens["github.com"],
-          current.success.secretProviders,
-        ),
+        requireSettingsSecretLiteral(settings.tokens["github.com"]),
       );
       if (Result.isFailure(saved) && settings.hosts["github.com"]?.enabled !== false) {
         return offerAppSignIn({

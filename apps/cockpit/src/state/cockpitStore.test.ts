@@ -1113,7 +1113,7 @@ describe("cockpitStore", () => {
         label: "Local",
         platform: { os: "linux", arch: "x64" },
         serverVersion: "0.1.0",
-        capabilities: { repositoryIdentity: true },
+        capabilities: {},
       },
       auth: {
         policy: "loopback-browser",
@@ -3570,7 +3570,7 @@ describe("cockpitStore", () => {
         label: "Local",
         platform: { os: "linux", arch: "x64" },
         serverVersion: "0.1.0",
-        capabilities: { repositoryIdentity: true },
+        capabilities: {},
       },
       auth: {
         policy: "loopback-browser",
@@ -4262,7 +4262,7 @@ describe("cockpitStore", () => {
               label: "Local",
               platform: { os: "linux", arch: "x64" },
               serverVersion: "0.1.0",
-              capabilities: { repositoryIdentity: true },
+              capabilities: {},
             },
             auth: {
               policy: "loopback-browser",
@@ -5273,7 +5273,7 @@ describe("cockpitStore drain, build and verification RPCs", () => {
         label: "Local",
         platform: { os: "linux", arch: "x64" },
         serverVersion: "0.1.0",
-        capabilities: { repositoryIdentity: true },
+        capabilities: {},
       },
       auth: {
         policy: "loopback-browser",

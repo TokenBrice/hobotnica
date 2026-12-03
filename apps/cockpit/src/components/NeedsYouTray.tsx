@@ -10,8 +10,6 @@ import type {
   WireOrchestrationV2UserInputRequestTurnItem,
   WireProviderApprovalDecision,
   WireProviderApprovalOption,
-  WireSecretReference,
-  WireSecretRequestAnswer,
   WireUserInputAttachments,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -1198,29 +1196,6 @@ function SecretRequestCard({
   const answerSecretRequest = useCockpitStore((state) => state.answerSecretRequest);
   const openExternal = useCockpitStore((state) => state.openExternal);
 
-  const configuredProviders = useCockpitStore(
-    (state) => state.serverConfig.settings?.secretProviders,
-  );
-  const supportsReferences = useCockpitStore((state) =>
-    item?.fields === undefined
-      ? state.serverConfig.config?.secretRequestReferences
-      : state.serverConfig.config?.secretRequestFieldReferences,
-  );
-  const supportedKinds = useCockpitStore((state) => state.serverConfig.config?.secretProviderKinds);
-  const providers = Object.entries(configuredProviders ?? {}).filter(([, provider]) =>
-    supportedKinds?.includes(provider.kind),
-  );
-  const defaultProvider = providers[0]?.[0] ?? "";
-  const canUseReferences = supportsReferences === true && defaultProvider !== "";
-  const [useReferences, setUseReferences] = useState(false);
-  const [references, setReferences] = useState<Readonly<Record<string, WireSecretReference>>>({});
-  const providerIsAvailable = (id: string) => providers.some(([provider]) => provider === id);
-  const readReference = (name: string): WireSecretReference =>
-    (Object.hasOwn(references, name) ? references[name] : undefined) ?? {
-      provider: defaultProvider,
-      reference: "",
-    };
-
   // Kept strictly in ephemeral React state; never written to localStorage or logged.
   const [singleValue, setSingleValue] = useState("");
   const [fieldValues, setFieldValues] = useState<Readonly<Record<string, string>>>({});
@@ -1229,28 +1204,8 @@ function SecretRequestCard({
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const buildReferenceAnswer = (
-    card: WireOrchestrationV2SecretRequestTurnItem,
-  ): WireSecretRequestAnswer | null => {
-    if (!canUseReferences) return null;
-    const entries = (card.fields ?? [{ name: "" }]).map(({ name }) => {
-      const { provider, reference } = readReference(name);
-      return [name, { provider, reference: reference.trim() }] as const;
-    });
-    if (entries.some(([, entry]) => entry.reference === "" || !providerIsAvailable(entry.provider)))
-      return null;
-    if (card.fields === undefined && entries[0] !== undefined) {
-      return { type: "reference", reference: entries[0][1] };
-    }
-    return { type: "reference", references: Object.fromEntries(entries) };
-  };
-
   const answer =
-    item === null
-      ? null
-      : useReferences
-        ? buildReferenceAnswer(item)
-        : buildSecretRequestAnswerPayload(item, singleValue, fieldValues);
+    item === null ? null : buildSecretRequestAnswerPayload(item, singleValue, fieldValues);
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1269,7 +1224,6 @@ function SecretRequestCard({
       });
       setSingleValue("");
       setFieldValues({});
-      setReferences({});
       setShowSingle(false);
       setRevealedFields({});
     } catch (error) {
@@ -1291,7 +1245,6 @@ function SecretRequestCard({
       });
       setSingleValue("");
       setFieldValues({});
-      setReferences({});
       setShowSingle(false);
       setRevealedFields({});
     } catch (error) {
@@ -1377,85 +1330,7 @@ function SecretRequestCard({
 
       <p className="text-xs text-[var(--ink-secondary)]">{item.reason}</p>
 
-      {canUseReferences || useReferences ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            if (!useReferences) {
-              setReferences(
-                Object.fromEntries(
-                  (item.fields ?? [{ name: "" }]).map(({ name }) => [name, readReference(name)]),
-                ),
-              );
-            } else if (!canUseReferences) {
-              setSingleValue("");
-              setFieldValues({});
-            }
-            setUseReferences(!useReferences);
-            setErrorText(null);
-          }}
-          className="cursor-pointer text-xs text-[var(--ink-secondary)] underline hover:text-[var(--ink-primary)] disabled:opacity-50"
-        >
-          {useReferences ? "Enter value manually" : "Use secret provider"}
-        </button>
-      ) : null}
-
-      {useReferences && !canUseReferences ? (
-        <p role="status" className="text-xs text-[var(--ink-secondary)]">
-          Secret providers are unavailable.
-        </p>
-      ) : useReferences ? (
-        <div className="space-y-2">
-          {(item.fields ?? [{ name: "", label: item.label }]).map(({ name, label }) => {
-            const entry = readReference(name);
-            const inputClass =
-              "min-w-0 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2 py-1.5 text-xs text-[var(--ink-primary)]";
-            return (
-              <fieldset key={name} disabled={busy} className="space-y-1">
-                <legend className="text-2xs font-medium text-[var(--ink-secondary)]">
-                  {label}
-                </legend>
-                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-1.5">
-                  <select
-                    aria-label={`${label} provider`}
-                    className={inputClass}
-                    value={entry.provider}
-                    onChange={(event) => {
-                      const provider = event.target.value;
-                      setReferences((prev) => ({ ...prev, [name]: { ...entry, provider } }));
-                    }}
-                  >
-                    {!providerIsAvailable(entry.provider) ? (
-                      <option value={entry.provider} disabled>
-                        Provider unavailable
-                      </option>
-                    ) : null}
-                    {providers.map(([id, config]) => (
-                      <option key={id} value={id}>
-                        {config.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    aria-label={`${label} reference`}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder="Provider reference"
-                    maxLength={1024}
-                    className={inputClass}
-                    value={entry.reference}
-                    onChange={(event) => {
-                      const reference = event.target.value;
-                      setReferences((prev) => ({ ...prev, [name]: { ...entry, reference } }));
-                    }}
-                  />
-                </div>
-              </fieldset>
-            );
-          })}
-        </div>
-      ) : item.fields && item.fields.length > 0 ? (
+      {item.fields && item.fields.length > 0 ? (
         <div className="space-y-2">
           {item.fields.map((field) => {
             const isMasked = field.secret !== false;

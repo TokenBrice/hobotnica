@@ -54,7 +54,7 @@ function makeConfig(providers: ReadonlyArray<WireProviderStatus>): WireServerCon
       platform: { os: "linux", arch: "x64" },
       serverVersion: "0.1.0",
       orchestrationProtocolVersion: 2,
-      capabilities: { repositoryIdentity: true },
+      capabilities: {},
     },
     auth: {
       policy: "loopback-browser",

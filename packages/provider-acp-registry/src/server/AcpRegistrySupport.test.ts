@@ -207,56 +207,47 @@ describe("AcpRegistrySupport (local offline)", () => {
     }).pipe(Effect.provide(layerOffline("linux", { PATH: "" }))),
   );
 
-  it.effect(
-    "defaults source to local, exposes commandArgs in form metadata, and treats registry + commandPath as local",
-    () =>
-      Effect.gen(function* () {
-        const defaults = decodeAcpRegistrySettings({});
-        expect(defaults.source).toBe("local");
-        expect(defaults.commandArgs).toEqual([]);
+  it.effect("defaults source to local and treats registry + commandPath as local", () =>
+    Effect.gen(function* () {
+      const defaults = decodeAcpRegistrySettings({});
+      expect(defaults.source).toBe("local");
+      expect(defaults.commandArgs).toEqual([]);
 
-        const schemaAnnotations = Schema.resolveAnnotations(AcpRegistrySettings);
-        expect(schemaAnnotations?.providerSettingsFormSchema?.order).toContain("commandArgs");
-        const commandArgsAnnotations = Schema.resolveAnnotationsKey(
-          AcpRegistrySettings.fields.commandArgs,
-        );
-        expect(commandArgsAnnotations?.providerSettingsForm?.hidden).not.toBe(true);
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const rootDirectory = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "acp-legacy-glm-",
+      });
+      const executable = path.join(rootDirectory, "glm-acp-agent");
+      yield* fileSystem.writeFileString(executable, "#!/bin/sh\nexit 0\n");
+      yield* fileSystem.chmod(executable, 0o755);
 
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const rootDirectory = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "acp-legacy-glm-",
-        });
-        const executable = path.join(rootDirectory, "glm-acp-agent");
-        yield* fileSystem.writeFileString(executable, "#!/bin/sh\nexit 0\n");
-        yield* fileSystem.chmod(executable, 0o755);
+      const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog();
+      const legacyGlmSettings = decodeAcpRegistrySettings({
+        source: "registry",
+        agentId: "glm-acp-agent",
+        commandPath: executable,
+        commandArgs: ["--acp"],
+      });
 
-        const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog();
-        const legacyGlmSettings = decodeAcpRegistrySettings({
-          source: "registry",
-          agentId: "glm-acp-agent",
-          commandPath: executable,
-          commandArgs: ["--acp"],
-        });
+      expect(yield* catalog.inspect(legacyGlmSettings)).toEqual({
+        status: "ready",
+        agentId: "glm-acp-agent",
+        version: null,
+        distribution: "local",
+      });
 
-        expect(yield* catalog.inspect(legacyGlmSettings)).toEqual({
-          status: "ready",
-          agentId: "glm-acp-agent",
-          version: null,
-          distribution: "local",
-        });
-
-        const resolved = yield* catalog.resolve(legacyGlmSettings, rootDirectory);
-        expect(resolved).toEqual({
-          distribution: "local",
-          spawn: {
-            command: executable,
-            args: ["--acp"],
-            cwd: rootDirectory,
-            env: { PATH: "" },
-            shell: false,
-          },
-        });
-      }).pipe(Effect.provide(layerOffline("linux", { PATH: "" }))),
+      const resolved = yield* catalog.resolve(legacyGlmSettings, rootDirectory);
+      expect(resolved).toEqual({
+        distribution: "local",
+        spawn: {
+          command: executable,
+          args: ["--acp"],
+          cwd: rootDirectory,
+          env: { PATH: "" },
+          shell: false,
+        },
+      });
+    }).pipe(Effect.provide(layerOffline("linux", { PATH: "" }))),
   );
 });

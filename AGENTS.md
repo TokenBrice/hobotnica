@@ -10,7 +10,7 @@ Hobotnica is a local-first GUI and event-sourced Node WebSocket server for orche
 - `packages/contracts` — Effect/Schema wire contracts plus type-only `cockpitWireTypes.ts`.
 - `packages/shared` — Runtime utilities with explicit subpath exports (no barrel).
 - `packages/provider-*`, `effect-acp`, `effect-codex-app-server` — Providers, ACP/Codex bindings, test harnesses.
-- `packages/secret-provider-*`, `source-control-*` — Secret stores and GitHub source control.
+- `packages/source-control-*` — GitHub source control.
 - `packaging/linux` — `systemd --user` unit, launchers, installer, Hyprland rules.
 - `scripts/` — Dev runner, `check-changed.ts`, artifact smoke, worktree setup, release tooling.
 - `.repos/` — Read-only reference repositories (in worktrees, a symlink to the main checkout's copy). Never edit or import from them; update them with `vp run sync:repos` in the main checkout.

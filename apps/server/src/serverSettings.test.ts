@@ -419,41 +419,34 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("strips configs from all unloaded or unknown secret provider kinds for clients", () =>
+  it.effect("loads a legacy settings file holding secret providers and removed settings", () =>
     Effect.gen(function* () {
-      const settings = yield* decodeServerSettings({
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const legacy = JSON.stringify({
+        responseStreamingMode: "turn",
         secretProviders: {
           personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
-          vault: { kind: "openbao", label: "Vault", config: { token: "bao-token" } },
         },
+        usageHistoryRetentionDays: 30,
+        requireConnectDeviceApproval: false,
+        reviewGuidesEnabled: true,
+        pullRequestMergeMethod: "squash",
+        backgroundActivity: { profile: "custom", overrides: { pauseWhenOnBattery: true } },
       });
-      const redacted = ServerSettingsModule.redactServerSettingsForClient(settings, {
-        secretReferences: true,
-      });
-      assert.deepStrictEqual<unknown>(redacted.secretProviders, {
-        personal: { kind: "one_password", label: "Personal" },
-        vault: { kind: "openbao", label: "Vault" },
-      });
-      assert.notInclude(JSON.stringify(redacted), "bao-token");
-    }),
-  );
+      yield* fs.writeFileString(config.settingsPath, legacy);
 
-  it.effect("stores no secret provider of an unloaded kind or with a config its kind rejects", () =>
-    Effect.gen(function* () {
-      const service = yield* ServerSettingsModule.ServerSettingsService;
-      const write = (entry: unknown) =>
-        decodeServerSettingsPatch({ secretProviders: { personal: entry } }).pipe(
-          Effect.flatMap(service.updateSettings),
-          Effect.flip,
-        );
-      for (const entry of [
-        { kind: "one_password", label: "Personal", config: { account: "--help" } },
-        { kind: "one_password", label: "Personal" },
-        { kind: "openbao", label: "Vault", config: { address: "https://x" } },
-      ]) {
-        assert.deepInclude(yield* write(entry), { operation: "write-secret-provider" });
-      }
-      assert.deepStrictEqual((yield* service.getSettings).secretProviders, {});
+      const settings = yield* service.getSettings;
+      assert.equal(settings.responseStreamingMode, "turn");
+      assert.notProperty(settings, "secretProviders");
+      assert.notProperty(settings, "usageHistoryRetentionDays");
+      assert.deepEqual(settings.backgroundActivity.overrides, {});
+      // Reading never rewrites the file, so an older build still finds its keys.
+      assert.equal(yield* fs.readFileString(config.settingsPath), legacy);
+
+      const saved = yield* service.updateSettings({ responseStreamingMode: "paragraph" });
+      assert.equal(saved.responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
@@ -2002,80 +1995,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
-  it.effect("removing a secret provider unsets every field that read from it", () =>
-    Effect.gen(function* () {
-      const service = yield* ServerSettingsModule.ServerSettingsService;
-      const serverConfig = yield* ServerConfig.ServerConfig;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const personal = (reference: string) => ({
-        provider: SecretProviderId.make("personal"),
-        reference: `op://Private/${reference}`,
-      });
-      const work = { provider: SecretProviderId.make("work"), reference: "op://Work/token" };
-      const instanceId = ProviderInstanceId.make("antigravity_refs");
-      const router = ProviderInstanceId.make("openrouter_refs");
-      // Seed stored secret provider envelopes on disk so removal can be exercised without a loaded driver.
-      yield* fileSystem.writeFileString(
-        serverConfig.settingsPath,
-        JSON.stringify({
-          secretProviders: {
-            personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
-            work: { kind: "one_password", label: "Work", config: { account: "work" } },
-          },
-        }),
-      );
-      yield* service.updateSettings({
-        providerInstances: {
-          [instanceId]: {
-            driver: ProviderDriverKind.make("antigravity"),
-            config: { authMethod: "gemini-api-key", apiKey: personal("Antigravity/key") },
-            environment: [
-              { name: "API_TOKEN", value: personal("Antigravity/env"), sensitive: true },
-              { name: "WORK_TOKEN", value: work, sensitive: true },
-              { name: "PLAIN", value: "kept", sensitive: false },
-            ],
-          },
-        },
-        sourceControlHosts: {
-          github: { tokens: { "github.com": personal("GitHub/token"), "ghe.acme.test": work } },
-        },
-        textGenerators: {
-          [router]: {
-            kind: "openaiCompatible",
-            baseUrl: "https://openrouter.ai/api/v1",
-            apiKey: personal("Router/key"),
-            enabled: true,
-          },
-        },
-      });
-
-      // An older client's save echoes a reference it cannot decode as the redacted marker.
-      const removed = yield* service.updateSettings({
-        secretProviders: { [SecretProviderId.make("personal")]: null },
-        textGenerators: {
-          [router]: {
-            kind: "openaiCompatible",
-            baseUrl: "https://openrouter.ai/api/v1",
-            apiKey: SECRET_REDACTED,
-            enabled: true,
-          },
-        },
-      });
-      assert.notInclude(JSON.stringify(removed), "op://Private");
-      assert.deepEqual(removed.providerInstances[instanceId]?.environment, [
-        { name: "WORK_TOKEN", value: work, sensitive: true },
-        { name: "PLAIN", value: "kept", sensitive: false },
-      ]);
-      assert.propertyVal(removed.providerInstances[instanceId]?.config, "apiKey", "");
-      assert.deepEqual(removed.sourceControlHosts.github?.tokens, {
-        "github.com": "",
-        "ghe.acme.test": work,
-      });
-      assert.equal(removed.textGenerators[router]?.apiKey, "");
-      assert.deepEqual(Object.keys(removed.secretProviders), ["work"]);
-    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
-  );
-
   it.effect("knows every strictly decoded field that can hold a secret reference", () =>
     Effect.sync(() => {
       // Shipped clients decode these as strings. Each must be covered by the older-client case above.
@@ -2655,7 +2574,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
   it.effect.each([
     { label: "malformed JSON", broken: '{"defaultAutoPull": tru' },
-    { label: "invalid retention", broken: '{"usageHistoryRetentionDays": 0}' },
+    { label: "an invalid auto-settle age", broken: '{"sidebarAutoSettleAfterDays": 0}' },
   ])("leaves settings.json with $label untouched and disables destructive defaults", ({ broken }) =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
@@ -2676,8 +2595,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const settings = yield* serverSettings.getSettings;
       assert.isFalse(settings.projectSettingsFolded);
       assert.isFalse(settings.continueThreadsAfterServerUpdate);
-      assert.equal(settings.usageHistoryRetentionDays, "unlimited");
-      assert.isTrue(settings.requireConnectDeviceApproval);
       assert.isFalse(settings.enablePreviewTunnel);
       assert.isFalse(settings.enableAgentBrowserAccess);
       assert.equal(settings.defaultRuntimeMode, "approval-required");

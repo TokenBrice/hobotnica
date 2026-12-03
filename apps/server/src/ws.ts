@@ -6,7 +6,6 @@ import {
 } from "@hobotnica/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
-import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 
@@ -101,7 +100,6 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
-import { BUILT_IN_SECRET_PROVIDER_DRIVER_LIST } from "./secrets/secretProviderDefinitions.ts";
 import {
   bufferShellLiveStream,
   coalesceShellApplicationEvents,
@@ -157,9 +155,7 @@ import {
   seedLocalGlmInstance,
 } from "./provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
-import * as SecretResolver from "@hobotnica/secret-provider-core/server/SecretResolver";
 import * as ServerSettings from "./serverSettings.ts";
-import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import { withOutputWindow } from "./rpc/OutputWindow.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
@@ -1308,7 +1304,6 @@ export const layerWsRpc = (
       );
       const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
       const keybindings = yield* Keybindings.Keybindings;
-      const featureFlags = yield* FeatureFlags.FeatureFlags;
       const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
       const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
       const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
@@ -1325,7 +1320,6 @@ export const layerWsRpc = (
       const currentSessionId = currentSession.sessionId;
       const config = yield* ServerConfig.ServerConfig;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
-      const secretResolver = yield* SecretResolver.SecretResolver;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
       const taskFolders = yield* TaskFolders.TaskFolders;
@@ -1410,22 +1404,6 @@ export const layerWsRpc = (
           ...(serverSettings.managedPolicy === undefined
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
-          shellResumeCompletionMarker: true,
-          shellThreadFamilies: true,
-          threadLinkMetadata: true,
-          shellOlderSettled: true,
-          threadResumeCompletionMarker: true,
-          threadSnapshotPagination: true,
-          threadFind: true,
-          threadFindProgressive: true,
-          secretProviderSettings: true,
-          secretReferences: true,
-          secretRequestReferences: true,
-          secretRequestFieldReferences: true,
-          secretProviderKinds: BUILT_IN_SECRET_PROVIDER_DRIVER_LIST.map(({ kind }) => kind),
-          featureFlags: {
-            secretProviders: featureFlags.secretProviders,
-          },
           ...Option.match(scratchWorkspaceRoot, {
             onNone: () => ({}),
             onSome: (root) => ({ scratchWorkspaceRoot: root }),
@@ -1938,9 +1916,6 @@ export const layerWsRpc = (
                 fresh: input.fresh,
               });
             }
-            if (input.reloadSecrets === true && input.instanceId === undefined) {
-              yield* invalidateSettingsSecrets(secretResolver, serverSettings.getSettings);
-            }
             let providers = yield* input.cwd !== undefined && input.instanceId !== undefined
               ? providerRegistry.refreshWorkspaceSnapshot({
                   instanceId: input.instanceId,
@@ -1948,11 +1923,9 @@ export const layerWsRpc = (
                   scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
                   fresh: input.fresh === true,
                 })
-              : input.reloadSecrets === true
-                ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
-                : input.instanceId !== undefined
-                  ? providerRegistry.refreshInstance(input.instanceId)
-                  : providerRegistry.refresh();
+              : input.instanceId !== undefined
+                ? providerRegistry.refreshInstance(input.instanceId)
+                : providerRegistry.refresh();
             const refreshErrors = new Map<ServerProvider["instanceId"], string>();
             if (input.refreshModels) {
               const instances = yield* providerInstances.listInstances;

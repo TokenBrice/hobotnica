@@ -142,7 +142,7 @@ import {
 } from "./providerSetup.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 import { SecretRequestAnswerInput } from "./secretRequest.ts";
-import { ClientServerSettingsPatch, ServerSettings } from "./settings.ts";
+import { ServerSettings, ServerSettingsPatch } from "./settings.ts";
 import {
   SourceControlRepositoryInfo,
   SourceControlRepositoryLookupInput,
@@ -608,9 +608,7 @@ const decodeProviderAuthCancelInput = Schema.decodeSync(
 );
 const decodeProviderSetupInput = Schema.decodeSync(Schema.toCodecJson(ProviderSetupInput));
 const decodeProviderAuthState = Schema.decodeSync(Schema.toCodecJson(ProviderAuthState));
-const decodeClientServerSettingsPatch = Schema.decodeSync(
-  Schema.toCodecJson(ClientServerSettingsPatch),
-);
+const decodeClientServerSettingsPatch = Schema.decodeSync(Schema.toCodecJson(ServerSettingsPatch));
 
 type ContractWsRpcTag =
   | (typeof WS_METHODS)[keyof typeof WS_METHODS]
@@ -1143,22 +1141,6 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
         answer: { type: "save", values: { email: "dev@example.com", token: "tok-1" } },
       },
       { threadId: "t1", turnItemId: "i1", answer: { type: "decline" } },
-      {
-        threadId: "t1",
-        turnItemId: "i1",
-        answer: { type: "reference", reference: { provider: "op", reference: "op://vault/item" } },
-      },
-      {
-        threadId: "t1",
-        turnItemId: "i1",
-        answer: {
-          type: "reference",
-          references: {
-            email: { provider: "op", reference: "op://vault/item/email" },
-            token: { provider: "op", reference: "op://vault/item/token" },
-          },
-        },
-      },
     ];
     for (const answer of secretAnswers) {
       expect(decodeSecretRequestAnswerInput(answer as unknown as Schema.Json)).toEqual(answer);

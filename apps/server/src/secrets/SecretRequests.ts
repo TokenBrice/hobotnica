@@ -9,13 +9,10 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2TurnItem,
   type ProjectId,
-  type SecretReference,
   type SecretRequestAnswerInput,
   ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
-import * as SecretResolver from "@hobotnica/secret-provider-core/server/SecretResolver";
-
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Mac from "effect/crypto/Mac";
@@ -117,7 +114,6 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-  const resolver = yield* SecretResolver.SecretResolver;
   // Beside the store's own files so the same owner-only directory and cleanup rules apply.
   const filesDir = store.directory === undefined ? undefined : path.join(store.directory, "files");
 
@@ -171,27 +167,6 @@ const make = Effect.gen(function* () {
       fieldRef(item, projectId, field).pipe(Effect.flatMap((ref) => removeLogged(storeName(ref)))),
     );
 
-  const readReferences = Effect.fn("SecretRequests.readReferences")(function* (
-    entries: ReadonlyArray<readonly [FieldName, SecretReference]>,
-  ) {
-    const values = yield* resolver.read(
-      entries.map(([, reference]) => reference),
-      { fresh: true },
-    );
-    const resolved: Array<readonly [FieldName, string]> = [];
-    for (const [index, [field, reference]] of entries.entries()) {
-      const value = values[index];
-      if (value === undefined || value.trim() === "") {
-        return yield* new SecretRequestError({
-          reason: "reference_unreadable",
-          provider: yield* resolver.label(reference.provider),
-        });
-      }
-      resolved.push([field, value]);
-    }
-    return resolved;
-  });
-
   const secretLock = yield* Semaphore.make(1);
   const loadCards = (threadId: ThreadId, withRuns = false) =>
     threadManagement
@@ -207,23 +182,8 @@ const make = Effect.gen(function* () {
     const { fields } = item;
     if (fields === undefined) {
       if (answer.type === "save" && "secret" in answer) return [[undefined, answer.secret]];
-      if (
-        answer.type === "reference" &&
-        answer.reference !== undefined &&
-        answer.references === undefined
-      ) {
-        return yield* readReferences([[undefined, answer.reference]]);
-      }
     } else if (answer.type === "save" && "values" in answer && exactFields(fields, answer.values)) {
       return fields.map(({ name }) => [name, answer.values[name]!] as const);
-    } else if (
-      answer.type === "reference" &&
-      answer.reference === undefined &&
-      answer.references !== undefined &&
-      exactFields(fields, answer.references)
-    ) {
-      const references = answer.references;
-      return yield* readReferences(fields.map(({ name }) => [name, references[name]!]));
     }
     return yield* new SecretRequestError({ reason: "fields_mismatch" });
   });

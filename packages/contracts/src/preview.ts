@@ -108,12 +108,8 @@ const PREVIEW_ZOOM_LEVELS = [
 export const PreviewZoomFactor = Schema.Literals(PREVIEW_ZOOM_LEVELS);
 export type PreviewZoomFactor = typeof PreviewZoomFactor.Type;
 
-export const DEFAULT_PREVIEW_ZOOM_FACTOR: PreviewZoomFactor = 1.0;
-
 export const PreviewAppearancePreference = Schema.Literals(["system", "light", "dark"]);
 export type PreviewAppearancePreference = typeof PreviewAppearancePreference.Type;
-
-export const DEFAULT_PREVIEW_APPEARANCE: PreviewAppearancePreference = "system";
 
 const PreviewFileDownload = Schema.Struct({ id: Schema.String, fileName: Schema.String });
 

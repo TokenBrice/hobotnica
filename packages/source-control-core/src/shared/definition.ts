@@ -231,18 +231,15 @@ export type HostAccountChoice = typeof HostAccountChoice.Type;
 export const hostCredentialSettingsFields = {
   hosts: Schema.Record(SourceControlHostName, HostAccountChoice).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
-    Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
   ),
   tokens: Schema.Record(SourceControlHostName, SettingsSecretValue).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
     secretSetting,
-    Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
   ),
   /** The serialized session of an `appSignIn`, owned by the server's driver. */
   signIns: Schema.Record(SourceControlHostName, TrimmedString).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
     secretSetting,
-    Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
   ),
 };
 

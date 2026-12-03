@@ -87,12 +87,21 @@ file path must stay within an allowed checkout, and other managed worktrees rema
 
 ## Secret requests
 
-Literal answers and provider reference paths stay out of orchestration events, diagnostic
-errors, traces, logs, and MCP captures. The server resolves every provider reference before
-storing any answer. Multi-field writes use distinct HMAC handles bound to a durable answer
+Literal answers stay out of orchestration events, diagnostic errors, traces, logs, and MCP
+captures. The server accepts only literal values and rejects an answer that names a secret
+provider. Multi-field writes use distinct HMAC handles bound to a durable answer
 generation, thread, and project. Only a committed generation can be returned, and replay
 requires every field handle to remain live. Thread settlement rechecks its generation under
 the same lock used for answer storage, consumption, and expiry before revoking handles and files.
+
+## Legacy secret provider references
+
+Secret providers were removed, but a `settings.json` from an older build can still hold a
+secret provider reference in a credential field or a provider instance's environment. The
+server never reads one and never substitutes an inherited credential for it: an enabled
+provider instance holding a reference stays unavailable, a text generator fails its request,
+and GitHub refuses the host rather than falling back to `gh` or `GH_TOKEN`. The reference
+stays in the file until the user enters a value in Settings.
 
 ## Delegated wave controls
 

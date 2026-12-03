@@ -1,4 +1,5 @@
-import { makeProviderSettingsSchema, SourceControlProviderKind } from "@hobotnica/contracts";
+import { SourceControlProviderKind } from "@hobotnica/contracts";
+import * as Schema from "effect/Schema";
 import {
   buildCommitUrl,
   changeRequestUrlBelow,
@@ -54,7 +55,7 @@ export const APP_SIGN_IN: SourceControlAppSignIn = {
   revokeUrl: "https://github.com/settings/apps/authorizations",
 };
 
-export const settings = makeProviderSettingsSchema(hostCredentialSettingsFields);
+export const settings = Schema.Struct(hostCredentialSettingsFields);
 export type GitHubSettings = typeof settings.Type;
 
 export const definition = defineSourceControl({

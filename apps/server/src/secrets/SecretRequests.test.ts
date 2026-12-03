@@ -6,16 +6,11 @@ import {
   OrchestratorMcpRequestSecretInput,
   ProjectId,
   type OrchestrationV2ServerCommand,
-  SecretProviderId,
-  SecretProviderKind,
   SecretRequestAnswerInput,
   SecretRef,
   ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
-import { defineSecretProviderDriver } from "@hobotnica/secret-provider-core/server/driver";
-import * as SecretResolver from "@hobotnica/secret-provider-core/server/SecretResolver";
-import { defineSecretProvider } from "@hobotnica/secret-provider-core/shared/definition";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -42,35 +37,6 @@ const projectId = ProjectId.make("project-1");
 const decodeSecretInput = Schema.decodeUnknownEffect(OrchestratorMcpRequestSecretInput);
 const decodeSecretInputExit = Schema.decodeUnknownExit(OrchestratorMcpRequestSecretInput);
 
-const FAKE_KIND = SecretProviderKind.make("fake");
-const vault = SecretProviderId.make("vault");
-/** Reads `fake://` references from `values` while unlocked, as a password manager would. */
-const fakeVault = () => {
-  const state = { unlocked: true, values: new Map([["fake://github/token", "ghp_from_vault"]]) };
-  const driver = defineSecretProviderDriver({
-    kind: FAKE_KIND,
-    definition: defineSecretProvider({
-      kind: FAKE_KIND,
-      label: "Fake",
-      configSchema: Schema.Struct({}),
-      isReference: (reference) => reference.startsWith("fake://"),
-      referencePlaceholder: "fake://item",
-      invalidReferenceMessage: "Use fake://item.",
-    }),
-    read: (_config, references) =>
-      Effect.sync(() =>
-        references.map((reference) => (state.unlocked ? state.values.get(reference) : undefined)),
-      ),
-  });
-  return {
-    state,
-    layer: SecretResolver.layer({
-      drivers: [driver],
-      secretProviders: Effect.succeed({ [vault]: { kind: FAKE_KIND, label: "Vault", config: {} } }),
-    }).pipe(Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
-  };
-};
-
 const withService = <A, E>(
   body: (input: {
     readonly service: SecretRequests.SecretRequests["Service"];
@@ -91,7 +57,6 @@ const withService = <A, E>(
     readonly removeFails?: boolean;
     readonly closedFirst?: boolean;
     readonly failedRecords?: number;
-    readonly resolver?: Layer.Layer<SecretResolver.SecretResolver>;
     readonly afterCreate?: Effect.Effect<void>;
     readonly beforeDecline?: Effect.Effect<void>;
     readonly realStoreDirectory?: string;
@@ -112,7 +77,6 @@ const withService = <A, E>(
       options.fileSystem === undefined
         ? Layer.empty
         : Layer.succeed(FileSystem.FileSystem, options.fileSystem),
-      options.resolver ?? fakeVault().layer,
       options.realStoreDirectory !== undefined
         ? ServerSecretStore.layerAt(options.realStoreDirectory).pipe(
             Layer.provide(
@@ -285,76 +249,6 @@ it.effect("a saved answer becomes a one-use ref, and the thread only learns it w
   ),
 );
 
-it.effect("a secret provider reference is read once and saved like a typed value", () =>
-  withService(({ service, dispatched }) =>
-    Effect.gen(function* () {
-      yield* service.answer({
-        threadId,
-        turnItemId,
-        answer: {
-          type: "reference",
-          reference: { provider: vault, reference: "fake://github/token" },
-        },
-      });
-      assert.include(dispatched[0] as object, { secretStatus: "saved" });
-      assert.notInclude(JSON.stringify(dispatched), "fake://");
-      const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
-      assert.equal(yield* service.consume({ ref, projectId }), "ghp_from_vault");
-    }),
-  ),
-);
-
-it.effect(
-  "an unreadable reference leaves the request pending, and a retry after unlocking works",
-  () => {
-    const { state, layer } = fakeVault();
-    state.unlocked = false;
-    return withService(
-      ({ service, stored, dispatched }) =>
-        Effect.gen(function* () {
-          const reference = { provider: vault, reference: "fake://github/token" };
-          const locked = yield* service
-            .answer({ threadId, turnItemId, answer: { type: "reference", reference } })
-            .pipe(Effect.flip);
-          assert.equal(locked.reason, "reference_unreadable");
-          assert.include(locked.message, '"Vault"');
-          assert.deepEqual(dispatched, []);
-          assert.deepEqual(valuesOf(stored), []);
-
-          state.unlocked = true;
-          yield* service.answer({ threadId, turnItemId, answer: { type: "reference", reference } });
-          const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
-          assert.equal(yield* service.consume({ ref, projectId }), "ghp_from_vault");
-        }),
-      { resolver: layer },
-    );
-  },
-);
-
-it.effect("a reference to a secret provider that is not configured fails", () =>
-  withService(({ service, dispatched }) =>
-    Effect.gen(function* () {
-      const error = yield* service
-        .answer({
-          threadId,
-          turnItemId,
-          answer: {
-            type: "reference",
-            reference: {
-              // Also an Object.prototype key, which must not pass for a configured provider.
-              provider: SecretProviderId.make("constructor"),
-              reference: "fake://github/token",
-            },
-          },
-        })
-        .pipe(Effect.flip);
-      assert.equal(error.reason, "reference_unreadable");
-      assert.include(error.message, '"constructor"');
-      assert.deepEqual(dispatched, []);
-    }),
-  ),
-);
-
 it.effect("two concurrent uses of one ref hand the value out once", () =>
   withService(({ service }) =>
     Effect.gen(function* () {
@@ -496,10 +390,7 @@ it.effect("traces and counts a saved answer without recording the provider path 
         yield* service.answer({
           threadId,
           turnItemId,
-          answer: {
-            type: "reference",
-            reference: { provider: vault, reference: "fake://github/token" },
-          },
+          answer: { type: "save", secret: "ghp_typed_value" },
         });
         const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
         yield* service.consume({ ref, projectId });
@@ -512,8 +403,7 @@ it.effect("traces and counts a saved answer without recording the provider path 
     ]);
     assert.include(recorded, "SecretRequests.answer");
     assert.include(recorded, "SecretRequests.consume");
-    assert.notInclude(recorded.join("\n"), "ghp_from_vault");
-    assert.notInclude(recorded.join("\n"), "fake://github/token");
+    assert.notInclude(recorded.join("\n"), "ghp_typed_value");
   }),
 );
 
@@ -708,47 +598,32 @@ const loginFields = [
   { name: "token", label: "Token" },
 ];
 
-it.effect("validates plural references and resolves the whole set before saving", () => {
-  const { state, layer: resolver } = fakeVault();
-  const login = { provider: vault, reference: "fake://private-account/login" };
-  const token = { provider: vault, reference: "fake://private-account/token" };
-  state.values.set(login.reference, "sensitive-login");
+it.effect("rejects secret provider references and saves a fields answer as a whole set", () => {
   const decode = Schema.decodeUnknownExit(SecretRequestAnswerInput);
   const input = { threadId, turnItemId };
+  const login = { provider: "vault", reference: "fake://private-account/login" };
   for (const answer of [
-    { type: "reference", references: {} },
-    { type: "reference", reference: login, references: { login } },
-    {
-      type: "reference",
-      references: Object.fromEntries(
-        Array.from({ length: 9 }, (_, index) => [String(index), token]),
-      ),
-    },
+    { type: "reference", reference: login },
+    { type: "reference", references: { login } },
   ])
     assert.isTrue(Exit.isFailure(decode({ ...input, answer })));
 
   return withService(
     ({ service, stored, dispatched }) =>
       Effect.gen(function* () {
-        const answer = (references: Record<string, typeof login>) =>
-          service.answer({ ...input, answer: { type: "reference", references } });
-        for (const wrong of [{ login }, { login, token, extra: token }, { login, other: token }]) {
+        const answer = (values: Record<string, string>) =>
+          service.answer({ ...input, answer: { type: "save", values } });
+        for (const wrong of [
+          { login: "a" },
+          { login: "a", token: "b", extra: "c" },
+          { login: "a", other: "b" },
+        ]) {
           assert.equal((yield* answer(wrong).pipe(Effect.flip)).reason, "fields_mismatch");
         }
-        const unreadable = yield* answer({ login, token }).pipe(Effect.flip);
-        assert.equal(unreadable.reason, "reference_unreadable");
-        assert.notInclude(unreadable.message, token.reference);
-        assert.notInclude(JSON.stringify(unreadable), token.reference);
         assert.deepEqual(valuesOf(stored), []);
         assert.deepEqual(dispatched, []);
-        state.values.set(token.reference, "sensitive-token");
-        yield* answer({ login, token });
-        for (const privateText of [
-          login.reference,
-          token.reference,
-          "sensitive-login",
-          "sensitive-token",
-        ]) {
+        yield* answer({ login: "sensitive-login", token: "sensitive-token" });
+        for (const privateText of ["sensitive-login", "sensitive-token"]) {
           assert.notInclude(JSON.stringify(dispatched), privateText);
         }
         const refs = yield* service.savedRefs(input);
@@ -758,7 +633,7 @@ it.effect("validates plural references and resolves the whole set before saving"
         assert.equal(replay.reason, "ref_unavailable");
         assert.equal(yield* service.consume({ ref: refs.token!, projectId }), "sensitive-token");
       }),
-    { fields: loginFields, delivery: "secretRef", resolver },
+    { fields: loginFields, delivery: "secretRef" },
   );
 });
 
