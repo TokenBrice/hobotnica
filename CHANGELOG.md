@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Removed
+
+- **Startup Codex provider worker fencing:** Removes the temporary startup fencing path (`Fencing.ts`, `Scope.ts`, `FencedWorkerInstances`, and `ServerSecretStore.removeByPrefix`) retained in `v0.2.9` to stop leftover `v0.2.8` worker scopes, completing the two-release Codex worker pilot retirement.
+
 ## [0.2.9] - 2026-12-03
 
 > Upgrading from `v0.2.8`: SQLite migration `015_RetireTurnCheckpoints` settles any turn checkpoint capture or rewind left in progress (and resets a thread's provider session if a rewind was interrupted after changing provider state). Back up `userdata/statev2.sqlite*` before upgrading.

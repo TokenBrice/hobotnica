@@ -198,21 +198,6 @@ The overlay disables DSH's `session-log-deepseek` upload plugin. Local JSONL his
 for session resume.
 The binary and operator-configured DSH home are within the server user's trust boundary.
 
-## Codex provider worker fencing
-
-The Codex provider worker pilot is retired. The server ignores `HOBOTNICA_PROVIDER_WORKER_PILOT`,
-never launches a worker scope, and never adopts one. Until v0.2.10, startup still fences worker
-scopes a v0.2.8 server left running, before provider recovery. It reads only `0600` records owned
-by the server UID in an owner-only `provider-workers` directory, and stops only units whose name
-carries this state directory's hash. A unit is fenced only on evidence that it is inactive or
-gone and its cgroup is empty or removed. A recorded worker that cannot be fenced fails startup.
-Socket cleanup unlinks only sockets owned by the server UID inside an existing owner-only
-`$XDG_RUNTIME_DIR/hobotnica/workers/` tree, and never creates that tree.
-
-MCP credentials are never persisted, so a worker's bearer token stops authenticating at the
-upgrade. Fencing also deletes the pilot's persisted MCP credentials and tool-call claims from
-`ServerSecretStore`.
-
 ## Interactive HTML boards
 
 - Inline and A/B compare frames use the same opaque-origin `allow-scripts allow-forms` sandbox. The frame bootstraps accept host messages only when `e.source === window.parent`, keeping sibling frames from changing each other's theme or selections. HTML render theme values reject CSS `url(` functions, including case and spacing variants. They also reject CSS escapes and comments.
@@ -318,7 +303,7 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
 - **Full-history search index:** [`apps/server/src/orchestration-v2/extendedSearchIndex.ts`](apps/server/src/orchestration-v2/extendedSearchIndex.ts)
 - **Signed assets, Markdown media & workspace paths:** [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts), [`apps/server/src/assets/AssetSigner.ts`](apps/server/src/assets/AssetSigner.ts), [`apps/server/src/assets/MarkdownMedia.ts`](apps/server/src/assets/MarkdownMedia.ts), [`apps/server/src/workspace/WorkspacePaths.ts`](apps/server/src/workspace/WorkspacePaths.ts)
 - **HTML preview browser:** [`apps/server/src/preview/PreviewBrowser.ts`](apps/server/src/preview/PreviewBrowser.ts), [`apps/server/src/mcp/PreviewAutomationBroker.ts`](apps/server/src/mcp/PreviewAutomationBroker.ts)
-- **Provider isolation:** DeepSeek pools in [`packages/provider-deepseek/src/server/admission.ts`](packages/provider-deepseek/src/server/admission.ts), [`packages/provider-deepseek/src/server/overlays.ts`](packages/provider-deepseek/src/server/overlays.ts); Codex worker fencing in [`apps/server/src/provider/worker/Fencing.ts`](apps/server/src/provider/worker/Fencing.ts), [`apps/server/src/provider/worker/Scope.ts`](apps/server/src/provider/worker/Scope.ts)
+- **Provider isolation:** DeepSeek pools in [`packages/provider-deepseek/src/server/admission.ts`](packages/provider-deepseek/src/server/admission.ts), [`packages/provider-deepseek/src/server/overlays.ts`](packages/provider-deepseek/src/server/overlays.ts)
 - **ClaudeVille bridge, portrait proxy, Hyprland focus & workstation integrations:** [`apps/server/src/bridge/ClaudeVilleBridge.ts`](apps/server/src/bridge/ClaudeVilleBridge.ts), [`apps/server/src/bridge/loopbackPeerUid.ts`](apps/server/src/bridge/loopbackPeerUid.ts), [`apps/server/src/bridge/HyprlandFocus.ts`](apps/server/src/bridge/HyprlandFocus.ts), [`apps/server/src/bridge/WaylandPresenceService.ts`](apps/server/src/bridge/WaylandPresenceService.ts), [`apps/server/src/bridge/ThemeSyncService.ts`](apps/server/src/bridge/ThemeSyncService.ts), [`apps/server/src/bridge/GitHobotnicaDraft.ts`](apps/server/src/bridge/GitHobotnicaDraft.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts)
 - **Cockpit sanitization, CSP & iframe discipline:** [`apps/cockpit/src/markdown/sanitizeHtml.ts`](apps/cockpit/src/markdown/sanitizeHtml.ts), [`apps/cockpit/src/components/HtmlRenderFrame.tsx`](apps/cockpit/src/components/HtmlRenderFrame.tsx), [`apps/cockpit/src/styles/cssAudit.test.ts`](apps/cockpit/src/styles/cssAudit.test.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts) (SPA and asset CSP headers)
 - **Desktop shell (`apps/desktop`):** [`apps/desktop/src/main.rs`](apps/desktop/src/main.rs), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`apps/desktop/src/navigation.rs`](apps/desktop/src/navigation.rs), [`apps/desktop/src/webview.rs`](apps/desktop/src/webview.rs), [`apps/desktop/tauri.conf.json`](apps/desktop/tauri.conf.json), [`apps/desktop/capabilities/default.json`](apps/desktop/capabilities/default.json)

@@ -44,7 +44,6 @@ import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
-import { FencedWorkerInstances, WorkerFencing } from "./provider/worker/Fencing.ts";
 
 it.effect.each([
   "disabled-codex",
@@ -497,57 +496,6 @@ it.effect.each([false, true] as const)(
             }
           },
         }),
-      );
-    }),
-);
-
-it.effect.each([
-  ["succeeds", true],
-  ["fails", false],
-] as const)(
-  "fences leftover worker scopes before recovery and clears their records only if recovery %s",
-  ([, recovers]) =>
-    Effect.gen(function* () {
-      const order: Array<string> = [];
-      const codex = ProviderInstanceId.make("codex");
-      const dependencies = Layer.mergeAll(
-        yield* headlessDependencies({
-          serviceManaged: true,
-          recover: Effect.gen(function* () {
-            const fenced = yield* FencedWorkerInstances;
-            order.push(`recover:${[...fenced].join(",")}`);
-            if (!recovers) return yield* Effect.die("recovery failed");
-            return emptyRecovery;
-          }),
-        }),
-        Layer.mock(WorkerFencing)({
-          fenceLeftovers: Effect.sync(() => {
-            order.push("fence");
-            return {
-              instances: new Set([codex]),
-              acknowledge: Effect.sync(() => order.push("acknowledge")),
-            };
-          }),
-        }),
-      );
-      yield* Effect.gen(function* () {
-        const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
-        yield* startup.markHttpListening;
-        const ready = yield* Effect.exit(startup.awaitCommandReady);
-        assert.equal(Exit.isSuccess(ready), recovers);
-        assert.deepEqual(
-          order,
-          recovers ? ["fence", "recover:codex", "acknowledge"] : ["fence", "recover:codex"],
-        );
-      }).pipe(
-        Effect.provide(
-          ServerRuntimeStartup.layerWithOptions({
-            activate: Effect.void,
-            awaitAuxiliaryParked: Effect.void,
-          }).pipe(Layer.provide(dependencies)),
-        ),
-        Effect.provideService(ServerActivation, Effect.void),
-        Effect.provideService(Console.Console, { ...(yield* Console.Console), log: () => {} }),
       );
     }),
 );

@@ -25,7 +25,6 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { FencedWorkerInstances } from "../provider/worker/Fencing.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
@@ -334,7 +333,6 @@ export const make = Effect.gen(function* () {
           item.type === "subagent" && isAppOwnedDelegation(item) ? [item.subagentId] : [],
         ),
       ]);
-      const fencedWorkers = yield* FencedWorkerInstances;
       const detail = `Cancelled because the server ${trigger === "startup" ? "restarted" : "shut down"} before the provider work completed.`;
       const commandId = CommandId.make(
         `command:runtime-reconcile:${trigger}:${projection.thread.id}:${DateTime.formatIso(now)}`,
@@ -386,12 +384,8 @@ export const make = Effect.gen(function* () {
           cancelledBackgroundNativeIds.add(item.nativeItemRef.nativeId);
         }
       };
-      const wasFenced = (run: (typeof runs)[number]) =>
-        fencedWorkers.has(run.providerInstanceId) &&
-        (run.status === "starting" || run.status === "running" || run.status === "waiting");
       const unstartedRuns = runs.filter(
         (run) =>
-          !wasFenced(run) &&
           run.usageLimitContinuationOfRunId === undefined &&
           run.status === "starting" &&
           neverStarted(run) &&
@@ -656,9 +650,8 @@ export const make = Effect.gen(function* () {
         });
       }
       for (const run of runs) {
-        const quotaDeliveryUnknown =
+        const interrupted =
           run.usageLimitContinuationOfRunId !== undefined && run.status !== "queued";
-        const interrupted = wasFenced(run) || quotaDeliveryUnknown;
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -807,11 +800,9 @@ export const make = Effect.gen(function* () {
             completedAt: now,
             updatedAt: now,
             type: "system_notice",
-            message: quotaDeliveryUnknown
+            message: interrupted
               ? "The provider may have received the quota continuation. Review the thread before continuing."
-              : interrupted
-                ? "The provider worker could not be reattached. Its process scope was stopped before recovery."
-                : detail,
+              : detail,
           },
         });
       }
@@ -992,8 +983,7 @@ export const make = Effect.gen(function* () {
           : undefined;
       const continuationRun =
         continuationCandidate === undefined ||
-        continuationCandidate.usageLimitContinuationOfRunId !== undefined ||
-        wasFenced(continuationCandidate)
+        continuationCandidate.usageLimitContinuationOfRunId !== undefined
           ? undefined
           : continuationCandidate;
       let processLossCount = 1;

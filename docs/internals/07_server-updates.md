@@ -33,12 +33,6 @@ through the user unit's startup hooks.
   an earlier version's Settings left a reclaim request (`reclaim-requested` beside the database), the
   CLI runs it in `Effect.ensuring` once the server closes its SQLite handle.
 
-## Provider workers across restarts
-
-Startup stops any Codex provider worker scope a v0.2.8 server left behind before provider
-recovery, and never adopts one. See
-[Retired Codex provider worker](./03_providers.md#retired-codex-provider-worker).
-
 ## Recovering interrupted threads
 
 [`ProviderRuntimeRecoveryService.ts`](../../apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts)

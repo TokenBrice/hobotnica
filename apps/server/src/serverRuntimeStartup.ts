@@ -23,7 +23,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -36,7 +35,6 @@ import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
-import { FencedWorkerInstances, WorkerFencing } from "./provider/worker/Fencing.ts";
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
@@ -411,7 +409,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-  const workerFencing = Option.getOrUndefined(yield* Effect.serviceOption(WorkerFencing));
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
@@ -420,8 +417,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
-  // A v0.2.8 worker that startup could not fence may still own its runs.
-  let workersFenced = workerFencing === undefined;
 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
@@ -437,7 +432,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
-      if (!workersFenced) return;
       yield* providerRuntimeRecovery.prepareForShutdown.pipe(
         Effect.ensuring(providerSessions.shutdown),
       );
@@ -472,29 +466,8 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
     const welcomeBase = yield* resolveWelcomeBase;
     const environment = yield* serverEnvironment.getDescriptor;
-    // Leftover worker scopes are stopped before recovery so it never races a live worker.
-    const fenced =
-      workerFencing === undefined
-        ? { instances: yield* FencedWorkerInstances, acknowledge: Effect.void }
-        : yield* runStartupPhase("provider-workers.fence", workerFencing.fenceLeftovers);
-    workersFenced = true;
     const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
-      recover: runStartupPhase(
-        "orchestration-v2.recovery",
-        providerRuntimeRecovery.recover.pipe(
-          Effect.provideService(FencedWorkerInstances, fenced.instances),
-          // Fenced records are what tells the next boot which instances it fenced.
-          Effect.tap(() =>
-            fenced.acknowledge.pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("failed to clear fenced provider worker records", {
-                  cause: Cause.pretty(cause),
-                }),
-              ),
-            ),
-          ),
-        ),
-      ),
+      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
       recoverDelegatedTasks: runStartupPhase(
         "orchestration-v2.delegated-tasks.recover",
         orchestrator.recoverDelegatedTasks.pipe(Effect.andThen(orchestrator.startTaskTimeouts)),

@@ -26,7 +26,6 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { FencedWorkerInstances } from "../provider/worker/Fencing.ts";
 
 const recoveryLayer = ProviderRuntimeRecovery.layer.pipe(
   Layer.provide(SqlitePersistence.layerMemory),
@@ -434,7 +433,6 @@ it.effect.each([
   "starting-other-request",
   "starting-own-request",
   "starting-scheduled",
-  "starting-scheduled-fenced",
   "starting-steered",
   "running",
   "running-delegated",
@@ -448,14 +446,12 @@ it.effect.each([
     : scenario.startsWith("running")
       ? "running"
       : scenario;
-  const fenced = scenario === "starting-scheduled-fenced";
   // A snooze persisted before snoozing was removed no longer holds a restart continuation.
   const resent =
     scenario === "starting-scheduled" ||
     scenario === "running-delegated" ||
     scenario === "running-delegated-legacy-snooze";
   const terminalized =
-    fenced ||
     status === "preparing" ||
     scenario === "starting-own-request" ||
     scenario === "starting-steered" ||
@@ -656,14 +652,8 @@ it.effect.each([
   );
 
   return Effect.gen(function* () {
-    const summary = yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)
-      .reconcile("startup")
-      .pipe(
-        Effect.provideService(
-          FencedWorkerInstances,
-          new Set(fenced ? [ProviderInstanceId.make("codex")] : []),
-        ),
-      );
+    const summary =
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
     assert.equal(summary.terminalizedRuns, terminalized ? 1 : 0);
     const command = committedInput;
     assert.isNotNull(command);
@@ -671,7 +661,7 @@ it.effect.each([
     const runEvent = command.events.find((event) => event.type === "run.updated");
     const attemptEvent = command.events.find((event) => event.type === "run-attempt.updated");
     const nodeEvent = command.events.find((event) => event.type === "node.updated");
-    const interrupted = fenced || scenario === "running-resume";
+    const interrupted = scenario === "running-resume";
     assert.deepInclude(runEvent?.type === "run.updated" ? runEvent.payload : null, {
       status: interrupted
         ? "interrupted"

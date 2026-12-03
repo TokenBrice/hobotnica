@@ -97,22 +97,6 @@ several logical ACP sessions share one agent process. DeepSeek is its only user 
 - Proven by [`AcpSharedProcessPool.test.ts`](../../packages/provider-acp/src/server/AcpSharedProcessPool.test.ts)
   and [`AcpSharedProcessPool.integration.test.ts`](../../apps/server/src/provider/AcpSharedProcessPool.integration.test.ts).
 
-## Retired Codex provider worker
-
-The opt-in `HOBOTNICA_PROVIDER_WORKER_PILOT` worker is retired. The server never launches or
-adopts a provider worker, whatever that variable says, and the Codex adapter always runs in
-process. Retirement takes two releases because a v0.2.8 worker can outlive the upgrade.
-
-- **Fence, never adopt.** Until v0.2.10, startup runs
-  [`Fencing.ts`](../../apps/server/src/provider/worker/Fencing.ts) before provider recovery. It
-  stops every worker scope this state directory owns, recorded or discovered, and requires proof
-  that the unit is inactive and its cgroup is empty
-  ([`Scope.ts`](../../apps/server/src/provider/worker/Scope.ts)). A scope that cannot be fenced
-  fails startup. Recovery interrupts the fenced instances' active runs instead of resuming them.
-- **Old credentials die with the worker.** MCP credentials live only in memory, so a worker's
-  persisted bearer never authenticates again. Fencing deletes the pilot's persisted credentials
-  and tool-call claims. Trust rules: [Codex provider worker fencing](../../SECURITY.md#codex-provider-worker-fencing).
-
 ## Model manifest
 
 The bundled [`model-manifest.json`](../../apps/server/src/provider/model-manifest.json) provides

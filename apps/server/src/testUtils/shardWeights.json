@@ -302,7 +302,6 @@
   "src/provider/providerInstallation.test.ts": 0.058,
   "src/provider/providerStatusCache.test.ts": 0.008,
   "src/provider/userInputAttachments.test.ts": 61.64,
-  "src/provider/worker/Fencing.test.ts": 0.606,
   "src/pullRequest/PullRequestReadCache.test.ts": 0.557,
   "src/pullRequest/PullRequestService.test.ts": 3.835,
   "src/pullRequest/PullRequestWatchService.test.ts": 0.019,
