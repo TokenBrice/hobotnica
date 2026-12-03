@@ -1,3 +1,8 @@
+import {
+  decodeDelegatedTaskRow,
+  encodeDelegatedTaskLifecycle,
+  transitionDelegatedTask,
+} from "./delegatedTaskReducer.ts";
 import { runRanAfter } from "@hobotnica/shared/orchestrationV2ThreadError";
 import {
   type NodeId,
@@ -879,6 +884,22 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
         offer: false,
       };
     }
+    const lifecycle = decodeDelegatedTaskRow(input.updatedTask);
+    const withPlannedDelivery = (state: "disposed" | "claimed" | "pending") => {
+      const decision = transitionDelegatedTask(
+        lifecycle,
+        state === "disposed"
+          ? { _tag: "Delivery", op: "dispose", observedByRunId: null }
+          : state === "claimed"
+            ? { _tag: "Delivery", op: "claim" }
+            : taskDelivery?.state === "claimed"
+              ? { _tag: "Delivery", op: "deliveryRunCancelled", reserveAgain: false }
+              : { _tag: "Delivery", op: "planPending" },
+      );
+      return decision._tag === "Next"
+        ? encodeDelegatedTaskLifecycle(decision.next, input.updatedTask)
+        : input.updatedTask;
+    };
     const cohort = input.parentRun?.delegatedCompletion;
     if (
       input.parentRun === undefined ||
@@ -887,13 +908,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
       (cohort !== undefined && cohort.disposition !== "open")
     ) {
       return {
-        task: {
-          ...input.updatedTask,
-          completionDelivery: {
-            state: "disposed" as const,
-            observedByRunId: null,
-          },
-        },
+        task: withPlannedDelivery("disposed"),
         parentRun: undefined,
         message: undefined,
         offer: false,
@@ -917,10 +932,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
     if (delivery !== null) {
       if (delivery.waveNotice !== undefined) {
         return {
-          task: {
-            ...input.updatedTask,
-            completionDelivery: { state: "pending" as const, observedByRunId: null },
-          },
+          task: withPlannedDelivery("pending"),
           parentRun: undefined,
           message: undefined,
           offer: false,
@@ -937,13 +949,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
           },
         };
         return {
-          task: {
-            ...input.updatedTask,
-            completionDelivery: {
-              state: "claimed" as const,
-              observedByRunId: null,
-            },
-          },
+          task: withPlannedDelivery("claimed"),
           parentRun: {
             ...input.parentRun,
             delegatedCompletion: nextCohort,
@@ -972,13 +978,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
       if (deliveryRun !== undefined) {
         // The terminal-run listener reserves successor wakes; keep racing siblings pending to avoid competing deliveries.
         return {
-          task: {
-            ...input.updatedTask,
-            completionDelivery: {
-              state: "pending" as const,
-              observedByRunId: null,
-            },
-          },
+          task: withPlannedDelivery("pending"),
           parentRun: undefined,
           message: undefined,
           offer: false,
@@ -993,13 +993,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
         },
       };
       return {
-        task: {
-          ...input.updatedTask,
-          completionDelivery: {
-            state: "claimed" as const,
-            observedByRunId: null,
-          },
-        },
+        task: withPlannedDelivery("claimed"),
         parentRun: {
           ...input.parentRun,
           delegatedCompletion: nextCohort,
@@ -1030,13 +1024,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
       },
     };
     return {
-      task: {
-        ...input.updatedTask,
-        completionDelivery: {
-          state: "claimed" as const,
-          observedByRunId: null,
-        },
-      },
+      task: withPlannedDelivery("claimed"),
       parentRun: {
         ...input.parentRun,
         delegatedCompletion: nextCohort,

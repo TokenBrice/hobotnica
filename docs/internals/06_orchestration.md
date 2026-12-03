@@ -58,6 +58,36 @@ high-level flow (commands, events, projections, outbox) is in
   [`WaveCoordinator.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.test.ts)).
   Revalidation rules: [Delegated history](../../SECURITY.md#delegated-history).
 
+## Delegated task lifecycle
+
+The shared decoder recognizes active, timeout-stopping, paused, cancelling, and settled rows.
+The server reducer decides transitions using evidence read under the parent dispatch lock. Its
+lossless codec keeps historical and unrecognized payloads readable without a migration. A resumed
+task retains its last pause. A cancelling task distinguishes that history from a current pause.
+Once completion delivery exists, transitions keep it explicit so SQLite's carry-forward agrees
+with replay. Acknowledgement and disposal may precede settlement. Claim and delivery require a
+settled task, and a cancelled delivery run may immediately reserve a successor.
+
+- **R1–R3.** Explicit cancellation can supersede an in-flight timeout even after the child run
+  ends. A natural result projected before a timeout claim wins. A committed timeout claim holds
+  ordinary settlement until the marker resolves, and a completed child cannot become a timeout
+  pause.
+- **R4–R6.** A stopping or settled wave blocks new pauses and resumes. A timeout claim survives
+  the gap before its Stop marker. Stop on a paused task records the pause source as the cancelled
+  run when it has no cancellation marker.
+- **R7–R8.** Restart gates follow task ownership, so later direct user work can recover
+  independently. An undelivered continuation refunds one manual continuation within the cap.
+  A child interrupt request suppresses the refund.
+- **R9–R10.** MCP holds provisional results while pause or descendant work still needs to settle.
+  The Cockpit gives durable settlement and pause precedence over stale telemetry.
+- **I11–I12.** Explicit resume from an execution-timeout pause grants one fresh budget in the
+  timeout projection. A manual Resume of the child while the task is paused runs without attaching
+  to that timer. Pause wakes and observation releases match the pause occurrence. An unsuccessful
+  automatic resume leaves the pause wake eligible.
+- **I13–I14.** Settlement with an owed wake plans delivery, including when the same event
+  reserves it. Entering a timeout pause clears the timeout marker and SQL claim. Explicit
+  cancellation also clears a live claim.
+
 ## Quota routing
 
 [`QuotaRoutingService.ts`](../../apps/server/src/orchestration-v2/QuotaRoutingService.ts) picks

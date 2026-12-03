@@ -1524,15 +1524,18 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         omitSettledLeafNodes: true,
       });
       const now = yield* DateTime.now;
-      const updatedTask = active
-        ? {
-            ...cancelledAppOwnedTask(subagent, now),
-            structuredResult: delegatedStructuredResult(subagent.id, child?.runs ?? []),
-            ...(subagent.workState === "paused"
-              ? { result: subagent.pause?.partialSummary ?? "Cancelled." }
-              : {}),
-          }
-        : subagent;
+      const cancelledTask = active ? cancelledAppOwnedTask(subagent, now) : undefined;
+      if (active && cancelledTask === undefined) return;
+      const updatedTask =
+        cancelledTask === undefined
+          ? subagent
+          : {
+              ...cancelledTask,
+              structuredResult: delegatedStructuredResult(subagent.id, child?.runs ?? []),
+              ...(subagent.workState === "paused"
+                ? { result: subagent.pause?.partialSummary ?? "Cancelled." }
+                : {}),
+            };
       yield* writeAppOwnedTask({
         command,
         events,
@@ -2187,11 +2190,13 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         if (!idle) continue;
         // Stop can cancel an idle orphan without guessing which completed run owned its result.
         const now = yield* DateTime.now;
+        const cancelledTask = cancelledAppOwnedTask(task, now);
+        if (cancelledTask === undefined) continue;
         nodes ??= (yield* projectionStore.getThreadRecords(command.threadId, ["nodes"])).nodes;
         yield* writeAppOwnedTask({
           command,
           events,
-          task: cancelledAppOwnedTask(task, now),
+          task: cancelledTask,
           nodes,
           turnItems: projection.turnItems,
           now,

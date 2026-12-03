@@ -69,9 +69,14 @@ import {
   OrchestratorV2Error,
 } from "./errors.ts";
 import {
+  decodeDelegatedTaskRow,
+  encodeDelegatedTaskLifecycle,
+  MAX_DELEGATED_TASK_CONTINUATIONS,
+  transitionDelegatedTask,
+} from "./delegatedTaskReducer.ts";
+import {
   DELEGATED_CHILD_RUN_WINDOW,
   type DelegatedChildControls,
-  MAX_DELEGATED_TASK_CONTINUATIONS,
   type OrchestratorDispatchCommand,
   contextSourcePointForRun,
   delegatedTaskTerminalStatus,
@@ -704,16 +709,21 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         });
       }
       yield* refuseAboveDispatchModeLimit(command, child.thread.id, child.thread);
-      if (
-        !pause.canContinueInSession ||
-        pause.requiredNativeSessionId === null ||
-        pause.remainingContinuations === 0 ||
-        (command.automatic === true &&
-          (!task.autoResumePending || !task.remainingAutoContinuations))
-      )
-        return yield* reject("This paused task cannot continue in its original session.");
-      if (child.runs.some(isActiveRun))
-        return yield* reject("The delegated child already has active work.");
+      const resumed = transitionDelegatedTask(
+        decodeDelegatedTaskRow(task),
+        {
+          _tag: "Resume",
+          sourceRunId: command.expectedSourceRunId,
+          automatic: command.automatic === true,
+        },
+        { childActive: child.runs.some(isActiveRun) },
+      );
+      if (resumed._tag !== "Next")
+        return yield* reject(
+          resumed._tag === "Rejected"
+            ? resumed.reason
+            : "This thread no longer owns the requested paused task run.",
+        );
       const resumableNativeSessionId = yield* resolveResumablePauseSession({
         childThreadId: task.childThreadId,
         reason: pause.reason,
@@ -750,7 +760,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           turnLimitContinuation: {
             taskId: task.id,
             sourceRunId: pause.sourceRunId,
-            requiredNativeSessionId: pause.requiredNativeSessionId,
+            requiredNativeSessionId: resumableNativeSessionId,
             startedModes,
           },
         },
@@ -767,7 +777,6 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         );
 
       const now = yield* DateTime.now;
-      const { workState: _workState, ...resumedTask } = task;
       yield* emit(
         events,
         command,
@@ -777,16 +786,8 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         ...(task.runId === null ? {} : { runId: task.runId }),
         nodeId: task.id,
         occurredAt: now,
-        payload: {
-          ...resumedTask,
-          status: "running",
-          autoResumePending: false,
-          pause: { ...pause, remainingContinuations: pause.remainingContinuations - 1 },
-          ...(command.automatic === true
-            ? { remainingAutoContinuations: (task.remainingAutoContinuations ?? 1) - 1 }
-            : {}),
-          updatedAt: now,
-        },
+        // TaskTimeouts applies the fresh budget from the retained timeout pause in this event.
+        payload: encodeDelegatedTaskLifecycle(resumed.next, { ...task, updatedAt: now }),
       });
     },
   );
@@ -1272,15 +1273,19 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       return;
     }
     const now = yield* DateTime.now;
-    const updatedTask: OrchestrationV2Subagent = {
+    const settled = transitionDelegatedTask(decodeDelegatedTaskRow(task), {
+      _tag: "ChildSettled",
+      outcome: command.status,
+    });
+    if (settled._tag !== "Next") return;
+    const updatedTask = encodeDelegatedTaskLifecycle(settled.next, {
       ...task,
       remoteChild,
-      status: command.status,
       result: command.result,
       ...(command.executedModel === undefined ? {} : { executedModel: command.executedModel }),
       completedAt: now,
       updatedAt: now,
-    };
+    });
     const parentRun =
       task.runId === null
         ? undefined
@@ -1459,18 +1464,24 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       });
     }
     const { observedPauseRunId: previousObservation, ...taskWithoutObservation } = task;
-    const observedPauseRunId =
+    const observation =
       command.observedPauseRunId === undefined
-        ? previousObservation
-        : command.releasePauseObservation === true
-          ? previousObservation === command.observedPauseRunId
-            ? undefined
-            : previousObservation
-          : task.workState === "paused" &&
-              (task.pause?.occurrenceRunId ?? task.pause?.sourceRunId) ===
-                command.observedPauseRunId
-            ? command.observedPauseRunId
-            : previousObservation;
+        ? undefined
+        : transitionDelegatedTask(
+            decodeDelegatedTaskRow(task),
+            {
+              _tag: "PauseObservation",
+              occurrenceRunId: command.observedPauseRunId,
+              release: command.releasePauseObservation === true,
+            },
+            { observedPauseRunId: previousObservation },
+          );
+    const observationUpdate =
+      observation?._tag === "Next"
+        ? observation.intents.find((intent) => intent._tag === "UpdatePauseObservation")
+        : undefined;
+    const observedPauseRunId =
+      observationUpdate === undefined ? previousObservation : observationUpdate.observedPauseRunId;
     if (
       task.completionWake === command.completionWake &&
       previousObservation === observedPauseRunId
@@ -1853,6 +1864,22 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     });
   });
 
+  const handlePausedTask = Effect.fn("Orchestrator.handlePausedTask")(function* (
+    task: OrchestrationV2Subagent,
+    paused?: ReturnType<typeof transitionDelegatedTask>,
+  ) {
+    const decision =
+      paused ?? transitionDelegatedTask(decodeDelegatedTaskRow(task), { _tag: "PauseReady" });
+    if (decision._tag !== "Next") return;
+    const wake = decision.intents.some((intent) => intent._tag === "TryAutoResume")
+      ? (yield* tryAutoResume(task))
+        ? undefined
+        : transitionDelegatedTask(decision.next, { _tag: "AutoResumeFailed" })
+      : decision;
+    if (wake?._tag === "Next" && wake.intents.some((intent) => intent._tag === "OfferPauseWake"))
+      yield* offerPausedTaskWake(task);
+  });
+
   /**
    * Callers must hold the parent thread's dispatch lock: wake-policy updates the same
    * subagent row with full-row payloads, so unserialized writers clobber policy or terminal status.
@@ -1897,7 +1924,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         options.task.cancelledRunId === undefined &&
         !rolledBackPause
       ) {
-        if (!(yield* tryAutoResume(options.task))) yield* offerPausedTaskWake(options.task);
+        yield* handlePausedTask(options.task);
         return;
       }
       if (childRun === undefined) return;
@@ -1908,11 +1935,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       }
       const rolledBackBarrierMember = childRun.status === "rolled_back" && usesBarrier;
       let outcome = rolledBackBarrierMember ? ("interrupted" as const) : runOutcome(childRun);
-      let terminalStatus = delegatedTaskTerminalStatus(outcome);
-      if (terminalStatus === null) {
+      const childStatus = delegatedTaskTerminalStatus(outcome);
+      if (childStatus === null) {
         if (childRun.delegatedTaskId === undefined || childRun.id !== options.syncRunId) return;
         const task = options.task;
-        const status: OrchestrationV2Subagent["status"] =
+        const status: "idle" | "pending" | "waiting" | "running" =
           childRun.status === "queued"
             ? childRun.queueHeld === true
               ? "idle"
@@ -1920,7 +1947,12 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
             : childRun.status === "waiting"
               ? "waiting"
               : "running";
-        if (task.result !== null || task.status === status) return;
+        if (task.result !== null) return;
+        const synced = transitionDelegatedTask(decodeDelegatedTaskRow(task), {
+          _tag: "SyncChild",
+          status,
+        });
+        if (synced._tag !== "Next") return;
         const parent = yield* projectionStore.getThreadRecords(
           childControls.thread.lineage.parentThreadId,
           ["nodes", "turnItems"],
@@ -1942,7 +1974,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           {
             ...scope,
             type: "subagent.updated",
-            payload: { ...task, status, completedAt: null, updatedAt: now },
+            payload: encodeDelegatedTaskLifecycle(synced.next, {
+              ...task,
+              completedAt: null,
+              updatedAt: now,
+            }),
           },
           ...(node === undefined
             ? []
@@ -2054,29 +2090,35 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           candidate.childThreadId === childThreadId,
       );
       if (task === undefined || task.structuredResult !== undefined) return;
-      if (
+      const lifecycle = decodeDelegatedTaskRow(task);
+      const timeoutClaimed =
         task.executionTimeoutMs !== undefined &&
-        task.cancellationReason === undefined &&
-        task.completionDelivery?.state !== "disposed" &&
-        (yield* taskTimeouts.isClaimed(task.id))
-      )
-        return;
-      // A cancelled task's completed run ends it interrupted, as does one whose provider turn its
-      // parent's Stop interrupted to kill background work. Stop's marker on an idle run names no
-      // provider turn and interrupted nothing.
-      const cancelled = task.cancelledRunId === childRun.id;
-      if (timedOut || (cancelled && task.workState === "paused"))
-        outcome = terminalStatus = "cancelled";
-      const stopped =
-        task.completionDelivery?.state === "disposed" &&
-        childResult.turnItems.some(
-          (item) =>
-            item.runId === childRun.id &&
-            item.type === "run_interrupt_request" &&
-            item.providerTurnId !== null,
-        );
-      if ((cancelled || stopped) && terminalStatus === "completed")
-        outcome = terminalStatus = "interrupted";
+        lifecycle._tag === "Active" &&
+        lifecycle.delivery._tag !== "Disposed" &&
+        (yield* taskTimeouts.isClaimed(task.id));
+      const settlement = transitionDelegatedTask(
+        lifecycle,
+        {
+          _tag: "ChildSettled",
+          runId: childRun.id,
+          outcome: childStatus,
+          rolledBackBarrier: rolledBackBarrierMember,
+        },
+        {
+          timeoutClaimed,
+          pauseSourceRolledBack: rolledBackPause,
+          childInterrupted: childResult.turnItems.some(
+            (item) =>
+              item.runId === childRun.id &&
+              item.type === "run_interrupt_request" &&
+              item.providerTurnId !== null,
+          ),
+        },
+      );
+      if (settlement._tag !== "Next" || settlement.next._tag !== "Settled") return;
+      const terminalStatus = settlement.next.outcome;
+      if (terminalStatus === "rolled_back") return;
+      if (terminalStatus !== childStatus) outcome = terminalStatus;
       // Every result the child sent is among its own transfers, far fewer than the parent's.
       const childTransfers = yield* projectionStore.getThreadRecords(childThreadId, [
         "contextTransfers",
@@ -2182,64 +2224,56 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
             (item) =>
               item.status === "completed" && item.startedAt !== null && item.completedAt !== null,
           ) === true;
-        const pause =
-          startupFailed && previous !== undefined && !capped && !timeoutPause
+        const refund = startupFailed && previous !== undefined && !capped && !timeoutPause;
+        const pause = {
+          sourceRunId: childRun.id,
+          reason: timeoutPause ? ("execution_timeout" as const) : ("turn_limit" as const),
+          partialSummary: (output === "" ? previous?.partialSummary : output.slice(-8_000)) ?? null,
+          ...(output === "" && previous?.partialSummary != null
             ? {
-                ...previous,
-                occurrenceRunId: childRun.id,
-                remainingContinuations: previous.remainingContinuations + 1,
+                ...(previous.partialSummaryTruncated === undefined
+                  ? {}
+                  : { partialSummaryTruncated: previous.partialSummaryTruncated }),
+                partialSummarySourceRunId:
+                  previous.partialSummarySourceRunId ?? previous.sourceRunId,
               }
-            : {
-                sourceRunId: childRun.id,
-                reason: timeoutPause ? ("execution_timeout" as const) : ("turn_limit" as const),
-                partialSummary:
-                  (output === "" ? previous?.partialSummary : output.slice(-8_000)) ?? null,
-                ...(output === "" && previous?.partialSummary != null
-                  ? {
-                      ...(previous.partialSummaryTruncated === undefined
-                        ? {}
-                        : { partialSummaryTruncated: previous.partialSummaryTruncated }),
-                      partialSummarySourceRunId:
-                        previous.partialSummarySourceRunId ?? previous.sourceRunId,
-                    }
-                  : { partialSummaryTruncated: output.length > 8_000 }),
-                requiredNativeSessionId: sessionId,
-                canContinueInSession:
-                  sessionId !== null && (timeoutPause || evidence?.canContinueInSession === true),
-                remainingContinuations,
-                startedModes:
-                  childResult.attempts[0]?.startedModes ??
-                  childRun.turnLimitContinuationModes ??
-                  unrecordedContinuationModes,
-                ...(!timeoutPause && evidence?.turnCount !== undefined
-                  ? { turnCount: evidence.turnCount }
-                  : {}),
-                ...(!timeoutPause && evidence?.turnLimit !== undefined
-                  ? { turnLimit: evidence.turnLimit }
-                  : {}),
-              };
-        // Timeout pauses stay resumable until explicitly cancelled or continuations run out.
-        const {
-          cancelledRunId: _cancelledRunId,
-          cancellationReason: _cancellationReason,
-          ...taskWithoutCancel
-        } = task;
-        const paused = {
-          ...(timeoutPause ? taskWithoutCancel : task),
-          status: "waiting" as const,
-          workState: "paused" as const,
-          pause,
-          ...(!timeoutPause && capped ? { cappedOutputDigest: outputDigest } : {}),
-          autoResumePending:
-            !timeoutPause &&
-            capped &&
-            madeProgress &&
-            pause.canContinueInSession &&
-            pause.remainingContinuations > 0 &&
-            (task.remainingAutoContinuations ?? 0) > 0,
-          completedAt: null,
-          updatedAt: now,
+            : { partialSummaryTruncated: output.length > 8_000 }),
+          requiredNativeSessionId: sessionId,
+          canContinueInSession:
+            sessionId !== null && (timeoutPause || evidence?.canContinueInSession === true),
+          remainingContinuations,
+          startedModes:
+            childResult.attempts[0]?.startedModes ??
+            childRun.turnLimitContinuationModes ??
+            unrecordedContinuationModes,
+          ...(!timeoutPause && evidence?.turnCount !== undefined
+            ? { turnCount: evidence.turnCount }
+            : {}),
+          ...(!timeoutPause && evidence?.turnLimit !== undefined
+            ? { turnLimit: evidence.turnLimit }
+            : {}),
         };
+        const decision = transitionDelegatedTask(
+          lifecycle,
+          refund
+            ? { _tag: "ChildPaused", cause: "undelivered", occurrenceRunId: childRun.id }
+            : { _tag: "ChildPaused", cause: pause.reason, pause },
+          {
+            waveClosed: owningWaveStopping,
+            timeoutClaimed,
+            childActive: hasOtherActiveChildRun,
+            childInterrupted: interruptedByStop,
+            sourceOutcome: childStatus,
+            rolledBackBarrier: rolledBackBarrierMember,
+            madeProgress,
+          },
+        );
+        if (decision._tag !== "Next") return;
+        const paused = encodeDelegatedTaskLifecycle(decision.next, {
+          ...task,
+          ...(!timeoutPause && capped ? { cappedOutputDigest: outputDigest } : {}),
+          updatedAt: now,
+        });
         yield* writeSystemEvents([
           {
             type: "delegated_task.paused",
@@ -2250,16 +2284,10 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
             payload: paused,
           },
         ]);
-        if (!(yield* tryAutoResume(paused))) yield* offerPausedTaskWake(paused);
+        yield* handlePausedTask(paused, decision);
         return;
       }
-      const {
-        pause: _pause,
-        workState: _workState,
-        autoResumePending: _autoResumePending,
-        cappedOutputDigest: _digest,
-        ...taskWithoutPause
-      } = task;
+      const { cappedOutputDigest: _digest, ...taskWithoutDigest } = task;
       let workspace = childRun.workspace;
       if (
         workspace === undefined &&
@@ -2301,35 +2329,26 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       const parentTurnItem = parentTask.turnItems.find(
         (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
       );
-      const pausedForTimeout =
-        task.workState === "paused" && task.pause?.reason === "execution_timeout";
-      const updatedTask: OrchestrationV2Subagent = {
-        ...taskWithoutPause,
+      const updatedTask = encodeDelegatedTaskLifecycle(settlement.next, {
+        ...taskWithoutDigest,
         ...(workspace === undefined ? {} : { workspace }),
         structuredResult,
         providerThreadId: childRun.providerThreadId,
-        status: terminalStatus,
-        ...(pausedForTimeout && terminalStatus === "cancelled"
-          ? { cancellationReason: "execution_timeout" as const }
-          : {}),
         result: result.text,
         completedAt: now,
         updatedAt: now,
-        // The cancelling parent gets no wake, and the task records the run it settled from.
-        ...(cancelled && !timedOut
-          ? {
-              cancelledRunId: childRun.id,
-              completionDelivery: { state: "disposed" as const, observedByRunId: null },
-            }
-          : {}),
-      };
-      const completionPlan = yield* planDelegatedCompletionDelivery({
-        parentProjection,
-        parentRun,
-        task,
-        updatedTask,
-        now,
       });
+      const completionPlan = settlement.intents.some(
+        (intent) => intent._tag === "PlanCompletionDelivery",
+      )
+        ? yield* planDelegatedCompletionDelivery({
+            parentProjection,
+            parentRun,
+            task,
+            updatedTask,
+            now,
+          })
+        : { task: updatedTask, parentRun: undefined, message: undefined, offer: false };
       const resultTransferId = yield* idAllocator.allocate.contextTransfer({
         sourceThreadId: childThreadId,
         targetThreadId: parentThreadId,

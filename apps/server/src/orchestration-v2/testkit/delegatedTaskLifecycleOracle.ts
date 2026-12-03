@@ -1,12 +1,121 @@
 import * as NodeUtil from "node:util";
 import { assert } from "@effect/vitest";
 import type { OrchestrationV2DomainEvent, OrchestrationV2Subagent } from "@hobotnica/contracts";
-import { decodeDelegatedTaskLifecycle } from "@hobotnica/shared/delegatedTaskLifecycle";
 import { auditDelegatedTaskLifecycle } from "@hobotnica/shared/testing/delegatedTaskLifecycleAudit";
 import * as Effect from "effect/Effect";
 import type { ProjectionStoreV2Shape } from "../ProjectionStore.ts";
 
-const deliveryRank = { Unset: 0, Owed: 1, Handed: 2, Disposed: 3 };
+import {
+  decodeDelegatedTaskRow,
+  transitionDelegatedTask,
+  type DelegatedTaskSignal,
+} from "../orchestrator/delegatedTaskReducer.ts";
+
+type Lifecycle = ReturnType<typeof decodeDelegatedTaskRow>;
+type LifecycleOutcome = Extract<Lifecycle, { _tag: "Settled" }>["outcome"];
+
+function deliverySignal(delivery: Lifecycle["delivery"]): DelegatedTaskSignal | undefined {
+  switch (delivery._tag) {
+    case "Unset":
+      return undefined;
+    case "Disposed":
+      return { _tag: "Delivery", op: "dispose", observedByRunId: delivery.observedByRunId };
+    case "Handed":
+      return delivery.state === "delivered"
+        ? { _tag: "Delivery", op: "delivered" }
+        : { _tag: "Delivery", op: "acknowledge", observedByRunId: delivery.observedByRunId };
+    case "Owed":
+      return delivery.state === "claimed"
+        ? { _tag: "Delivery", op: "claim" }
+        : { _tag: "Delivery", op: "planPending" };
+  }
+}
+
+function legalEdge(
+  previous: Lifecycle,
+  current: Lifecycle,
+  guards: {
+    readonly waveClosed: boolean;
+    readonly pauseSourceRolledBack: boolean;
+    readonly sourceOutcome?: LifecycleOutcome;
+  },
+): boolean {
+  const delivery = deliverySignal(current.delivery);
+  const matches = (
+    signal: DelegatedTaskSignal,
+    extra?: Parameters<typeof transitionDelegatedTask>[2],
+  ) => {
+    const decision = transitionDelegatedTask(previous, signal, { ...guards, ...extra });
+    return decision._tag === "Next" && NodeUtil.isDeepStrictEqual(decision.next, current);
+  };
+
+  if (delivery !== undefined && matches(delivery)) return true;
+  switch (current._tag) {
+    case "Unrecognized":
+      return false;
+    case "Active":
+      return (
+        matches({ _tag: "SyncChild", status: current.status }) ||
+        matches({ _tag: "TimeoutDisarmed" }) ||
+        (previous._tag === "Paused" &&
+          [false, true].some((automatic) =>
+            matches({ _tag: "Resume", sourceRunId: previous.pause.sourceRunId, automatic }),
+          ))
+      );
+    case "StoppingForTimeout":
+      return (
+        matches(
+          { _tag: "TimeoutMarkerCommitted", runId: current.cancelledRunId },
+          { timeoutClaimed: true },
+        ) || matches({ _tag: "SyncChild", status: current.status })
+      );
+    case "Cancelling":
+      return (
+        matches({ _tag: "ExplicitCancel", stopRunId: current.cancelledRunId }) ||
+        matches({ _tag: "SyncChild", status: current.status })
+      );
+    case "Paused":
+      return (
+        (current.pause.occurrenceRunId !== undefined &&
+          matches({
+            _tag: "ChildPaused",
+            cause: "undelivered",
+            occurrenceRunId: current.pause.occurrenceRunId,
+          })) ||
+        matches(
+          { _tag: "ChildPaused", cause: current.reason, pause: current.pause },
+          { madeProgress: current.budget.autoResumePending === true },
+        )
+      );
+    case "Settled":
+      if (
+        current.delivery._tag === "Owed" &&
+        matches({
+          _tag: "Delivery",
+          op: "deliveryRunCancelled",
+          reserveAgain: current.delivery.state === "claimed",
+        })
+      )
+        return true;
+      if (matches({ _tag: "ExplicitCancel" })) return true;
+      return [undefined, current.cancelledRunId ?? undefined].some((runId) => {
+        const settlement = {
+          _tag: "ChildSettled",
+          outcome: current.outcome,
+          ...(runId === undefined ? {} : { runId }),
+          rolledBackBarrier: guards.pauseSourceRolledBack && current.outcome === "interrupted",
+        } satisfies DelegatedTaskSignal;
+        return (
+          matches(settlement) ||
+          (delivery?._tag === "Delivery" &&
+            (delivery.op === "claim" ||
+              delivery.op === "dispose" ||
+              delivery.op === "planPending") &&
+            matches({ ...settlement, deliveryPlan: delivery.op }))
+        );
+      });
+  }
+}
 
 function taskFromEvent(event: OrchestrationV2DomainEvent) {
   return event.type === "subagent.updated" || event.type === "delegated_task.paused"
@@ -15,7 +124,7 @@ function taskFromEvent(event: OrchestrationV2DomainEvent) {
 }
 
 function inspectRow(row: OrchestrationV2Subagent) {
-  const lifecycle = decodeDelegatedTaskLifecycle(row);
+  const lifecycle = decodeDelegatedTaskRow(row);
   const rules: string[] = auditDelegatedTaskLifecycle(row)
     .filter(({ severity }) => severity === "error")
     .map(({ rule }) => rule);
@@ -38,16 +147,42 @@ export function assertDelegatedTaskEventPayloads(
 
 export function makeDelegatedTaskLifecycleOracle() {
   let observed = 0;
+  let edges = 0;
   const errors: string[] = [];
 
   const wrapProjectionStore = (store: ProjectionStoreV2Shape): ProjectionStoreV2Shape => {
     const rows = new Map<OrchestrationV2Subagent["id"], OrchestrationV2Subagent>();
+    const closedWaves = new Set<string>();
+    const childOutcomes = new Map<string, LifecycleOutcome>();
     const apply = store.apply;
     return {
       ...store,
       apply: (event) => {
         const raw = taskFromEvent(event);
-        if (raw === undefined || raw.origin === "provider_native") return apply(event);
+        if (raw === undefined || raw.origin === "provider_native") {
+          return apply(event).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (event.type === "wave.stopping" || event.type === "wave.settled")
+                  closedWaves.add(event.payload.waveId);
+                if (event.type === "run.updated") {
+                  const { id, status } = event.payload;
+                  switch (status) {
+                    case "rolled_back":
+                    case "interrupted":
+                    case "cancelled":
+                    case "failed":
+                    case "completed":
+                      childOutcomes.set(id, status);
+                      break;
+                    default:
+                      childOutcomes.delete(id);
+                  }
+                }
+              }),
+            ),
+          );
+        }
         const label = `${event.type} ${event.id} (${raw.id})`;
         return Effect.suspend(() => {
           for (const rule of inspectRow(raw).rules) errors.push(`${label} writer: ${rule}`);
@@ -65,15 +200,47 @@ export function makeDelegatedTaskLifecycleOracle() {
                 const { lifecycle, rules } = inspectRow(next);
                 for (const rule of rules) errors.push(`${label} projection: ${rule}`);
                 if (prev === undefined) return;
-                const previous = decodeDelegatedTaskLifecycle(prev);
-                if (NodeUtil.isDeepStrictEqual(previous, lifecycle)) return;
-                // shortcut: check monotonicity until transitionDelegatedTask can check reachability.
-                if (previous._tag === "Settled" && lifecycle._tag !== "Settled") {
-                  errors.push(`${label} phase: Settled -> ${lifecycle._tag}`);
+                const previous = decodeDelegatedTaskRow(prev);
+                if (prev.observedPauseRunId !== next.observedPauseRunId) {
+                  const occurrenceRunId = next.observedPauseRunId ?? prev.observedPauseRunId;
+                  if (occurrenceRunId !== undefined) {
+                    const observation = transitionDelegatedTask(
+                      previous,
+                      {
+                        _tag: "PauseObservation",
+                        occurrenceRunId,
+                        release: next.observedPauseRunId === undefined,
+                      },
+                      { observedPauseRunId: prev.observedPauseRunId },
+                    );
+                    if (
+                      observation._tag !== "Next" ||
+                      !observation.intents.some(
+                        (intent) =>
+                          intent._tag === "UpdatePauseObservation" &&
+                          intent.observedPauseRunId === next.observedPauseRunId,
+                      )
+                    )
+                      errors.push(`${label} illegal pause observation: ${occurrenceRunId}`);
+                  }
                 }
-                if (deliveryRank[lifecycle.delivery._tag] < deliveryRank[previous.delivery._tag]) {
+                if (NodeUtil.isDeepStrictEqual(previous, lifecycle)) return;
+                edges++;
+                const sourceOutcome =
+                  next.pause === undefined ? undefined : childOutcomes.get(next.pause.sourceRunId);
+                if (
+                  !legalEdge(previous, lifecycle, {
+                    ...(sourceOutcome === undefined ? {} : { sourceOutcome }),
+                    waveClosed: next.waveId !== undefined && closedWaves.has(next.waveId),
+                    pauseSourceRolledBack:
+                      (next.completionWake === "wave_barrier" ||
+                        next.completionWake === "group_barrier") &&
+                      prev.pause !== undefined &&
+                      childOutcomes.get(prev.pause.sourceRunId) === "rolled_back",
+                  })
+                ) {
                   errors.push(
-                    `${label} delivery: ${previous.delivery._tag} -> ${lifecycle.delivery._tag}`,
+                    `${label} illegal transition: ${NodeUtil.inspect(previous)} -> ${NodeUtil.inspect(lifecycle)}`,
                   );
                 }
               }),
@@ -89,6 +256,7 @@ export function makeDelegatedTaskLifecycleOracle() {
     get observedEvents() {
       return observed;
     },
-    assertLegal: () => assert.deepEqual(errors, []),
+    assertLegal: () =>
+      assert.deepEqual(errors, [], `${edges} transitions across ${observed} delegated task events`),
   };
 }

@@ -1,3 +1,8 @@
+import {
+  decodeDelegatedTaskRow,
+  encodeDelegatedTaskLifecycle,
+  transitionDelegatedTask,
+} from "./orchestrator/delegatedTaskReducer.ts";
 import * as TaskTimeouts from "./TaskTimeouts.ts";
 import { wakeGroupAdmissionError } from "./WakeGroups.ts";
 import type { ThreadFindInput } from "./ThreadFind.ts";
@@ -2302,24 +2307,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           timeout?.child_run_id ??
           (followUpRun ?? activeRun ?? progressAfterTurn(child).resultRun)?.id;
         const now = yield* DateTime.now;
-        const cancelledTask =
+        const decision =
           task !== undefined && unsettled && cancelledRunId !== undefined
-            ? timeout === undefined
-              ? (() => {
-                  const { cancellationReason: _timeoutReason, ...withoutTimeoutReason } = task;
-                  return {
-                    ...(task.workState === "paused" ? task : withoutTimeoutReason),
-                    cancelledRunId,
-                    completionDelivery: { state: "disposed" as const, observedByRunId: null },
-                    updatedAt: now,
-                  };
-                })()
-              : {
-                  ...task,
-                  cancelledRunId,
-                  cancellationReason: "execution_timeout" as const,
-                  updatedAt: now,
-                }
+            ? transitionDelegatedTask(
+                decodeDelegatedTaskRow(task),
+                timeout === undefined
+                  ? { _tag: "ExplicitCancel", stopRunId: cancelledRunId }
+                  : { _tag: "TimeoutMarkerCommitted", runId: cancelledRunId },
+                { timeoutClaimed: timeout !== undefined },
+              )
+            : undefined;
+        const cancelledTask =
+          task !== undefined && decision?._tag === "Next"
+            ? encodeDelegatedTaskLifecycle(decision.next, { ...task, updatedAt: now })
             : undefined;
         const stopTarget = child.runs.findLast(isLiveRun);
         if (
@@ -2331,10 +2331,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             claimedRun === undefined ||
             (isLiveRun(claimedRun) && claimedRun.activeAttemptId !== timeout.attempt_id) ||
-            cancelledTask === undefined
+            (cancelledTask === undefined && task?.cancellationReason !== "execution_timeout")
           ) {
             yield* taskTimeouts.disarm(timeout, now).pipe(mapDispatchError(command));
-          } else if (task?.cancellationReason !== "execution_timeout") {
+          } else if (
+            cancelledTask !== undefined &&
+            task?.cancellationReason !== "execution_timeout"
+          ) {
             yield* Effect.gen(function* () {
               const marker = yield* makeSystemEvent({
                 type: "subagent.updated",

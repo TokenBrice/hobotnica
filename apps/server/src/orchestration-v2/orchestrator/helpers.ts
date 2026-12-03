@@ -1,4 +1,9 @@
 import {
+  decodeDelegatedTaskRow,
+  encodeDelegatedTaskLifecycle,
+  transitionDelegatedTask,
+} from "./delegatedTaskReducer.ts";
+import {
   latestExecutedRun,
   latestRootProviderFailure,
   runRanAfter,
@@ -319,27 +324,13 @@ export function delegatedTaskOwnsRun(
 export function cancelledAppOwnedTask(
   task: OrchestrationV2Subagent,
   now: DateTime.Utc,
-): OrchestrationV2Subagent {
-  const {
-    pause: _pause,
-    workState: _workState,
-    autoResumePending: _autoResumePending,
-    cancellationReason: _cancellationReason,
-    ...rest
-  } = task;
-  const pausedForTimeout =
-    task.workState === "paused" && task.pause?.reason === "execution_timeout";
-  const cancelledRunId =
-    task.cancelledRunId ?? (task.workState === "paused" ? task.pause?.sourceRunId : undefined);
-  return {
-    ...rest,
-    status: "cancelled",
-    ...(cancelledRunId === undefined ? {} : { cancelledRunId }),
-    ...(pausedForTimeout ? { cancellationReason: "execution_timeout" as const } : {}),
-    completedAt: now,
-    updatedAt: now,
-    completionDelivery: { state: "disposed", observedByRunId: null },
-  };
+): OrchestrationV2Subagent | undefined {
+  const decision = transitionDelegatedTask(decodeDelegatedTaskRow(task), {
+    _tag: "ExplicitCancel",
+  });
+  return decision._tag === "Next"
+    ? encodeDelegatedTaskLifecycle(decision.next, { ...task, completedAt: now, updatedAt: now })
+    : undefined;
 }
 
 // A workspace change detaches the session, which can settle the calling run at once. Queuing its
@@ -792,7 +783,6 @@ export function runForSourcePoint(
 }
 
 export const DELEGATED_CHILD_RUN_WINDOW = 20;
-export const MAX_DELEGATED_TASK_CONTINUATIONS = 3;
 
 export type DelegatedChildControls = ProjectionRecords<
   "runs" | "messages" | "subagents" | "providerThreads"

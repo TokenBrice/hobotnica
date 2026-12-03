@@ -247,7 +247,7 @@ it.effect.each([
           status: "completed",
           result: "Original result",
           completedAt: now,
-          completionDelivery: { state: "acknowledged", observedByRunId: null },
+          completionDelivery: { state: "disposed", observedByRunId: null },
         },
       });
       assert.equal(lifecycleOracle.observedEvents - beforeDirectApply, 1);
@@ -684,7 +684,7 @@ it.effect(
             status: "completed",
             result: "done",
             completedAt: now,
-            completionDelivery: { state: "acknowledged", observedByRunId: null },
+            completionDelivery: { state: "disposed", observedByRunId: null },
           },
         });
       }
@@ -709,7 +709,7 @@ it.effect(
           status: "completed",
           result: "done",
           completedAt: now,
-          completionDelivery: { state: "acknowledged", observedByRunId: null },
+          completionDelivery: { state: "disposed", observedByRunId: null },
         },
       });
       yield* projections.apply({

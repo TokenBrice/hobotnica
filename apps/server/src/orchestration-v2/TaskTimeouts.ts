@@ -24,6 +24,7 @@ interface TaskTimeoutDeadline extends TaskTimeoutAttempt {
 }
 
 export const make = (sql: SqlClient.SqlClient) => {
+  const runnable = sql`('idle', 'pending', 'running', 'waiting')`;
   const active = sql`('idle', 'pending', 'running', 'waiting', 'paused')`;
   const pause = (now: number) => sql`
     CASE WHEN timeout_at IS NULL THEN remaining_ms ELSE max(0, timeout_at - ${now}) END
@@ -167,8 +168,10 @@ export const make = (sql: SqlClient.SqlClient) => {
             }
           }
           let deadlineChanged = false;
-          if (task.executionTimeoutMs !== undefined && !activeTask) {
-            if (!pausedTask) {
+          const cancelling =
+            task.cancelledRunId !== undefined && task.cancellationReason === undefined;
+          if (task.executionTimeoutMs !== undefined && (!activeTask || cancelling)) {
+            if (!pausedTask && !activeTask) {
               yield* sql`DELETE FROM orchestration_v2_projection_task_timeout_blockers WHERE timed_task_id = ${task.id}`;
             }
             const rows = yield* sql`
@@ -243,7 +246,8 @@ export const make = (sql: SqlClient.SqlClient) => {
                       AND turn.status <> 'pending'
                   )
                   AND json_extract(run.payload_json, '$.activeAttemptId') = ${runAttemptId}
-                  AND edge.status IN ${active}
+                  AND edge.status IN ${runnable}
+                  AND json_extract(edge.payload_json, '$.cancelledRunId') IS NULL
                   AND NOT EXISTS (
                     SELECT 1 FROM orchestration_v2_projection_turn_items item
                     WHERE item.thread_id = run.thread_id AND item.run_id = run.run_id

@@ -204,6 +204,7 @@ const seedParentWithTerminalTask = (input: {
   readonly runId: RunId;
   readonly rootNodeId: NodeId;
   readonly taskId: NodeId;
+  readonly taskStatus?: "failed";
   readonly deliveryState: "pending" | "delivered" | "claimed" | "acknowledged" | "disposed";
   readonly completionWake?: "always" | "settled_only";
   readonly deliveryTaskIds?: ReadonlyArray<NodeId>;
@@ -323,7 +324,7 @@ const seedParentWithTerminalTask = (input: {
                 state: task.deliveryState,
                 observedByRunId: task.deliveryState === "acknowledged" ? input.runId : null,
               },
-              status: "completed" as const,
+              status: task.id === input.taskId ? (input.taskStatus ?? "completed") : "completed",
               result: "child finished",
               startedAt: input.now,
               completedAt: input.now,
@@ -848,6 +849,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         rootNodeId: NodeId.make(`node:inline-budget:${testCase.name}`),
         taskId: firstTaskId,
         deliveryState: "claimed",
+        taskStatus: "failed",
         completionWake: "always",
         deliveryTaskIds: [firstTaskId, secondTaskId],
         now,
@@ -3056,6 +3058,14 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           commandId: reconcileCommandId("followup-grandchild-settled"),
           events: [
             testEvents.subagentUpdated({
+              id: "event:followup-grandchild-observed",
+              occurredAt: now,
+              payload: {
+                ...grandchild,
+                completionDelivery: { state: "acknowledged", observedByRunId: wakeRunId },
+              },
+            }),
+            testEvents.subagentUpdated({
               id: "event:followup-grandchild-completed",
               threadId: child.childThreadId,
               runId: followupRun.id,
@@ -3888,34 +3898,41 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             runStatus: "completed",
             now,
           });
-          yield* orchestrator.recoverDelegatedTasks;
-          let firstWake = yield* requests.take;
-          while (firstWake.threadId !== parentThreadId) firstWake = yield* requests.take;
-          assert.equal(firstWake.delegatedCompletion?.parentRunId, parentRunId);
-          yield* orchestrator.dispatch({
-            type: "delegated_task.completion-delivery.acknowledge",
-            commandId: CommandId.make(`command:followup-ack-${outcome}`),
-            parentThreadId,
-            taskId: child.taskId,
-            observedByRunId: parentRunId,
-          });
           if (outcome === "after-cancel") {
-            // A follow-up is its own task, even after task_cancel reached the original.
-            const settled = (yield* orchestrator.getThreadProjection(
-              parentThreadId,
-            )).subagents.find((task) => task.id === child.taskId)!;
-            // The follow-up starts in the same millisecond the cancel was recorded.
+            // The original Stop committed before the child result reached the parent.
+            const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+              (row) => row.id === child.taskId,
+            )!;
             yield* eventSink.write({
               commandId: reconcileCommandId("followup-original-cancelled"),
               events: [
                 testEvents.subagentUpdated({
                   id: "event:followup-original-cancelled",
                   threadId: parentThreadId,
-                  nodeId: settled.id,
+                  nodeId: task.id,
                   occurredAt: now,
-                  payload: { ...settled, cancelledRunId: child.childRunId },
+                  payload: {
+                    ...task,
+                    cancelledRunId: child.childRunId,
+                    completionDelivery: { state: "disposed", observedByRunId: null },
+                  },
                 }),
               ],
+            });
+          }
+          yield* orchestrator.recoverDelegatedTasks;
+          let firstWakeMessageId: MessageId | undefined;
+          if (outcome !== "after-cancel") {
+            let firstWake = yield* requests.take;
+            while (firstWake.threadId !== parentThreadId) firstWake = yield* requests.take;
+            firstWakeMessageId = firstWake.delegatedCompletion?.messageId;
+            assert.equal(firstWake.delegatedCompletion?.parentRunId, parentRunId);
+            yield* orchestrator.dispatch({
+              type: "delegated_task.completion-delivery.acknowledge",
+              commandId: CommandId.make(`command:followup-ack-${outcome}`),
+              parentThreadId,
+              taskId: child.taskId,
+              observedByRunId: parentRunId,
             });
           }
           const original = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
@@ -4133,15 +4150,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             let wake = yield* requests.take;
             while (
               wake.threadId !== parentThreadId ||
-              wake.delegatedCompletion?.messageId === firstWake.delegatedCompletion?.messageId
+              wake.delegatedCompletion?.messageId === firstWakeMessageId
             ) {
               wake = yield* requests.take;
             }
             assert.equal(wake.delegatedCompletion?.parentRunId, parentRunId);
-            assert.notEqual(
-              wake.delegatedCompletion?.messageId,
-              firstWake.delegatedCompletion?.messageId,
-            );
+            assert.notEqual(wake.delegatedCompletion?.messageId, firstWakeMessageId);
           }
           assert.equal(
             finished.contextTransfers.filter(
@@ -6773,145 +6787,183 @@ describe("ad hoc wake groups and execution timeouts", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect(
-    "pauses a resumable timed-out task, grants a fresh budget on explicit resume, and completes cleanly",
-    () =>
-      Effect.gen(function* () {
-        const {
-          orchestrator,
-          sink,
-          group,
-          parentThreadId,
-          request,
-          delegate,
-          setChildRun,
-          settle,
-          timeouts,
-        } = yield* setup;
-        const task = yield* delegate(request("timeout-pause-resume", "Batch", 1_000));
-        yield* orchestrator.startTaskTimeouts;
-        const child = task.childThreadId!;
-        const run1 = yield* setChildRun(child, "running");
-        const {
-          runs: initialRuns,
-          attempts: initialAttempts,
-          providerThreads,
-        } = yield* orchestrator.getThreadRecords(child, ["runs", "attempts", "providerThreads"]);
-        const session = providerThreads.find((row) => row.id === initialRuns[0]!.providerThreadId)!;
-        const attempt1 = initialAttempts.find((row) => row.id === initialRuns[0]!.activeAttemptId)!;
-        const nativeId = "native:timeout-pause-resume";
-        yield* sink.write({
-          events: [
-            testEvents.providerThreadUpdated({
-              id: "event:timeout-pause-resume:provider",
-              threadId: child,
-              occurredAt: yield* DateTime.now,
-              payload: { ...session, nativeThreadRef: { driver, nativeId, strength: "strong" } },
-            }),
-            {
-              type: "run-attempt.updated",
-              id: EventId.make("event:timeout-pause-resume:started-modes"),
-              threadId: child,
-              runId: run1,
-              occurredAt: yield* DateTime.now,
-              payload: {
-                ...attempt1,
-                startedModes: { runtimeMode: "full-access", interactionMode: "default" },
-              },
+  it.effect.each([
+    {
+      name: "pauses a resumable timed-out task and grants a fresh budget on explicit resume",
+      manual: false,
+    },
+    {
+      name: "allows manual child Resume during a timeout pause without attaching an attempt or spending a continuation",
+      manual: true,
+    },
+  ])("$name", ({ manual }) =>
+    Effect.gen(function* () {
+      const {
+        orchestrator,
+        sink,
+        group,
+        parentThreadId,
+        request,
+        delegate,
+        setChildRun,
+        settle,
+        timeouts,
+      } = yield* setup;
+      const task = yield* delegate(request("timeout-pause-resume", "Batch", 1_000));
+      yield* orchestrator.startTaskTimeouts;
+      const child = task.childThreadId!;
+      const run1 = yield* setChildRun(child, "running");
+      const {
+        runs: initialRuns,
+        attempts: initialAttempts,
+        providerThreads,
+      } = yield* orchestrator.getThreadRecords(child, ["runs", "attempts", "providerThreads"]);
+      const session = providerThreads.find((row) => row.id === initialRuns[0]!.providerThreadId)!;
+      const attempt1 = initialAttempts.find((row) => row.id === initialRuns[0]!.activeAttemptId)!;
+      const nativeId = "native:timeout-pause-resume";
+      yield* sink.write({
+        events: [
+          testEvents.providerThreadUpdated({
+            id: "event:timeout-pause-resume:provider",
+            threadId: child,
+            occurredAt: yield* DateTime.now,
+            payload: { ...session, nativeThreadRef: { driver, nativeId, strength: "strong" } },
+          }),
+          {
+            type: "run-attempt.updated",
+            id: EventId.make("event:timeout-pause-resume:started-modes"),
+            threadId: child,
+            runId: run1,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...attempt1,
+              startedModes: { runtimeMode: "full-access", interactionMode: "default" },
             },
-          ],
-        });
+          },
+        ],
+      });
 
-        const beforeTimeout = yield* sink.latestSequence({ threadId: parentThreadId });
-        yield* TestClock.adjust(1_000);
-        const marker = yield* sink
-          .stream({
-            afterSequence: beforeTimeout,
-            threadId: parentThreadId,
-            eventType: "subagent.updated",
-          })
-          .pipe(
-            Stream.filter(
-              ({ event }) =>
-                event.type === "subagent.updated" &&
-                event.payload.id === task.id &&
-                event.payload.cancellationReason === "execution_timeout",
-            ),
-            Stream.runHead,
-          );
-        assert.equal(marker._tag, "Some");
-
-        yield* settle(child, yield* setChildRun(child, "interrupted", run1));
-        const afterPause = yield* orchestrator.getThreadProjection(parentThreadId);
-        const paused = afterPause.subagents.find((row) => row.id === task.id)!;
-        assert.equal(paused.status, "waiting");
-        assert.equal(paused.workState, "paused");
-        assert.isFalse(paused.autoResumePending);
-        assert.isUndefined(paused.cancelledRunId);
-        assert.isUndefined(paused.cancellationReason);
-        assert.deepInclude(paused.pause, {
-          sourceRunId: run1,
-          reason: "execution_timeout",
-          requiredNativeSessionId: nativeId,
-          canContinueInSession: true,
-          remainingContinuations: 3,
-        });
-        assert.deepEqual(yield* timeouts.deadlines, []);
-        assert.deepEqual(yield* timeouts.claimed, []);
-        assert.equal((yield* group)?.state, "open");
-        const pauseNotices = afterPause.messages.filter((message) =>
-          message.text.startsWith("A delegated task paused."),
-        );
-        assert.lengthOf(pauseNotices, 1);
-        assert.include(pauseNotices[0]!.text, '"reason":"execution_timeout"');
-
-        // Time spent paused does not trigger another timeout.
-        yield* TestClock.adjust(10_000);
-        assert.deepEqual(yield* timeouts.claimed, []);
-
-        yield* orchestrator.dispatch({
-          type: "thread.delegatedTask.resume",
-          commandId: CommandId.make("command:timeout-pause-resume:continue"),
+      const beforeTimeout = yield* sink.latestSequence({ threadId: parentThreadId });
+      yield* TestClock.adjust(1_000);
+      const marker = yield* sink
+        .stream({
+          afterSequence: beforeTimeout,
           threadId: parentThreadId,
-          taskId: task.id,
-          expectedSourceRunId: run1,
-        });
-        const resumedRun = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs.find(
-          (run) => run.id !== run1,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === task.id &&
+              event.payload.cancellationReason === "execution_timeout",
+          ),
+          Stream.runHead,
+        );
+      assert.equal(marker._tag, "Some");
+
+      yield* settle(child, yield* setChildRun(child, "interrupted", run1));
+      const afterPause = yield* orchestrator.getThreadProjection(parentThreadId);
+      const paused = afterPause.subagents.find((row) => row.id === task.id)!;
+      assert.equal(paused.status, "waiting");
+      assert.equal(paused.workState, "paused");
+      assert.isFalse(paused.autoResumePending);
+      assert.isUndefined(paused.cancelledRunId);
+      assert.isUndefined(paused.cancellationReason);
+      assert.deepInclude(paused.pause, {
+        sourceRunId: run1,
+        reason: "execution_timeout",
+        requiredNativeSessionId: nativeId,
+        canContinueInSession: true,
+        remainingContinuations: 3,
+      });
+      assert.deepEqual(yield* timeouts.deadlines, []);
+      assert.deepEqual(yield* timeouts.claimed, []);
+      assert.equal((yield* group)?.state, "open");
+      const pauseNotices = afterPause.messages.filter((message) =>
+        message.text.startsWith("A delegated task paused."),
+      );
+      assert.lengthOf(pauseNotices, 1);
+      assert.include(pauseNotices[0]!.text, '"reason":"execution_timeout"');
+
+      // Time spent paused does not trigger another timeout.
+      yield* TestClock.adjust(10_000);
+      assert.deepEqual(yield* timeouts.claimed, []);
+
+      if (manual) {
+        const messageId = MessageId.make("message:timeout-pause-resume:manual");
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("command:timeout-pause-resume:manual"),
+            threadId: child,
+            messageId,
+            text: "",
+            manualContinuationOfRunId: run1,
+          }),
+        );
+        const manualRun = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs.find(
+          (run) => run.userMessageId === messageId,
         )!;
-        yield* setChildRun(child, "running", resumedRun.id);
-        const [freshDeadline] = yield* timeouts.deadlines;
-        const expectedDeadline = DateTime.toEpochMillis(yield* DateTime.now) + 1_000;
-        assert.equal(freshDeadline?.timeout_at, expectedDeadline);
-
-        // Unrelated subagent updates while running must not refill the fresh budget.
-        yield* TestClock.adjust(400);
-        const runningTask = (yield* orchestrator.getThreadRecords(parentThreadId, [
+        assert.equal(manualRun.manualContinuationOfRunId, run1);
+        yield* setChildRun(child, "running", manualRun.id);
+        const sql = yield* SqlClient.SqlClient;
+        const [timer] = yield* sql<{ attempt_id: string | null; remaining_ms: number }>`
+            SELECT attempt_id, remaining_ms FROM orchestration_v2_projection_task_timeouts
+            WHERE task_id = ${task.id}
+          `;
+        assert.deepEqual(timer, { attempt_id: null, remaining_ms: 0 });
+        assert.deepEqual(yield* timeouts.deadlines, []);
+        yield* settle(child, yield* setChildRun(child, "completed", manualRun.id));
+        const afterManual = (yield* orchestrator.getThreadRecords(parentThreadId, [
           "subagents",
-        ])).subagents.find((row) => row.id === task.id)!;
-        yield* sink.write({
-          events: [
-            {
-              type: "subagent.updated",
-              id: EventId.make("event:timeout-pause-resume:progress"),
-              threadId: parentThreadId,
-              occurredAt: yield* DateTime.now,
-              payload: { ...runningTask, updatedAt: yield* DateTime.now },
-            },
-          ],
-        });
-        const [unchangedDeadline] = yield* timeouts.deadlines;
-        assert.equal(unchangedDeadline?.timeout_at, expectedDeadline);
+        ])).subagents.find((row) => row.id === task.id);
+        assert.equal(afterManual?.workState, "paused");
+        assert.deepEqual(afterManual?.pause, paused.pause);
+      }
 
-        yield* settle(child, yield* setChildRun(child, "completed", resumedRun.id));
-        const completed = (yield* orchestrator.getThreadRecords(parentThreadId, [
-          "subagents",
-        ])).subagents.find((row) => row.id === task.id)!;
-        assert.equal(completed.status, "completed");
-        assert.isUndefined(completed.cancellationReason);
-        assert.isUndefined(completed.pause);
-        assert.equal((yield* group)?.state, "settled_notice_owed");
-      }).pipe(Effect.provide(layerTest)),
+      yield* orchestrator.dispatch({
+        type: "thread.delegatedTask.resume",
+        commandId: CommandId.make("command:timeout-pause-resume:continue"),
+        threadId: parentThreadId,
+        taskId: task.id,
+        expectedSourceRunId: run1,
+      });
+      const resumedRun = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs.find(
+        (run) => run.turnLimitContinuationOfRunId === run1,
+      )!;
+      yield* setChildRun(child, "running", resumedRun.id);
+      const [freshDeadline] = yield* timeouts.deadlines;
+      const expectedDeadline = DateTime.toEpochMillis(yield* DateTime.now) + 1_000;
+      assert.equal(freshDeadline?.timeout_at, expectedDeadline);
+
+      // Unrelated subagent updates while running must not refill the fresh budget.
+      yield* TestClock.adjust(400);
+      const runningTask = (yield* orchestrator.getThreadRecords(parentThreadId, [
+        "subagents",
+      ])).subagents.find((row) => row.id === task.id)!;
+      yield* sink.write({
+        events: [
+          {
+            type: "subagent.updated",
+            id: EventId.make("event:timeout-pause-resume:progress"),
+            threadId: parentThreadId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...runningTask, updatedAt: yield* DateTime.now },
+          },
+        ],
+      });
+      const [unchangedDeadline] = yield* timeouts.deadlines;
+      assert.equal(unchangedDeadline?.timeout_at, expectedDeadline);
+
+      yield* settle(child, yield* setChildRun(child, "completed", resumedRun.id));
+      const completed = (yield* orchestrator.getThreadRecords(parentThreadId, [
+        "subagents",
+      ])).subagents.find((row) => row.id === task.id)!;
+      assert.equal(completed.status, "completed");
+      assert.isUndefined(completed.cancellationReason);
+      assert.isUndefined(completed.pause);
+      assert.equal((yield* group)?.state, "settled_notice_owed");
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect(
@@ -7502,6 +7554,13 @@ describe("ad hoc wake groups and execution timeouts", () => {
         },
         stopDescendants: () => Effect.void,
       });
+      const cancelling = (yield* orchestrator.getThreadRecords(parentThreadId, [
+        "subagents",
+      ])).subagents.find((row) => row.id === task.id);
+      assert.equal(cancelling?.cancelledRunId, run1);
+      assert.equal(cancelling?.completionDelivery?.state, "disposed");
+      assert.isUndefined(cancelling?.cancellationReason);
+      assert.deepEqual(yield* timeouts.claimed, []);
       yield* settle(child, yield* setChildRun(child, "interrupted", run1));
 
       const parent = yield* orchestrator.getThreadProjection(parentThreadId);
@@ -8206,6 +8265,7 @@ describe("ad hoc wake groups and execution timeouts", () => {
               payload: {
                 ...task,
                 workState: "paused",
+                autoResumePending: false,
                 status: "waiting",
                 pause: {
                   sourceRunId,
@@ -8213,7 +8273,7 @@ describe("ad hoc wake groups and execution timeouts", () => {
                   partialSummary: "Partially done",
                   requiredNativeSessionId: nativeId,
                   canContinueInSession: true,
-                  remainingContinuations: 2,
+                  remainingContinuations: 3,
                   startedModes: { runtimeMode: "full-access", interactionMode: "default" },
                 },
               },
@@ -8414,26 +8474,25 @@ describe("ad hoc wake groups and execution timeouts", () => {
           secretStatus: pending ? "pending" : "saved",
         }),
       });
+    const pauseEvidence = {
+      reason: "turn_limit",
+      sourceRunId: grandchildRun.id,
+      partialSummary: "Partial work",
+      requiredNativeSessionId: "native:grandchild",
+      canContinueInSession: true,
+      remainingContinuations: 3,
+    } as const;
     const pause = (paused: boolean): OrchestrationV2DomainEvent => ({
       type: paused ? "delegated_task.paused" : "subagent.updated",
       id: EventId.make(`event:grandchild:pause:${paused}`),
       threadId: childThreadId,
       occurredAt: now,
-      payload: paused
-        ? {
-            ...grandchild,
-            workState: "paused",
-            status: "waiting",
-            pause: {
-              reason: "turn_limit",
-              sourceRunId: grandchildRun.id,
-              partialSummary: "Partial work",
-              requiredNativeSessionId: null,
-              canContinueInSession: false,
-              remainingContinuations: 0,
-            },
-          }
-        : grandchild,
+      payload: {
+        ...grandchild,
+        ...(paused ? { workState: "paused", status: "waiting" } : { status: "running" }),
+        autoResumePending: false,
+        pause: paused ? pauseEvidence : { ...pauseEvidence, remainingContinuations: 2 },
+      },
     });
     return { ...harness, owner, source, approval, secret, pause };
   });
