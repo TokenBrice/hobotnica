@@ -1,5 +1,6 @@
 import type {
   NodeId,
+  OrchestrationV2CheckpointScope,
   OrchestrationV2ConversationMessage,
   OrchestrationV2ExecutionNode,
   OrchestrationV2Run,
@@ -7,6 +8,8 @@ import type {
   OrchestrationV2ServerCommand,
 } from "@hobotnica/contracts";
 import type * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import type { OrchestratorCore } from "./core.ts";
 
 type MessageDispatchCommand = Extract<
   OrchestrationV2ServerCommand,
@@ -161,6 +164,30 @@ export const buildRunStart = (input: {
   };
   return { attempt, rootNode, message };
 };
+
+export const emitRunStart = Effect.fnUntraced(function* (
+  emit: ReturnType<OrchestratorCore["emit"]>,
+  input: {
+    readonly attempt: OrchestrationV2RunAttempt;
+    readonly rootNode: OrchestrationV2ExecutionNode;
+    readonly checkpointScope: OrchestrationV2CheckpointScope | null;
+    readonly now: DateTime.Utc;
+  },
+) {
+  const { attempt, rootNode, checkpointScope, now } = input;
+  const event = {
+    threadId: rootNode.threadId,
+    runId: attempt.runId,
+    nodeId: rootNode.id,
+    providerInstanceId: attempt.providerInstanceId,
+    occurredAt: now,
+  };
+  yield* emit({ ...event, type: "run-attempt.created", payload: attempt });
+  yield* emit({ ...event, type: "node.updated", payload: rootNode });
+  if (checkpointScope !== null) {
+    yield* emit({ ...event, type: "checkpoint-scope.created", payload: checkpointScope });
+  }
+});
 
 /** The completed user turn item that records a started run's prompt. */
 export const userTurnItemFields = (input: {

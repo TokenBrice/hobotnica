@@ -1,7 +1,6 @@
 import {
   type ModelSelection,
   type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ContextTransfer,
   type OrchestrationV2ContextTransferResolution,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
@@ -21,13 +20,13 @@ import * as Ref from "effect/Ref";
 import { makeRootRunScope } from "../RunScope.ts";
 import {
   buildRunStart,
+  emitRunStart,
   messageProvenanceFields,
   runContinuationFields,
   userTurnItemFields,
 } from "./runStart.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
 import {
-  pendingDelegatedFork,
   readForkHistoryItems,
   visibleConversationItems,
   visibleDeltaRunOrdinals,
@@ -44,6 +43,7 @@ import {
   type OrchestratorDispatchCommand,
   WORKSPACE_PREPARATION_INPUT,
   appendContextHandoffId,
+  consumedProviderHandoffTransfer,
   contextSourcePointForRun,
   forkTransferSupersededEvent,
   isHandoffSourceRun,
@@ -118,6 +118,8 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     providerSwitchService,
     readHandoffItems,
     readInheritedItems,
+    readSwitchHandoffItems,
+    prepareSwitchHandoff,
     runBinding,
     runtimePolicy,
     sessionHasBackgroundWork,
@@ -484,35 +486,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
           ),
         );
       }
-      yield* emitEvent({
-        type: "run-attempt.created",
-        threadId: command.threadId,
-        runId,
-        nodeId: rootNodeId,
-        providerInstanceId: modelSelection.instanceId,
-        occurredAt: now,
-        payload: attempt,
-      });
-      yield* emitEvent({
-        type: "node.updated",
-        threadId: command.threadId,
-        runId,
-        nodeId: rootNodeId,
-        providerInstanceId: modelSelection.instanceId,
-        occurredAt: now,
-        payload: rootNode,
-      });
-      if (checkpointScope !== null) {
-        yield* emitEvent({
-          type: "checkpoint-scope.created",
-          threadId: command.threadId,
-          runId,
-          nodeId: rootNodeId,
-          providerInstanceId: modelSelection.instanceId,
-          occurredAt: now,
-          payload: checkpointScope,
-        });
-      }
+      yield* emitRunStart(emitEvent, { attempt, rootNode, checkpointScope, now });
       yield* emitEvent({
         type: "message.updated",
         threadId: command.threadId,
@@ -674,16 +648,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     );
     const resolvedRuntimePolicy = yield* runtimePolicy
       .resolve({ thread: projection.thread, modelSelection })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause,
-            }),
-        ),
-      );
+      .pipe(mapDispatchError(command));
 
     const capabilities = yield* adapter.getCapabilities().pipe(
       Effect.mapError(
@@ -809,16 +774,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
               runs: sourceProjection.runs,
               createdAt: now,
             })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause,
-                  }),
-              ),
-            );
+            .pipe(mapDispatchError(command));
     // Without a source run the digest covers the parent's whole history: inherited fork rows
     // first, so the cap truncates them first, then imported and run items.
     const sideChatParentRunIds = [
@@ -878,20 +834,12 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     const providerSwitchItems =
       providerSwitchCoveredRuns.length === 0
         ? []
-        : [
-            ...(providerSwitchNeedsFullContext &&
-            contextBoundary === 0 &&
-            pendingDelegatedFork(projection) === undefined
-              ? yield* readInheritedItems(projection.thread)
-              : []),
-            ...(latestCompletedRun !== undefined && providerSwitchNeedsFullContext
-              ? legacyImportItems
-              : []),
-            ...(yield* readHandoffItems(
-              command.threadId,
-              providerSwitchCoveredRuns.map((run) => run.id),
-            )),
-          ];
+        : yield* readSwitchHandoffItems(projection, {
+            coveredRuns: providerSwitchCoveredRuns,
+            needsFullContext: providerSwitchNeedsFullContext,
+            contextBoundary,
+            legacyItems: latestCompletedRun === undefined ? [] : legacyImportItems,
+          });
     const providerSwitchTransferId =
       providerSwitchCoveredRuns.length === 0 || latestHandoffRun === undefined
         ? null
@@ -916,42 +864,19 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     const providerSwitchHandoff =
       providerSwitchTransferId === null || latestHandoffRun === undefined
         ? null
-        : yield* contextHandoffService
-            .prepareProviderHandoff({
-              threadId: command.threadId,
-              targetRunId: runId,
-              transferId: providerSwitchTransferId,
-              fromProviderThreadIds: Array.from(
-                new Set(
-                  providerSwitchCoveredRuns.flatMap((run) =>
-                    run.providerThreadId === null ? [] : [run.providerThreadId],
-                  ),
-                ),
-              ),
-              toProviderThreadId: ensuredProviderThread.id,
-              fromProviderInstanceId: latestHandoffRun.providerInstanceId,
-              toProviderInstanceId: modelSelection.instanceId,
-              coveredRunOrdinals: {
-                from: providerSwitchCoveredRuns[0]!.ordinal,
-                to: providerSwitchCoveredRuns.at(-1)!.ordinal,
-              },
-              strategy: providerSwitchNeedsFullContext
-                ? "full_thread_summary"
-                : "delta_since_target_last_seen",
-              items: providerSwitchItems,
-              runs: projection.runs,
-              createdAt: now,
-            })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause,
-                  }),
-              ),
-            );
+        : yield* prepareSwitchHandoff({
+            threadId: command.threadId,
+            targetRunId: runId,
+            transferId: providerSwitchTransferId,
+            sourceRun: latestHandoffRun,
+            targetProviderThreadId: ensuredProviderThread.id,
+            targetProviderInstanceId: modelSelection.instanceId,
+            coveredRuns: providerSwitchCoveredRuns,
+            runs: projection.runs,
+            needsFullContext: providerSwitchNeedsFullContext,
+            items: providerSwitchItems,
+            now,
+          }).pipe(mapDispatchError(command));
     const legacyImportRecoveryHandoff =
       isProviderSwitch &&
       !canResumeAcrossInstances &&
@@ -1006,16 +931,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
             projection.thread.worktreePath ??
             process.cwd(),
           createdAt: now,
-        }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorDispatchError({
-                commandId: command.commandId,
-                commandType: command.type,
-                cause,
-              }),
-          ),
-        );
+        }).pipe(mapDispatchError(command));
     const run: OrchestrationV2Run = {
       id: runId,
       threadId: command.threadId,
@@ -1235,33 +1151,24 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
       providerSwitchHandoff !== null &&
       latestHandoffRun !== undefined
     ) {
-      const transfer: OrchestrationV2ContextTransfer = {
-        id: providerSwitchTransferId,
-        type: "provider_handoff",
-        sourceThreadId: command.threadId,
-        targetThreadId: command.threadId,
-        sourcePoint: contextSourcePointForRun(projection, latestHandoffRun),
-        basePoint:
-          targetLastCompletedRun === undefined
-            ? null
-            : contextSourcePointForRun(projection, targetLastCompletedRun),
-        sourceProviderInstanceId: latestHandoffRun.providerInstanceId,
-        targetProviderInstanceId: modelSelection.instanceId,
-        targetRunId: runId,
-        status: "consumed",
-        resolution: {
-          strategy:
-            providerSwitchHandoff.strategy === "full_thread_summary"
-              ? "portable_context"
-              : "delta_context",
-          contextHandoffId: providerSwitchHandoff.id,
+      const transfer = consumedProviderHandoffTransfer(
+        {
+          id: providerSwitchTransferId,
+          sourcePoint: contextSourcePointForRun(projection, latestHandoffRun),
+          basePoint:
+            targetLastCompletedRun === undefined
+              ? null
+              : contextSourcePointForRun(projection, targetLastCompletedRun),
+          sourceProviderInstanceId: latestHandoffRun.providerInstanceId,
+          targetProviderInstanceId: modelSelection.instanceId,
+          targetRunId: runId,
+          createdBy: command.createdBy,
         },
-        createdBy: command.createdBy,
-        error: null,
-        createdAt: now,
-        updatedAt: now,
-        consumedAt: now,
-      };
+        command.threadId,
+        providerSwitchHandoff.id,
+        providerSwitchHandoff.strategy === "full_thread_summary",
+        now,
+      );
       yield* emitEvent({
         type: "context-transfer.created",
         threadId: command.threadId,
@@ -1289,35 +1196,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
       payload: run,
     });
     yield* completeSourcePlan(now);
-    yield* emitEvent({
-      type: "run-attempt.created",
-      threadId: command.threadId,
-      runId,
-      nodeId: rootNodeId,
-      providerInstanceId: modelSelection.instanceId,
-      occurredAt: now,
-      payload: attempt,
-    });
-    yield* emitEvent({
-      type: "node.updated",
-      threadId: command.threadId,
-      runId,
-      nodeId: rootNodeId,
-      providerInstanceId: modelSelection.instanceId,
-      occurredAt: now,
-      payload: rootNode,
-    });
-    if (checkpointScope !== null) {
-      yield* emitEvent({
-        type: "checkpoint-scope.created",
-        threadId: command.threadId,
-        runId,
-        nodeId: rootNodeId,
-        providerInstanceId: modelSelection.instanceId,
-        occurredAt: now,
-        payload: checkpointScope,
-      });
-    }
+    yield* emitRunStart(emitEvent, { attempt, rootNode, checkpointScope, now });
     if (handoffTurnItem !== null) {
       yield* emitEvent({
         type: "turn-item.updated",

@@ -243,16 +243,9 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         cause: `No running provider turn found for active run ${targetRun.id}.`,
       });
     }
-    const sessionOption = yield* providerSessions.get(providerSessionId).pipe(
-      Effect.mapError(
-        (cause) =>
-          new OrchestratorDispatchError({
-            commandId: input.command.commandId,
-            commandType: input.command.type,
-            cause,
-          }),
-      ),
-    );
+    const sessionOption = yield* providerSessions
+      .get(providerSessionId)
+      .pipe(mapDispatchError(input.command));
     if (Option.isNone(sessionOption)) {
       return yield* new OrchestratorDispatchError({
         commandId: input.command.commandId,
@@ -668,16 +661,7 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
     }
     const resolvedRuntimePolicy = yield* runtimePolicy
       .resolve({ thread: input.projection.thread, modelSelection: input.modelSelection })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorDispatchError({
-              commandId: input.command.commandId,
-              commandType: input.command.type,
-              cause,
-            }),
-        ),
-      );
+      .pipe(mapDispatchError(input.command));
     const checkpointScope = yield* makeRootRunScope({
       idAllocator,
       threadId: input.command.threadId,
@@ -689,16 +673,7 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         input.projection.thread.worktreePath ??
         session.providerSession.cwd,
       createdAt: now,
-    }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new OrchestratorDispatchError({
-            commandId: input.command.commandId,
-            commandType: input.command.type,
-            cause,
-          }),
-      ),
-    );
+    }).pipe(mapDispatchError(input.command));
     const restartedRun: OrchestrationV2Run = {
       ...targetRun,
       providerInstanceId: input.modelSelection.instanceId,

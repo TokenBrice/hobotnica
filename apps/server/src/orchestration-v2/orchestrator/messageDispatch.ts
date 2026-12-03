@@ -25,7 +25,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import { makeRootRunScope } from "../RunScope.ts";
-import { buildRunStart, runContinuationFields } from "./runStart.ts";
+import { buildRunStart, emitRunStart, runContinuationFields } from "./runStart.ts";
 import {
   goalCommandStopsActiveRun,
   isActiveRun,
@@ -1295,14 +1295,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
                   createdAt: now,
                 }),
               ),
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause,
-                  }),
-              ),
+              mapDispatchError(command),
             );
       const queueIsHeld = projection.runs.some(
         (candidate) =>
@@ -1447,35 +1440,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         }
       }
       yield* completeSourcePlan(now);
-      yield* emitEvent({
-        type: "run-attempt.created",
-        threadId: command.threadId,
-        runId,
-        nodeId: rootNodeId,
-        providerInstanceId: modelSelection.instanceId,
-        occurredAt: now,
-        payload: attempt,
-      });
-      yield* emitEvent({
-        type: "node.updated",
-        threadId: command.threadId,
-        runId,
-        nodeId: rootNodeId,
-        providerInstanceId: modelSelection.instanceId,
-        occurredAt: now,
-        payload: rootNode,
-      });
-      if (checkpointScope !== null) {
-        yield* emitEvent({
-          type: "checkpoint-scope.created",
-          threadId: command.threadId,
-          runId,
-          nodeId: rootNodeId,
-          providerInstanceId: modelSelection.instanceId,
-          occurredAt: now,
-          payload: checkpointScope,
-        });
-      }
+      yield* emitRunStart(emitEvent, { attempt, rootNode, checkpointScope, now });
       yield* emitEvent({
         type: "message.updated",
         threadId: command.threadId,

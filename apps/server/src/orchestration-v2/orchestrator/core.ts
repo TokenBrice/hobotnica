@@ -1,22 +1,27 @@
 import {
   type ChatAttachment,
   CommandId,
+  type ContextTransferId,
   OrchestrationV2Command,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
   parseGoalCommand,
   ProviderInstanceId,
+  type ProviderThreadId,
   RunId,
   ThreadId,
 } from "@hobotnica/contracts";
+import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
-import { readInheritedHandoffItems } from "../ContextHandoffService.ts";
+import { pendingDelegatedFork, readInheritedHandoffItems } from "../ContextHandoffService.ts";
 import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { DispatchModeLimit } from "../DispatchModeLimit.ts";
 import {
@@ -46,6 +51,7 @@ type CoreDeps = OrchestratorServices & ReceiptDispatch;
 export const makeOrchestratorCore = (ctx: CoreDeps) => {
   const {
     commandReceipts,
+    contextHandoffService,
     dispatchWithReceiptEffect,
     eventSink,
     idAllocator,
@@ -305,6 +311,66 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: thread.id, cause })),
     );
 
+  const readSwitchHandoffItems = Effect.fnUntraced(function* (
+    projection: Parameters<typeof pendingDelegatedFork>[0],
+    input: {
+      readonly coveredRuns: ReadonlyArray<OrchestrationV2Run>;
+      readonly needsFullContext: boolean;
+      readonly contextBoundary: number;
+      readonly legacyItems: ReadonlyArray<OrchestrationV2TurnItem>;
+    },
+  ) {
+    return [
+      ...(input.needsFullContext &&
+      input.contextBoundary === 0 &&
+      pendingDelegatedFork(projection) === undefined
+        ? yield* readInheritedItems(projection.thread)
+        : []),
+      ...(input.needsFullContext ? input.legacyItems : []),
+      ...(yield* readHandoffItems(
+        projection.thread.id,
+        input.coveredRuns.map((run) => run.id),
+      )),
+    ];
+  });
+
+  const prepareSwitchHandoff = (input: {
+    readonly threadId: ThreadId;
+    readonly targetRunId: RunId;
+    readonly transferId: ContextTransferId;
+    readonly sourceRun: OrchestrationV2Run;
+    readonly targetProviderThreadId: ProviderThreadId;
+    readonly targetProviderInstanceId: ProviderInstanceId;
+    readonly coveredRuns: ReadonlyArray<OrchestrationV2Run>;
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly needsFullContext: boolean;
+    readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly now: DateTime.Utc;
+  }) =>
+    contextHandoffService.prepareProviderHandoff({
+      threadId: input.threadId,
+      targetRunId: input.targetRunId,
+      transferId: input.transferId,
+      fromProviderThreadIds: Array.from(
+        new Set(
+          input.coveredRuns.flatMap((run) =>
+            run.providerThreadId === null ? [] : [run.providerThreadId],
+          ),
+        ),
+      ),
+      toProviderThreadId: input.targetProviderThreadId,
+      fromProviderInstanceId: input.sourceRun.providerInstanceId,
+      toProviderInstanceId: input.targetProviderInstanceId,
+      coveredRunOrdinals: {
+        from: input.coveredRuns[0]!.ordinal,
+        to: input.coveredRuns.at(-1)!.ordinal,
+      },
+      runs: input.runs,
+      strategy: input.needsFullContext ? "full_thread_summary" : "delta_since_target_last_seen",
+      items: input.items,
+      createdAt: input.now,
+    });
+
   /** Includes tombstones, which still reserve their id. */
   const findThread = (threadId: ThreadId) =>
     projectionStore
@@ -555,6 +621,8 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
     notificationTasks,
     readHandoffItems,
     readInheritedItems,
+    readSwitchHandoffItems,
+    prepareSwitchHandoff,
     findThread,
     getProjectionWithPendingEvents,
     makeSystemEvent,

@@ -869,6 +869,39 @@ export function contextSourcePointForRun(
   };
 }
 
+export function consumedProviderHandoffTransfer(
+  fields: Pick<
+    OrchestrationV2ContextTransfer,
+    | "id"
+    | "sourcePoint"
+    | "basePoint"
+    | "sourceProviderInstanceId"
+    | "targetProviderInstanceId"
+    | "targetRunId"
+    | "createdBy"
+  >,
+  threadId: OrchestrationV2AppThread["id"],
+  contextHandoffId: OrchestrationV2ContextHandoff["id"],
+  needsFullContext: boolean,
+  now: DateTime.Utc,
+): OrchestrationV2ContextTransfer {
+  return {
+    ...fields,
+    type: "provider_handoff",
+    sourceThreadId: threadId,
+    targetThreadId: threadId,
+    status: "consumed",
+    resolution: {
+      strategy: needsFullContext ? "portable_context" : "delta_context",
+      contextHandoffId,
+    },
+    error: null,
+    createdAt: now,
+    updatedAt: now,
+    consumedAt: now,
+  };
+}
+
 export function pendingForkTransferForThread(
   projection: Pick<OrchestrationV2ThreadProjection, "contextTransfers" | "thread">,
 ): OrchestrationV2ContextTransfer | undefined {

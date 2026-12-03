@@ -84,6 +84,30 @@ type ThreadCommandsDeps = OrchestratorServices &
   RunControl &
   MessageDispatch;
 
+function replaceLegacyPullRequestLink(
+  thread: OrchestrationV2AppThread,
+  linkedPullRequest: OrchestrationV2AppThread["linkedPullRequest"],
+  now: DateTime.Utc,
+) {
+  if (linkedPullRequest === undefined) return {};
+  const previousKey =
+    thread.linkedPullRequest == null ? null : legacyThreadPullRequestKey(thread.linkedPullRequest);
+  const nextKey = linkedPullRequest === null ? null : legacyThreadPullRequestKey(linkedPullRequest);
+  return {
+    linkedPullRequest,
+    pullRequests: [
+      ...threadPullRequestsOf(thread).filter(
+        (link) =>
+          (previousKey === null || !threadPullRequestKeysEqual(link, previousKey)) &&
+          (nextKey === null || !threadPullRequestKeysEqual(link, nextKey)),
+      ),
+      ...(linkedPullRequest === null
+        ? []
+        : [legacyPullRequestLink(thread, linkedPullRequest, now)]),
+    ],
+  };
+}
+
 /** Thread lifecycle, metadata and runtime request commands. */
 export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
   const {
@@ -913,33 +937,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
             ...(command.branch === undefined ? {} : { branch: command.branch }),
             ...(command.worktreePath === undefined ? {} : { worktreePath: command.worktreePath }),
-            ...(command.linkedPullRequest === undefined
-              ? {}
-              : {
-                  linkedPullRequest: command.linkedPullRequest,
-                  pullRequests: [
-                    ...threadPullRequestsOf(thread).filter(
-                      (link) =>
-                        !(
-                          thread.linkedPullRequest &&
-                          threadPullRequestKeysEqual(
-                            link,
-                            legacyThreadPullRequestKey(thread.linkedPullRequest),
-                          )
-                        ) &&
-                        !(
-                          command.linkedPullRequest &&
-                          threadPullRequestKeysEqual(
-                            link,
-                            legacyThreadPullRequestKey(command.linkedPullRequest),
-                          )
-                        ),
-                    ),
-                    ...(command.linkedPullRequest
-                      ? [legacyPullRequestLink(thread, command.linkedPullRequest, now)]
-                      : []),
-                  ],
-                }),
+            ...replaceLegacyPullRequestLink(thread, command.linkedPullRequest, now),
             ...(command.regenerateTitle === true
               ? { titleRegeneration: { requestId: command.commandId, startedAt: now } }
               : command.regenerateTitle === false || command.title !== undefined
@@ -1213,33 +1211,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           return {
             ...thread,
             branchPullRequest: command.branchPullRequest,
-            ...(command.linkedPullRequest === undefined
-              ? {}
-              : {
-                  linkedPullRequest: command.linkedPullRequest,
-                  pullRequests: [
-                    ...threadPullRequestsOf(thread).filter(
-                      (link) =>
-                        !(
-                          thread.linkedPullRequest &&
-                          threadPullRequestKeysEqual(
-                            link,
-                            legacyThreadPullRequestKey(thread.linkedPullRequest),
-                          )
-                        ) &&
-                        !(
-                          command.linkedPullRequest &&
-                          threadPullRequestKeysEqual(
-                            link,
-                            legacyThreadPullRequestKey(command.linkedPullRequest),
-                          )
-                        ),
-                    ),
-                    ...(command.linkedPullRequest
-                      ? [legacyPullRequestLink(thread, command.linkedPullRequest, now)]
-                      : []),
-                  ],
-                }),
+            ...replaceLegacyPullRequestLink(thread, command.linkedPullRequest, now),
             updatedAt: thread.updatedAt,
           };
         case "thread.title.regeneration.complete":
@@ -1368,16 +1340,9 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         .pipe(mapDispatchError(command));
       const providerSessionId = providerThread?.providerSessionId;
       if (providerThread !== undefined && providerTurn !== undefined && providerSessionId) {
-        const session = yield* providerSessions.get(providerSessionId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorDispatchError({
-                commandId: command.commandId,
-                commandType: command.type,
-                cause,
-              }),
-          ),
-        );
+        const session = yield* providerSessions
+          .get(providerSessionId)
+          .pipe(mapDispatchError(command));
         if (Option.isSome(session) && session.value.applyModelSelection !== undefined) {
           yield* Ref.update(effects, (existing) => [
             ...existing,
@@ -2356,16 +2321,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
           const activeSession = yield* providerSessions
             .get(activeProviderThread.providerSessionId)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause,
-                  }),
-              ),
-            );
+            .pipe(mapDispatchError(command));
           if (
             Option.isSome(activeSession) &&
             activeSession.value.providerSession.capabilities.turns.supportsActiveSteering

@@ -30,7 +30,6 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import { makeRootRunScope } from "../RunScope.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
-import { pendingDelegatedFork } from "../ContextHandoffService.ts";
 import { notificationTurnItem } from "@hobotnica/provider-core/server/notification";
 import { continuationStartRetryDelayMs } from "../RestartBackgroundNote.ts";
 import { isBufferedProviderNotification } from "../NotificationMailbox.ts";
@@ -41,6 +40,7 @@ import {
   FRESH_CONTEXT_DETACH_REASON,
   WORKSPACE_PREPARATION_INPUT,
   appendContextHandoffId,
+  consumedProviderHandoffTransfer,
   contextSourcePointForRun,
   currentPullRequestWatchWake,
   dispatchProviderThread,
@@ -82,6 +82,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     ensureGoalCommandSupported,
     eventSink,
     idAllocator,
+    mapDispatchError,
     nextTurnItemOrdinal,
     notificationTasks,
     projectionStore,
@@ -91,7 +92,8 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     quotaProviders,
     readCommandProjection,
     readHandoffItems,
-    readInheritedItems,
+    readSwitchHandoffItems,
+    prepareSwitchHandoff,
     runtimePolicy,
     serverSettings,
     sessionHasBackgroundWork,
@@ -582,6 +584,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         })).turnItems.length > 0;
       const ordinal = startedAhead ? nextRunOrdinal(projection) : queuedRun.ordinal;
       const commandId = CommandId.make(`command:system:start-queued:${queuedRun.id}`);
+      const mapQueuedStartError = mapDispatchError({ commandId, type: "message.dispatch" });
       const rootNodeId = queuedRun.rootNodeId;
       const attemptId = queuedRun.activeAttemptId;
       const providerThreadId = queuedRun.providerThreadId;
@@ -630,16 +633,9 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       );
 
       const now = yield* DateTime.now;
-      const targetAdapter = yield* providerAdapters.get(queuedRun.providerInstanceId).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorDispatchError({
-              commandId,
-              commandType: "message.dispatch",
-              cause,
-            }),
-        ),
-      );
+      const targetAdapter = yield* providerAdapters
+        .get(queuedRun.providerInstanceId)
+        .pipe(mapQueuedStartError);
       const followsCurrent = followsCurrentConversation(queuedMessage);
       const freshContext = queuedRun.freshContext === true;
       // A scheduled fresh run is a side conversation, so it must not drop the fork's context.
@@ -720,16 +716,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                   : projection,
                 targetModelSelection: queuedRun.modelSelection,
               })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestratorDispatchError({
-                      commandId,
-                      commandType: "message.dispatch",
-                      cause,
-                    }),
-                ),
-              )
+              .pipe(mapQueuedStartError)
           : null;
       const releasableSessions = uniqueSessions([
         ...projection.providerSessions.filter(
@@ -790,16 +777,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
             nativeMetadata: activeProviderThread.nativeMetadata,
           }
         : queuedProviderThread;
-      const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorDispatchError({
-              commandId,
-              commandType: "message.dispatch",
-              cause,
-            }),
-        ),
-      );
+      const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(mapQueuedStartError);
       const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
       const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
       const targetLastCompletedRun = lastDeliveredRunForProviderThread(
@@ -824,9 +802,6 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
           ? yield* readHandoffItems(threadId, [null])
           : [];
-      const handoffStrategy = needsFullContext
-        ? ("full_thread_summary" as const)
-        : ("delta_since_target_last_seen" as const);
       const transferId =
         coveredRuns.length === 0
           ? null
@@ -836,16 +811,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                 targetThreadId: threadId,
                 type: "provider_handoff",
               })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestratorDispatchError({
-                      commandId,
-                      commandType: "message.dispatch",
-                      cause,
-                    }),
-                ),
-              );
+              .pipe(mapQueuedStartError);
       if (transferId !== null) {
         yield* commandPolicy.ensureContextHandoff({
           commandId,
@@ -858,53 +824,24 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       const handoff =
         transferId === null || latestHandoffRun === undefined
           ? null
-          : yield* contextHandoffService
-              .prepareProviderHandoff({
-                threadId,
-                targetRunId: queuedRun.id,
-                transferId,
-                fromProviderThreadIds: Array.from(
-                  new Set(
-                    coveredRuns.flatMap((run) =>
-                      run.providerThreadId === null ? [] : [run.providerThreadId],
-                    ),
-                  ),
-                ),
-                toProviderThreadId: queuedProviderThread.id,
-                fromProviderInstanceId: latestHandoffRun.providerInstanceId,
-                toProviderInstanceId: queuedRun.providerInstanceId,
-                coveredRunOrdinals: {
-                  from: coveredRuns[0]!.ordinal,
-                  to: coveredRuns.at(-1)!.ordinal,
-                },
-                runs: projection.runs,
-                strategy: handoffStrategy,
-                items: [
-                  ...(needsFullContext &&
-                  contextBoundary === 0 &&
-                  pendingDelegatedFork(projection) === undefined
-                    ? yield* readInheritedItems(projection.thread)
-                    : []),
-                  ...(needsFullContext && latestCompletedRun !== undefined
-                    ? legacyImportItems
-                    : []),
-                  ...(yield* readHandoffItems(
-                    threadId,
-                    coveredRuns.map((run) => run.id),
-                  )),
-                ],
-                createdAt: now,
-              })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestratorDispatchError({
-                      commandId,
-                      commandType: "message.dispatch",
-                      cause,
-                    }),
-                ),
-              );
+          : yield* prepareSwitchHandoff({
+              threadId,
+              targetRunId: queuedRun.id,
+              transferId,
+              sourceRun: latestHandoffRun,
+              targetProviderThreadId: queuedProviderThread.id,
+              targetProviderInstanceId: queuedRun.providerInstanceId,
+              coveredRuns,
+              runs: projection.runs,
+              needsFullContext,
+              items: yield* readSwitchHandoffItems(projection, {
+                coveredRuns,
+                needsFullContext,
+                contextBoundary,
+                legacyItems: latestCompletedRun === undefined ? [] : legacyImportItems,
+              }),
+              now,
+            }).pipe(mapQueuedStartError);
       const legacyImportRecoveryHandoff =
         latestCompletedRun === undefined && needsFullContext && legacyImportItems.length > 0
           ? yield* contextHandoffService
@@ -916,26 +853,9 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                 items: legacyImportItems,
                 createdAt: now,
               })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestratorDispatchError({
-                      commandId,
-                      commandType: "message.dispatch",
-                      cause,
-                    }),
-                ),
-              )
+              .pipe(mapQueuedStartError)
           : null;
       const activeHandoff = handoff ?? legacyImportRecoveryHandoff;
-      const mapQueuedStartError = Effect.mapError(
-        (cause: unknown) =>
-          new OrchestratorDispatchError({
-            commandId,
-            commandType: "message.dispatch",
-            cause,
-          }),
-      );
       const executionCwd =
         storedCheckpointScope !== undefined &&
         storedCheckpointScope.cwd === projection.thread.worktreePath
@@ -977,14 +897,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
               threadId,
             }),
           ),
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorDispatchError({
-                commandId,
-                commandType: "message.dispatch",
-                cause,
-              }),
-          ),
+          mapQueuedStartError,
         ));
       const providerThread: OrchestrationV2ProviderThread = {
         ...deliveryProviderThread,
@@ -1195,32 +1108,24 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                   runId: queuedRun.id,
                   providerInstanceId: queuedRun.providerInstanceId,
                   occurredAt: now,
-                  payload: {
-                    id: transferId,
-                    type: "provider_handoff" as const,
-                    sourceThreadId: threadId,
-                    targetThreadId: threadId,
-                    sourcePoint: contextSourcePointForRun(projection, latestHandoffRun),
-                    basePoint:
-                      needsFullContext || targetLastCompletedRun === undefined
-                        ? null
-                        : contextSourcePointForRun(projection, targetLastCompletedRun),
-                    sourceProviderInstanceId: latestHandoffRun.providerInstanceId,
-                    targetProviderInstanceId: queuedRun.providerInstanceId,
-                    targetRunId: queuedRun.id,
-                    status: "consumed" as const,
-                    resolution: {
-                      strategy: needsFullContext
-                        ? ("portable_context" as const)
-                        : ("delta_context" as const),
-                      contextHandoffId: handoff.id,
+                  payload: consumedProviderHandoffTransfer(
+                    {
+                      id: transferId,
+                      sourcePoint: contextSourcePointForRun(projection, latestHandoffRun),
+                      basePoint:
+                        needsFullContext || targetLastCompletedRun === undefined
+                          ? null
+                          : contextSourcePointForRun(projection, targetLastCompletedRun),
+                      sourceProviderInstanceId: latestHandoffRun.providerInstanceId,
+                      targetProviderInstanceId: queuedRun.providerInstanceId,
+                      targetRunId: queuedRun.id,
+                      createdBy: queuedMessage.createdBy,
                     },
-                    createdBy: queuedMessage.createdBy,
-                    error: null,
-                    createdAt: now,
-                    updatedAt: now,
-                    consumedAt: now,
-                  },
+                    threadId,
+                    handoff.id,
+                    needsFullContext,
+                    now,
+                  ),
                 },
                 {
                   type: "context-handoff.updated" as const,
@@ -1600,14 +1505,10 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     }
     return resumed;
   }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new OrchestratorDispatchError({
-          commandId: CommandId.make("command:system:resume-queued-runs"),
-          commandType: "message.dispatch",
-          cause,
-        }),
-    ),
+    mapDispatchError({
+      commandId: CommandId.make("command:system:resume-queued-runs"),
+      type: "message.dispatch",
+    }),
   );
 
   const runBinding = (

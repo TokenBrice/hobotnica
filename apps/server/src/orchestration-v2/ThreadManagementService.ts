@@ -29,8 +29,8 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
-  type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderInstanceId,
@@ -55,7 +55,9 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
+import { isActiveRun } from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
@@ -368,30 +370,47 @@ export type ThreadManagementError = typeof ThreadManagementError.Type;
 
 type ThreadManagementFailure = ThreadManagementError | Orchestrator.OrchestratorV2Error;
 
-export interface ThreadManagementServiceShape {
-  readonly searchThreadStream: Orchestrator.OrchestratorV2["Service"]["searchThreadStream"];
-  readonly searchThread: Orchestrator.OrchestratorV2["Service"]["searchThread"];
+const orchestratorReads = [
+  "searchThreadStream",
+  "searchThread",
+  "getThreadHistoryPage",
+  "getTimelinePage",
+  "getMessageCount",
+  "getRunCount",
+  "getMessagesById",
+  "getThreadRecords",
+  "getThreadProjection",
+  "getThreadSnapshot",
+  "getThreadSnapshotWindow",
+  "listActiveSubagentThreadIds",
+  "listActiveShellIndex",
+  "listOlderSettledThreads",
+  "getThreadShell",
+  "getWave",
+  "listAppOwnedChildThreadIds",
+  "getQuotaSwitchOffer",
+  "getThreadEventSequence",
+  "isTaskTimeoutClaimed",
+  "delegatedTaskResultPending",
+  "streamRunLedgerChanges",
+  "streamStoredEventsFrom",
+  "streamDomainEvents",
+] as const;
+
+export interface ThreadManagementServiceShape extends Pick<
+  Orchestrator.OrchestratorV2["Service"],
+  (typeof orchestratorReads)[number]
+> {
   readonly dispatch: (
     command: Parameters<Orchestrator.OrchestratorV2["Service"]["dispatch"]>[0],
   ) => Effect.Effect<
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
-  readonly getThreadHistoryPage: Orchestrator.OrchestratorV2["Service"]["getThreadHistoryPage"];
-  readonly getTimelinePage: Orchestrator.OrchestratorV2["Service"]["getTimelinePage"];
-  readonly getMessageCount: Orchestrator.OrchestratorV2["Service"]["getMessageCount"];
-  readonly getRunCount: Orchestrator.OrchestratorV2["Service"]["getRunCount"];
-  readonly getMessagesById: Orchestrator.OrchestratorV2["Service"]["getMessagesById"];
   readonly getTurnItem: (input: {
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
-  readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
-  readonly getThreadProjection: (
-    threadId: ThreadId,
-  ) => Effect.Effect<OrchestrationV2ThreadProjection, Orchestrator.OrchestratorV2Error>;
-  readonly getThreadSnapshot: Orchestrator.OrchestratorV2["Service"]["getThreadSnapshot"];
-  readonly getThreadSnapshotWindow: Orchestrator.OrchestratorV2["Service"]["getThreadSnapshotWindow"];
   readonly getProjectThreadRecords: <K extends ProjectionRecordField>(
     input: { readonly projectId: ProjectId; readonly threadId: ThreadId },
     fields: ReadonlyArray<K>,
@@ -406,18 +425,12 @@ export interface ThreadManagementServiceShape {
       "location" | "projectId" | "unsettledOnly" | "worktreePath" | "threadIds"
     >,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, Orchestrator.OrchestratorV2Error>;
-  readonly listActiveSubagentThreadIds: Orchestrator.OrchestratorV2["Service"]["listActiveSubagentThreadIds"];
-  readonly listActiveShellIndex: Orchestrator.OrchestratorV2["Service"]["listActiveShellIndex"];
-  readonly listOlderSettledThreads: Orchestrator.OrchestratorV2["Service"]["listOlderSettledThreads"];
   readonly readShellSnapshot: (
     options?: Pick<ShellSnapshotOptions, "location" | "worktreePath" | "threadIds">,
   ) => Effect.Effect<
     Effect.Effect<OrchestrationV2ThreadShellSnapshot, Orchestrator.OrchestratorV2Error>,
     Orchestrator.OrchestratorV2Error
   >;
-  readonly getThreadShell: Orchestrator.OrchestratorV2["Service"]["getThreadShell"];
-  readonly getWave: Orchestrator.OrchestratorV2["Service"]["getWave"];
-  readonly listAppOwnedChildThreadIds: Orchestrator.OrchestratorV2["Service"]["listAppOwnedChildThreadIds"];
   /** Omit `projectId` to list every project's threads. Side chats are never listed. */
   readonly listProjectThreads: (input: {
     readonly projectId?: ProjectId | undefined;
@@ -467,12 +480,11 @@ export interface ThreadManagementServiceShape {
   readonly interruptThread: (
     input: ThreadManagementInterruptInput,
   ) => Effect.Effect<ThreadManagementInterruptResult, ThreadManagementFailure>;
+  readonly switchQuotaAndContinue: Orchestrator.OrchestratorV2Shape["switchQuotaAndContinue"];
   /**
    * Kills the thread's agent for a provider that no longer responds, then ends
    * its turn as interrupted. Never kills a process other working threads share.
    */
-  readonly getQuotaSwitchOffer: Orchestrator.OrchestratorV2Shape["getQuotaSwitchOffer"];
-  readonly switchQuotaAndContinue: Orchestrator.OrchestratorV2Shape["switchQuotaAndContinue"];
   readonly forceStopThread: (
     input: OrchestrationV2ForceStopThreadInput,
   ) => Effect.Effect<OrchestrationV2ForceStopThreadResult, OrchestrationV2ForceStopThreadError>;
@@ -496,14 +508,8 @@ export interface ThreadManagementServiceShape {
     void,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
-  readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
-  readonly isTaskTimeoutClaimed: Orchestrator.OrchestratorV2["Service"]["isTaskTimeoutClaimed"];
-  readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
-  readonly streamRunLedgerChanges: Orchestrator.OrchestratorV2["Service"]["streamRunLedgerChanges"];
-  readonly streamStoredEventsFrom: Orchestrator.OrchestratorV2["Service"]["streamStoredEventsFrom"];
-  readonly streamDomainEvents: Orchestrator.OrchestratorV2["Service"]["streamDomainEvents"];
 }
 
 export class ThreadManagementService extends Context.Service<
@@ -511,16 +517,7 @@ export class ThreadManagementService extends Context.Service<
   ThreadManagementServiceShape
 >()("hobotnica/orchestration-v2/ThreadManagementService") {}
 
-export const ACTIVE_RUN_STATUSES = [
-  "preparing",
-  "starting",
-  "running",
-  "waiting",
-] as const satisfies ReadonlyArray<OrchestrationV2Run["status"]>;
-
-function isActiveRun(run: OrchestrationV2Run): boolean {
-  return (ACTIVE_RUN_STATUSES as ReadonlyArray<OrchestrationV2Run["status"]>).includes(run.status);
-}
+export { ACTIVE_RUN_STATUSES } from "./CommandPolicy.ts";
 
 export function isTerminalRunStatus(
   status: OrchestrationV2Run["status"],
@@ -1726,14 +1723,8 @@ const make = Effect.gen(function* () {
   });
 
   return ThreadManagementService.of({
-    searchThreadStream: orchestrator.searchThreadStream,
-    searchThread: orchestrator.searchThread,
+    ...Struct.pick(orchestrator, orchestratorReads),
     dispatch,
-    getThreadHistoryPage: orchestrator.getThreadHistoryPage,
-    getTimelinePage: orchestrator.getTimelinePage,
-    getMessageCount: orchestrator.getMessageCount,
-    getRunCount: orchestrator.getRunCount,
-    getMessagesById: orchestrator.getMessagesById,
     getTurnItem: Effect.fn("ThreadManagementService.getTurnItem")(function* (input) {
       const item = yield* orchestrator.getTurnItem(input);
       if (item === null) return { item };
@@ -1745,19 +1736,9 @@ const make = Effect.gen(function* () {
       const structuredResult = subagents.find(({ id }) => id === item.subagentId)?.structuredResult;
       return structuredResult === undefined ? { item: detail } : { item: detail, structuredResult };
     }),
-    getThreadRecords: orchestrator.getThreadRecords,
-    getThreadProjection: orchestrator.getThreadProjection,
-    getThreadSnapshot: orchestrator.getThreadSnapshot,
-    getThreadSnapshotWindow: orchestrator.getThreadSnapshotWindow,
     getProjectThreadRecords,
     getShellSnapshot: orchestrator.getShellSnapshot,
-    listActiveSubagentThreadIds: orchestrator.listActiveSubagentThreadIds,
-    listActiveShellIndex: orchestrator.listActiveShellIndex,
-    listOlderSettledThreads: orchestrator.listOlderSettledThreads,
     readShellSnapshot: orchestrator.readShellSnapshot,
-    getThreadShell: orchestrator.getThreadShell,
-    getWave: orchestrator.getWave,
-    listAppOwnedChildThreadIds: orchestrator.listAppOwnedChildThreadIds,
     listProjectThreads,
     sendToThread,
     submitRunOutput,
@@ -1772,18 +1753,11 @@ const make = Effect.gen(function* () {
     settleThread,
     interruptThread,
     stopDelegatedTasks,
-    getQuotaSwitchOffer: orchestrator.getQuotaSwitchOffer,
     switchQuotaAndContinue: orchestrator.switchQuotaAndContinue,
     forceStopThread,
     awaitBackgroundTasks,
-    getThreadEventSequence: orchestrator.getThreadEventSequence,
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,
-    delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
-    isTaskTimeoutClaimed: orchestrator.isTaskTimeoutClaimed,
-    streamRunLedgerChanges: orchestrator.streamRunLedgerChanges,
-    streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,
-    streamDomainEvents: orchestrator.streamDomainEvents,
   });
 });
 
