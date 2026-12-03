@@ -21,7 +21,6 @@ export const PersistedServerRuntimeState = Schema.Struct({
   ownerId: Schema.optional(Schema.String),
   controlSocketPath: Schema.optional(Schema.String),
   host: Schema.optional(Schema.String),
-  privateNetworkOnly: Schema.optional(Schema.Boolean),
   port: Schema.Int,
   origin: Schema.String,
   // Dev is single-origin: browsers must pair through this URL, not `origin`.
@@ -62,10 +61,7 @@ const runtimeOriginForConfig = (
 export const makePersistedServerRuntimeState = Effect.fn(
   "serverRuntimeState.makePersistedServerRuntimeState",
 )(function* (input: {
-  readonly config: Pick<
-    ServerConfig.ServerConfig["Service"],
-    "host" | "privateNetworkOnly" | "devUrl"
-  >;
+  readonly config: Pick<ServerConfig.ServerConfig["Service"], "host" | "devUrl">;
   readonly port: number;
   readonly serviceManaged?: boolean;
   readonly buildInfo?: ServerBuildInfo;
@@ -77,7 +73,6 @@ export const makePersistedServerRuntimeState = Effect.fn(
     pid: process.pid,
     ...(processStartedAt === undefined ? {} : { processStartedAt }),
     ...(input.config.host ? { host: input.config.host } : {}),
-    ...(input.config.privateNetworkOnly ? { privateNetworkOnly: true } : {}),
     port: input.port,
     origin: runtimeOriginForConfig(input.config, input.port),
     ...(input.config.devUrl ? { devUrl: input.config.devUrl.toString() } : {}),

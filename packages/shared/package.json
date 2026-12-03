@@ -249,6 +249,10 @@
       "types": "./src/orchestrationV2DedupedBodies.ts",
       "import": "./src/orchestrationV2DedupedBodies.ts"
     },
+    "./orchestrationV2RunMerge": {
+      "types": "./src/orchestrationV2RunMerge.ts",
+      "import": "./src/orchestrationV2RunMerge.ts"
+    },
     "./orchestrationV2Timeline": {
       "types": "./src/orchestrationV2Timeline.ts",
       "import": "./src/orchestrationV2Timeline.ts"

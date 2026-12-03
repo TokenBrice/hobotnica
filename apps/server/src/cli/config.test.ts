@@ -1003,7 +1003,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
             { ...minimalWebFlags(baseDir), host: Option.fromUndefinedOr(input.host) },
             Option.none(),
           ).pipe(
-            Effect.map(({ host, privateNetworkOnly }) => ({ host, privateNetworkOnly })),
+            Effect.map(({ host }) => host),
             Effect.provide(
               Layer.mergeAll(
                 ConfigProvider.layer(ConfigProvider.fromEnv({ env: input.env ?? {} })),
@@ -1013,18 +1013,9 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           );
 
         // Default web mode resolves strictly to 127.0.0.1 and ignores legacy HOBOTNICA_LAN.
-        expect(yield* resolveHost({})).toEqual({
-          host: "127.0.0.1",
-          privateNetworkOnly: undefined,
-        });
-        expect(yield* resolveHost({ env: { HOBOTNICA_LAN: "true" } })).toEqual({
-          host: "127.0.0.1",
-          privateNetworkOnly: undefined,
-        });
-        expect(yield* resolveHost({ host: "::1" })).toEqual({
-          host: "::1",
-          privateNetworkOnly: undefined,
-        });
+        expect(yield* resolveHost({})).toBe("127.0.0.1");
+        expect(yield* resolveHost({ env: { HOBOTNICA_LAN: "true" } })).toBe("127.0.0.1");
+        expect(yield* resolveHost({ host: "::1" })).toBe("::1");
 
         // Non-loopback host is refused without explicit HOBOTNICA_ALLOW_NON_LOOPBACK=1.
         for (const badHost of ["0.0.0.0", "::", "192.168.1.25"]) {
@@ -1040,10 +1031,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         // Explicit HOBOTNICA_ALLOW_NON_LOOPBACK=1 permits binding non-loopback hosts.
         expect(
           yield* resolveHost({ host: "0.0.0.0", env: { HOBOTNICA_ALLOW_NON_LOOPBACK: "1" } }),
-        ).toEqual({
-          host: "0.0.0.0",
-          privateNetworkOnly: undefined,
-        });
+        ).toBe("0.0.0.0");
 
         // Removed --lan CLI flag fails parsing cleanly.
         const lanExit = yield* Command.runWith(makeCli(), { version: "0.0.0" })(["--lan"]).pipe(

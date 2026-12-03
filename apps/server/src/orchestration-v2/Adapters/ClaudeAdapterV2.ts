@@ -136,8 +136,6 @@ export { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts
 
 export { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
 
-export { CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL } from "./ClaudeAdapterV2.failures.ts";
-
 export { awaitClaudeApprovalDecision } from "./ClaudeAdapterV2.permissions.ts";
 
 export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (

@@ -8,6 +8,7 @@ import type {
   WireOrchestrationV2TurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { preserveRunRecordedFields } from "@hobotnica/shared/orchestrationV2RunMerge";
 import {
   createOrchestrationV2TurnItemVisibility,
   isOrchestrationV2TurnItemVisible,
@@ -24,13 +25,6 @@ export type ApplyOrchestrationV2ProjectionEventOptions = {
   readonly partialTimeline?: boolean;
   readonly latestLocalTurnOrdinal?: number | null;
 };
-
-// Only this exact pair differs at one index. Both keys are weak so hints
-// neither retain streaming history nor apply to replacement snapshots.
-const arrayReplacements = new WeakMap<
-  ReadonlyArray<unknown>,
-  WeakMap<ReadonlyArray<unknown>, number>
->();
 
 // Stable across unrelated replacements, including batches with no intervening selector reads.
 const cachedTurnItemTypes = ["subagent", "secret_request"] as const;
@@ -52,13 +46,6 @@ export function getProjectionTurnItemTypeKey(
   return key;
 }
 
-export function getProjectionArrayReplacementIndex(
-  previous: ReadonlyArray<unknown>,
-  next: ReadonlyArray<unknown>,
-): number | undefined {
-  return arrayReplacements.get(previous)?.get(next);
-}
-
 function replaceProjectionArrayItem<T>(
   items: ReadonlyArray<T>,
   index: number,
@@ -68,12 +55,6 @@ function replaceProjectionArrayItem<T>(
 ): ReadonlyArray<T> {
   const next = items.slice();
   next[index] = item;
-  let replacements = arrayReplacements.get(items);
-  if (replacements === undefined) {
-    replacements = new WeakMap();
-    arrayReplacements.set(items, replacements);
-  }
-  replacements.set(next, index);
   for (const type of cachedTurnItemTypes) {
     if (type !== previousType && type !== nextType) {
       turnItemTypeKeys[type].set(next, getProjectionTurnItemTypeKey(items, type));
@@ -409,15 +390,8 @@ export function applyOrchestrationV2ProjectionEvent(
       };
     case "run.created":
     case "run.updated": {
-      // Lifecycle updates carry the run as it was when the turn started. What the run returned
-      // is written by its own event, and an update without it must not take it away.
       const known = base.runs.find((run) => run.id === event.payload.id);
-      const run = {
-        ...event.payload,
-        ...(known?.output === undefined ? {} : { output: known.output }),
-        ...(known?.workspace === undefined ? {} : { workspace: known.workspace }),
-        ...(known?.rolledBackAt === undefined ? {} : { rolledBackAt: known.rolledBackAt }),
-      };
+      const run = preserveRunRecordedFields(known, event.payload);
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";

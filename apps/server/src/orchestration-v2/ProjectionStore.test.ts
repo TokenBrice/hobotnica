@@ -10,10 +10,13 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  OrchestrationV2DomainEventJson,
+  type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
+  OrchestrationV2ThreadProjectionJson,
   type OrchestrationV2ThreadShellSnapshot,
   NodeId,
   PlanId,
@@ -33,6 +36,10 @@ import {
   isLiveSubagentShell,
   isListedThreadLineage,
 } from "@hobotnica/contracts";
+import type {
+  WireOrchestrationV2DomainEvent,
+  WireOrchestrationV2ThreadProjection,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -51,6 +58,7 @@ import {
   isDelegatedTaskLifecyclePaused,
 } from "@hobotnica/shared/delegatedTaskLifecycle";
 import { MCP_APP_OUTPUT_KEY } from "@hobotnica/shared/mcpApp";
+import { applyOrchestrationV2ProjectionEvent } from "../../../../apps/cockpit/src/state/orchestrationV2Projection.ts";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
@@ -4579,27 +4587,92 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     "keeps restart-cancelled work through a stale run.updated",
     () => restartCancelledWorkSurvivesStaleRunUpdate,
   );
-  it.effect("keeps a run's explicit queue marker through a run.updated that omits it", () =>
+  it.effect("keeps recorded run fields consistent across memory, SQLite, and Cockpit", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
-      const threadId = yield* addRolledBackRecoveryCandidate("explicit-queue-stale-update");
-      const run = (yield* store.getThreadProjection(threadId)).runs[0]!;
-      const now = yield* DateTime.now;
-      const update = (id: string, payload: typeof run) =>
-        store.apply({
-          id: EventId.make(`event:explicit-queue-stale-update:${id}`),
+      const threadId = ThreadId.make("thread:run-update-parity");
+      const threadCreated = testEvents.threadCreated({
+        id: "event:run-update-parity:thread",
+        occurredAt: recordsAt(0),
+        payload: threadFixture({
+          id: threadId,
+          projectId: ProjectId.make("project:run-update-parity"),
+          title: "Run update parity",
+          modelSelection,
+          createdAt: recordsAt(0),
+        }),
+      });
+      const run = runFixture({
+        id: RunId.make("run:run-update-parity"),
+        threadId,
+        modelSelection,
+        userMessageId: MessageId.make("message:run-update-parity"),
+        status: "running",
+        requestedAt: recordsAt(0),
+      });
+      const recorded = {
+        workspace: { status: "unavailable", reason: "Recorded workspace" },
+        rolledBackAt: recordsAt(2),
+        output: { value: "recorded", submittedAt: DateTime.formatIso(recordsAt(1)) },
+        delegatedCompletion: { disposition: "stopped", nextGeneration: 2, delivery: null },
+        restartCancelledBackgroundWork: [{ kind: "subagent", label: "Cancelled subagent" }],
+        explicitQueue: true,
+      } satisfies Partial<OrchestrationV2Run>;
+      const recordedRun = {
+        id: EventId.make("event:run-update-parity:recorded"),
+        type: "run.created",
+        threadId,
+        runId: run.id,
+        occurredAt: recordsAt(2),
+        payload: { ...run, ...recorded },
+      } as const;
+      yield* store.apply(threadCreated);
+      yield* store.apply(recordedRun);
+      let memory = ProjectionStore.applyToProjection(
+        ProjectionStore.emptyProjection(threadCreated),
+        recordedRun,
+      );
+      const encodeProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
+      const encodeEvent = Schema.encodeEffect(OrchestrationV2DomainEventJson);
+      let cockpit = (yield* encodeProjection(memory)) as WireOrchestrationV2ThreadProjection;
+
+      const stale = {
+        ...run,
+        status: "completed",
+        completedAt: recordsAt(3),
+        workspace: { status: "unavailable", reason: "Stale workspace" },
+        rolledBackAt: recordsAt(1),
+        output: { value: "stale", submittedAt: DateTime.formatIso(recordsAt(0)) },
+      } satisfies OrchestrationV2Run;
+      const replacement = {
+        delegatedCompletion: { ...recorded.delegatedCompletion, nextGeneration: 3 },
+        restartCancelledBackgroundWork: [],
+      };
+      for (const [name, payload, expected] of [
+        ["omitted", stale, { ...stale, ...recorded }],
+        ["supplied", { ...stale, ...replacement }, { ...stale, ...recorded, ...replacement }],
+      ] as const) {
+        const event = {
+          id: EventId.make(`event:run-update-parity:${name}`),
           type: "run.updated",
           threadId,
           runId: run.id,
-          providerInstanceId,
-          occurredAt: now,
+          occurredAt: recordsAt(3),
           payload,
-        });
-      yield* update("marked", { ...run, explicitQueue: true });
-      yield* update("completed", { ...run, status: "completed", completedAt: now });
-      const updated = (yield* store.getThreadProjection(threadId)).runs[0];
-      assert.equal(updated?.status, "completed");
-      assert.equal(updated?.explicitQueue, true);
+        } as const;
+        memory = ProjectionStore.applyToProjection(memory, event);
+        yield* store.apply(event);
+        const sqlite = yield* store.getThreadProjection(threadId);
+        const updated = applyOrchestrationV2ProjectionEvent(
+          cockpit,
+          (yield* encodeEvent(event)) as WireOrchestrationV2DomainEvent,
+        );
+        assert.isNotNull(updated);
+        assert.deepEqual(memory.runs, [expected]);
+        assert.deepEqual(sqlite.runs, [expected]);
+        assert.deepEqual<unknown>(updated.runs, (yield* encodeProjection(memory)).runs);
+        cockpit = updated;
+      }
     }),
   );
   it.effect("records restart-cancelled work without regressing a run that completed since", () =>

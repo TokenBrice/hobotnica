@@ -79,12 +79,7 @@ export const isLocalLoopbackHost = (host: string): boolean => {
   return parseIpv4Address(normalized)?.[0] === 127;
 };
 
-export const isSharedAddressSpaceHost = (host: string): boolean => {
-  const parts = parseIpv4Address(host);
-  return parts !== null && parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127;
-};
-
-export const isPrivateNetworkHost = (host: string): boolean => {
+const isPrivateNetworkHost = (host: string): boolean => {
   const normalized = normalizeHostname(host);
   if (
     normalized === "::" ||

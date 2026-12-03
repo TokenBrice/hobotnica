@@ -9,10 +9,7 @@ import type {
 import { describe, expect, it } from "vite-plus/test";
 
 import rawGoldenFixture from "../../../../packages/contracts/src/__fixtures__/orchestrationV2.golden.json" with { type: "json" };
-import {
-  applyOrchestrationV2ProjectionEvent,
-  getProjectionArrayReplacementIndex,
-} from "./orchestrationV2Projection.ts";
+import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 
 interface GoldenFixture {
   readonly threadStream: {
@@ -287,10 +284,6 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     expect(next?.visibleTurnItems[0]).not.toBe(firstRow);
     expect(next?.visibleTurnItems[0]?.item).toEqual({ ...updated, deferredWork });
     expect(next?.visibleTurnItems[1]).toBe(secondRow);
-    expect(getProjectionArrayReplacementIndex(projection.turnItems, next!.turnItems)).toBe(0);
-    expect(
-      getProjectionArrayReplacementIndex(projection.visibleTurnItems, next!.visibleTurnItems),
-    ).toBe(0);
   });
 
   it("inserts live turn items by authoritative ordinal", () => {

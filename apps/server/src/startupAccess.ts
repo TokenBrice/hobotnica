@@ -1,16 +1,8 @@
-// @effect-diagnostics nodeBuiltinImport:off - The private-network gate guards the node:http server.
-import type * as NodeHttp from "node:http";
+// @effect-diagnostics nodeBuiltinImport:off -- Reads OS interface addresses for the startup URL.
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 
-import {
-  formatHostForUrl,
-  isPrivateNetworkHost,
-  isSharedAddressSpaceHost,
-  isWildcardHost,
-} from "@hobotnica/shared/hostClassification";
-import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as Clock from "effect/Clock";
+import { formatHostForUrl, isWildcardHost } from "@hobotnica/shared/hostClassification";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -39,89 +31,6 @@ export const isLoopbackHost = (host: string | undefined): boolean => {
   );
 };
 
-/**
- * Container and VM networks (Docker, libvirt, VMware, VirtualBox, Hyper-V, and
- * macOS's `bridge100`+) have private addresses only this machine reaches. A
- * host bridge such as `br0` or Proxmox's `vmbr0` carries the LAN address, so
- * it stays listed.
- */
-const VIRTUAL_INTERFACE =
-  /^(docker|br-|veth|virbr|vmnet|vboxnet|vEthernet|podman|cni|flannel|cali|lxcbr|lxdbr|bridge[1-9]\d\d)/;
-
-// VirtualBox and VMware host-only adapters on Windows. Their names are mutable; Linux bridges can inherit these MACs.
-const WINDOWS_HOST_ADAPTER_MAC = /^(0a:00:27|00:50:56:c0:00):/i;
-
-/**
- * systemd-nspawn's `ve-*`/`vz-*` and NixOS containers' `vb-*` name host-side
- * veths after the machine. Windows aliases are user-renameable, so these
- * prefixes only apply to Linux interface discovery.
- */
-const LINUX_CONTAINER_INTERFACE = /^(ve-|vb-|vz-)/;
-
-const isVirtualInterface = (name: string, platform: NodeJS.Platform): boolean =>
-  VIRTUAL_INTERFACE.test(name) || (platform === "linux" && LINUX_CONTAINER_INTERFACE.test(name));
-
-/**
- * Loopback or private-range IPv4 (LAN, tailnet, CGNAT), not link-local, in
- * plain or IPv4-mapped IPv6 form.
- */
-const isPrivateNetworkAddress = (address: string): boolean => {
-  const ipv4 = address.replace(/^::ffff:/i, "");
-  return NodeNet.isIPv4(ipv4) && !ipv4.startsWith("169.254.") && isPrivateNetworkHost(ipv4);
-};
-
-/**
- * A private-network listener binds every interface but serves only
- * connections that stay on loopback, a LAN, or the tailnet. Both ends must be
- * private: a cloud VM or a router port forward hands public clients to a
- * private local address.
- */
-export const acceptsPrivateNetworkConnection = (socket: {
-  readonly localAddress?: string | undefined;
-  readonly remoteAddress?: string | undefined;
-}): boolean =>
-  [socket.localAddress, socket.remoteAddress].every(
-    (address) => address !== undefined && isPrivateNetworkAddress(address),
-  );
-
-const CLOSED_CONNECTION_LOG_INTERVAL_NANOS = 60_000_000_000n;
-
-/**
- * Closing is silent to the client, so closed connections are logged with both
- * addresses: the first at once, then at most one line a minute with a count, so
- * a connect flood from outside cannot grow the service log without bound.
- */
-// Untraced: the captured context would otherwise tie every later warning to a span that ended at startup.
-export const closeNonPrivateNetworkConnections = Effect.fnUntraced(function* (
-  server: NodeHttp.Server,
-) {
-  const runSync = Effect.runSyncWith(yield* Effect.context<never>());
-  let nextLogAt: bigint | undefined;
-  let closedSinceLastLog = 0;
-  server.on("connection", (socket) => {
-    if (acceptsPrivateNetworkConnection(socket)) return;
-    // Read before destroy: Node forgets localAddress once the handle closes.
-    const addresses = { localAddress: socket.localAddress, remoteAddress: socket.remoteAddress };
-    socket.destroy();
-    runSync(
-      Effect.gen(function* () {
-        // Monotonic: a wall clock set backwards must not silence the warnings.
-        const now = yield* Clock.monotonicTimeNanos;
-        if (nextLogAt !== undefined && now < nextLogAt) {
-          closedSinceLastLog += 1;
-          return;
-        }
-        nextLogAt = now + CLOSED_CONNECTION_LOG_INTERVAL_NANOS;
-        yield* Effect.logWarning("closed a connection outside the private network", {
-          ...addresses,
-          ...(closedSinceLastLog > 0 ? { closedSinceLastLog } : {}),
-        });
-        closedSinceLastLog = 0;
-      }),
-    );
-  });
-});
-
 export const loopbackUrlHostForAddress = (address: NetAddress.InetAddress): string =>
   NetAddress.isUnspecified(address.address)
     ? "127.0.0.1"
@@ -146,8 +55,6 @@ export const resolveLocalOrigin = (host: string | undefined, port: number): stri
 const resolveHeadlessConnectionHost = (
   host: string | undefined,
   interfaces: NetworkInterfacesMap,
-  privateNetworkOnly: boolean,
-  platform: NodeJS.Platform,
 ): string => {
   if (!host) {
     return loopbackAddressFor(host);
@@ -157,27 +64,12 @@ const resolveHeadlessConnectionHost = (
     return normalizeHost(host);
   }
 
-  const interfaceEntries = Object.entries(interfaces).flatMap(([name, entries]) =>
-    privateNetworkOnly && isVirtualInterface(name, platform) ? [] : (entries ?? []),
+  const interfaceEntries = Object.values(interfaces).flatMap((entries) => entries ?? []);
+  const externalIpv4 = interfaceEntries.find(
+    (entry) => !entry.internal && isIpv4Family(entry.family),
   );
-  const externalIpv4Entries = interfaceEntries.filter(
-    (entry) =>
-      !entry.internal &&
-      isIpv4Family(entry.family) &&
-      (!privateNetworkOnly ||
-        (isPrivateNetworkAddress(entry.address) &&
-          !(platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)))),
-  );
-  // A tailnet or other CGNAT address reaches fewer devices than the LAN one.
-  const externalIpv4 = privateNetworkOnly
-    ? (externalIpv4Entries.find((entry) => !isSharedAddressSpaceHost(entry.address)) ??
-      externalIpv4Entries[0])
-    : externalIpv4Entries[0];
   if (externalIpv4) {
     return externalIpv4.address;
-  }
-  if (privateNetworkOnly) {
-    return loopbackAddressFor(host);
   }
 
   const externalIpv6 = interfaceEntries.find(
@@ -189,18 +81,9 @@ const resolveHeadlessConnectionHost = (
 export const resolveHeadlessConnectionString = (
   host: string | undefined,
   port: number,
-  options: {
-    readonly interfaces?: NetworkInterfacesMap;
-    readonly privateNetworkOnly?: boolean | undefined;
-    readonly platform: NodeJS.Platform;
-  },
+  interfaces = NodeOS.networkInterfaces(),
 ): string => {
-  const connectionHost = resolveHeadlessConnectionHost(
-    host,
-    options.interfaces ?? NodeOS.networkInterfaces(),
-    options.privateNetworkOnly === true,
-    options.platform,
-  );
+  const connectionHost = resolveHeadlessConnectionHost(host, interfaces);
   return `http://${formatHostForUrl(connectionHost)}:${port}`;
 };
 
@@ -235,11 +118,9 @@ const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string 
 const resolveServeConnectionString = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const httpServer = yield* HttpServer.HttpServer;
-  const platform = yield* HostProcess.Platform;
   return resolveHeadlessConnectionString(
     serverConfig.host,
     resolveListeningPort(httpServer.address, serverConfig.port),
-    { privateNetworkOnly: serverConfig.privateNetworkOnly, platform },
   );
 });
 

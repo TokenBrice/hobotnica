@@ -1,6 +1,7 @@
 import { applyOrchestrationV2ThreadVisit } from "@hobotnica/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
+import { preserveRunRecordedFields } from "@hobotnica/shared/orchestrationV2RunMerge";
 import {
   latestRootProviderFailure,
   latestUnheldRun,
@@ -79,30 +80,6 @@ export {
 export class ProjectionStoreV2 extends Context.Service<ProjectionStoreV2, ProjectionStoreV2Shape>()(
   "hobotnica/orchestration-v2/ProjectionStore/ProjectionStoreV2",
 ) {}
-
-function preserveRunRecordedFields(
-  current: OrchestrationV2Run | undefined,
-  next: OrchestrationV2Run,
-): OrchestrationV2Run {
-  if (current === undefined) return next;
-  return {
-    ...next,
-    ...(current.workspace === undefined ? {} : { workspace: current.workspace }),
-    ...(current.rolledBackAt === undefined ? {} : { rolledBackAt: current.rolledBackAt }),
-    ...(next.delegatedCompletion === undefined && current.delegatedCompletion !== undefined
-      ? { delegatedCompletion: current.delegatedCompletion }
-      : {}),
-    ...(next.restartCancelledBackgroundWork === undefined &&
-    current.restartCancelledBackgroundWork !== undefined
-      ? { restartCancelledBackgroundWork: current.restartCancelledBackgroundWork }
-      : {}),
-    ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
-      ? { explicitQueue: current.explicitQueue }
-      : {}),
-    // Only a submission sets the output; a lifecycle write carries it as it was when read.
-    ...(current.output !== undefined ? { output: current.output } : {}),
-  };
-}
 
 function preserveCompletionDelivery(
   current: OrchestrationV2Subagent | undefined,
