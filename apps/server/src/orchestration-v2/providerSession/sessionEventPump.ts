@@ -1,0 +1,506 @@
+import {
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2PromptSuggestion,
+  type ThreadId,
+  type OrchestrationV2TurnItem,
+  type ProviderThreadId,
+  type ProviderTurnId,
+} from "@hobotnica/contracts";
+import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Ref from "effect/Ref";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import type * as CommandOutputHub from "../CommandOutputHub.ts";
+import type * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
+import type * as ProjectionStore from "../ProjectionStore.ts";
+import { sessionKey, type LiveSessionEntry } from "./sessionTypes.ts";
+import { logReleaseFailure, observeActivity, type makeSessionLifetime } from "./sessionLifetime.ts";
+import type { makeSubscribers } from "./subscribers.ts";
+import type { makeReleaseRecords } from "./releaseRecords.ts";
+
+// Providers can announce a retry and never resume. Longer than any adapter's own stall handling.
+const PROVIDER_RETRY_STALL_TIMEOUT = Duration.minutes(15);
+type ProviderErrorItem = Extract<OrchestrationV2TurnItem, { readonly type: "error" }>;
+type ProviderRetryItem = ProviderErrorItem & {
+  readonly providerTurnId: ProviderTurnId;
+  readonly providerThreadId: ProviderThreadId;
+  readonly retry: NonNullable<ProviderErrorItem["retry"]>;
+};
+/** Suggestions outlive their sessions, so keep only the most recently updated threads. */
+const MAX_PROMPT_SUGGESTIONS = 256;
+
+function sessionScopedArtifactThreadId(
+  event: ProviderAdapter.ProviderAdapterV2Event,
+): ThreadId | undefined {
+  switch (event.type) {
+    case "provider_thread.updated":
+      return event.sessionScoped === true
+        ? (event.providerThread.appThreadId ?? undefined)
+        : undefined;
+    case "runtime_request.updated":
+      return event.runtimeRequest.providerTurnId === null ? event.threadId : undefined;
+    case "node.updated":
+      return event.node.runId === null && event.node.runtimeRequestId !== null
+        ? event.node.threadId
+        : undefined;
+    case "turn_item.updated":
+      if (event.turnItem.type === "command_execution")
+        return event.sessionScoped === true ? event.turnItem.threadId : undefined;
+      return event.turnItem.runId === null &&
+        (event.turnItem.type === "approval_request" || event.turnItem.type === "user_input_request")
+        ? event.turnItem.threadId
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+export const makeSessionEventPump = ({
+  commandOutput,
+  promptSuggestionStore,
+  providerEventIngestor,
+  projectionStore,
+  layerScope,
+  sessions,
+  shutdownSignal,
+  subscribers,
+  records,
+  lifetime,
+}: {
+  readonly commandOutput: CommandOutputHub.CommandOutputHub["Service"];
+  readonly promptSuggestionStore: SubscriptionRef.SubscriptionRef<
+    ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
+  >;
+  readonly providerEventIngestor: ProviderEventIngestor.ProviderEventIngestorV2["Service"];
+  readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
+  readonly layerScope: Scope.Scope;
+  readonly sessions: Ref.Ref<Map<string, LiveSessionEntry>>;
+  readonly shutdownSignal: { readonly received: boolean };
+  readonly subscribers: Pick<Effect.Success<typeof makeSubscribers>, "publishToSubscribers">;
+  readonly records: Pick<
+    ReturnType<typeof makeReleaseRecords>,
+    "writeProviderSessionEvents" | "writeReleasedWorkNote"
+  >;
+  readonly lifetime: Pick<
+    ReturnType<typeof makeSessionLifetime>,
+    "releaseEntry" | "touchActivity" | "markIdle"
+  >;
+}) => {
+  const { publishToSubscribers } = subscribers;
+  const { writeProviderSessionEvents, writeReleasedWorkNote } = records;
+  const { releaseEntry, touchActivity, markIdle } = lifetime;
+
+  const persistProviderSessionUpdate = Effect.fn(
+    "ProviderSessionManager.persistProviderSessionUpdate",
+  )(
+    function* (
+      entry: LiveSessionEntry,
+      event: Extract<
+        ProviderAdapter.ProviderAdapterV2Event,
+        { readonly type: "provider_session.updated" }
+      >,
+    ) {
+      const current = (yield* Ref.get(sessions)).get(sessionKey(entry.runtime.providerSessionId));
+      if (current?.runtime !== entry.runtime) {
+        return;
+      }
+      yield* writeProviderSessionEvents({
+        runtime: entry.runtime,
+        threadIds: current.attachedThreadIds,
+        type: "provider-session.updated",
+        payload: event.providerSession,
+      });
+    },
+    (effect, entry, _event) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestration-v2.driver-session.status-persist-failed", {
+            providerSessionId: entry.runtime.providerSessionId,
+            cause,
+          }),
+        ),
+      ),
+  );
+
+  const makeRetryStallWatch = (entry: LiveSessionEntry) => {
+    const runningRetries = new Map<ProviderTurnId, ProviderRetryItem>();
+    const stalledRetries = new Map<ProviderTurnId, ProviderRetryItem>();
+    const stallTimers = new Map<ProviderTurnId, Fiber.Fiber<void>>();
+    // Claude and Pi keep the retry row running while a recovered reply streams, so any
+    // event on the retry's thread counts as the provider being alive.
+    const activeSinceCheck = new Set<ProviderTurnId>();
+    const noteThreadActivity = (event: ProviderAdapter.ProviderAdapterV2Event) => {
+      if (runningRetries.size === 0) return;
+      const threadId =
+        event.type === "turn_item.updated"
+          ? event.turnItem.threadId
+          : event.type === "message.updated"
+            ? event.message.threadId
+            : event.type === "node.updated"
+              ? event.node.threadId
+              : event.type === "plan.updated"
+                ? event.plan.threadId
+                : undefined;
+      if (threadId === undefined) return;
+      for (const item of runningRetries.values()) {
+        if (item.threadId === threadId) activeSinceCheck.add(item.providerTurnId);
+      }
+    };
+    // Stops the stalled turn; its interrupted terminal is then reported as the retry's failure.
+    const stopStalledRetry = Effect.fn("ProviderSessionManager.stopStalledRetry")(
+      function* (item: ProviderRetryItem) {
+        if (runningRetries.get(item.providerTurnId) !== item) return;
+        // The terminal this stop causes must not interrupt the stop itself.
+        stallTimers.delete(item.providerTurnId);
+        const current = (yield* Ref.get(sessions)).get(sessionKey(entry.runtime.providerSessionId));
+        if (current?.runtime !== entry.runtime) return;
+        const { providerThread } = yield* projectionStore.getProviderControlContext(item.threadId, {
+          providerThreadId: item.providerThreadId,
+          providerTurnId: item.providerTurnId,
+        });
+        if (providerThread === undefined || runningRetries.get(item.providerTurnId) !== item)
+          return;
+        stalledRetries.set(item.providerTurnId, item);
+        yield* entry.exposedRuntime
+          .interruptTurn({ providerThread, providerTurnId: item.providerTurnId })
+          .pipe(
+            // A slow stop can still end the turn later, so that terminal keeps the retry failure.
+            Effect.catchTags({
+              ProviderAdapterInterruptTimeoutError: (cause) =>
+                Effect.logWarning("orchestration-v2.provider-retry-stall-stop-timed-out", {
+                  providerSessionId: entry.runtime.providerSessionId,
+                  cause,
+                }),
+            }),
+          );
+      },
+      (effect, item) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() => stalledRetries.delete(item.providerTurnId)).pipe(
+              Effect.andThen(
+                Effect.logWarning("orchestration-v2.provider-retry-stall-stop-failed", {
+                  providerSessionId: entry.runtime.providerSessionId,
+                  cause,
+                }),
+              ),
+            ),
+          ),
+        ),
+    );
+    const stopStallTimer = (providerTurnId: ProviderTurnId) => {
+      const fiber = stallTimers.get(providerTurnId);
+      stallTimers.delete(providerTurnId);
+      activeSinceCheck.delete(providerTurnId);
+      return fiber === undefined ? Effect.void : Fiber.interrupt(fiber);
+    };
+    const trackProviderRetry = (
+      event: ProviderAdapter.ProviderAdapterV2Event,
+    ): {
+      readonly event: ProviderAdapter.ProviderAdapterV2Event;
+      readonly armed?: ProviderRetryItem;
+      readonly settled?: ProviderTurnId;
+    } => {
+      noteThreadActivity(event);
+      if (event.type === "turn_item.updated") {
+        const item = event.turnItem;
+        if (
+          item.type !== "error" ||
+          item.retry === undefined ||
+          item.providerTurnId === null ||
+          item.providerThreadId === null
+        )
+          return { event };
+        const retryItem = {
+          ...item,
+          providerTurnId: item.providerTurnId,
+          providerThreadId: item.providerThreadId,
+          retry: item.retry,
+        };
+        if (item.status === "running") {
+          runningRetries.set(retryItem.providerTurnId, retryItem);
+          return { event, armed: retryItem };
+        }
+        // A stall marker is set only once the stop is sent, so only the terminal clears it.
+        runningRetries.delete(retryItem.providerTurnId);
+        return { event, settled: retryItem.providerTurnId };
+      }
+      if (event.type === "provider_turn.updated") {
+        if (event.providerTurn.status === "running") return { event };
+        runningRetries.delete(event.providerTurn.id);
+        const settled = event.providerTurn.id;
+        return stalledRetries.has(settled) &&
+          (event.providerTurn.status === "interrupted" || event.providerTurn.status === "cancelled")
+          ? {
+              event: { ...event, providerTurn: { ...event.providerTurn, status: "failed" } },
+              settled,
+            }
+          : { event, settled };
+      }
+      if (event.type !== "turn.terminal") return { event };
+      runningRetries.delete(event.providerTurnId);
+      const stalled = stalledRetries.get(event.providerTurnId);
+      stalledRetries.delete(event.providerTurnId);
+      const settled = event.providerTurnId;
+      if (stalled === undefined || (event.status !== "interrupted" && event.status !== "cancelled"))
+        return { event, settled };
+      return {
+        settled,
+        event: {
+          type: "turn.terminal",
+          driver: event.driver,
+          providerThreadId: event.providerThreadId,
+          providerTurnId: event.providerTurnId,
+          runOrdinal: event.runOrdinal,
+          failureItemOrdinal: stalled.ordinal,
+          failureItemId: stalled.id,
+          status: "failed",
+          failure: { ...stalled.failure, retryable: false },
+          retry: stalled.retry,
+          ...(stalled.startedAt === null ? {} : { retryStartedAt: stalled.startedAt }),
+          threadDisposition: event.threadDisposition,
+          ...(event.retainedRuntimeRequestIds === undefined
+            ? {}
+            : { retainedRuntimeRequestIds: event.retainedRuntimeRequestIds }),
+        },
+      };
+    };
+    return {
+      track: trackProviderRetry,
+      // Runs for every provider event; spans would be per-event noise. Timers are children
+      // of the pump fiber, so a released session takes them down.
+      update: Effect.fnUntraced(function* (tracked: ReturnType<typeof trackProviderRetry>) {
+        const item = tracked.armed;
+        if (item === undefined) {
+          if (tracked.settled !== undefined) yield* stopStallTimer(tracked.settled);
+          return;
+        }
+        yield* stopStallTimer(item.providerTurnId);
+        const window = Duration.sum(
+          PROVIDER_RETRY_STALL_TIMEOUT,
+          Duration.millis(item.retry.retryDelayMs ?? 0),
+        );
+        const timer = yield* Effect.gen(function* () {
+          // Only a thread that stayed silent for a whole window has stalled.
+          do {
+            activeSinceCheck.delete(item.providerTurnId);
+            yield* Effect.sleep(window);
+          } while (activeSinceCheck.has(item.providerTurnId));
+          yield* stopStalledRetry(item);
+        }).pipe(Effect.forkChild({ startImmediately: true }));
+        stallTimers.set(item.providerTurnId, timer);
+      }),
+    };
+  };
+
+  const startEventPump = Effect.fn("ProviderSessionManager.startEventPump")((
+    entry: LiveSessionEntry,
+    sessionClosed: Deferred.Deferred<void>,
+  ) => {
+    let stoppedByProvider = false;
+    let lastSessionStatus = entry.runtime.providerSession.status;
+    const retryStalls = makeRetryStallWatch(entry);
+    const apply = Effect.fn("ProviderSessionManager.applyEvent")((
+      nativeEvent: ProviderAdapter.ProviderAdapterV2Event,
+    ) => {
+      if (shutdownSignal.received) return Effect.void;
+      // Live output bypasses persistence and subscribers so floods cannot delay domain events.
+      if (nativeEvent.type === "command_output.delta") {
+        return commandOutput.append(nativeEvent);
+      }
+      // A query process can exit under a live session, after the run's last event.
+      if (nativeEvent.type === "background_work.lost") {
+        return writeReleasedWorkNote({
+          threadId: nativeEvent.threadId,
+          providerSessionId: entry.runtime.providerSessionId,
+          providerThreadId: nativeEvent.providerThreadId,
+          lostTasks: nativeEvent.tasks,
+          lostItems: [],
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderAdapter.ProviderAdapterEventStreamError({
+                driver: entry.runtime.driver,
+                providerSessionId: entry.runtime.providerSessionId,
+                raisedByT3: true,
+                cause,
+              }),
+          ),
+        );
+      }
+      if (nativeEvent.type === "prompt_suggestion.updated") {
+        return SubscriptionRef.update(promptSuggestionStore, (current) => {
+          const next = new Map(current);
+          next.delete(nativeEvent.threadId);
+          next.set(nativeEvent.threadId, {
+            runId: nativeEvent.runId,
+            text: nativeEvent.text,
+          });
+          for (const threadId of next.keys()) {
+            if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
+            next.delete(threadId);
+          }
+          return next;
+        });
+      }
+      const tracked = retryStalls.track(nativeEvent);
+      const event = tracked.event;
+      const armRetryStall = retryStalls.update(tracked);
+      const releaseLiveOutput =
+        event.type === "turn_item.updated" &&
+        event.turnItem.type === "command_execution" &&
+        !isOrchestrationV2WorkActive(event.turnItem.status)
+          ? commandOutput.finish({
+              threadId: event.turnItem.threadId,
+              itemId: event.turnItem.id,
+            })
+          : Effect.void;
+      // Metadata can change while idle without extending the runtime's lifetime.
+      const metadataOnly =
+        event.type === "provider_session.updated" &&
+        event.providerSession.status === lastSessionStatus;
+      if (event.type === "provider_session.updated") {
+        lastSessionStatus = event.providerSession.status;
+        if (lastSessionStatus === "stopped") stoppedByProvider = true;
+      }
+      return observeActivity(
+        entry.runtime.providerSessionId,
+        event.type === "turn.terminal"
+          ? markIdle(entry.runtime.providerSessionId, event.providerThreadId, event.runOrdinal)
+          : metadataOnly
+            ? Effect.void
+            : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
+      ).pipe(
+        Effect.andThen(armRetryStall),
+        Effect.andThen(
+          event.type === "provider_session.updated"
+            ? persistProviderSessionUpdate(entry, event)
+            : Effect.void,
+        ),
+        Effect.andThen(
+          Effect.gen(function* () {
+            if (
+              event.type === "provider_thread.updated" &&
+              event.providerThread.status === "error"
+            ) {
+              const threadId = event.providerThread.appThreadId;
+              yield* Ref.update(sessions, (sessions) => {
+                const key = sessionKey(entry.runtime.providerSessionId);
+                const latest = sessions.get(key);
+                if (latest?.runtime !== entry.runtime || threadId === null) return sessions;
+                const loadedProviderThreadKeyByThread = new Map(
+                  latest.loadedProviderThreadKeyByThread,
+                );
+                loadedProviderThreadKeyByThread.delete(threadId);
+                return new Map(sessions).set(key, {
+                  ...latest,
+                  loadedProviderThreadKeyByThread,
+                });
+              });
+            }
+            // Requests and recovered background commands can arrive before a run subscribes.
+            const threadId = sessionScopedArtifactThreadId(event);
+            if (threadId !== undefined) {
+              yield* Effect.gen(function* () {
+                const current = (yield* Ref.get(sessions)).get(
+                  sessionKey(entry.runtime.providerSessionId),
+                );
+                if (
+                  current?.runtime !== entry.runtime ||
+                  ((event.type === "provider_thread.updated" ||
+                    (event.type === "turn_item.updated" &&
+                      event.turnItem.type === "command_execution")) &&
+                    !current.attachedThreadIds.has(threadId))
+                )
+                  return;
+                yield* providerEventIngestor
+                  .ingestNormalized({
+                    providerSessionId: entry.runtime.providerSessionId,
+                    providerInstanceId: entry.runtime.instanceId,
+                    threadId,
+                    event,
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProviderAdapter.ProviderAdapterEventStreamError({
+                          driver: entry.runtime.driver,
+                          providerSessionId: entry.runtime.providerSessionId,
+                          raisedByT3: true,
+                          cause,
+                        }),
+                    ),
+                  );
+              }).pipe(entry.requestEventPermit.withPermits(1));
+              yield* releaseLiveOutput;
+              return;
+            }
+            yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event });
+            yield* releaseLiveOutput;
+          }),
+        ),
+      );
+    });
+    const run = entry.runtime.events.pipe(
+      Stream.interruptWhen(Deferred.await(sessionClosed)),
+      Stream.runForEach(apply),
+    );
+    return run.pipe(
+      Effect.exit,
+      Effect.flatMap((exit) =>
+        Effect.gen(function* () {
+          if (shutdownSignal.received) return;
+          const current = (yield* Ref.get(sessions)).get(
+            sessionKey(entry.runtime.providerSessionId),
+          );
+          if (current?.runtime !== entry.runtime) {
+            return;
+          }
+          if (Exit.isSuccess(exit) && stoppedByProvider) {
+            yield* releaseEntry({
+              providerSessionId: entry.runtime.providerSessionId,
+              reason: "manual_shutdown",
+              gracefulSubscribers: true,
+            }).pipe(logReleaseFailure(entry.runtime.providerSessionId));
+            return;
+          }
+          // Subscribers read an interrupt as server shutdown, so keep it for that.
+          const cause =
+            Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
+              ? exit.cause
+              : Cause.fail(
+                  new ProviderAdapter.ProviderAdapterEventStreamError({
+                    driver: entry.runtime.driver,
+                    providerSessionId: entry.runtime.providerSessionId,
+                    raisedByT3: true,
+                    cause: "Provider event stream ended unexpectedly.",
+                  }),
+                );
+          // lastError is the thread banner, so it gets the same bounded
+          // message as a failed turn; the raw cause survives only in the log.
+          yield* Effect.logWarning("orchestration-v2.provider-session-runtime-failed", {
+            providerSessionId: entry.runtime.providerSessionId,
+            cause,
+          });
+          yield* releaseEntry({
+            providerSessionId: entry.runtime.providerSessionId,
+            reason: "runtime_error",
+            detail: makeProviderFailure({ cause }).message,
+            eventStreamCause: cause,
+          }).pipe(logReleaseFailure(entry.runtime.providerSessionId));
+        }),
+      ),
+      Effect.forkIn(layerScope),
+    );
+  });
+
+  return { startEventPump };
+};
