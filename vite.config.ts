@@ -231,28 +231,6 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/server/src/**", "packages/source-control-*/src/server/**"],
-        rules: {
-          "eslint/no-restricted-imports": [
-            "error",
-            {
-              patterns: [
-                {
-                  group: [
-                    "@hobotnica/source-control-*/client/*",
-                    "../client/*",
-                    "../../client/*",
-                    "../../../client/*",
-                  ],
-                  message:
-                    "A forge's client entry is UI-only; the server reads its `shared/definition`.",
-                },
-              ],
-            },
-          ],
-        },
-      },
-      {
         files: ["apps/*/src/**", "packages/*/src/**"],
         excludeFiles: [
           "**/*.{test,spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",

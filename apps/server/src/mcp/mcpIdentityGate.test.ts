@@ -48,7 +48,6 @@ const LEGACY_IDENTITY_PATTERN =
 const EXCLUDED_DIRS = new Set([
   "node_modules",
   "dist",
-  "dist-exe",
   "testkit",
   "testUtils",
   "testFixtures",

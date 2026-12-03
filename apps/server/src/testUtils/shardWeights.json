@@ -1,6 +1,5 @@
 {
   "scripts/dev-replay-agent.test.ts": 9.122,
-  "scripts/hobotnica-sqlite-state.test.ts": 0.066,
   "scripts/migrate-dev-db.test.ts": 0.789,
   "scripts/syncClientDistAdditive.test.ts": 0.0965,
   "src/assets/AssetAccess.test.ts": 0.888,

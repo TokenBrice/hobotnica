@@ -9,7 +9,6 @@ node_modules/
 
 # Build outputs
 apps/*/dist
-apps/*/dist-exe
 apps/desktop/target
 apps/desktop/gen/schemas
 packages/*/dist

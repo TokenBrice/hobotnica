@@ -22,7 +22,7 @@ const workflow = NodeFS.readFileSync(
 
 // Vitest's default include, under the root config's excludes.
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
-const SKIPPED_DIRS = new Set(["node_modules", "dist", "dist-exe"]);
+const SKIPPED_DIRS = new Set(["node_modules", "dist"]);
 // New files run on the sequencer's fallback weight until someone measures them.
 const UNMEASURED_LIMIT = 25;
 

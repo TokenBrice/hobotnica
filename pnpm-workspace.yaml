@@ -69,6 +69,10 @@ packageExtensions:
     dependencies:
       vite-plus: "catalog:"
 
+# @exodus/bytes keeps the encoding declarations free of implicit Node globals.
+# @effect/vitest uses the workspace's Vite+ test runner.
+# @effect/platform-node-shared lets the server supply its off-thread process spawner.
+# effect avoids copying the fiber context on each SQL transaction and savepoint.
 patchedDependencies:
   "@exodus/bytes@1.15.1": patches/@exodus__bytes@1.15.1.patch
   "@effect/vitest@4.1.5": patches/@effect__vitest@4.1.5.patch

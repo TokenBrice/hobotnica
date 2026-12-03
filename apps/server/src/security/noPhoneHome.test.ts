@@ -58,7 +58,6 @@ const FORBIDDEN_UPSTREAM_PATTERNS: ReadonlyArray<{
 const EXCLUDED_DIRS = new Set([
   "node_modules",
   "dist",
-  "dist-exe",
   "testkit",
   "testUtils",
   "testFixtures",

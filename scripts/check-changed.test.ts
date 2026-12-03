@@ -96,8 +96,10 @@ describe("check:changed", () => {
     }
     assert.isAbove(affected(["packages/provider-testing/src/fake.test.ts"]).length, 1);
     // A leaf test in scripts/lib stays in scripts; the Vite configs read only its source.
-    assert.deepStrictEqual(affected(["scripts/lib/sharded-tests.test.ts"]), ["@hobotnica/scripts"]);
-    assert.includeMembers(affected(["scripts/lib/sharded-tests.ts"]), [
+    assert.deepStrictEqual(affected(["scripts/lib/cli-external-packages.test.ts"]), [
+      "@hobotnica/scripts",
+    ]);
+    assert.includeMembers(affected(["scripts/lib/cli-external-packages.ts"]), [
       "@hobotnica/cockpit",
       "hobotnica",
     ]);
