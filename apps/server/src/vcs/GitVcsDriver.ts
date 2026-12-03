@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { ChildProcessSpawner } from "effect/process";
 
 import {
@@ -26,6 +25,14 @@ import { isMissingExecutable } from "@hobotnica/source-control-core/server/disco
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+
+export { PushHooksUnapprovedError } from "./GitVcsDriverCore.failures.ts";
+export {
+  AwaitStatusFetch,
+  BackgroundGitWork,
+  RepositoryHooks,
+  type RepositoryHooksPolicy,
+} from "./GitVcsDriverCore.process.ts";
 
 export interface ExecuteGitInput {
   readonly operation: string;
@@ -253,15 +260,6 @@ export interface GitRemoteStatusOptions {
 }
 
 /**
- * Set by a one-time reader, such as the startup automatic pull, that has no later poll to see a
- * slow status fetch land. Its status read waits for a running fetch instead of using the last
- * fetched references after five seconds. The fetch keeps its own safety limit.
- */
-export const AwaitStatusFetch = Context.Reference<boolean>("t3/vcs/AwaitStatusFetch", {
-  defaultValue: () => false,
-});
-
-/**
  * The hooks Git would run for a push from a checkout, and a digest of what the named files hold.
  * What those files go on to run is not part of it.
  */
@@ -279,40 +277,6 @@ export interface PushHooks {
    */
   readonly digest: string;
 }
-
-/** A push was about to run hooks other than the ones approved; `hooks` is what would run now. */
-export class PushHooksUnapprovedError extends Schema.TaggedError<PushHooksUnapprovedError>()(
-  "PushHooksUnapprovedError",
-  {
-    files: Schema.Array(Schema.String),
-    commands: Schema.Array(Schema.Struct({ name: Schema.String, command: Schema.String })),
-    digest: Schema.String,
-  },
-) {
-  override get message(): string {
-    return "The repository's push hooks are not the ones that were approved.";
-  }
-}
-
-/**
- * Which repository hooks Git runs for the calling work. "approved-push" runs them for the push
- * alone, while they are what `digest` was taken from (null: none approved): the driver reads them
- * again as its last step before starting that push and lets it start those and no other.
- * Everything else runs with hooks off: no hooks directory and no configured hook.
- */
-export type RepositoryHooksPolicy =
-  | { readonly _tag: "all" }
-  | { readonly _tag: "none" }
-  | { readonly _tag: "approved-push"; readonly digest: string | null };
-
-export const RepositoryHooks = Context.Reference<RepositoryHooksPolicy>("t3/vcs/RepositoryHooks", {
-  defaultValue: () => ({ _tag: "all" }),
-});
-
-/** Set by background discovery so its Git commands run in their own small lane, not the user's. */
-export const BackgroundGitWork = Context.Reference<boolean>("t3/vcs/BackgroundGitWork", {
-  defaultValue: () => false,
-});
 
 export class GitVcsDriver extends Context.Service<
   GitVcsDriver,

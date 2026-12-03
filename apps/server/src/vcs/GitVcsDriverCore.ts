@@ -5,7 +5,6 @@ import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -15,31 +14,24 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
-import * as Ref from "effect/Ref";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
-import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-
 import {
   GitCommandError,
-  type GitCommandFailureReason,
   PROJECT_FILE_NAMES,
   trimAsciiWhitespace,
   type VcsRef,
 } from "@hobotnica/contracts";
 import { dedupeRemoteBranchesWithLocalMatches } from "@hobotnica/shared/git";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { compactTraceAttributes } from "@hobotnica/shared/observability";
-import { decodeJsonResult } from "@hobotnica/shared/schemaJson";
 import { resolveSpawnCommand, runsGitWithoutConsole } from "@hobotnica/shared/shell";
 import { parseProjectFile } from "@hobotnica/shared/projectFile";
 import { resolveProjectFileBackedSetting } from "@hobotnica/shared/projectSettings";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
-import * as GitVcsDriver from "./GitVcsDriver.ts";
+import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { gitConfigEnv, serverGitConfigEnv, unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
@@ -52,8 +44,56 @@ import {
 } from "../git/remoteRefs.ts";
 import * as ServerConfig from "../config.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import {
+  PushHooksUnapprovedError,
+  gitCommandContext,
+  classifyGitFailure,
+  gitFailureDetail,
+  isNonRepositoryGitStderr,
+  isMissingGitCwdError,
+  isUnbornHeadStderr,
+  isRefLockFailure,
+  fetchFailureDetail,
+  refuseOptionLikeRefName,
+  worktreeOperationMarkers,
+  isMissingWorktreeStderr,
+  checkoutFailureDetail,
+} from "./GitVcsDriverCore.failures.ts";
+import {
+  AwaitStatusFetch,
+  RepositoryHooks,
+  DEFAULT_TIMEOUT_MS,
+  DEFAULT_MAX_OUTPUT_BYTES,
+  createTrace2Monitor,
+  windowsLongPathConfigEnv,
+  collectOutput,
+  withGitProcessPermit,
+  OUTPUT_TRUNCATED_MARKER,
+} from "./GitVcsDriverCore.process.ts";
+import {
+  parseWorktreeBranchPaths,
+  parseUpstreamRefWithRemoteNames,
+  parseUpstreamRefByFirstSeparator,
+  branchNameFromHeadRef,
+  parseDefaultBranchFromRemoteHeadRef,
+  sanitizeRemoteName,
+  parseRemoteFetchUrls,
+  untrackedFilesHiddenByConfig,
+  parseNumstat,
+  parseBranchAb,
+  parsePorcelainPath,
+  splitNullSeparatedGitStdoutPaths,
+  paginateBranches,
+  filterBranchesForListQuery,
+  parseGitCheckoutProgressLine,
+  splitNullSeparatedPaths,
+  parseTrackingBranchByUpstreamRef,
+  deriveLocalBranchNameFromRemoteRef,
+} from "./GitVcsDriverCore.parsing.ts";
+export { windowsLongPathConfigEnv } from "./GitVcsDriverCore.process.ts";
+export { parseGitCheckoutProgressLine } from "./GitVcsDriverCore.parsing.ts";
+export { worktreeOperationMarkers, isNonRepositoryGitStderr } from "./GitVcsDriverCore.failures.ts";
 
-const DEFAULT_TIMEOUT_MS = 30_000;
 /** T3's record of the branch, named as on the host, that a branch was cut from. */
 const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`;
 /**
@@ -65,16 +105,12 @@ const legacyBranchBaseConfigKey = (branch: string) => `branch.${branch}.gh-merge
 const isAliasOfUpstreamHead = (branch: string, upstreamBranch: string, upstreamRef: string) =>
   branch === upstreamBranch ||
   (branch.endsWith(`/${upstreamBranch}`) && upstreamRef.endsWith(`/${branch}`));
-const gitProcesses = Semaphore.makeUnsafe(8);
-const backgroundGitProcesses = Semaphore.makeUnsafe(2);
 // The fetch before `git worktree add` downloads everything the remote gained since
 // the last fetch; on busy repositories that alone outlasts the 30s default.
 const FETCH_REMOTE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const WORKTREE_INDEX_REFRESH_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const WORKTREE_REMOVE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
-const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const REF_SNAPSHOT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
-const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
 const REVIEW_METADATA_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 // Temporary-index git add scales poorly (50k files took ~30 s); report incomplete totals above this cap.
 const REVIEW_UNTRACKED_MAX_FILES = 5_000;
@@ -111,7 +147,6 @@ const STATUS_UPSTREAM_REFRESH_ENV = Object.freeze({
   SSH_ASKPASS_REQUIRE: "never",
 } satisfies NodeJS.ProcessEnv);
 const DEFAULT_BASE_BRANCH_CANDIDATES = ["main", "master"] as const;
-const GIT_LIST_BRANCHES_DEFAULT_LIMIT = 100;
 const NON_REPOSITORY_STATUS_DETAILS = Object.freeze<GitVcsDriver.GitStatusDetails>({
   isRepo: false,
   hasOriginRemote: false,
@@ -137,11 +172,6 @@ const NON_REPOSITORY_REMOTE_STATUS_DETAILS = Object.freeze<GitVcsDriver.GitRemot
   behindCount: 0,
   aheadOfDefaultCount: 0,
 });
-
-type TraceTailState = {
-  processedChars: number;
-  remainder: string;
-};
 
 class StatusRemoteRefreshCacheKey extends Data.Class<{
   gitCommonDir: string;
@@ -199,838 +229,6 @@ interface ExecuteGitOptions {
   pushes?: boolean | undefined;
 }
 
-function parseBranchAb(value: string): { ahead: number; behind: number } {
-  const match = value.match(/^\+(\d+)\s+-(\d+)$/);
-  if (!match) return { ahead: 0, behind: 0 };
-  return {
-    ahead: Number(match[1] ?? "0"),
-    behind: Number(match[2] ?? "0"),
-  };
-}
-
-interface NumstatEntry {
-  readonly path: string;
-  readonly additions: number;
-  readonly deletions: number;
-}
-
-// Parses `--numstat -z`; a rename record carries an empty path followed by both paths.
-function parseNumstat(stdout: string): NumstatEntry[] {
-  const fields = stdout.split("\0");
-  const files: NumstatEntry[] = [];
-  for (let index = 0; index < fields.length; index++) {
-    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[index]!);
-    if (!match) continue;
-    if (match[3] === "") index++;
-    const path = match[3] === "" ? fields[++index]! : match[3]!;
-    files.push({
-      path,
-      additions: match[1] === "-" ? 0 : Number(match[1]),
-      deletions: match[2] === "-" ? 0 : Number(match[2]),
-    });
-  }
-  return files;
-}
-
-// Space-separated fields precede the path in each porcelain v2 record type. The path itself
-// may contain spaces, so it is everything after them.
-const PORCELAIN_V2_FIELDS_BEFORE_PATH: Record<string, number> = {
-  "1": 8,
-  "2": 9,
-  u: 10,
-  "?": 1,
-  "!": 1,
-};
-
-function parsePorcelainPath(record: string): string | null {
-  const fieldsBeforePath = PORCELAIN_V2_FIELDS_BEFORE_PATH[record[0] ?? ""];
-  if (fieldsBeforePath === undefined) return null;
-  const filePath = record.split(" ").slice(fieldsBeforePath).join(" ");
-  return filePath.length > 0 ? filePath : null;
-}
-
-function filterBranchesForListQuery(
-  refs: ReadonlyArray<VcsRef>,
-  query?: string,
-): ReadonlyArray<VcsRef> {
-  if (!query) {
-    return refs;
-  }
-
-  const normalizedQuery = query.toLowerCase();
-  return refs.filter((refName) => refName.name.toLowerCase().includes(normalizedQuery));
-}
-
-function paginateBranches(input: {
-  refs: ReadonlyArray<VcsRef>;
-  cursor?: number | undefined;
-  limit?: number | undefined;
-}): {
-  refs: ReadonlyArray<VcsRef>;
-  nextCursor: number | null;
-  totalCount: number;
-} {
-  const cursor = input.cursor ?? 0;
-  const limit = input.limit ?? GIT_LIST_BRANCHES_DEFAULT_LIMIT;
-  const totalCount = input.refs.length;
-  const refs = input.refs.slice(cursor, cursor + limit);
-  const nextCursor = cursor + refs.length < totalCount ? cursor + refs.length : null;
-
-  return {
-    refs,
-    nextCursor,
-    totalCount,
-  };
-}
-
-function parseWorktreeBranchPaths(stdout: string): ReadonlyMap<string, string> {
-  const worktreePaths = new Map<string, string>();
-  let currentPath: string | null = null;
-  let currentBranch: string | null = null;
-  let currentPrunable = false;
-
-  const flush = () => {
-    if (currentPath !== null && currentBranch !== null && !currentPrunable) {
-      worktreePaths.set(currentBranch, currentPath);
-    }
-    currentPath = null;
-    currentBranch = null;
-    currentPrunable = false;
-  };
-
-  for (const field of stdout.split("\0")) {
-    if (field === "") {
-      flush();
-    } else if (field.startsWith("worktree ")) {
-      currentPath = field.slice("worktree ".length);
-    } else if (field.startsWith("branch refs/heads/")) {
-      currentBranch = field.slice("branch refs/heads/".length);
-    } else if (field === "prunable" || field.startsWith("prunable ")) {
-      currentPrunable = true;
-    }
-  }
-  flush();
-
-  return worktreePaths;
-}
-
-function splitNullSeparatedPaths(input: string, truncated: boolean): string[] {
-  const parts = input.split("\0");
-  if (parts.length === 0) return [];
-
-  if (truncated && parts[parts.length - 1]?.length) {
-    parts.pop();
-  }
-
-  return parts.filter((value) => value.length > 0);
-}
-
-function splitNullSeparatedGitStdoutPaths(
-  result: Pick<GitVcsDriver.ExecuteGitResult, "stdout" | "stdoutTruncated">,
-): string[] {
-  return splitNullSeparatedPaths(result.stdout, result.stdoutTruncated);
-}
-
-// Checkout/worktree add parse leading dashes as options; pre-2.44 Git cannot guard with --end-of-options.
-// A lone - still means previous checkout.
-const refuseOptionLikeRefName = (operation: string, cwd: string, refName: string | undefined) =>
-  refName !== undefined && refName !== "-" && refName.startsWith("-")
-    ? Effect.fail(
-        new GitCommandError({
-          operation,
-          command: "git",
-          cwd,
-          detail: "Ref names cannot start with '-'.",
-        }),
-      )
-    : Effect.void;
-
-function sanitizeRemoteName(value: string): string {
-  const sanitized = value
-    .trim()
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return sanitized.length > 0 ? sanitized : "fork";
-}
-
-function parseRemoteFetchUrls(stdout: string): Map<string, string> {
-  const remotes = new Map<string, string>();
-  for (const line of stdout.split(/\r?\n/)) {
-    // Git uses a tab before the URL and one space before the direction; both can occur in URLs.
-    // Partial clones append the promisor filter, e.g. `(fetch) [blob:none]`.
-    const match = /^(\S+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
-    if (!match) continue;
-    const [, remoteName = "", remoteUrl = "", direction = ""] = match;
-    if (direction !== "fetch" || remoteName.length === 0 || remoteUrl.length === 0) {
-      continue;
-    }
-    remotes.set(remoteName, remoteUrl);
-  }
-  return remotes;
-}
-
-function parseUpstreamRefWithRemoteNames(
-  upstreamRef: string,
-  remoteNames: ReadonlyArray<string>,
-): { upstreamRef: string; remoteName: string; branchName: string } | null {
-  const parsed = parseRemoteRefWithRemoteNames(upstreamRef, remoteNames);
-  if (!parsed) {
-    return null;
-  }
-
-  return {
-    upstreamRef,
-    remoteName: parsed.remoteName,
-    branchName: parsed.branchName,
-  };
-}
-
-function parseUpstreamRefByFirstSeparator(
-  upstreamRef: string,
-): { upstreamRef: string; remoteName: string; branchName: string } | null {
-  const separatorIndex = upstreamRef.indexOf("/");
-  if (separatorIndex <= 0 || separatorIndex === upstreamRef.length - 1) {
-    return null;
-  }
-
-  const remoteName = upstreamRef.slice(0, separatorIndex);
-  const branchName = upstreamRef.slice(separatorIndex + 1);
-  if (remoteName.length === 0 || branchName.length === 0) {
-    return null;
-  }
-
-  return {
-    upstreamRef,
-    remoteName,
-    branchName,
-  };
-}
-
-function parseTrackingBranchByUpstreamRef(stdout: string, upstreamRef: string): string | null {
-  for (const line of stdout.split("\n")) {
-    const trimmedLine = trimAsciiWhitespace(line);
-    if (trimmedLine.length === 0) {
-      continue;
-    }
-    const [branchNameRaw, upstreamBranchRaw = ""] = trimmedLine.split("\t");
-    const branchName = branchNameRaw ?? "";
-    const candidateUpstreamRef = upstreamBranchRaw;
-    if (branchName.length === 0 || candidateUpstreamRef.length === 0) {
-      continue;
-    }
-    if (candidateUpstreamRef === upstreamRef) {
-      return branchName;
-    }
-  }
-
-  return null;
-}
-
-function deriveLocalBranchNameFromRemoteRef(branchName: string): string | null {
-  const separatorIndex = branchName.indexOf("/");
-  if (separatorIndex <= 0 || separatorIndex === branchName.length - 1) {
-    return null;
-  }
-  const localBranch = branchName.slice(separatorIndex + 1);
-  return localBranch.length > 0 ? localBranch : null;
-}
-
-function gitCommandContext(
-  input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args">,
-) {
-  return {
-    operation: input.operation,
-    command: "git",
-    cwd: input.cwd,
-    argumentCount: input.args.length,
-  } as const;
-}
-
-// Stderr can echo credentials from argv/URLs; classify fixed patterns without exposing matched text.
-const GIT_FAILURE_REASON_PATTERNS: ReadonlyArray<readonly [RegExp, GitCommandFailureReason]> = [
-  [/would clobber existing tag/i, "tag_would_be_clobbered"],
-  [/is already (?:used by worktree at|checked out at)/i, "branch_checked_out_in_worktree"],
-  [/a branch named .+ already exists/i, "branch_already_exists"],
-  // A ref cannot nest under an existing ref, nor contain one.
-  [/'refs\/[^'\n]+' exists; cannot create 'refs\//i, "ref_name_conflict"],
-  // The same prefix also reports permission errors, which retrying cannot fix.
-  [/could not lock config file .+: File exists/i, "config_locked"],
-  [
-    /(?:authentication failed|could not read Username|could not read Password|permission denied \([a-z-]+(?:,[a-z-]+)*\)|permission denied, please try again)/i,
-    "authentication_failed",
-  ],
-  [/host key verification failed/i, "host_key_unverified"],
-  [
-    /(?:could not read from remote repository|does not appear to be a git repository|repository .+ not found)/i,
-    "remote_unreachable",
-  ],
-  // Unquoted already-exists errors also describe ref/tag collisions; require quoted paths.
-  [/fatal: '[^']+' already exists|destination path .+ already exists/i, "path_already_exists"],
-  // Ambiguous revision/path and pathspec failures can name files, so omit them.
-  // Anchor to a diagnostic line to avoid matching quoted paths in other errors.
-  [
-    /^fatal: (?:invalid reference: |not a valid object name|needed a single revision|bad revision |'.+' is not a commit and a branch '.+' cannot be created from it)/im,
-    "ref_not_found",
-  ],
-  // `[remote rejected]` is only printed for a push. The remote's explanation
-  // follows in parentheses; it is server text, so it is never quoted.
-  [/^[ \t]*![ \t]+\[remote rejected\]/im, "push_rejected_by_remote"],
-  // A fetch into a diverged local branch prints the same `[rejected]` line, but
-  // only a push goes on to report "failed to push some refs".
-  [
-    /^[ \t]*![ \t]+\[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)[\s\S]*^error: failed to push some refs/im,
-    "push_rejected_non_fast_forward",
-  ],
-];
-
-// Reasons the user can act on get a sentence in place of the generic detail.
-const GIT_FAILURE_REASON_DETAILS: Partial<Record<GitCommandFailureReason, string>> = {
-  push_rejected_by_remote:
-    "The remote rejected the push. Push this branch from a terminal to see the server's message.",
-  push_rejected_non_fast_forward:
-    "The remote has commits this branch doesn't have. Pull or rebase, then push again.",
-  config_locked:
-    "Another Git process kept the repository's config locked. Wait for it to finish, then retry.",
-};
-
-function gitFailureDetail(reason: GitCommandFailureReason | null): string {
-  return (
-    (reason === null ? undefined : GIT_FAILURE_REASON_DETAILS[reason]) ??
-    "Git command exited with a non-zero status."
-  );
-}
-
-// Existing non-commit objects share the missing-ref fatal diagnostic; Git
-// distinguishes them with a separate error line.
-const GIT_NOT_A_COMMIT_PATTERN = /^error: .+(?:, not a commit|expected commit type)/im;
-
-// Trust only Git's diagnostic prefixes: local hooks can write indistinguishable text.
-// Exclude `remote:` too, since it prefixes remote hook output as well as server diagnostics.
-const GIT_DIAGNOSTIC_LINE_PATTERN = /^(?:fatal|error):|^!\s|^\s+!\s/;
-// SSH credential refusals are unprefixed; Git's later generic error would otherwise misclassify them as unreachable.
-const SSH_TRANSPORT_REFUSAL_PATTERN =
-  /Permission denied \((?:publickey|password|keyboard-interactive)|Permission denied, please try again|Host key verification failed/i;
-
-function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
-  const diagnostics = stderr
-    .split(/\r?\n/)
-    .filter(
-      (line) =>
-        GIT_DIAGNOSTIC_LINE_PATTERN.test(line) ||
-        (!/^remote:/.test(line) && SSH_TRANSPORT_REFUSAL_PATTERN.test(line)),
-    )
-    .join("\n");
-  if (diagnostics.length === 0) return null;
-  if (isNonRepositoryGitStderr(diagnostics)) return "not_a_repository";
-  for (const [pattern, reason] of GIT_FAILURE_REASON_PATTERNS) {
-    if (!pattern.test(diagnostics)) continue;
-    if (reason === "ref_not_found" && GIT_NOT_A_COMMIT_PATTERN.test(diagnostics)) continue;
-    return reason;
-  }
-  return null;
-}
-
-// `--short` and `--abbrev-ref` print `heads/<name>` when a tag shares the branch's name, so
-// branch reads take the full ref and strip the prefix themselves.
-function branchNameFromHeadRef(value: string): string | null {
-  const ref = trimAsciiWhitespace(value);
-  return ref.startsWith("refs/heads/") && ref.length > "refs/heads/".length
-    ? ref.slice("refs/heads/".length)
-    : null;
-}
-
-function parseDefaultBranchFromRemoteHeadRef(value: string, remoteName: string): string | null {
-  const trimmed = trimAsciiWhitespace(value);
-  const prefix = `refs/remotes/${remoteName}/`;
-  if (!trimmed.startsWith(prefix)) {
-    return null;
-  }
-  const refName = trimmed.slice(prefix.length);
-  return refName.length > 0 && refName !== "HEAD" ? refName : null;
-}
-
-function isMissingGitCwdError(error: GitCommandError): boolean {
-  if (!(error.cause instanceof PlatformError.PlatformError)) {
-    return false;
-  }
-
-  const reason = error.cause.reason;
-  if (reason._tag === "NotFound") {
-    return reason.pathOrDescriptor === error.cwd;
-  }
-
-  return (
-    reason._tag === "BadResource" &&
-    reason.pathOrDescriptor === error.cwd &&
-    typeof reason.cause === "object" &&
-    reason.cause !== null &&
-    "code" in reason.cause &&
-    reason.cause.code === "ENOTDIR"
-  );
-}
-
-// Git 2.56+ reports a `.git` gitfile pointing nowhere as "gitfile does not point to a valid
-// repository"; older releases said "not a git repository". Both mean the cwd is not a repository.
-const NON_REPOSITORY_STDERR_PHRASES = [
-  "not a git repository",
-  "gitfile does not point to a valid repository",
-] as const;
-
-export const worktreeOperationMarkers = [
-  "MERGE_HEAD",
-  "MERGE_AUTOSTASH",
-  "BISECT_LOG",
-  "REBASE_HEAD",
-  "rebase-merge",
-  "rebase-apply",
-  "CHERRY_PICK_HEAD",
-  "REVERT_HEAD",
-  "sequencer",
-] as const;
-
-export function isNonRepositoryGitStderr(stderr: string): boolean {
-  const normalized = stderr.toLowerCase();
-  return NON_REPOSITORY_STDERR_PHRASES.some((phrase) => normalized.includes(phrase));
-}
-const UNTRACKED_FILES_SHOWN_CONFIG_VALUES = new Set(["normal", "all", "true", "yes", "on", "1"]);
-function untrackedFilesHiddenByConfig(value: string | null): boolean {
-  return value !== null && !UNTRACKED_FILES_SHOWN_CONFIG_VALUES.has(value.toLowerCase());
-}
-function isUnbornHeadStderr(stderr: string): boolean {
-  const normalized = stderr.toLowerCase();
-  return (
-    normalized.includes("bad revision 'head'") ||
-    (normalized.includes("unknown revision") && normalized.includes("path not in the working tree"))
-  );
-}
-
-// Git reports missing worktree registrations and registered-but-deleted paths differently.
-function isMissingWorktreeStderr(stderr: string): boolean {
-  const normalized = stderr.toLowerCase();
-  return (
-    normalized.includes("is not a working tree") ||
-    normalized.includes("cannot remove working tree")
-  );
-}
-
-// Checkout stderr lists the blocking file paths, so only this fixed diagnosis
-// may replace the generic failure message.
-const CHECKOUT_LOCAL_CHANGES_PATTERN =
-  /^error: Your local changes to the following files would be overwritten by checkout:/m;
-
-function checkoutFailureDetail(stderr: string): string {
-  return CHECKOUT_LOCAL_CHANGES_PATTERN.test(stderr)
-    ? "Your local changes would be overwritten by switching branches. Commit, stash, or discard them, then switch again."
-    : "git checkout failed";
-}
-
-// Fetch stderr can carry credentials; persist only fixed diagnoses or generic failures.
-function fetchFailureDetail(stderr: string): string | undefined {
-  const lines = stderr.split(/\r?\n/).map((line) => line.trim());
-  if (
-    lines.some((line) =>
-      /^(?:fatal: (?:Authentication failed|could not read (?:Username|Password))\b|\S+: Permission denied \(publickey)/i.test(
-        line,
-      ),
-    )
-  ) {
-    return "Git could not authenticate with the remote. Check Git credentials or SSH access on the server, then retry.";
-  }
-  if (
-    lines.some((line) =>
-      /^(?:(?:fatal: |ssh: )?Could not resolve host(?:name)?\b|fatal: unable to access .+: (?:Could not resolve host|Failed to connect)\b|ssh: connect to host \S+ port \d+: (?:Connection timed out|Connection refused|Network is unreachable)\b)/i.test(
-        line,
-      ),
-    )
-  ) {
-    return "Git could not reach the remote. Check the server's network connection and remote host, then retry.";
-  }
-  if (
-    lines.some((line) =>
-      /^(?:remote: Repository not found\.?$|fatal: repository .+ not found$|fatal: .+ does not appear to be a git repository$)/i.test(
-        line,
-      ),
-    )
-  ) {
-    return "Git could not access the remote repository. Check the remote URL and repository permissions on the server.";
-  }
-  if (isRefLockFailure(stderr)) {
-    return "Git could not update a local reference. Another Git operation or a stale lock may be blocking the fetch; check the repository on the server, then retry.";
-  }
-  if (lines.some((line) => /^fatal: bad object refs\//i.test(line))) {
-    return "Git found a broken local ref. Check the local repository on the server for a damaged or stray ref, then retry.";
-  }
-  return undefined;
-}
-
-// Git 2.53+ reports ref races as fetching-ref failures; older versions say cannot lock ref.
-function isRefLockFailure(stderr: string): boolean {
-  return stderr
-    .split(/\r?\n/)
-    .some((line) =>
-      /^(?:(?:error|fatal): cannot lock ref\b|fatal: Unable to create ['"].+\.lock['"]:|error: fetching ref \S+ failed: (?:incorrect old value provided|reference already exists)$)/i.test(
-        line.trim(),
-      ),
-    );
-}
-
-interface Trace2Monitor {
-  readonly env: NodeJS.ProcessEnv;
-  readonly flush: Effect.Effect<void, never>;
-}
-
-const nowUnixNano = DateTime.now.pipe(
-  Effect.map((now) => BigInt(DateTime.toEpochMillis(now)) * 1_000_000n),
-);
-
-const addCurrentSpanEvent =
-  /* This helper annotates the existing operation span. */
-  Effect.fnUntraced(
-    function* (name: string, attributes: Record<string, unknown>) {
-      const span = yield* Effect.currentSpan;
-      const timestamp = yield* nowUnixNano;
-      yield* Effect.sync(() => {
-        span.event(name, timestamp, compactTraceAttributes(attributes));
-      });
-    },
-    Effect.catchTags({
-      NoSuchElementError: () => Effect.void,
-    }),
-  );
-
-// Nested Git processes share the trace file but reuse child IDs in their own sessions.
-function trace2ChildKey(record: Record<string, unknown>): string | null {
-  const childId = record.child_id;
-  if (typeof childId === "number" || typeof childId === "string") {
-    return typeof record.sid === "string" ? `${record.sid}\n${childId}` : String(childId);
-  }
-  const hookName = record.hook_name;
-  return typeof hookName === "string" && hookName.trim().length > 0 ? hookName.trim() : null;
-}
-
-const Trace2Record = Schema.Record(Schema.String, Schema.Unknown);
-const decodeTrace2Record = decodeJsonResult(Trace2Record);
-
-const createTrace2Monitor = Effect.fnUntraced(function* (
-  input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args">,
-  progress: GitVcsDriver.ExecuteGitProgress | undefined,
-): Effect.fn.Return<
-  Trace2Monitor,
-  PlatformError.PlatformError,
-  Scope.Scope | FileSystem.FileSystem | Path.Path
-> {
-  if (!progress?.onHookStarted && !progress?.onHookFinished) {
-    return {
-      env: {},
-      flush: Effect.void,
-    };
-  }
-
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const traceFilePath = yield* fs.makeTempFileScoped({
-    prefix: `hobotnica-git-trace2-${process.pid}-`,
-    suffix: ".json",
-  });
-  const hookStartByChildKey = new Map<string, { hookName: string; startedAtMs: number }>();
-  const traceTailState = yield* Ref.make<TraceTailState>({
-    processedChars: 0,
-    remainder: "",
-  });
-
-  const handleTraceLine = Effect.fn("handleTraceLine")(function* (line: string) {
-    const trimmedLine = line.trim();
-    if (trimmedLine.length === 0) {
-      return;
-    }
-
-    const traceRecord = decodeTrace2Record(trimmedLine);
-    if (Result.isFailure(traceRecord)) {
-      yield* Effect.logDebug(
-        `GitVcsDriver.trace2: failed to parse trace line for ${input.operation} in ${input.cwd} (${input.args.length} arguments)`,
-        traceRecord.failure,
-      );
-      return;
-    }
-
-    const event = traceRecord.success.event;
-    const childKey = trace2ChildKey(traceRecord.success);
-    if (childKey === null) {
-      return;
-    }
-    const started = hookStartByChildKey.get(childKey);
-    const hookNameFromEvent =
-      typeof traceRecord.success.hook_name === "string" ? traceRecord.success.hook_name.trim() : "";
-    const hookName = hookNameFromEvent.length > 0 ? hookNameFromEvent : (started?.hookName ?? "");
-    if (hookName.length === 0) {
-      return;
-    }
-
-    if (event === "child_start") {
-      if (traceRecord.success.child_class !== "hook") {
-        return;
-      }
-      const now = yield* DateTime.now;
-      hookStartByChildKey.set(childKey, { hookName, startedAtMs: DateTime.toEpochMillis(now) });
-      yield* addCurrentSpanEvent("git.hook.started", {
-        hookName,
-      });
-      if (progress.onHookStarted) {
-        yield* progress.onHookStarted(hookName);
-      }
-      return;
-    }
-
-    if (event === "child_exit" && started) {
-      hookStartByChildKey.delete(childKey);
-      const code = traceRecord.success.code;
-      const exitCode = typeof code === "number" && Number.isInteger(code) ? code : null;
-      const now = yield* DateTime.now;
-      const durationMs = Math.max(0, DateTime.toEpochMillis(now) - started.startedAtMs);
-      yield* addCurrentSpanEvent("git.hook.finished", {
-        hookName: started.hookName,
-        exitCode,
-        durationMs,
-      });
-      if (progress.onHookFinished) {
-        yield* progress.onHookFinished({
-          hookName: started.hookName,
-          exitCode,
-          durationMs,
-        });
-      }
-    }
-  });
-
-  const deltaMutex = yield* Semaphore.make(1);
-  const readTraceDelta = deltaMutex.withPermit(
-    fs.readFileString(traceFilePath).pipe(
-      Effect.flatMap((contents) =>
-        Effect.uninterruptible(
-          Ref.modify(traceTailState, ({ processedChars, remainder }) => {
-            if (contents.length <= processedChars) {
-              return [[], { processedChars, remainder }];
-            }
-
-            const appended = contents.slice(processedChars);
-            const combined = remainder + appended;
-            const lines = combined.split("\n");
-            const nextRemainder = lines.pop() ?? "";
-
-            return [
-              lines.map((line) => line.replace(/\r$/, "")),
-              {
-                processedChars: contents.length,
-                remainder: nextRemainder,
-              },
-            ];
-          }).pipe(
-            Effect.flatMap((lines) => Effect.forEach(lines, handleTraceLine, { discard: true })),
-          ),
-        ),
-      ),
-      Effect.ignore({ log: true }),
-    ),
-  );
-  const traceFileName = path.basename(traceFilePath);
-  yield* Stream.runForEach(fs.watch(traceFilePath), (event) => {
-    const eventPath = event.path;
-    const isTargetTraceEvent =
-      eventPath === traceFilePath ||
-      eventPath === traceFileName ||
-      path.basename(eventPath) === traceFileName;
-    if (!isTargetTraceEvent) return Effect.void;
-    return readTraceDelta;
-  }).pipe(Effect.ignoreCause({ log: true }), Effect.forkScoped);
-
-  const finalizeTrace2Monitor = Effect.fn("finalizeTrace2Monitor")(function* () {
-    yield* readTraceDelta;
-    const finalLine = yield* Ref.modify(traceTailState, ({ processedChars, remainder }) => [
-      remainder.trim(),
-      {
-        processedChars,
-        remainder: "",
-      },
-    ]);
-    if (finalLine.length > 0) {
-      yield* handleTraceLine(finalLine);
-    }
-  });
-
-  yield* Effect.addFinalizer(finalizeTrace2Monitor);
-
-  return {
-    env: {
-      GIT_TRACE2_EVENT: traceFilePath,
-    },
-    flush: readTraceDelta,
-  };
-});
-
-const GIT_CHECKOUT_PROGRESS_LINE = /Updating files:\s+(\d+)%\s+\((\d+)\/(\d+)\)/;
-
-export function parseGitCheckoutProgressLine(
-  line: string,
-): { percent: number; completed: number; total: number } | null {
-  const match = GIT_CHECKOUT_PROGRESS_LINE.exec(line);
-  if (!match) return null;
-  const percent = Number(match[1]);
-  const completed = Number(match[2]);
-  const total = Number(match[3]);
-  if (!Number.isFinite(percent) || !Number.isFinite(completed) || !Number.isFinite(total)) {
-    return null;
-  }
-  return { percent: Math.max(0, Math.min(100, percent)), completed, total };
-}
-
-const OUTPUT_LINE_SEPARATOR = /\r\n|\r|\n/;
-
-const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const lenientUtf8Decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-const gb18030Decoder = new TextDecoder("gb18030", { ignoreBOM: true });
-
-// A byte cap can cut the last UTF-8 character; that tail is not evidence of another encoding.
-const decodeStrictUtf8 = (bytes: Uint8Array, truncated: boolean): string => {
-  if (!truncated) return strictUtf8Decoder.decode(bytes);
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const text = decoder.decode(bytes, { stream: true });
-  try {
-    return text + decoder.decode();
-  } catch {
-    return `${text}\uFFFD`;
-  }
-};
-
-const decodeUtf8OrGb18030 = (bytes: Uint8Array, truncated: boolean): string => {
-  try {
-    return decodeStrictUtf8(bytes, truncated);
-  } catch {
-    const fallback = gb18030Decoder.decode(bytes);
-    return fallback.includes("\uFFFD") ? lenientUtf8Decoder.decode(bytes) : fallback;
-  }
-};
-
-// Git emits file bytes as stored; without a working-tree-encoding attribute, GBK/GB18030
-// sources are not UTF-8. Decode per LF line or NUL record (`-z` output) so one such file or
-// path does not garble UTF-8 neighbours.
-const decodeGitText = (bytes: Uint8Array, truncated = false): string => {
-  try {
-    return decodeStrictUtf8(bytes, truncated);
-  } catch {
-    let text = "";
-    let start = 0;
-    while (start < bytes.length) {
-      let end = start;
-      while (end < bytes.length && bytes[end] !== 0x0a && bytes[end] !== 0x00) end += 1;
-      end = Math.min(end + 1, bytes.length);
-      text += decodeUtf8OrGb18030(bytes.subarray(start, end), truncated && end === bytes.length);
-      start = end;
-    }
-    return text;
-  }
-};
-
-const collectOutput = Effect.fnUntraced(function* (
-  input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args">,
-  stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
-  maxOutputBytes: number,
-  appendTruncationMarker: boolean,
-  onLine: ((line: string) => Effect.Effect<void, never>) | undefined,
-  keepLineCallbacksAfterTruncation = false,
-): Effect.fn.Return<{ readonly text: string; readonly truncated: boolean }, GitCommandError> {
-  const lineDecoder = keepLineCallbacksAfterTruncation && onLine ? new TextDecoder() : null;
-  const lineStreamDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
-  const chunks: Array<Uint8Array> = [];
-  let bytes = 0;
-  let lineBuffer = "";
-  let truncated = false;
-  // Bound newline-free output; oversized lines are not useful to callbacks.
-  const maxPendingLineBytes = 64 * 1024;
-
-  // Git redraws progress with bare CR; treat it as a line break.
-  const emitCompleteLines = Effect.fnUntraced(function* (flush: boolean) {
-    let separator = OUTPUT_LINE_SEPARATOR.exec(lineBuffer);
-    while (separator) {
-      const line = lineBuffer.slice(0, separator.index);
-      lineBuffer = lineBuffer.slice(separator.index + separator[0].length);
-      if (line.length > 0 && onLine) {
-        yield* onLine(line);
-      }
-      separator = OUTPUT_LINE_SEPARATOR.exec(lineBuffer);
-    }
-
-    if (flush) {
-      const trailing = lineBuffer;
-      lineBuffer = "";
-      if (trailing.length > 0 && onLine) {
-        yield* onLine(trailing);
-      }
-    }
-  });
-
-  const processChunk = Effect.fnUntraced(function* (chunk: Uint8Array) {
-    if (appendTruncationMarker && truncated) {
-      if (lineDecoder) {
-        lineBuffer += lineDecoder.decode(chunk, { stream: true });
-        yield* emitCompleteLines(false);
-        if (lineBuffer.length > maxPendingLineBytes) lineBuffer = "";
-      }
-      return;
-    }
-    const nextBytes = bytes + chunk.byteLength;
-    if (!appendTruncationMarker && nextBytes > maxOutputBytes) {
-      return yield* new GitCommandError({
-        ...gitCommandContext(input),
-        detail: `Git output exceeded ${maxOutputBytes} bytes and was truncated.`,
-        outputLength: nextBytes,
-      });
-    }
-
-    const chunkToDecode =
-      appendTruncationMarker && nextBytes > maxOutputBytes
-        ? chunk.subarray(0, Math.max(0, maxOutputBytes - bytes))
-        : chunk;
-    bytes += chunkToDecode.byteLength;
-    truncated = appendTruncationMarker && nextBytes > maxOutputBytes;
-
-    chunks.push(chunkToDecode);
-    if (onLine) {
-      lineBuffer += lineDecoder
-        ? lineDecoder.decode(chunk, { stream: true })
-        : lineStreamDecoder.decode(chunkToDecode, { stream: !truncated });
-      yield* emitCompleteLines(false);
-    }
-  });
-
-  yield* Stream.runForEach(stream, processChunk).pipe(
-    Effect.catchTags({
-      PlatformError: (cause) =>
-        new GitCommandError({
-          ...gitCommandContext(input),
-          detail: "Failed to read Git process output.",
-          cause,
-        }),
-    }),
-  );
-
-  if (onLine) {
-    if (!truncated && !lineDecoder) lineBuffer += lineStreamDecoder.decode();
-    if (lineDecoder) lineBuffer += lineDecoder.decode();
-    yield* emitCompleteLines(true);
-  }
-  return {
-    text: decodeGitText(Buffer.concat(chunks), truncated),
-    truncated,
-  };
-});
-
-/** Windows Git needs core.longpaths beyond MAX_PATH (260); OS LongPathsEnabled alone is insufficient. */
-export const windowsLongPathConfigEnv = (
-  platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv,
-): NodeJS.ProcessEnv =>
-  platform === "win32" ? gitConfigEnv(env, "core.longpaths", "true", platform) : {};
-
 export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1081,7 +279,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const env = { GIT_CONFIG: undefined };
     const command = { operation: "GitVcsDriver.configuredHooks", cwd, args, env };
     const listed = yield* executeRaw({ ...command, allowNonZeroExit: true }).pipe(
-      Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "all" }),
+      Effect.provideService(RepositoryHooks, { _tag: "all" }),
     );
     // Git exits 1 when no key matches.
     if (listed.exitCode === 1 && listed.stdout === "") return [];
@@ -1134,7 +332,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const command = { operation: "GitVcsDriver.pushHooks", cwd, args };
     const context = gitCommandContext(command);
     const located = yield* executeRaw(command).pipe(
-      Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "all" }),
+      Effect.provideService(RepositoryHooks, { _tag: "all" }),
     );
     const answer = located.stdout.replace(/\r?\n$/, "");
     if (answer === "" || located.stdoutTruncated) {
@@ -1299,7 +497,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
    * the approved ones fails the command instead of running.
    */
   const hookLimits = Effect.fnUntraced(function* (input: GitVcsDriver.ExecuteGitInput) {
-    const policy = yield* GitVcsDriver.RepositoryHooks;
+    const policy = yield* RepositoryHooks;
     if (policy._tag === "all") return undefined;
     const none = (configured: ReadonlyArray<ConfiguredHook>) => ({
       hooksPath: "/dev/null",
@@ -1320,7 +518,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return yield* new GitCommandError({
       ...gitCommandContext(input),
       detail: "The repository's push hooks changed before the push started. Nothing was pushed.",
-      cause: new GitVcsDriver.PushHooksUnapprovedError({
+      cause: new PushHooksUnapprovedError({
         files: run.files,
         commands: run.commands,
         digest: run.digest,
@@ -1511,15 +709,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           operation: input.operation,
         },
       }),
-      (execution) =>
-        input.timeoutMs === null || (input.timeoutMs ?? DEFAULT_TIMEOUT_MS) > DEFAULT_TIMEOUT_MS
-          ? execution
-          : Effect.gen(function* () {
-              const lane = (yield* GitVcsDriver.BackgroundGitWork)
-                ? backgroundGitProcesses
-                : gitProcesses;
-              return yield* lane.withPermits(1)(execution);
-            }),
+      (execution) => withGitProcessPermit(execution, input.timeoutMs),
       Effect.withSpan(input.operation, {
         kind: "client",
         attributes: {
@@ -2338,7 +1528,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       statusRemoteRefreshCache,
       new StatusRemoteRefreshCacheKey({ gitCommonDir, remoteName }),
     ).pipe(Effect.ignore);
-    if (!(yield* GitVcsDriver.AwaitStatusFetch)) return;
+    if (!(yield* AwaitStatusFetch)) return;
     // The cache returns after five seconds while the fetch keeps running.
     const pending = statusFetches.get(`${gitCommonDir}\0${remoteName}`);
     if (pending) yield* Fiber.await(pending.fiber);
@@ -6436,7 +5626,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   // Forwarders retain the underlying Git operation spans.
-  return GitVcsDriver.GitVcsDriver.of({
+  const driver: GitVcsDriver.GitVcsDriver["Service"] = {
     execute,
     statusDetails,
     statusDetailsLocal,
@@ -6509,5 +5699,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     listLocalBranchNames,
     listWorktreePaths,
-  });
+  };
+  return driver;
 });

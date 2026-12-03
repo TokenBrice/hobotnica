@@ -3,7 +3,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { OrchestratorV2 } from "../orchestration-v2/orchestrator/service.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -60,7 +60,7 @@ export const linkCreatedPullRequest: <E>(input: {
 }) => Effect.Effect<
   void,
   never,
-  | Orchestrator.OrchestratorV2
+  | OrchestratorV2
   | ProjectService.ProjectService
   | RepositoryIdentityResolver.RepositoryIdentityResolver
 > = Effect.fn("linkCreatedPullRequest")(
@@ -71,7 +71,7 @@ export const linkCreatedPullRequest: <E>(input: {
     readonly commandId: Effect.Effect<CommandId, E>;
   }) {
     const identities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-    const engine = yield* Orchestrator.OrchestratorV2;
+    const engine = yield* OrchestratorV2;
     const projects = yield* ProjectService.ProjectService;
     const thread = yield* engine
       .getThreadShell(input.threadId)
