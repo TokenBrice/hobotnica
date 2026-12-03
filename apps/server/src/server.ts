@@ -58,7 +58,6 @@ import { runExtendedSearchBackfill } from "./orchestration-v2/extendedSearchInde
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
-import * as ResetCreditCoordinator from "./provider/resetCreditCoordinator.ts";
 import * as EventNdjsonLogger from "./provider/EventNdjsonLogger.ts";
 import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
@@ -79,7 +78,6 @@ import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
-import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -424,25 +422,11 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
   }),
 );
 
-const layerServerRestart = Layer.effect(
-  DatabaseStorage.ServerRestart,
-  Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
-    const desktopLaunched = config.mode === "desktop" && config.desktopBootstrapToken !== undefined;
-    if (!desktopLaunched) return null;
-    // Stop as a SIGTERM would: runMain's listener interrupts the server, so its shutdown path runs.
-    return Effect.sync(() => void process.emit("SIGTERM"));
-  }),
-);
-
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-  DatabaseStorage.layer.pipe(
-    Layer.provide(ProjectionMaintenance.layer),
-    Layer.provide(layerServerRestart),
-  ),
+  DatabaseStorage.layer.pipe(Layer.provide(ProjectionMaintenance.layer)),
   layerThreadPullRequestWorker,
   KeepAwake.layer,
   Layer.effectDiscard(
@@ -487,7 +471,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(layerVcs),
   Layer.provideMerge(layerPreview),
   Layer.provideMerge(layerPersistence),
-  Layer.provideMerge(Keybindings.layer),
   Layer.provideMerge(ProviderRegistry.layer),
   Layer.provideMerge(
     ProviderInstanceRegistryHydration.layer.pipe(Layer.provide(SqlitePersistence.layerConfig)),
@@ -509,7 +492,6 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
     Layer.mergeAll(
       layerProviderEventLoggers,
       ModelManifest.layerModelCatalog.pipe(Layer.provideMerge(ModelManifest.layerBundledOnly)),
-      ResetCreditCoordinator.layer,
       ProviderLatestVersions.layer,
       McpProviderSessions.layer,
     ),

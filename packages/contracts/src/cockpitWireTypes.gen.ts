@@ -1519,7 +1519,6 @@ export interface WireOrchestrationV2ThreadShell {
   readonly hasActionableProposedPlan: boolean;
   readonly itemCount: number;
   readonly visibleItemCount: number;
-  readonly issues?: ReadonlyArray<WireThreadIssueLink>;
   readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
   readonly delegatedFrom?: WireOrchestrationV2DelegatedFrom;
   readonly workflowRun?: WireOrchestrationV2WorkflowOrigin;
@@ -1528,6 +1527,7 @@ export interface WireOrchestrationV2ThreadShell {
   readonly worktreeCleanupState?: WireWorktreeCleanupState;
   readonly pullRequests?: ReadonlyArray<WireThreadPullRequestLink>;
   readonly branchPullRequest?: WireThreadLinkedPullRequest | null;
+  readonly issues?: ReadonlyArray<WireThreadIssueLink>;
   readonly historyOrigin?: WireOrchestrationV2ThreadHistoryOrigin;
   readonly contextForkSource?: {
     readonly threadId: string;
@@ -1675,7 +1675,6 @@ export interface WireOrchestrationV2AppThread {
       }
     | null;
   readonly lineage: WireOrchestrationV2AppThreadLineage;
-  readonly issues?: ReadonlyArray<WireThreadIssueLink>;
   readonly titleRenamed?: boolean;
   readonly linkOrigin?: WireOrchestrationV2LinkOrigin;
   readonly delegatedFrom?: WireOrchestrationV2DelegatedFrom;
@@ -1688,6 +1687,7 @@ export interface WireOrchestrationV2AppThread {
   readonly worktreeCleanupState?: WireWorktreeCleanupState;
   readonly pullRequests?: ReadonlyArray<WireThreadPullRequestLink>;
   readonly branchPullRequest?: WireThreadLinkedPullRequest | null;
+  readonly issues?: ReadonlyArray<WireThreadIssueLink>;
   readonly historyOrigin?: WireOrchestrationV2ThreadHistoryOrigin;
   readonly contextForkSource?: {
     readonly threadId: string;
@@ -1974,8 +1974,8 @@ export interface WireOrchestrationV2WorkflowPhase {
 
 export interface WireOrchestrationV2WorkflowAgent {
   readonly label: string;
-  readonly index: number;
   readonly state: "completed" | "failed" | "queued" | "running";
+  readonly index: number;
   readonly model?: string;
   readonly childThreadId?: string;
   readonly startedAt?: number;
@@ -5265,53 +5265,6 @@ export interface WireSubscribeServerConfigInput {
   readonly providerStatusDeltas?: boolean;
 }
 
-export type WireServerConfigIssue =
-  | {
-      readonly kind: "keybindings.invalid-entry";
-      readonly message: string;
-      readonly index: number;
-    }
-  | {
-      readonly kind: "keybindings.malformed-config";
-      readonly message: string;
-    };
-
-export interface WireKeybindingShortcut {
-  readonly key: string;
-  readonly metaKey: boolean;
-  readonly ctrlKey: boolean;
-  readonly shiftKey: boolean;
-  readonly altKey: boolean;
-  readonly modKey: boolean;
-}
-
-export type WireKeybindingWhenNode =
-  | {
-      readonly type: "and";
-      readonly left: WireKeybindingWhenNode;
-      readonly right: WireKeybindingWhenNode;
-    }
-  | {
-      readonly type: "identifier";
-      readonly name: string;
-    }
-  | {
-      readonly type: "not";
-      readonly node: WireKeybindingWhenNode;
-    }
-  | {
-      readonly type: "or";
-      readonly left: WireKeybindingWhenNode;
-      readonly right: WireKeybindingWhenNode;
-    };
-
-/** Other server versions may bind commands this cockpit does not know. */
-export interface WireResolvedKeybindingRule {
-  readonly whenAst?: WireKeybindingWhenNode;
-  readonly shortcut: WireKeybindingShortcut;
-  readonly command: string;
-}
-
 export type WireEnvironmentMachineKind =
   | "cloud"
   | "desktop"
@@ -6051,9 +6004,7 @@ export interface WireServerConfig {
   readonly environment: WireExecutionEnvironmentDescriptor;
   readonly availableEditors: ReadonlyArray<WireEditorId>;
   readonly settings: WireServerSettings;
-  readonly keybindingsConfigPath: string;
-  readonly keybindings: ReadonlyArray<WireResolvedKeybindingRule>;
-  readonly issues: ReadonlyArray<WireServerConfigIssue>;
+  readonly settingsPath?: string;
   readonly theme?: WireServerTheme;
   readonly buildInfo?: WireServerBuildInfo;
   readonly drainState?: WireServerDrainState;
@@ -6084,14 +6035,6 @@ export type WireServerConfigStreamEvent =
       readonly type: "environmentThemesUpdated";
       readonly payload: {
         readonly themes: ReadonlyArray<WireEnvironmentTheme>;
-      };
-    }
-  | {
-      readonly version: 1;
-      readonly type: "keybindingsUpdated";
-      readonly payload: {
-        readonly keybindings: ReadonlyArray<WireResolvedKeybindingRule>;
-        readonly issues: ReadonlyArray<WireServerConfigIssue>;
       };
     }
   | {
@@ -6583,12 +6526,12 @@ export interface WireSubagentTelemetryEntry {
   readonly providerInstanceId: string | null;
   readonly cwd: string | null;
   readonly role: string | null;
-  readonly key: string;
   readonly origin: WireSubagentActivityOrigin;
   readonly phase: WireSubagentActivityPhase;
   readonly title: string | null;
   readonly subagentId: string;
   readonly waveId: string | null;
+  readonly key: string;
   readonly parentThreadId: string | null;
   readonly activeToolName: string | null;
   readonly currentActivityLabel: string | null;
@@ -6646,12 +6589,12 @@ export interface WireOrchestrationV2SubagentSummary {
   readonly role: string | null;
   readonly driver: string;
   readonly threadId: string;
-  readonly key: string;
   readonly origin: WireOrchestrationV2SubagentOrigin;
   readonly phase: WireSubagentActivityPhase;
   readonly title: string | null;
   readonly subagentId: string;
   readonly waveId: string | null;
+  readonly key: string;
   readonly resultPreview: string | null;
   readonly activeToolName: string | null;
   readonly currentActivityLabel: string | null;

@@ -73,9 +73,9 @@ lock" for the same reason ([`Migrations.test.ts`](../../apps/server/src/persiste
 - [`DatabaseMaintenance.ts`](../../apps/server/src/persistence/DatabaseMaintenance.ts) compacts only
   while holding the server ownership lock and the database exclusively: it prunes superseded events,
   switches to incremental `auto_vacuum`, marks extended search dirty, runs `VACUUM`, rebuilds both
-  search families, and truncates the WAL. It refuses a repair whose copies would not fit on disk.
-- `hobotnica doctor` runs compaction, and a reclaim requested from Settings runs once the server has
-  closed its SQLite handle ([07_server-updates.md](./07_server-updates.md#server-ownership-and-database-maintenance)).
+  search families, and truncates the WAL.
+- `hobotnica doctor` runs compaction, and a reclaim request left by an earlier version runs once the
+  server has closed its SQLite handle ([07_server-updates.md](./07_server-updates.md#server-ownership-and-database-maintenance)).
 
 ## Dev database copies
 

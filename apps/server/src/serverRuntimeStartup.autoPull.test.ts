@@ -13,7 +13,6 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as LocalAuth from "./security/LocalAuth.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
-import * as Keybindings from "./keybindings.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -92,7 +91,6 @@ it.effect("parks automatic pull until activation without delaying command readin
         startupPresentation: "browser",
         autoBootstrapProjectFromCwd: false,
       }),
-      Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
       Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
         recover: Effect.succeed(recovery),
         prepareForShutdown: Effect.void,

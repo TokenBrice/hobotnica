@@ -51,13 +51,7 @@ import {
   type AcpRegistryConfigurationProbeResult,
   type AcpRegistryLiveConfiguration,
   type AcpRegistryModelDiscovery,
-  deleteAcpRegistrySession,
-  disableAcpRegistryProvider,
-  listAcpRegistrySessions,
-  listAcpRegistryProviders,
-  logoutAcpRegistry,
   probeAcpRegistryConfiguration,
-  setAcpRegistryProvider,
 } from "./probe.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
@@ -1171,30 +1165,6 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       ),
     );
 
-    const provideAcpManagementServices = <A, E>(
-      effect: Effect.Effect<
-        A,
-        E,
-        | AcpRegistrySupport.AcpRegistryCatalog
-        | ChildProcessSpawner.ChildProcessSpawner
-        | SecureRandom.SecureRandom
-      >,
-    ): Effect.Effect<A, E> => {
-      const provided = effect.pipe(
-        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.provideService(SecureRandom.SecureRandom, random),
-      );
-      return Option.isSome(runtimeCoordinator)
-        ? provided.pipe(
-            Effect.provideService(
-              AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator,
-              runtimeCoordinator.value,
-            ),
-          )
-        : provided;
-    };
-
     const controller = yield* AcpRegistryAuth.makeAcpRegistryAuth({
       instanceId,
       settings: effectiveConfig,
@@ -1255,124 +1225,6 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         settings: effectiveConfig,
         environment: processEnvironment,
       }),
-      acpSessionManagement: {
-        listSessions: ({ cwd, cursor }) =>
-          provideAcpManagementServices(
-            listAcpRegistrySessions({
-              instanceId,
-              settings: effectiveConfig,
-              cwd,
-              environment: processEnvironment,
-              ...(cursor === undefined ? {} : { cursor }),
-            }),
-          ),
-        deleteSession: ({ cwd, sessionId }) =>
-          provideAcpManagementServices(
-            deleteAcpRegistrySession({
-              instanceId,
-              settings: effectiveConfig,
-              cwd,
-              environment: processEnvironment,
-              sessionId,
-            }),
-          ),
-        listProviders: (cwd) =>
-          provideAcpManagementServices(
-            listAcpRegistryProviders({
-              instanceId,
-              settings: effectiveConfig,
-              cwd,
-              environment: processEnvironment,
-            }),
-          ),
-        setProvider: ({ cwd, providerId, apiType, baseUrl, headers }) =>
-          provideAcpManagementServices(
-            setAcpRegistryProvider({
-              instanceId,
-              settings: effectiveConfig,
-              cwd,
-              environment: processEnvironment,
-              providerId,
-              apiType,
-              baseUrl,
-              ...(headers === undefined ? {} : { headers }),
-            }),
-          ).pipe(
-            Effect.tap(() =>
-              liveSnapshotSemaphore.withPermit(
-                (Option.isSome(runtimeCoordinator)
-                  ? runtimeCoordinator.value.clearLiveConfiguration(instanceId)
-                  : Effect.void
-                ).pipe(
-                  Effect.andThen(Ref.set(lastAcceptedCatalog, null)),
-                  Effect.andThen(invalidateEnrichmentCache),
-                ),
-              ),
-            ),
-          ),
-        disableProvider: ({ cwd, providerId }) =>
-          provideAcpManagementServices(
-            disableAcpRegistryProvider({
-              instanceId,
-              settings: effectiveConfig,
-              cwd,
-              environment: processEnvironment,
-              providerId,
-            }),
-          ).pipe(
-            Effect.tap(() =>
-              liveSnapshotSemaphore.withPermit(
-                (Option.isSome(runtimeCoordinator)
-                  ? runtimeCoordinator.value.clearLiveConfiguration(instanceId)
-                  : Effect.void
-                ).pipe(
-                  Effect.andThen(Ref.set(lastAcceptedCatalog, null)),
-                  Effect.andThen(invalidateEnrichmentCache),
-                ),
-              ),
-            ),
-          ),
-        logout: (cwd) => {
-          const logout = logoutAcpRegistry({
-            instanceId,
-            settings: effectiveConfig,
-            cwd,
-            environment: processEnvironment,
-          }).pipe(
-            Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            Effect.provideService(SecureRandom.SecureRandom, random),
-            Effect.tap(() => confirmedAuthentication.set(false)),
-            Effect.tap(() =>
-              liveSnapshotSemaphore.withPermit(
-                invalidateEnrichmentCache.pipe(
-                  Effect.andThen(Ref.set(lastAcceptedCatalog, null)),
-                  Effect.andThen(clearLearnedModels),
-                  Effect.andThen(
-                    Option.isSome(runtimeCoordinator)
-                      ? Effect.all(
-                          [
-                            runtimeCoordinator.value.clearAvailableCommands(instanceId),
-                            runtimeCoordinator.value.clearLiveConfiguration(instanceId),
-                          ],
-                          { concurrency: "unbounded", discard: true },
-                        )
-                      : Effect.void,
-                  ),
-                ),
-              ),
-            ),
-          );
-          return Option.isSome(runtimeCoordinator)
-            ? logout.pipe(
-                Effect.provideService(
-                  AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator,
-                  runtimeCoordinator.value,
-                ),
-              )
-            : logout;
-        },
-      },
     } satisfies ProviderInstance;
   }),
 };

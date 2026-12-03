@@ -3,10 +3,8 @@ import type {
   WireExecutionEnvironmentDescriptor,
   WireProviderStatus,
   WireProviderStatusDelta,
-  WireResolvedKeybindingRule,
   WireServerAuthDescriptor,
   WireServerConfig,
-  WireServerConfigIssue,
   WireServerConfigStreamEvent,
   WireServerSettings,
   WireUsageLimitSourceSnapshot,
@@ -18,8 +16,6 @@ export interface ServerConfigState {
   readonly auth: WireServerAuthDescriptor | null;
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly settings: WireServerSettings | null;
-  readonly keybindings: ReadonlyArray<WireResolvedKeybindingRule>;
-  readonly issues: ReadonlyArray<WireServerConfigIssue>;
   readonly environmentThemes: ReadonlyArray<WireEnvironmentTheme>;
   readonly usageLimitSources: ReadonlyArray<WireUsageLimitSourceSnapshot>;
 }
@@ -31,8 +27,6 @@ export function createInitialServerConfigState(): ServerConfigState {
     auth: null,
     providers: [],
     settings: null,
-    keybindings: [],
-    issues: [],
     environmentThemes: [],
     usageLimitSources: [],
   };
@@ -194,8 +188,6 @@ export function applyServerConfigEvent(
         auth: config.auth,
         providers,
         settings: config.settings,
-        keybindings: config.keybindings,
-        issues: config.issues,
         environmentThemes: config.environmentThemes ?? [],
         usageLimitSources: config.usageLimitSources ?? [],
       };
@@ -218,20 +210,6 @@ export function applyServerConfigEvent(
         config: state.config === null ? null : { ...state.config, providers },
       };
     }
-    case "keybindingsUpdated":
-      return {
-        ...state,
-        keybindings: event.payload.keybindings,
-        issues: event.payload.issues,
-        config:
-          state.config === null
-            ? null
-            : {
-                ...state.config,
-                keybindings: event.payload.keybindings,
-                issues: event.payload.issues,
-              },
-      };
     case "environmentThemesUpdated":
       return {
         ...state,
@@ -250,5 +228,8 @@ export function applyServerConfigEvent(
             ? null
             : { ...state.config, usageLimitSources: event.payload.sources },
       };
+    default:
+      // Older servers may still send events this cockpit no longer reads, such as `keybindingsUpdated`.
+      return state;
   }
 }

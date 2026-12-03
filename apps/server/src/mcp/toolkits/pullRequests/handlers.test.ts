@@ -13,7 +13,6 @@ import {
   type PullRequestListInput,
   type PullRequestDetail,
   type PullRequestRef,
-  type PullRequestReviewGuideResult,
   type ThreadPullRequestLink,
   type RuntimeMode,
   SourceControlProviderKind,
@@ -155,12 +154,6 @@ interface HarnessOptions {
   readonly project?: OrchestrationProjectShell | null;
   readonly reject?: (command: OrchestrationCommand) => string | null;
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
-  readonly generate?: (
-    input: PullRequestRef,
-  ) => Effect.Effect<
-    PullRequestReviewGuideResult & { started: boolean },
-    PullRequestOperationError
-  >;
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly watches?: Partial<PullRequestWatchService.PullRequestWatchService["Service"]>;
@@ -171,7 +164,6 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   options: HarnessOptions = {},
 ) {
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
-  const guideRequests = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const thread = options.thread === undefined ? makeThread([]) : options.thread;
   const project = options.project === undefined ? makeProject() : options.project;
   const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) =>
@@ -231,7 +223,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
       Effect.provide(layerDependencies),
     );
-  return { commands, guideRequests, call, layerDependencies };
+  return { commands, call, layerDependencies };
 });
 
 describe("pull request toolkit handlers", () => {

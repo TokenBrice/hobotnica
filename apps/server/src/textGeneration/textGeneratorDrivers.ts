@@ -1,4 +1,4 @@
-import type { TextGeneratorKind, TextGeneratorModel } from "@hobotnica/contracts";
+import type { TextGeneratorKind } from "@hobotnica/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -48,18 +48,9 @@ export interface TextGeneratorDriver {
     model: string,
     prompt: string,
   ) => Effect.Effect<string, TextGeneratorDriverError, HttpClient.HttpClient>;
-  readonly listModels: (
-    connection: TextGeneratorConnection,
-  ) => Effect.Effect<
-    ReadonlyArray<TextGeneratorModel>,
-    TextGeneratorDriverError,
-    HttpClient.HttpClient
-  >;
 }
 
 const GENERATE_TIMEOUT = "2 minutes";
-const LIST_MODELS_TIMEOUT = "25 seconds";
-const MAX_MODEL_PAGES = 10;
 export const MAX_TEXT_GENERATOR_RESPONSE_BYTES = 8 * 1024 * 1024;
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
@@ -138,7 +129,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
 });
 
 const withTimeout =
-  (label: string, duration: typeof GENERATE_TIMEOUT | typeof LIST_MODELS_TIMEOUT) =>
+  (label: string, duration: typeof GENERATE_TIMEOUT) =>
   <A, R>(effect: Effect.Effect<A, TextGeneratorDriverError, R>) =>
     effect.pipe(
       Effect.timeoutOrElse({
@@ -150,14 +141,6 @@ const withTimeout =
       }),
     );
 
-const sortModels = (models: Iterable<TextGeneratorModel>) =>
-  [...models].sort((left, right) => left.id.localeCompare(right.id));
-
-const readModel = (entry: { readonly id: string; readonly name?: string | undefined }) => {
-  const id = entry.id.trim();
-  return id ? { id, name: entry.name?.trim() || id } : undefined;
-};
-
 const ChatCompletion = Schema.Struct({
   choices: Schema.Array(
     Schema.Struct({
@@ -166,10 +149,6 @@ const ChatCompletion = Schema.Struct({
     }),
   ),
 });
-const OpenAIModelList = Schema.Struct({
-  data: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) })),
-});
-
 const openAICompatible: TextGeneratorDriver = {
   kind: "openaiCompatible",
   generate: (connection, model, prompt) => {
@@ -194,15 +173,6 @@ const openAICompatible: TextGeneratorDriver = {
       withTimeout(label, GENERATE_TIMEOUT),
     );
   },
-  listModels: (connection) => {
-    const { label } = connection;
-    let request = HttpClientRequest.get(endpoint(connection, "/models"));
-    if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(label, request, OpenAIModelList).pipe(
-      Effect.map((list) => sortModels(list.data.flatMap((entry) => readModel(entry) ?? []))),
-      withTimeout(label, LIST_MODELS_TIMEOUT),
-    );
-  },
 };
 
 const ANTHROPIC_VERSION = "2023-06-01";
@@ -212,14 +182,6 @@ const AnthropicMessage = Schema.Struct({
     Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }),
   ),
 });
-const AnthropicModelPage = Schema.Struct({
-  data: Schema.Array(
-    Schema.Struct({ id: Schema.String, display_name: Schema.optional(Schema.String) }),
-  ),
-  has_more: Schema.optional(Schema.Boolean),
-  last_id: Schema.optional(Schema.NullOr(Schema.String)),
-});
-
 const anthropicRequest = (request: HttpClientRequest.HttpClientRequest, apiKey: string) =>
   request.pipe(
     HttpClientRequest.setHeader("x-api-key", apiKey),
@@ -258,32 +220,6 @@ const anthropic: TextGeneratorDriver = {
       withTimeout(label, GENERATE_TIMEOUT),
     );
   },
-  listModels: Effect.fn("TextGenerator.anthropic.listModels")(
-    function* (connection) {
-      const { label } = connection;
-      const models = new Map<string, TextGeneratorModel>();
-      let after: string | undefined;
-      for (let page = 0; page < MAX_MODEL_PAGES; page++) {
-        let request = HttpClientRequest.get(endpoint(connection, "/models")).pipe(
-          HttpClientRequest.setUrlParam("limit", "1000"),
-        );
-        if (after) request = HttpClientRequest.setUrlParam(request, "after_id", after);
-        const result = yield* sendJson(
-          label,
-          anthropicRequest(request, connection.apiKey),
-          AnthropicModelPage,
-        );
-        for (const entry of result.data) {
-          const model = readModel({ id: entry.id, name: entry.display_name });
-          if (model) models.set(model.id, model);
-        }
-        if (!result.has_more || !result.last_id || result.last_id === after) break;
-        after = result.last_id;
-      }
-      return sortModels(models.values());
-    },
-    (effect, connection) => effect.pipe(withTimeout(connection.label, LIST_MODELS_TIMEOUT)),
-  ),
 };
 
 export const TEXT_GENERATOR_DRIVERS: Readonly<Record<TextGeneratorKind, TextGeneratorDriver>> = {

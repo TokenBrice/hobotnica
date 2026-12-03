@@ -31,7 +31,6 @@ import * as ServerConfig from "./config.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
-import * as Keybindings from "./keybindings.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -101,7 +100,6 @@ it.effect.each([
         startupPresentation: "browser",
         autoBootstrapProjectFromCwd: true,
       }),
-      Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
       Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
         recover: Effect.succeed(recovery),
         prepareForShutdown: Effect.void,
@@ -403,7 +401,6 @@ const headlessDependencies = (input: {
         serviceManaged: input.serviceManaged,
         autoBootstrapProjectFromCwd: false,
       }),
-      Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
       Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
         recover: input.recover ?? Effect.succeed(emptyRecovery),
         prepareForShutdown: Effect.void,

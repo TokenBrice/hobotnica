@@ -30,8 +30,8 @@ through the user unit's startup hooks.
   events, vacuuming `statev2.sqlite`, rebuilding both search index families (message search and
   the extended activity and subagent indexes, marked dirty before `VACUUM` can renumber rowids),
   and checkpointing the WAL. See [persistence](./09_persistence-migrations.md#full-text-search-indexes). If
-  reclaim was requested before shutdown, the CLI runs it in `Effect.ensuring` once the server closes
-  its SQLite handle.
+  an earlier version's Settings left a reclaim request (`reclaim-requested` beside the database), the
+  CLI runs it in `Effect.ensuring` once the server closes its SQLite handle.
 
 ## Provider workers across restarts
 

@@ -54,7 +54,6 @@ import {
   RUNTIME_MODE_OPTIONS,
   type CanonicalProviderKey,
 } from "../state/providerOptions.ts";
-import { deriveSettingsPath } from "../state/settingsPath.ts";
 import { reasoningDescriptorFor } from "../state/teamRosters.ts";
 import { readViewportWidth } from "../state/workspaceLayout.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
@@ -2218,7 +2217,7 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
   const autoSettleDaysValue = autoSettleDaysDraft ?? savedAutoSettleDays;
   const baseDirDirty = baseDirValue.trim() !== savedBaseDir.trim();
   const autoSettleDirty = autoSettleDaysValue.trim() !== savedAutoSettleDays.trim();
-  const settingsPath = deriveSettingsPath(serverConfig?.keybindingsConfigPath);
+  const settingsPath = serverConfig?.settingsPath ?? null;
 
   const runSettingsPatch = async (
     fieldKey: string,
@@ -2853,27 +2852,7 @@ function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps) {
   );
 }
 
-interface KeybindingsTabProps {
-  readonly onActionError: (message: string | null) => void;
-}
-
-function KeybindingsTab({ onActionError }: KeybindingsTabProps) {
-  const serverConfig = useCockpitStore((state) => state.serverConfig.config);
-  const serverConfigIssues = useCockpitStore((state) => state.serverConfig.issues);
-  const openInEditor = useCockpitStore((state) => state.openInEditor);
-
-  const keybindingsPath = serverConfig?.keybindingsConfigPath?.trim() || null;
-  const issues = serverConfigIssues.length > 0 ? serverConfigIssues : (serverConfig?.issues ?? []);
-
-  const handleOpenKeybindings = () => {
-    if (!keybindingsPath) return;
-    onActionError(null);
-    const editor = resolvePreferredEditor(serverConfig?.availableEditors);
-    void openInEditor({ editor, cwd: keybindingsPath }).catch((error: unknown) => {
-      onActionError(errorMessageOf(error));
-    });
-  };
-
+function KeybindingsTab() {
   return (
     <div className="space-y-4 text-xs">
       <p className="text-2xs text-[var(--ink-secondary)]">
@@ -2900,44 +2879,6 @@ function KeybindingsTab({ onActionError }: KeybindingsTabProps) {
             ))}
           </tbody>
         </table>
-      </div>
-
-      {issues.length > 0 ? (
-        <section className="space-y-1.5 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] p-3.5">
-          <div className="flex items-center gap-1.5 font-medium text-[var(--status-needs-you)]">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span>Keybindings configuration issues ({issues.length})</span>
-          </div>
-          <ul className="space-y-1 text-2xs text-[var(--ink-secondary)]">
-            {issues.map((issue) => (
-              <li
-                key={`${issue.kind}:${issue.kind === "keybindings.invalid-entry" ? issue.index : "root"}:${issue.message}`}
-                className="font-mono text-2xs"
-              >
-                [{issue.kind}
-                {issue.kind === "keybindings.invalid-entry" ? ` #${issue.index}` : ""}]{" "}
-                {issue.message}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">
-        <button
-          type="button"
-          disabled={keybindingsPath === null}
-          onClick={handleOpenKeybindings}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <FileCode2 className="h-3.5 w-3.5" />
-          Open keybindings.json
-        </button>
-        {keybindingsPath ? (
-          <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-            {keybindingsPath}
-          </span>
-        ) : null}
       </div>
     </div>
   );
@@ -3471,7 +3412,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
               <GeneralTab onActionError={setActionError} focusIntegrations={tab === "bridge"} />
             ) : null}
             {activeTab === "teams" ? <TeamsSettingsTab onActionError={setActionError} /> : null}
-            {activeTab === "keybindings" ? <KeybindingsTab onActionError={setActionError} /> : null}
+            {activeTab === "keybindings" ? <KeybindingsTab /> : null}
           </div>
         </div>
       </div>

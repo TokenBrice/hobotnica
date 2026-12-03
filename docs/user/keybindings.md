@@ -2,7 +2,7 @@
 
 Hobotnica's Cockpit binds global keyboard shortcuts to physical key positions (`event.code` for digits and symbols, layout-aware letters), keeping navigation chords consistent across QWERTY, AZERTY, and other keyboard layouts.
 
-Open **Settings → Keybindings** (`Ctrl+,`) anytime to view the shortcut reference and open `userdata/keybindings.json` in your editor.
+Open **Settings → Keybindings** (`Ctrl+,`) anytime to view the shortcut reference.
 
 > Note: On macOS, `Cmd` works wherever `Ctrl` is listed below.
 
@@ -45,14 +45,6 @@ When running inside the native Wayland Tauri v2 shell (`apps/desktop`), addition
 - **DevTools**: `F12` or `Ctrl+Shift+I` toggles WebKitGTK developer tools when launched with `HOBOTNICA_DESKTOP_DEVTOOLS=1`.
 - **Guarded browser shortcuts**: `Ctrl+W`, `Ctrl+R`, `Alt+Left`, and `Alt+Right` are blocked to prevent accidental window closes, reloads, or history navigation (`Ctrl+Shift+R` remains available).
 
-## Server `keybindings.json`
+## Custom keybindings
 
-Cockpit shortcuts above are currently fixed in-app. The server also reads and validates `<hobotnica-home>/userdata/keybindings.json` (accessible via **Open keybindings.json** in **Settings → Keybindings**) and surfaces any validation errors directly in the Keybindings settings tab.
-
-Each rule in `keybindings.json` is an object with `key`, `command`, and an optional `when` expression:
-
-```json
-[{ "key": "mod+k", "command": "commandPalette.toggle" }]
-```
-
-Invalid entries are ignored while valid rules remain active.
+Cockpit shortcuts are fixed in-app and cannot be remapped. Hobotnica no longer reads `<hobotnica-home>/userdata/keybindings.json`; an existing file is left in place and ignored.

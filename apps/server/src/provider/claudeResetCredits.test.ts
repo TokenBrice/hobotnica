@@ -4,7 +4,6 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse, UrlParams } from "effect/http";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -169,93 +168,6 @@ effectIt.layer(NodeServices.layer)("readClaudeResetCredits", (it) => {
         Effect.provideService(HttpClient.HttpClient, respond(429, {})),
       );
       expect([darwin, limited]).toEqual([undefined, undefined]);
-    }),
-  );
-});
-
-const ClaimBody = Schema.fromJsonString(
-  Schema.Struct({ program: Schema.String, grant_id: Schema.String, request_id: Schema.String }),
-);
-const decodeClaimBody = Schema.decodeEffect(ClaimBody);
-
-const consume = (client: HttpClient.HttpClient, ids = { grantId: "grant_a", requestId: "r-1" }) =>
-  Effect.gen(function* () {
-    const login = yield* writeLogin;
-    return yield* ClaudeResetCredits.consumeClaudeResetCredit({
-      ...login,
-      version: "2.1.0",
-      ...ids,
-    }).pipe(
-      Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(HttpClient.HttpClient, client),
-      Effect.result,
-    );
-  });
-
-effectIt.layer(NodeServices.layer)("consumeClaudeResetCredit", (it) => {
-  it.effect("claims the grant for the organization", () =>
-    Effect.gen(function* () {
-      const client = HttpClient.make((request) =>
-        Effect.gen(function* () {
-          expect(request.method).toBe("POST");
-          expect(request.url).toBe(
-            "https://api.anthropic.com/api/organizations/org-1/reset_rate_limits",
-          );
-          expect(request.headers.authorization).toBe("Bearer oauth-token");
-          const body =
-            request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-          expect(yield* decodeClaimBody(body)).toEqual({
-            program: "cedar_ember",
-            grant_id: "grant_a",
-            request_id: "r-1",
-          });
-          return HttpClientResponse.fromWeb(request, Response.json({ result: "reset" }));
-        }).pipe(Effect.orDie),
-      );
-      expect(yield* consume(client)).toMatchObject({ _tag: "Success", success: "reset" });
-    }),
-  );
-
-  it.effect("maps each answer to an outcome or a failure", () =>
-    Effect.gen(function* () {
-      for (const [result, outcome] of [
-        ["not_limited", "nothingToReset"],
-        ["already_used", "alreadyRedeemed"],
-        ["ineligible", "noCredit"],
-      ] as const) {
-        expect(yield* consume(respond(200, { result }))).toMatchObject({ success: outcome });
-      }
-      for (const client of [
-        respond(200, { result: "cooldown" }),
-        respond(429, {}),
-        respond(401, {}),
-      ]) {
-        const result = yield* consume(client);
-        expect(result).toMatchObject({ _tag: "Failure" });
-        if (result._tag === "Failure") {
-          expect(ClaudeResetCredits.isSettledClaudeResetCreditFailure(result.failure)).toBe(true);
-        }
-      }
-      for (const client of [respond(500, {}), respond(200, { result: "unavailable" })]) {
-        const unanswered = yield* consume(client);
-        expect(unanswered).toMatchObject({ _tag: "Failure" });
-        if (unanswered._tag === "Failure") {
-          expect(ClaudeResetCredits.isSettledClaudeResetCreditFailure(unanswered.failure)).toBe(
-            false,
-          );
-        }
-      }
-    }),
-  );
-
-  it.effect("refuses malformed ids without sending anything", () =>
-    Effect.gen(function* () {
-      for (const ids of [
-        { grantId: "Bad Grant", requestId: "r-1" },
-        { grantId: "grant_a", requestId: "has space" },
-      ]) {
-        expect(yield* consume(refuseRequests, ids)).toMatchObject({ _tag: "Failure" });
-      }
     }),
   );
 });

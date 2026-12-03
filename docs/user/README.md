@@ -59,7 +59,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 - [Settings and project overrides](./project-settings.md) — Cockpit settings tabs, removing projects, `settings.json`, worktree cleanup, and auto-settlement.
 - [Project configuration (`hobotnica.json`) and actions](./hobotnica-json.md) — Checked-in repo config (`hobotnica.json`, with `t3.json` fallback), scripts, and schema reference.
 - [Text generation models](./text-generation.md) — Fast API models for thread titles, commit messages, and PR descriptions.
-- [Keybindings](./keybindings.md) — Physical-key (`event.code`) Cockpit shortcuts and `keybindings.json`.
+- [Keybindings](./keybindings.md) — Physical-key (`event.code`) Cockpit shortcuts.
 - [Usage and quotas](./usage.md) — Quota micro-bars, usage-limit recovery, and automatic quota failover.
 
 ### Providers

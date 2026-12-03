@@ -15,8 +15,6 @@ catalog:
   "@effect/platform-node": 4.1.5
   "@effect/platform-node-shared": 4.1.5
   "@effect/vitest": 4.1.5
-  "@noble/curves": 2.4.0
-  "@noble/hashes": 1.8.0
   "@pierre/highlights": 0.5.2
   "@tailwindcss/node": 4.3.5
   "@tailwindcss/oxide": 4.3.5
@@ -51,8 +49,6 @@ catalog:
 
 overrides:
   "@exodus/bytes": 1.15.1
-  mdast-util-math: 3.0.0
-  micromark-extension-llm-math: 3.1.0
   micromark: 4.0.2
   mdast-util-to-hast: 13.2.1
   "@exodus/bytes>@noble/hashes": "1.8.0"
@@ -68,7 +64,6 @@ overrides:
   "@effect/platform-node-shared": "catalog:"
   "@effect/vitest": "catalog:"
   "@effect/vitest>vitest": "-"
-  "remark-math>micromark-extension-math": npm:micromark-extension-llm-math@3.1.0
   micromark-extension-gfm-table: 2.1.1
   "@tailwindcss/node": "catalog:"
   "@tailwindcss/oxide": "catalog:"
@@ -91,8 +86,6 @@ packageExtensions:
 
 patchedDependencies:
   "@exodus/bytes@1.15.1": patches/@exodus__bytes@1.15.1.patch
-  mdast-util-math@3.0.0: patches/mdast-util-math@3.0.0.patch
-  micromark-extension-llm-math@3.1.0: patches/micromark-extension-llm-math@3.1.0.patch
   micromark-extension-gfm-table@2.1.1: patches/micromark-extension-gfm-table@2.1.1.patch
   micromark@4.0.2: patches/micromark@4.0.2.patch
   mdast-util-to-hast@13.2.1: patches/mdast-util-to-hast@13.2.1.patch

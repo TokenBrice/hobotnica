@@ -38,7 +38,6 @@ import {
 import { handleModalFocusTrap } from "./modalFocusTrap.ts";
 import { pickDefaultModelSelection } from "./modelSelection.ts";
 import { resolveEffectiveDefaultRuntimeMode } from "./providerOptions.ts";
-import { deriveSettingsPath } from "./settingsPath.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
@@ -427,9 +426,6 @@ describe("cockpitHelpers", () => {
       kind: "external",
       url: "https://example.com",
     });
-    expect(deriveSettingsPath("/home/user/.hobotnica/userdata/keybindings.json")).toBe(
-      "/home/user/.hobotnica/userdata/settings.json",
-    );
   });
 
   it("orders inbox actions globally, deduplicates summaries, and appends legacy and capped overflow", () => {

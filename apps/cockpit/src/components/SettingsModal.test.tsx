@@ -157,9 +157,7 @@ function makeServerConfig(
       sessionCookieName: "hobotnica_session_13873",
     },
     cwd: "/home/dev/git/hobotnica",
-    keybindingsConfigPath: "/home/dev/.hobotnica/userdata/keybindings.json",
-    keybindings: [],
-    issues: [],
+    settingsPath: "/home/dev/.hobotnica/userdata/settings.json",
     providers,
     availableEditors: ["vscode", "file-manager"],
     observability: {
@@ -1315,21 +1313,13 @@ describe("SettingsModal", () => {
     expect(refreshProviders).toHaveBeenCalledWith({ fresh: true, refreshModels: true });
   });
 
-  it("opens settings.json and keybindings.json in editor and surfaces keybinding issues", async () => {
+  it("opens settings.json in editor and keeps the keybindings tab read-only", async () => {
     const settings = makeSettings();
     const openInEditor = vi.fn().mockResolvedValue(undefined);
     useCockpitStore.setState({
       providers: [],
       settings,
-      serverConfig: makeServerConfigState(settings, [], {
-        issues: [
-          {
-            kind: "keybindings.invalid-entry",
-            index: 2,
-            message: "Unknown command 'foo.bar'",
-          },
-        ],
-      }),
+      serverConfig: makeServerConfigState(settings, []),
       openInEditor,
     });
 
@@ -1350,15 +1340,8 @@ describe("SettingsModal", () => {
       root.render(<SettingsModal open tab="keybindings" onTabChange={vi.fn()} onClose={vi.fn()} />);
     });
 
-    expect(container.textContent).toContain("Unknown command 'foo.bar'");
-    const openKeybindingsBtn = findButtonByText(container, "Open keybindings.json")!;
-    await act(async () => {
-      openKeybindingsBtn.click();
-    });
-    expect(openInEditor).toHaveBeenCalledWith({
-      editor: "vscode",
-      cwd: "/home/dev/.hobotnica/userdata/keybindings.json",
-    });
+    expect(container.querySelector("table")).not.toBeNull();
+    expect(container.textContent).not.toContain("keybindings.json");
   });
 
   it("closes on capture-phase Escape without bubbling and restores focus to the previously focused element", () => {

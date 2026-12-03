@@ -16,12 +16,6 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import {
-  KeybindingCommand,
-  KeybindingValue,
-  KeybindingWhen,
-  ResolvedKeybindingsConfig,
-} from "./keybindings.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ManagedPolicySummary } from "./managedPolicy.ts";
 import { ModelCapabilities, ProviderOptionDescriptor } from "./model.ts";
@@ -31,25 +25,6 @@ import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./provider
 import { ServerSettings } from "./settings.ts";
 
 const DesktopUpdateChannelSchema = Schema.Literals(["latest", "nightly"]);
-
-const KeybindingsMalformedConfigIssue = Schema.Struct({
-  kind: Schema.Literal("keybindings.malformed-config"),
-  message: TrimmedNonEmptyString,
-});
-
-const KeybindingsInvalidEntryIssue = Schema.Struct({
-  kind: Schema.Literal("keybindings.invalid-entry"),
-  message: TrimmedNonEmptyString,
-  index: Schema.Number,
-});
-
-export const ServerConfigIssue = Schema.Union([
-  KeybindingsMalformedConfigIssue,
-  KeybindingsInvalidEntryIssue,
-]);
-export type ServerConfigIssue = typeof ServerConfigIssue.Type;
-
-const ServerConfigIssues = ForwardCompatibleArray(ServerConfigIssue);
 
 export const ServerProviderState = Schema.Literals(["ready", "warning", "error", "disabled"]);
 export type ServerProviderState = typeof ServerProviderState.Type;
@@ -773,9 +748,8 @@ export const ServerConfig = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   /** The machine's own name, which file URIs from its shells may carry. Older servers omit it. */
   hostname: Schema.optionalKey(Schema.String),
-  keybindingsConfigPath: TrimmedNonEmptyString,
-  keybindings: ResolvedKeybindingsConfig,
-  issues: ServerConfigIssues,
+  /** Where the host keeps `settings.json`. Older servers omit it. */
+  settingsPath: Schema.optionalKey(TrimmedNonEmptyString),
   providers: ServerProviders,
   availableEditors: ForwardCompatibleArray(EditorId),
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),
@@ -821,46 +795,6 @@ export function resolveEnvironmentMachineKind(
   return config?.settings?.environmentIcon ?? config?.environment.platform.machine ?? "server";
 }
 
-const ServerUpsertKeybindingReplaceTarget = Schema.Struct({
-  key: KeybindingValue,
-  command: KeybindingCommand,
-  when: Schema.optional(KeybindingWhen),
-});
-
-export const ServerUpsertKeybindingInput = Schema.Struct({
-  key: KeybindingValue,
-  command: KeybindingCommand,
-  when: Schema.optional(KeybindingWhen),
-  replace: Schema.optional(ServerUpsertKeybindingReplaceTarget),
-});
-export type ServerUpsertKeybindingInput = typeof ServerUpsertKeybindingInput.Type;
-
-export const ServerRemoveKeybindingInput = ServerUpsertKeybindingReplaceTarget;
-export type ServerRemoveKeybindingInput = typeof ServerRemoveKeybindingInput.Type;
-
-export const ServerUpsertKeybindingResult = Schema.Struct({
-  keybindings: ResolvedKeybindingsConfig,
-  issues: ServerConfigIssues,
-});
-export type ServerUpsertKeybindingResult = typeof ServerUpsertKeybindingResult.Type;
-
-export const ServerRemoveKeybindingResult = ServerUpsertKeybindingResult;
-export type ServerRemoveKeybindingResult = typeof ServerRemoveKeybindingResult.Type;
-
-export const ServerConfigUpdatedPayload = Schema.Struct({
-  issues: ServerConfigIssues,
-  providers: ServerProviders,
-  settings: Schema.optional(ServerSettings),
-});
-export type ServerConfigUpdatedPayload = typeof ServerConfigUpdatedPayload.Type;
-
-export const ServerConfigKeybindingsUpdatedPayload = Schema.Struct({
-  keybindings: ResolvedKeybindingsConfig,
-  issues: ServerConfigIssues,
-});
-export type ServerConfigKeybindingsUpdatedPayload =
-  typeof ServerConfigKeybindingsUpdatedPayload.Type;
-
 export const ServerConfigProviderStatusesPayload = Schema.Struct({
   providers: ServerProviders,
 });
@@ -884,14 +818,6 @@ export const ServerConfigStreamSnapshotEvent = Schema.Struct({
   config: ServerConfig,
 });
 export type ServerConfigStreamSnapshotEvent = typeof ServerConfigStreamSnapshotEvent.Type;
-
-export const ServerConfigStreamKeybindingsUpdatedEvent = Schema.Struct({
-  version: Schema.Literal(1),
-  type: Schema.Literal("keybindingsUpdated"),
-  payload: ServerConfigKeybindingsUpdatedPayload,
-});
-export type ServerConfigStreamKeybindingsUpdatedEvent =
-  typeof ServerConfigStreamKeybindingsUpdatedEvent.Type;
 
 export const ServerConfigStreamProviderStatusesEvent = Schema.Struct({
   version: Schema.Literal(1),
@@ -947,7 +873,6 @@ export type ServerConfigStreamUsageLimitSourcesUpdatedEvent =
 
 export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSnapshotEvent,
-  ServerConfigStreamKeybindingsUpdatedEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamProviderStatusDeltasEvent,
   ServerConfigStreamSettingsUpdatedEvent,

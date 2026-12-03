@@ -84,7 +84,6 @@ import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
-import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import { PersistenceDecodeError } from "./persistence/Errors.ts";
@@ -293,8 +292,6 @@ export const withLateConfigDiscovery = <E, R>(
             };
             return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
-          case "keybindingsUpdated":
-            return [{ ...current, ...event.payload }, [event]];
           case "providerStatuses":
             return [{ ...current, providers: event.payload.providers }, [event]];
           case "settingsUpdated":
@@ -1303,7 +1300,6 @@ export const layerWsRpc = (
         yield* Effect.serviceOption(SourceControlRepositoryService.SourceControlRepositoryService),
       );
       const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
-      const keybindings = yield* Keybindings.Keybindings;
       const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
       const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
       const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
@@ -1334,7 +1330,6 @@ export const layerWsRpc = (
         readonly catalogsPerCwd?: ReadonlySet<string>;
         readonly catalogDigests?: boolean;
       }) {
-        const keybindingsConfig = yield* keybindings.loadConfigState;
         const currentProviders = yield* providerRegistry.getProviders;
         const commandProviders = options.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, [])
@@ -1366,9 +1361,7 @@ export const layerWsRpc = (
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
-          keybindingsConfigPath: config.keybindingsConfigPath,
-          keybindings: keybindingsConfig.keybindings,
-          issues: keybindingsConfig.issues,
+          settingsPath: config.settingsPath,
           providers,
           ...discovery,
           observability: {
@@ -2318,7 +2311,6 @@ export const layerWsRpc = (
                   : Effect.succeed(new Set<string>());
               const catalogDigests = input.providerCatalogDigests === true;
               // Buffer changes through discovery and the initial snapshot's send.
-              const keybindingsChanges = yield* keybindings.subscribeChanges;
               const settingsChanges = yield* serverSettings.subscribeChanges;
               const providerChanges = yield* providerRegistry.subscribeChanges;
               const config = yield* loadServerConfig({
@@ -2328,16 +2320,6 @@ export const layerWsRpc = (
                 catalogsPerCwd: yield* currentCatalogsPerCwd,
                 catalogDigests,
               });
-              const keybindingsUpdates = keybindingsChanges.pipe(
-                Stream.map((event) => ({
-                  version: 1 as const,
-                  type: "keybindingsUpdated" as const,
-                  payload: {
-                    keybindings: event.keybindings,
-                    issues: event.issues,
-                  },
-                })),
-              );
               const dedupeProviderStatuses = (updates: Stream.Stream<typeof config.providers>) =>
                 Stream.concat(rpcInitialItems([config.providers]), updates).pipe(
                   Stream.changesWith(
@@ -2383,10 +2365,7 @@ export const layerWsRpc = (
                 })),
               );
 
-              const liveUpdates = Stream.merge(
-                keybindingsUpdates,
-                Stream.merge(providerStatuses, settingsUpdates),
-              );
+              const liveUpdates = Stream.merge(providerStatuses, settingsUpdates);
 
               const releases =
                 drain === undefined

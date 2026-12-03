@@ -4,7 +4,6 @@ import {
   type ThemeAppearance,
   type ThemeColors,
 } from "./themePalettes.ts";
-import { EVENT_CODE_SHORTCUT_KEYS } from "./keybindings.ts";
 
 export const HTML_RENDER_TOOL_NAME = "html_render";
 const HTML_RENDER_MIN_HEIGHT = 80;
@@ -224,6 +223,30 @@ const OPEN_LINK_METHOD = "ui/open-link";
 const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
 // Custom bridge forwards app shortcuts because focused frames otherwise capture them.
 const SHORTCUTS_METHOD = "hobotnica/notifications/shortcuts";
+// Physical punctuation and digit keys, so guest shortcuts match across keyboard layouts.
+const EVENT_CODE_SHORTCUT_KEYS: Readonly<Record<string, string>> = {
+  Backquote: "`",
+  Backslash: "\\",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Comma: ",",
+  Digit0: "0",
+  Digit1: "1",
+  Digit2: "2",
+  Digit3: "3",
+  Digit4: "4",
+  Digit5: "5",
+  Digit6: "6",
+  Digit7: "7",
+  Digit8: "8",
+  Digit9: "9",
+  Equal: "=",
+  Minus: "-",
+  Period: ".",
+  Quote: "'",
+  Semicolon: ";",
+  Slash: "/",
+};
 const KEY_DOWN_METHOD = "hobotnica/notifications/keydown";
 const OPEN_IMAGE_METHOD = "hobotnica/notifications/open-image";
 const BOARD_METHOD_PREFIX = "hobotnica/notifications/board-";

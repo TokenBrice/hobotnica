@@ -3,7 +3,6 @@ import type {
   ChatAttachment,
   ModelSelection,
   ProjectId,
-  PullRequestReviewGuide,
   TextGenerationError,
 } from "@hobotnica/contracts";
 import type * as Effect from "effect/Effect";
@@ -79,50 +78,7 @@ export interface ThreadTitleGenerationResult {
   needsRefinement?: boolean | undefined;
 }
 
-export interface ReviewGuideStackLayer {
-  readonly number: number;
-  readonly title: string | null;
-  readonly headSha: string | null;
-  readonly state: "open" | "closed" | "merged";
-}
-
-export interface ReviewGuideGenerationInput {
-  /** A scratch checkout of the pull request's head. */
-  cwd: string;
-  /** The project folder the checkout was made from; the user's own relative paths resolve here. */
-  projectCwd: string;
-  number: number;
-  title: string;
-  description: string;
-  baseBranch: string;
-  baseCommit: string;
-  settledReview: string;
-  instructions?: string | undefined;
-  stack?: ReadonlyArray<ReviewGuideStackLayer> | undefined;
-  modelSelection: ModelSelection;
-  projectId?: ProjectId | null | undefined;
-}
-
-export type ReviewGuideGenerationResult = Omit<
-  PullRequestReviewGuide,
-  "headSha" | "generatedAt" | "modelSelection"
->;
-
-export interface TranscriptionPostProcessingInput {
-  cwd: string;
-  prompt: string;
-  modelSelection: ModelSelection;
-}
-
-export interface TranscriptionPostProcessingResult {
-  transcription: string;
-}
-
 export interface ProviderTextGeneration {
-  readonly generateTranscriptionPostProcessing: (
-    input: TranscriptionPostProcessingInput,
-  ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;
-
   readonly generateCommitMessage: (
     input: CommitMessageGenerationInput,
   ) => Effect.Effect<CommitMessageGenerationResult, TextGenerationError>;
@@ -138,8 +94,4 @@ export interface ProviderTextGeneration {
   readonly generateThreadTitle: (
     input: ThreadTitleGenerationInput,
   ) => Effect.Effect<ThreadTitleGenerationResult, TextGenerationError>;
-
-  readonly generateReviewGuide: (
-    input: ReviewGuideGenerationInput,
-  ) => Effect.Effect<ReviewGuideGenerationResult, TextGenerationError>;
 }

@@ -2,10 +2,10 @@ import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@hobotnica/contra
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 import { THREAD_LINK_PROTOCOL, THREAD_LINK_SCHEME } from "./mcpIdentity.ts";
 
 export { THREAD_LINK_PROTOCOL };
+const DEFAULT_HOSTED_APP_URL = "https://app.hobotnica.local";
 const V1_PREFIX = `${THREAD_LINK_SCHEME}v1/`;
 const V2_PREFIX = `${THREAD_LINK_SCHEME}v2/`;
 const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;

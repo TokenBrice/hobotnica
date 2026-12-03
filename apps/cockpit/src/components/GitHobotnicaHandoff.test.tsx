@@ -170,9 +170,7 @@ function seedServerConfig(availableEditors: WireServerConfig["availableEditors"]
           sessionCookieName: "hobotnica_session_13873",
         },
         cwd: "/repo/hobotnica",
-        keybindingsConfigPath: "/tmp/keybindings.json",
-        keybindings: [],
-        issues: [],
+        settingsPath: "/tmp/settings.json",
         providers: [],
         availableEditors,
         observability: {

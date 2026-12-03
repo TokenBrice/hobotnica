@@ -150,20 +150,6 @@ export class UsageLimitSourceError extends Schema.TaggedError<UsageLimitSourceEr
   }
 }
 
-export const ProviderConsumeResetCreditOutcome = Schema.Literals([
-  "reset",
-  "nothingToReset",
-  "noCredit",
-  "alreadyRedeemed",
-]);
-export type ProviderConsumeResetCreditOutcome = typeof ProviderConsumeResetCreditOutcome.Type;
-
-export const ProviderConsumeResetCreditResult = Schema.Struct({
-  outcome: ProviderConsumeResetCreditOutcome,
-  warning: Schema.optional(TrimmedNonEmptyString),
-});
-export type ProviderConsumeResetCreditResult = typeof ProviderConsumeResetCreditResult.Type;
-
 export const UsageLimitsReport = Schema.Struct({
   createdAt: IsoDateTime,
   accounts: Schema.Array(

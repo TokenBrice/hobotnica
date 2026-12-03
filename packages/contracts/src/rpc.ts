@@ -36,7 +36,6 @@ import {
   VcsListRefsResult,
   VcsRemoveWorktreeInput,
 } from "./git.ts";
-import { KeybindingsConfigError } from "./keybindings.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -550,7 +549,7 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
     providerStatusDeltas: Schema.optional(Schema.Boolean),
   }),
   success: ServerConfigStreamEvent,
-  error: Schema.Union([KeybindingsConfigError, ServerSettingsError, EnvironmentAuthorizationError]),
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
   stream: true,
 });
 

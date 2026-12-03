@@ -1,10 +1,5 @@
 // Context tags are runtime singletons; drivers need multiple instances.
 import type {
-  ProviderConsumeResetCreditOutcome,
-  AcpRegistryListSessionsResult,
-  AcpRegistryListProvidersResult,
-  AcpRegistryOperationError,
-  AcpRegistrySetProviderInput,
   ProviderDriverKind,
   ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
@@ -67,35 +62,9 @@ export interface ProviderInstance {
   readonly invalidateCaches?: Effect.Effect<void>;
   /** Moves a long-lived service onto a newly updated binary before its version is read back. */
   readonly afterUpdate?: Effect.Effect<void, ProviderDriverError>;
-  readonly consumeResetCredit?: (
-    creditId: string | undefined,
-  ) => Effect.Effect<ProviderConsumeResetCreditOutcome, ProviderDriverError>;
   readonly orchestrationAdapter: ProviderAdapter.ProviderAdapterV2["Service"];
   readonly textGeneration: ProviderTextGeneration;
   readonly auth?: ProviderAuthController;
-  readonly acpSessionManagement?: {
-    readonly listSessions: (input: {
-      readonly cwd: string;
-      readonly cursor?: string;
-    }) => Effect.Effect<AcpRegistryListSessionsResult, AcpRegistryOperationError>;
-    readonly logout: (cwd: string) => Effect.Effect<void, AcpRegistryOperationError>;
-    readonly deleteSession: (input: {
-      readonly cwd: string;
-      readonly sessionId: string;
-    }) => Effect.Effect<void, AcpRegistryOperationError>;
-    readonly listProviders: (
-      cwd: string,
-    ) => Effect.Effect<AcpRegistryListProvidersResult, AcpRegistryOperationError>;
-    readonly setProvider: (
-      input: Omit<AcpRegistrySetProviderInput, "instanceId" | "projectId"> & {
-        readonly cwd: string;
-      },
-    ) => Effect.Effect<void, AcpRegistryOperationError>;
-    readonly disableProvider: (input: {
-      readonly cwd: string;
-      readonly providerId: string;
-    }) => Effect.Effect<void, AcpRegistryOperationError>;
-  };
 }
 
 export interface ProviderContinuationIdentity {

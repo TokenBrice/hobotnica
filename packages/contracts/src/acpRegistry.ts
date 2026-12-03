@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { ProjectId, ThreadId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
+import { TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 import { ProviderOptionDescriptor } from "./model.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
@@ -118,130 +118,6 @@ export const AcpRegistryAcceptUrlAuthResult = Schema.Struct({
   accepted: Schema.Boolean,
 });
 export type AcpRegistryAcceptUrlAuthResult = typeof AcpRegistryAcceptUrlAuthResult.Type;
-
-const AcpRegistrySessionId = TrimmedNonEmptyString.check(Schema.isMaxLength(1_024));
-const AcpRegistrySessionPath = TrimmedNonEmptyString.check(Schema.isMaxLength(4_096));
-
-export const AcpRegistrySession = Schema.Struct({
-  sessionId: AcpRegistrySessionId,
-  cwd: AcpRegistrySessionPath,
-  additionalDirectories: Schema.Array(AcpRegistrySessionPath).check(Schema.isMaxLength(32)),
-  title: Schema.NullOr(Schema.String.check(Schema.isMaxLength(1_024))),
-  updatedAt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
-  importedThreadId: Schema.NullOr(ThreadId),
-  /** The imported thread still lacks the session's history, so importing again copies it. */
-  nativeHistoryPending: Schema.optionalKey(Schema.Boolean),
-});
-export type AcpRegistrySession = typeof AcpRegistrySession.Type;
-
-export const AcpRegistryListSessionsInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  projectId: ProjectId,
-  cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2_048))),
-});
-export type AcpRegistryListSessionsInput = typeof AcpRegistryListSessionsInput.Type;
-
-export const AcpRegistryListSessionsResult = Schema.Struct({
-  sessions: Schema.Array(AcpRegistrySession).check(Schema.isMaxLength(256)),
-  nextCursor: Schema.NullOr(Schema.String.check(Schema.isMaxLength(2_048))),
-  canLoad: Schema.Boolean,
-  canResume: Schema.Boolean,
-  canDelete: Schema.Boolean,
-});
-export type AcpRegistryListSessionsResult = typeof AcpRegistryListSessionsResult.Type;
-
-export const AcpRegistryImportSessionInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  projectId: ProjectId,
-  sessionId: AcpRegistrySessionId,
-  title: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(1_024)))),
-  updatedAt: Schema.optionalKey(
-    Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
-  ),
-});
-export type AcpRegistryImportSessionInput = typeof AcpRegistryImportSessionInput.Type;
-
-export const AcpRegistryImportSessionResult = Schema.Struct({
-  threadId: ThreadId,
-  imported: Schema.Boolean,
-});
-export type AcpRegistryImportSessionResult = typeof AcpRegistryImportSessionResult.Type;
-
-export const AcpRegistryDeleteSessionInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  projectId: ProjectId,
-  sessionId: AcpRegistrySessionId,
-});
-export type AcpRegistryDeleteSessionInput = typeof AcpRegistryDeleteSessionInput.Type;
-
-export const AcpRegistryDeleteSessionResult = Schema.Struct({ deleted: Schema.Literal(true) });
-export type AcpRegistryDeleteSessionResult = typeof AcpRegistryDeleteSessionResult.Type;
-
-const AcpRegistryProviderId = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
-const AcpRegistryProviderProtocol = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
-
-export const AcpRegistryConfigurableProvider = Schema.Struct({
-  providerId: AcpRegistryProviderId,
-  supported: Schema.Array(AcpRegistryProviderProtocol).check(Schema.isMaxLength(16)),
-  required: Schema.Boolean,
-  current: Schema.NullOr(
-    Schema.Struct({
-      apiType: AcpRegistryProviderProtocol,
-      baseUrl: AcpRegistryUrl,
-    }),
-  ),
-});
-export type AcpRegistryConfigurableProvider = typeof AcpRegistryConfigurableProvider.Type;
-
-export const AcpRegistryListProvidersInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  projectId: ProjectId,
-});
-export type AcpRegistryListProvidersInput = typeof AcpRegistryListProvidersInput.Type;
-
-export const AcpRegistryListProvidersResult = Schema.Struct({
-  providers: Schema.Array(AcpRegistryConfigurableProvider).check(Schema.isMaxLength(64)),
-});
-export type AcpRegistryListProvidersResult = typeof AcpRegistryListProvidersResult.Type;
-
-export const AcpRegistrySetProviderInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  projectId: ProjectId,
-  providerId: AcpRegistryProviderId,
-  apiType: AcpRegistryProviderProtocol,
-  baseUrl: AcpRegistryUrl,
-  // Write-only secrets. Provider list responses intentionally cannot carry headers.
-  headers: Schema.optionalKey(
-    Schema.Record(
-      TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
-      Schema.String.check(Schema.isMaxLength(8_192)),
-    ),
-  ),
-});
-export type AcpRegistrySetProviderInput = typeof AcpRegistrySetProviderInput.Type;
-
-export const AcpRegistrySetProviderResult = Schema.Struct({ configured: Schema.Literal(true) });
-export type AcpRegistrySetProviderResult = typeof AcpRegistrySetProviderResult.Type;
-
-export const AcpRegistryDisableProviderInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  projectId: ProjectId,
-  providerId: AcpRegistryProviderId,
-});
-export type AcpRegistryDisableProviderInput = typeof AcpRegistryDisableProviderInput.Type;
-
-export const AcpRegistryDisableProviderResult = Schema.Struct({ disabled: Schema.Literal(true) });
-export type AcpRegistryDisableProviderResult = typeof AcpRegistryDisableProviderResult.Type;
-
-export const AcpRegistryLogoutInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-});
-export type AcpRegistryLogoutInput = typeof AcpRegistryLogoutInput.Type;
-
-export const AcpRegistryLogoutResult = Schema.Struct({
-  loggedOut: Schema.Literal(true),
-});
-export type AcpRegistryLogoutResult = typeof AcpRegistryLogoutResult.Type;
 
 export const AcpRegistryProbeModel = Schema.Struct({
   id: AcpRegistryProbeText,

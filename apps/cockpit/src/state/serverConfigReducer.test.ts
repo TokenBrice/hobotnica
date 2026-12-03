@@ -63,9 +63,7 @@ function makeConfig(providers: ReadonlyArray<WireProviderStatus>): WireServerCon
       sessionCookieName: "hobotnica_session_13873",
     },
     cwd: "/workspace/hobotnica",
-    keybindingsConfigPath: "/home/dev/.hobotnica/keybindings.json",
-    keybindings: [],
-    issues: [],
+    settingsPath: "/home/dev/.hobotnica/settings.json",
     providers,
     availableEditors: ["vscode"],
     observability: {
@@ -80,7 +78,7 @@ function makeConfig(providers: ReadonlyArray<WireProviderStatus>): WireServerCon
 }
 
 describe("serverConfigReducer", () => {
-  it("folds snapshot, settingsUpdated, providerStatuses, and keybindingsUpdated", () => {
+  it("folds snapshot, settingsUpdated, and providerStatuses, and ignores unknown events", () => {
     const codex = makeProvider();
     const claude = makeProvider({
       instanceId: "claudeAgent",
@@ -117,15 +115,13 @@ describe("serverConfigReducer", () => {
     expect(state.providers[0]?.status).toBe("warning");
     expect(state.providers[0]?.message).toBe("Low quota");
 
-    state = applyServerConfigEvent(state, {
+    // Older servers still send `keybindingsUpdated`.
+    const legacyEvent = {
       version: 1,
       type: "keybindingsUpdated",
-      payload: {
-        keybindings: [],
-        issues: [{ kind: "keybindings.malformed-config", message: "Bad JSON" }],
-      },
-    });
-    expect(state.issues).toHaveLength(1);
+      payload: { keybindings: [], issues: [] },
+    } as unknown as Parameters<typeof applyServerConfigEvent>[1];
+    expect(applyServerConfigEvent(state, legacyEvent)).toBe(state);
   });
 
   it("merges providerStatusDeltas by instanceId without dropping untouched models, slashCommands, skills, or workspaceSnapshots", () => {

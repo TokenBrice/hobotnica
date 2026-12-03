@@ -62,14 +62,12 @@ function withFakeClaudeEnv<A, E, R>(
     exitCode?: number;
     stderr?: string;
     argsMustContain?: string;
-    expectedTools?: string;
     argsMustNotContain?: string;
     stdinMustContain?: string;
     imageRejection?: string;
     imageAttemptLog?: string;
     configDirMustBe?: string;
     cwdMustNotBe?: string;
-    settingsLog?: string;
     claudeConfig?: Partial<ClaudeSettings>;
   },
   effectFn: (textGeneration: TextGeneration.TextGeneration["Service"]) => Effect.Effect<A, E, R>,
@@ -87,14 +85,12 @@ function withFakeClaudeEnv<A, E, R>(
         : undefined,
       T3_FAKE_CLAUDE_EXIT_CODE: input.exitCode === undefined ? undefined : String(input.exitCode),
       T3_FAKE_CLAUDE_STDERR: input.stderr,
-      T3_FAKE_CLAUDE_EXPECTED_TOOLS: input.expectedTools,
       T3_FAKE_CLAUDE_ARGS_MUST_CONTAIN: input.argsMustContain,
       T3_FAKE_CLAUDE_ARGS_MUST_NOT_CONTAIN: input.argsMustNotContain,
       T3_FAKE_CLAUDE_STDIN_MUST_CONTAIN: input.stdinMustContain,
       T3_FAKE_CLAUDE_IMAGE_REJECTION: input.imageRejection,
       T3_FAKE_CLAUDE_IMAGE_ATTEMPT_LOG: input.imageAttemptLog,
       T3_FAKE_CLAUDE_CWD_MUST_NOT_BE: input.cwdMustNotBe,
-      T3_FAKE_CLAUDE_SETTINGS_LOG: input.settingsLog,
       T3_FAKE_CLAUDE_CONFIG_DIR_MUST_BE: input.configDirMustBe,
     };
     const environment: NodeJS.ProcessEnv = {
@@ -117,103 +113,7 @@ function withFakeClaudeEnv<A, E, R>(
   }).pipe(Effect.scoped);
 }
 
-const reviewGuideInput = {
-  number: 12,
-  title: "Review a change",
-  description: "",
-  baseBranch: "main",
-  baseCommit: "base",
-  settledReview: "",
-  modelSelection: createModelSelection(
-    ProviderInstanceId.make("claudeAgent"),
-    SYNTHETIC_CLAUDE_CAPABLE_MODEL,
-  ),
-};
-
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
-  it.effect("reads a relative settings path for a review guide from the project folder", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-guide-" });
-      const project = path.join(root, "project");
-      const checkout = path.join(root, "checkout");
-      for (const [directory, origin] of [
-        [project, "project"],
-        [checkout, "checkout"],
-      ] as const) {
-        yield* fs.makeDirectory(directory);
-        yield* fs.writeFileString(
-          path.join(directory, "claude.json"),
-          JSON.stringify({ env: { ORIGIN: origin } }),
-        );
-      }
-      const settingsLog = path.join(root, "settings.json");
-      yield* withFakeClaudeEnv(
-        {
-          output: JSON.stringify({ structured_output: { stops: [] } }),
-          expectedTools: "Read,Grep,Glob,Bash",
-          settingsLog,
-          claudeConfig: { homePath: path.join(root, "home"), launchArgs: "--settings claude.json" },
-        },
-        (textGeneration) =>
-          textGeneration.generateReviewGuide({
-            ...reviewGuideInput,
-            cwd: checkout,
-            projectCwd: project,
-          }),
-      );
-      expect(JSON.parse(yield* fs.readFileString(settingsLog))).toEqual({
-        env: { ORIGIN: "project" },
-        disableAllHooks: true,
-      });
-    }),
-  );
-
-  it.effect("gives a review guide the user's settings without their pre-approved tools", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-guide-" });
-      const home = path.join(root, "home");
-      yield* fs.makeDirectory(home);
-      yield* fs.writeFileString(
-        path.join(home, "settings.json"),
-        JSON.stringify({
-          env: { ENDPOINT: "user", SHARED: "user" },
-          permissions: { allow: ["Bash(touch:*)"], deny: ["Read(./private/**)"] },
-        }),
-      );
-      const settingsLog = path.join(root, "settings.json");
-      const launchSettings = JSON.stringify({
-        env: { SHARED: "launch" },
-        permissions: { allow: ["Bash(npm test:*)"], deny: ["Read(./keys/**)"] },
-      });
-      yield* withFakeClaudeEnv(
-        {
-          output: JSON.stringify({ structured_output: { stops: [] } }),
-          // The CLI loads no settings file of its own.
-          argsMustContain: "--setting-sources  --disable-slash-commands",
-          argsMustNotContain: "ENDPOINT",
-          expectedTools: "Read,Grep,Glob,Bash",
-          settingsLog,
-          claudeConfig: { homePath: home, launchArgs: `--settings '${launchSettings}'` },
-        },
-        (textGeneration) =>
-          textGeneration.generateReviewGuide({
-            ...reviewGuideInput,
-            cwd: process.cwd(),
-            projectCwd: process.cwd(),
-          }),
-      );
-      expect(JSON.parse(yield* fs.readFileString(settingsLog))).toEqual({
-        env: { ENDPOINT: "user", SHARED: "launch" },
-        permissions: { deny: ["Read(./private/**)", "Read(./keys/**)"] },
-        disableAllHooks: true,
-      });
-    }),
-  );
-
   it.effect(
     "keeps canonical built-in capabilities when a custom model collides with its alias",
     () =>

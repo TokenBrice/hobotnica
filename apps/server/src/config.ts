@@ -35,7 +35,6 @@ export type StartupPresentation = typeof StartupPresentation.Type;
 export interface ServerDerivedPaths {
   readonly stateDir: string;
   readonly dbPath: string;
-  readonly keybindingsConfigPath: string;
   readonly settingsPath: string;
   readonly environmentThemesDir: string;
   readonly providerStatusCacheDir: string;
@@ -153,7 +152,6 @@ export const deriveServerPaths = Effect.fn(function* (
   return {
     stateDir,
     dbPath,
-    keybindingsConfigPath: join(stateDir, "keybindings.json"),
     settingsPath: join(stateDir, "settings.json"),
     environmentThemesDir: join(stateDir, "themes"),
     providerStatusCacheDir,
@@ -182,7 +180,6 @@ export const ensureServerDirectories = Effect.fn(function* (derivedPaths: Server
     `${derivedPaths.dbPath}-wal`,
     `${derivedPaths.dbPath}-shm`,
     path.join(derivedPaths.stateDir, "server-owner.sqlite"),
-    path.dirname(derivedPaths.keybindingsConfigPath),
     path.dirname(derivedPaths.settingsPath),
     path.dirname(derivedPaths.serverRuntimeStatePath),
   ]);
@@ -204,7 +201,6 @@ export const ensureServerDirectories = Effect.fn(function* (derivedPaths: Server
       fs.makeDirectory(derivedPaths.terminalLogsDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.attachmentsDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.worktreesDir, { recursive: true }),
-      fs.makeDirectory(path.dirname(derivedPaths.keybindingsConfigPath), { recursive: true }),
       fs.makeDirectory(path.dirname(derivedPaths.settingsPath), { recursive: true }),
       fs.makeDirectory(derivedPaths.providerStatusCacheDir, { recursive: true }),
       fs.makeDirectory(path.dirname(derivedPaths.serverRuntimeStatePath), { recursive: true }),

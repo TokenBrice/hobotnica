@@ -284,13 +284,6 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       protect("generateBranchName", nativeGeneration.generateBranchName(value)),
     generateThreadTitle: (value) =>
       protect("generateThreadTitle", nativeGeneration.generateThreadTitle(value)),
-    generateReviewGuide: (value) =>
-      protect("generateReviewGuide", nativeGeneration.generateReviewGuide(value)),
-    generateTranscriptionPostProcessing: (value) =>
-      protect(
-        "generateTranscriptionPostProcessing",
-        nativeGeneration.generateTranscriptionPostProcessing(value),
-      ),
   };
   return {
     instanceId,

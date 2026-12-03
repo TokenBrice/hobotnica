@@ -14,7 +14,6 @@ import type {
   ServerSettings,
   ServerSettingsError,
   WorktreeCleanupRules,
-  StorageCleanupReport,
   ThreadId,
 } from "@hobotnica/contracts";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
@@ -109,11 +108,8 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<WorktreeDirectoryRea
 const DAY_MS = 86_400_000;
 // Give settle scripts time to open terminals that protect the worktree.
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
-// Worktree creation can precede its thread row, including review-guide checkouts.
-const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const REPORT_ENTRY_LIMIT = 200;
 const isGitCommandError = Schema.is(GitCommandError);
 const errorCode = (error: PlatformError) =>
   error.cause instanceof Error && "code" in error.cause ? error.cause.code : undefined;
@@ -313,14 +309,18 @@ export function storageCleanupPullRequestMerged(
 export class StorageCleanup extends Context.Service<
   StorageCleanup,
   {
-    readonly runNow: Effect.Effect<StorageCleanupReport, ServerSettingsError>;
-    readonly latestReport: Effect.Effect<StorageCleanupReport | null>;
-    readonly reports: Stream.Stream<StorageCleanupReport | null>;
     readonly drain: Effect.Effect<void>;
   }
 >()("hobotnica/storageCleanup") {}
 
-const make = Effect.gen(function* () {
+interface SweepResult {
+  readonly entries: ReadonlyArray<StorageCleanupReportEntry>;
+  readonly counts: Record<StorageCleanupReportEntry["outcome"], number>;
+  readonly bytesFreed: number;
+}
+
+/** The layer's constructor; tests also read its sweeps' decisions. */
+export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* Settings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -346,7 +346,6 @@ const make = Effect.gen(function* () {
       ),
     );
   const taskFolders = yield* TaskFolders.TaskFolders;
-  const orphanSizes = new Map<string, number | null>();
 
   const isWindows = yield* HostProcess.isWindows;
   const pathKey = (target: string) => {
@@ -553,175 +552,6 @@ const make = Effect.gen(function* () {
       if (contains(realPath)) return true;
     }
     return false;
-  });
-
-  const reportOrphanWorktrees = Effect.fn("StorageCleanup.reportOrphanWorktrees")(function* (
-    roots: ReadonlyArray<string>,
-    projects: ReadonlyArray<{ readonly workspaceRoot: string }>,
-    entries: StorageCleanupReportEntry[],
-    scratchRoot: string | null,
-    trigger: StorageCleanupReport["trigger"],
-  ) {
-    const rows = yield* sql<{ worktreePath: string }>`
-      SELECT DISTINCT json_extract(payload_json, '$.worktreePath') AS "worktreePath"
-      FROM orchestration_v2_projection_threads
-      WHERE json_extract(payload_json, '$.worktreePath') IS NOT NULL
-    `.pipe(NodeSqliteClient.readOnly);
-    const referenced = new Set<string>();
-    for (const row of rows) {
-      const resolved = path.resolve(row.worktreePath);
-      referenced.add(pathKey(resolved));
-      referenced.add(
-        pathKey(yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved))),
-      );
-    }
-    const referencedAncestors = new Set<string>();
-    for (let ancestor of referenced) {
-      while (roots.some((root) => inside(root, ancestor))) {
-        ancestor = pathKey(path.dirname(ancestor));
-        referencedAncestors.add(ancestor);
-      }
-    }
-    const projectRoots = (yield* Effect.forEach(
-      yield* Effect.filter(projects, (project) =>
-        fs.exists(path.resolve(project.workspaceRoot)).pipe(Effect.orElseSucceed(() => true)),
-      ),
-      (project) => {
-        const resolved = path.resolve(project.workspaceRoot);
-        return fs.realPath(resolved).pipe(
-          Effect.orElseSucceed(() => resolved),
-          Effect.map((realPath) => [resolved, realPath]),
-        );
-      },
-    )).flat();
-    const inProject = (target: string, managedRoot: string) =>
-      projectRoots.some(
-        (root) =>
-          !inside(root, managedRoot) && (pathKey(root) === pathKey(target) || inside(root, target)),
-      );
-    // The scratch root is itself a project, so its folders skip the project check.
-    const directories = Effect.fnUntraced(function* (parent: string, managedRoot: string | null) {
-      const skipped = (target: string) => managedRoot !== null && inProject(target, managedRoot);
-      if (skipped(parent)) return [];
-      const result: string[] = [];
-      for (const name of yield* fs.readDirectory(parent).pipe(Effect.orElseSucceed(() => []))) {
-        const target = path.join(parent, name);
-        if (!inside(parent, target) || skipped(target)) continue;
-        const directory = yield* Effect.gen(function* () {
-          if (pathKey(yield* fs.realPath(target)) !== pathKey(target)) return false;
-          return (yield* fs.stat(target)).type === "Directory";
-        }).pipe(Effect.orElseSucceed(() => false));
-        if (directory) result.push(target);
-      }
-      return result;
-    });
-    const now = yield* Clock.currentTimeMillis;
-    const reported = new Map<string, { path: string; reason: string }>();
-    const report = Effect.fnUntraced(
-      function* (worktreePath: string, scratch = false) {
-        const key = pathKey(worktreePath);
-        if (
-          reported.has(key) ||
-          referenced.has(key) ||
-          referencedAncestors.has(key) ||
-          projectRoots.some((root) => pathKey(root) === key || inside(worktreePath, root))
-        )
-          return;
-        const modified = Option.getOrNull((yield* fs.stat(worktreePath)).mtime);
-        if (modified !== null && modified.getTime() > now - ORPHAN_WORKTREE_GRACE_MS) return;
-        const gitPath = path.join(worktreePath, ".git");
-        const linked = (yield* fs.exists(gitPath)) && (yield* isLinkedWorktree(worktreePath));
-        reported.set(key, {
-          path: worktreePath,
-          reason: linked
-            ? "No thread uses this worktree"
-            : scratch
-              ? "No thread uses this folder"
-              : "No thread uses this folder, and it isn't a git worktree",
-        });
-      },
-      Effect.orElseSucceed(() => undefined),
-    );
-    // Linked worktrees can sit deeper inside a plain folder, like <repository>/replay/<n>. Ask
-    // the projects' Git for them rather than walking folders that may hold large non-git trees.
-    let registered: ReadonlyArray<string> | undefined;
-    const nestedWorktrees = Effect.fnUntraced(function* (folder: string, managedRoot: string) {
-      if (yield* fs.exists(path.join(folder, ".git"))) return [];
-      registered ??= (yield* Effect.forEach(new Set(projectRoots), (root) =>
-        git.listWorktreePaths(root).pipe(Effect.orElseSucceed((): string[] => [])),
-      )).flat();
-      // Locked registrations outlive their directory, whose path may since hold something else.
-      return yield* Effect.filter(
-        registered.filter(
-          (worktree) => inside(folder, worktree) && !inProject(worktree, managedRoot),
-        ),
-        (worktree) =>
-          Effect.gen(function* () {
-            if (pathKey(yield* fs.realPath(worktree)) !== pathKey(worktree)) return false;
-            return yield* isLinkedWorktree(worktree);
-          }).pipe(Effect.orElseSucceed(() => false)),
-      );
-    });
-    for (const root of roots) {
-      // Worktrees can be <root>/<repository>/<branch> or explicitly <root>/<name>.
-      for (const projectDirectory of yield* directories(root, root)) {
-        yield* Effect.gen(function* () {
-          if (referenced.has(pathKey(projectDirectory))) return;
-          const gitPath = path.join(projectDirectory, ".git");
-          if (yield* fs.exists(gitPath)) {
-            if (yield* isLinkedWorktree(projectDirectory)) yield* report(projectDirectory);
-            return;
-          }
-          for (const worktreePath of yield* directories(projectDirectory, root)) {
-            const nested = yield* nestedWorktrees(worktreePath, root);
-            for (const target of nested.length > 0 ? nested : [worktreePath]) yield* report(target);
-          }
-        }).pipe(Effect.orElseSucceed(() => undefined));
-      }
-    }
-    if (scratchRoot !== null)
-      for (const folder of yield* directories(scratchRoot, null)) yield* report(folder, true);
-
-    // Discovery runs git probes, so the measurement budget starts after it.
-    const measurementDeadline = (yield* Clock.currentTimeMillis) + 30_000;
-    // Give the first new folder a full walk so every sweep can make progress.
-    let firstMeasurement = true;
-    const refresh = trigger === "manual" ? [...orphanSizes] : [];
-    for (const [key, { path }] of reported) {
-      if (orphanSizes.has(key)) continue;
-      const remaining = measurementDeadline - (yield* Clock.currentTimeMillis);
-      if (!firstMeasurement && remaining <= 0) break;
-      const measured = yield* firstMeasurement
-        ? measureWorktreeBounded(path).pipe(Effect.asSome)
-        : measureWorktree(path).pipe(Effect.timeoutOption(remaining));
-      firstMeasurement = false;
-      if (Option.isSome(measured)) orphanSizes.set(key, measured.value.bytes);
-    }
-    for (const [key, bytes] of refresh) {
-      const orphan = reported.get(key);
-      if (orphan === undefined || bytes === null) continue;
-      const remaining = measurementDeadline - (yield* Clock.currentTimeMillis);
-      if (remaining <= 0) break;
-      const measured = yield* measureWorktree(orphan.path).pipe(Effect.timeoutOption(remaining));
-      // A slow or failed refresh moves to the end too, so it cannot starve the next orphan.
-      orphanSizes.delete(key);
-      orphanSizes.set(key, Option.getOrUndefined(measured)?.bytes ?? bytes);
-    }
-    for (const [key, orphan] of reported) {
-      entries.push({
-        ...orphan,
-        kind: "worktree",
-        outcome: "kept",
-        projectPath: null,
-        threadId: null,
-        threadTitle: null,
-        bytes: orphanSizes.get(key) ?? null,
-        files: null,
-      });
-    }
-    for (const key of orphanSizes.keys()) {
-      if (!reported.has(key)) orphanSizes.delete(key);
-    }
   });
 
   // Small Git reads avoid the diffs and counts statusDetailsLocal computes for every worktree.
@@ -1231,7 +1061,6 @@ const make = Effect.gen(function* () {
     serverSettings: ServerSettings,
     now: number,
     entries: StorageCleanupReportEntry[],
-    trigger: StorageCleanupReport["trigger"],
   ) {
     if (!anyWorktreePolicy(serverSettings, worktreeCleanupEnabled))
       return { waiting: false, kept: [] };
@@ -1980,13 +1809,6 @@ const make = Effect.gen(function* () {
         ),
       );
     }
-    yield* reportOrphanWorktrees(
-      roots,
-      yield* projectStore.list({ includeDeleted: true }),
-      entries,
-      scratchRoot,
-      trigger,
-    );
     return { waiting, kept };
   });
 
@@ -2103,16 +1925,14 @@ const make = Effect.gen(function* () {
     return removed;
   });
 
-  const reportRef = yield* SubscriptionRef.make<StorageCleanupReport | null>(null);
   // Only deleted threads' worktrees wait on session stops: any stop while one waits, or a stop inside one kept for another reason.
   // A deletion stays pending until a sweep that started after it finishes.
   let deletedWorktreeWaits = true;
   let keptDeletedWorktrees: ReadonlyArray<string> = [];
   let deletions = 0;
   let sweptDeletions = 0;
-  const sweep = Effect.fn("StorageCleanup.sweep")(function* (
-    trigger: StorageCleanupReport["trigger"],
-  ) {
+  const sweptRef = yield* SubscriptionRef.make<SweepResult | null>(null);
+  const sweep = Effect.fn("StorageCleanup.sweep")(function* () {
     const deletionsAtStart = deletions;
     const now = yield* Clock.currentTimeMillis;
     const serverSettings = yield* settingsService.getSettings;
@@ -2144,7 +1964,7 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    const deletedWorktrees = yield* cleanWorktrees(serverSettings, now, entries, trigger).pipe(
+    const deletedWorktrees = yield* cleanWorktrees(serverSettings, now, entries).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
           entries.push({
@@ -2220,31 +2040,18 @@ const make = Effect.gen(function* () {
       counts[entry.outcome]++;
       if (entry.outcome !== "kept") bytesFreed += entry.bytes ?? 0;
     }
-    const priority = (entry: StorageCleanupReportEntry) =>
-      entry.outcome === "failed"
-        ? 0
-        : entry.outcome === "removed"
-          ? 1
-          : entry.kind === "worktree" && entry.threadId === null
-            ? 2
-            : 3;
-    const latestReport: StorageCleanupReport = {
-      trigger,
-      startedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
-      finishedAt: DateTime.formatIso(yield* DateTime.now),
-      entries: entries.sort((a, b) => priority(a) - priority(b)).slice(0, REPORT_ENTRY_LIMIT),
-      counts,
-      bytesFreed,
-      omittedCount: Math.max(0, entries.length - REPORT_ENTRY_LIMIT),
-    };
-    yield* SubscriptionRef.set(reportRef, latestReport);
-    return latestReport;
+    if (counts.removed > 0 || counts.failed > 0) {
+      yield* Effect.logInfo("storage cleanup finished", { ...counts, bytesFreed });
+    }
+    const result: SweepResult = { entries, counts, bytesFreed };
+    yield* SubscriptionRef.set(sweptRef, result);
+    return result;
   });
   const automaticSweepQueued = yield* Ref.make(false);
   const worker = yield* makeDrainableWorker(
-    (completion: Deferred.Deferred<StorageCleanupReport, ServerSettingsError> | undefined) =>
+    (completion: Deferred.Deferred<SweepResult, ServerSettingsError> | undefined) =>
       (completion === undefined ? Ref.set(automaticSweepQueued, false) : Effect.void).pipe(
-        Effect.andThen(sweep(completion === undefined ? "automatic" : "manual")),
+        Effect.andThen(sweep()),
         Effect.exit,
         Effect.flatMap((exit) =>
           completion === undefined
@@ -2261,11 +2068,6 @@ const make = Effect.gen(function* () {
   const requestSweep = Ref.getAndSet(automaticSweepQueued, true).pipe(
     Effect.flatMap((queued) => (queued ? Effect.void : worker.enqueue(undefined))),
   );
-  const runNow = Effect.gen(function* () {
-    const completion = yield* Deferred.make<StorageCleanupReport, ServerSettingsError>();
-    yield* worker.enqueue(completion);
-    return yield* Deferred.await(completion);
-  });
 
   const start = Effect.fn("StorageCleanup.start")(function* () {
     const changes = yield* settingsService.subscribeChanges;
@@ -2322,12 +2124,20 @@ const make = Effect.gen(function* () {
     );
   });
   yield* start();
-  return StorageCleanup.of({
-    runNow,
-    latestReport: SubscriptionRef.get(reportRef),
-    reports: SubscriptionRef.changes(reportRef),
+  return {
     drain: worker.drain,
-  });
+    /** Tests only: one sweep queued behind any running one, with its decisions. */
+    sweepNow: Effect.gen(function* () {
+      const completion = yield* Deferred.make<SweepResult, ServerSettingsError>();
+      yield* worker.enqueue(completion);
+      return yield* Deferred.await(completion);
+    }),
+    /** Tests only: each finished sweep's decisions, starting with the latest. */
+    sweeps: SubscriptionRef.changes(sweptRef),
+  };
 });
 
-export const layer = Layer.effect(StorageCleanup, make);
+export const layer = Layer.effect(
+  StorageCleanup,
+  make.pipe(Effect.map(({ drain }) => StorageCleanup.of({ drain }))),
+);

@@ -41,14 +41,10 @@ const unsupportedTextGeneration = (operation: keyof ProviderTextGeneration) => (
   );
 
 const textGeneration: ProviderTextGeneration = {
-  generateTranscriptionPostProcessing: unsupportedTextGeneration(
-    "generateTranscriptionPostProcessing",
-  ),
   generateCommitMessage: unsupportedTextGeneration("generateCommitMessage"),
   generatePrContent: unsupportedTextGeneration("generatePrContent"),
   generateBranchName: unsupportedTextGeneration("generateBranchName"),
   generateThreadTitle: unsupportedTextGeneration("generateThreadTitle"),
-  generateReviewGuide: unsupportedTextGeneration("generateReviewGuide"),
 };
 
 export type GrokDriverEnv = GrokAdapterV2DriverEnv;

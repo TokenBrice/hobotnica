@@ -120,6 +120,6 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
   );
   return TextGenerationOperations.fromRunner(
     "AcpRegistryTextGeneration",
-    TextGenerationOperations.withoutInvestigation("ACP Registry", run),
+    run,
   ) satisfies ProviderTextGeneration;
 });

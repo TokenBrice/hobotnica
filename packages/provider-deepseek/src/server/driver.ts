@@ -55,12 +55,10 @@ const unsupported = (operation: keyof ProviderTextGeneration) => () =>
     }),
   );
 const textGeneration: ProviderTextGeneration = {
-  generateTranscriptionPostProcessing: unsupported("generateTranscriptionPostProcessing"),
   generateCommitMessage: unsupported("generateCommitMessage"),
   generatePrContent: unsupported("generatePrContent"),
   generateBranchName: unsupported("generateBranchName"),
   generateThreadTitle: unsupported("generateThreadTitle"),
-  generateReviewGuide: unsupported("generateReviewGuide"),
 };
 
 const create = Effect.fn("DeepSeekDriver.create")(

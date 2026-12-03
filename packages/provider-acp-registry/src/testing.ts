@@ -7,8 +7,6 @@ export {
 export {
   acpRegistryProbeFailure,
   acpRegistryProbeResult,
-  listAcpRegistrySessions,
-  logoutAcpRegistry,
   normalizeAcpRegistryAuthMethods,
   normalizeAcpRegistryCommands,
   probeAcpRegistryConfiguration,

@@ -319,44 +319,6 @@ export const TextGeneratorConfig = Schema.Struct({
 });
 export type TextGeneratorConfig = typeof TextGeneratorConfig.Type;
 
-export const TextGeneratorModel = Schema.Struct({
-  id: TrimmedNonEmptyString,
-  name: TrimmedNonEmptyString,
-});
-export type TextGeneratorModel = typeof TextGeneratorModel.Type;
-
-export const ListTextGeneratorModelsInput = Schema.Struct({
-  id: ProviderInstanceId,
-  /**
-   * Unsaved settings to check before saving, such as from the add dialog. A redacted key keeps
-   * the one saved under `id`.
-   */
-  config: Schema.optional(TextGeneratorConfig),
-  /** Skip the server's cached list and ask the API again. */
-  refresh: Schema.optional(Schema.Boolean),
-  /** Also have a model answer a tiny prompt, which proves the key, endpoint, and model. */
-  test: Schema.optional(Schema.Boolean),
-  /** With `test`, the model to try; a cheap listed one when omitted. */
-  model: Schema.optional(TrimmedNonEmptyString),
-});
-export type ListTextGeneratorModelsInput = typeof ListTextGeneratorModelsInput.Type;
-
-export const ListTextGeneratorModelsResult = Schema.Struct({
-  models: Schema.Array(TextGeneratorModel),
-  /** The model that answered, when `test` was set. */
-  testedModel: Schema.optional(TrimmedNonEmptyString),
-});
-export type ListTextGeneratorModelsResult = typeof ListTextGeneratorModelsResult.Type;
-
-export class TextGeneratorError extends Schema.TaggedError<TextGeneratorError>()(
-  "TextGeneratorError",
-  { detail: Schema.String },
-) {
-  override get message(): string {
-    return this.detail;
-  }
-}
-
 export const SourceControlHostSettings = Schema.Record(Schema.String, Schema.Unknown);
 export type SourceControlHostSettings = typeof SourceControlHostSettings.Type;
 
@@ -578,30 +540,6 @@ export const keepUnknownOverrideKeys = <Entry extends Schema.Struct<Schema.Struc
 /** Reclaimable bytes from which the offline `t3 doctor` repair is worth suggesting. */
 export const DATABASE_COMPACTION_RECOMMENDED_BYTES = 1024 ** 3;
 
-export const DatabaseStorageStatus = Schema.Struct({
-  databaseBytes: Schema.Number,
-  /** Free pages inside the file that an offline VACUUM (or incremental auto_vacuum) returns to disk. */
-  reclaimableBytes: Schema.Number,
-  /** False on databases created before incremental auto_vacuum; `t3 doctor` converts them. */
-  incrementalVacuumEnabled: Schema.Boolean,
-  /** Run on the host while offline. */
-  compactCommand: Schema.String,
-  /** The server can run the repair itself: the desktop app or background service restarts it. */
-  canReclaim: Schema.optionalKey(Schema.Boolean),
-  /** Why the last repair started from Settings failed. */
-  reclaimFailure: Schema.optionalKey(Schema.String),
-});
-export type DatabaseStorageStatus = typeof DatabaseStorageStatus.Type;
-
-export class DatabaseReclaimError extends Schema.TaggedError<DatabaseReclaimError>()(
-  "DatabaseReclaimError",
-  { reason: Schema.String },
-) {
-  override get message() {
-    return this.reason;
-  }
-}
-
 export const StorageCleanupReportEntry = Schema.Struct({
   kind: Schema.Literals(["worktree", "browser-artifacts", "logs", "verification-ref"]),
   outcome: Schema.Literals(["removed", "kept", "failed"]),
@@ -614,16 +552,6 @@ export const StorageCleanupReportEntry = Schema.Struct({
   files: Schema.NullOr(Schema.Number).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type StorageCleanupReportEntry = typeof StorageCleanupReportEntry.Type;
-export const StorageCleanupReport = Schema.Struct({
-  trigger: Schema.Literals(["automatic", "manual"]),
-  startedAt: Schema.String,
-  finishedAt: Schema.String,
-  entries: Schema.Array(StorageCleanupReportEntry),
-  counts: Schema.Struct({ removed: Schema.Number, kept: Schema.Number, failed: Schema.Number }),
-  omittedCount: Schema.Number,
-  bytesFreed: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
-});
-export type StorageCleanupReport = typeof StorageCleanupReport.Type;
 
 export const StorageCleanupSettings = Schema.Struct({
   worktreeKeepWhen: WorktreeKeepWhen.pipe(

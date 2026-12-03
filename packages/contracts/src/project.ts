@@ -22,6 +22,16 @@ const PROJECT_SEARCH_CONTENTS_MAX_LIMIT = 500;
 const PROJECT_SEARCH_CONTENTS_QUERY_MAX_LENGTH = 256;
 const PROJECT_WRITE_FILE_PATH_MAX_LENGTH = 512;
 const PROJECT_READ_FILE_PATH_MAX_LENGTH = 512;
+export const MAX_SCRIPT_ID_LENGTH = 24;
+
+export const SCRIPT_RUN_COMMAND_PATTERN = Schema.TemplateLiteral([
+  Schema.Literal("script."),
+  Schema.NonEmptyString.check(
+    Schema.isMaxLength(MAX_SCRIPT_ID_LENGTH),
+    Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/),
+  ),
+  Schema.Literal(".run"),
+]);
 
 export const ProjectScriptIcon = Schema.Literals([
   "play",

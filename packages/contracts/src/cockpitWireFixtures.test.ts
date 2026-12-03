@@ -2577,9 +2577,7 @@ function buildCockpitWireGoldenFixtures() {
     },
     cwd: "/workspace/hobotnica",
     hostname: "hobotnica-dev",
-    keybindingsConfigPath: "/home/dev/.t3/keybindings.json",
-    keybindings: [],
-    issues: [],
+    settingsPath: "/home/dev/.t3/settings.json",
     providers: [codexProvider, claudeProvider],
     availableEditors: ["cursor", "vscode", "githobotnica"],
     observability: {

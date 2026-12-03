@@ -48,9 +48,7 @@ function makeServerConfig(overrides?: Partial<WireServerConfig>): WireServerConf
       sessionCookieName: "hobotnica_session_13873",
     },
     cwd: "/home/dev/workspace",
-    keybindingsConfigPath: "/home/dev/.local/share/hobotnica/userdata/keybindings.json",
-    keybindings: [],
-    issues: [],
+    settingsPath: "/home/dev/.local/share/hobotnica/userdata/settings.json",
     providers: [],
     availableEditors: ["vscode", "file-manager"],
     observability: {

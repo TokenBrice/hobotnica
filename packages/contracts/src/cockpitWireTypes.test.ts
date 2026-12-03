@@ -419,7 +419,7 @@ type _CheckCanonicalPayloads = AssertExtends<
   { [Tag in CanonicalPayloadTag]: Pick<WireWsRpcMap[Tag], "payload"> }
 >;
 
-// Settings and keybindings are compatible with other server versions. Thread streams also
+// Settings are compatible with other server versions. Thread streams also
 // accept unknown events and compacted snapshots beyond the underlying non-compacted schema.
 type CanonicalResponseTag = Exclude<
   WireWsRpcTag,

@@ -46,7 +46,6 @@ import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.t
 import * as ServerConfig from "./config.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
-import * as Keybindings from "./keybindings.ts";
 import { RPC_AGGREGATES } from "./observability/RpcInstrumentation.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
@@ -584,7 +583,6 @@ describe("server.refreshProviders", () => {
       }),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(LocalAuth.LocalAuth)({}),
-      Layer.mock(Keybindings.Keybindings)({}),
       Layer.mock(AssetSigner.AssetSigner)({}),
       Layer.mock(WorkspacePreviewRevisions.WorkspacePreviewRevisions)({}),
       options.serverSettings ?? ServerSettings.layerTest(),

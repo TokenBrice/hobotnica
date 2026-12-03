@@ -104,11 +104,6 @@ import type {
   ThreadGuestShare,
 } from "../src/guestShare.ts";
 import type { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "../src/issue.ts";
-import type {
-  KeybindingShortcut,
-  KeybindingWhenNode,
-  ResolvedKeybindingRule,
-} from "../src/keybindings.ts";
 import type { ManagedPolicySummary } from "../src/managedPolicy.ts";
 import type {
   BooleanProviderOptionDescriptor,
@@ -331,7 +326,6 @@ import type {
   EnvironmentTheme,
   ServerBuildInfo,
   ServerConfig,
-  ServerConfigIssue,
   ServerConfigStreamEvent,
   ServerDrainState,
   ServerEventLoopStall,
@@ -623,7 +617,7 @@ type CanonicalInputMember<T> =
               : T;
 
 /**
- * The WS surface the cockpit types against. Settings, keybindings, and thread streams stay
+ * The WS surface the cockpit types against. Settings and thread streams stay
  * compatible with other server versions, so a few entries differ from the mounted schemas:
  * canonical command payloads where the server also decodes legacy inputs, and thread frames
  * that may be compacted or carry events this cockpit does not know yet.
@@ -669,7 +663,6 @@ type CockpitWsRpcMap = Omit<
  */
 export type CockpitWireOverrides = {
   readonly WireServerSettings: JsonEmitted<typeof ServerSettings>;
-  readonly WireResolvedKeybindingRule: JsonEmitted<typeof ResolvedKeybindingRule>;
   readonly WireProjectSettingsOverrides: JsonEmitted<typeof ProjectSettingsOverrides>;
   readonly WireProviderInstanceEnvironmentVariable: ProviderInstanceEnvironmentElement;
   readonly WireOrchestrationV2ThreadStreamItem: JsonEmitted<typeof OrchestrationV2ThreadStreamItem>;
@@ -1249,16 +1242,6 @@ export type WireProviderStatusDelta = ElementOf<
 export type WireServerRefreshProvidersInput = EncodedWsRpcMap["server.refreshProviders"]["payload"];
 export type WireServerProviderUpdatedPayload = JsonEmitted<typeof ServerProviderUpdatedPayload>;
 export type WireSubscribeServerConfigInput = EncodedWsRpcMap["subscribeServerConfig"]["payload"];
-export type WireServerConfigIssue = JsonEmitted<typeof ServerConfigIssue>;
-export type WireKeybindingShortcut = JsonEmitted<typeof KeybindingShortcut>;
-export type WireKeybindingWhenNode = JsonEmitted<typeof KeybindingWhenNode>;
-/** Other server versions may bind commands this cockpit does not know. */
-export type WireResolvedKeybindingRule = Omit<
-  JsonEmitted<typeof ResolvedKeybindingRule>,
-  "command"
-> & {
-  readonly command: string;
-};
 export type WireEnvironmentMachineKind = JsonEmitted<typeof EnvironmentMachineKind>;
 export type WireExecutionEnvironmentPlatform = JsonEmitted<typeof ExecutionEnvironmentPlatform>;
 export type WireServerInstallation = JsonEmitted<typeof ServerInstallation>;

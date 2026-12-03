@@ -589,7 +589,6 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
     prompt: AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"],
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"];
   readonly cancelled?: Deferred.Deferred<void>;
-  readonly followAgentWorkState?: boolean;
   readonly sessionScope?: Scope.Scope;
 }) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -604,7 +603,6 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
       ...(input.watchPromptOutcome === undefined
         ? {}
         : { watchPromptOutcome: input.watchPromptOutcome }),
-      ...(input.followAgentWorkState === true ? { followAgentWorkState: true } : {}),
       makeRuntime: makeMockRuntime({
         childProcessSpawner,
         mockAgentPath: yield* bundledMockAgentPath,
@@ -623,9 +621,6 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
       }),
     },
     selfInvocation: yield* resolveSelfInvocation(),
-    ...(input.followAgentWorkState === true
-      ? { continuationRequests: { offer: () => Effect.void } }
-      : {}),
   });
   const threadId = ThreadId.make("thread-acp-prompt-inactivity");
   const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
@@ -753,7 +748,6 @@ const pollProtocolMethods = (events: Queue.Queue<EffectAcpProtocol.AcpProtocolLo
 
 const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
   environment: Readonly<Record<string, string>>,
-  prepareAttachments = false,
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const selfInvocation = yield* resolveSelfInvocation();
@@ -785,13 +779,7 @@ const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
       driver: ACP_TEST_DRIVER,
       capabilities: AcpProviderCapabilitiesV2,
       supportsCompaction: true,
-      rewriteUserText: (text) =>
-        prepareAttachments ? Effect.succeed(text) : prepare.pipe(Effect.as(text)),
-      ...(prepareAttachments
-        ? {
-            buildAttachmentPrompt: () => prepare.pipe(Effect.as([])),
-          }
-        : {}),
+      buildAttachmentPrompt: () => prepare.pipe(Effect.as([])),
       makeRuntime: makeMockRuntime({
         childProcessSpawner,
         mockAgentPath,
@@ -2426,13 +2414,10 @@ describe("AcpAdapterV2", () => {
           idleSessionUpdate,
           sessionUpdateDuringNextPreparation,
           reportNextPromptStopped,
-        } = yield* makeInstructionCompactionHarness(
-          {
-            T3_ACP_COMPACTION_PROMPT_ORDINALS: "2,4",
-            T3_ACP_OPEN_COMPACTION_PROMPT_ORDINALS: "9",
-          },
-          stopReason === "error",
-        );
+        } = yield* makeInstructionCompactionHarness({
+          T3_ACP_COMPACTION_PROMPT_ORDINALS: "2,4",
+          T3_ACP_OPEN_COMPACTION_PROMPT_ORDINALS: "9",
+        });
         const expectedStatus = stopReason === "cancelled" ? "cancelled" : "failed";
         yield* reportNextPromptStopped(stopReason);
         assertReinjectedInstructions(yield* runTurn("Start work.", expectedStatus), "Start work.");
@@ -2441,7 +2426,7 @@ describe("AcpAdapterV2", () => {
           "Continue until context compacts.",
         );
         assert.deepEqual(yield* runTurn("  /repro-skill"), [
-          { type: "text", text: stopReason === "error" ? "/repro-skill" : "  /repro-skill" },
+          { type: "text", text: "/repro-skill" },
         ]);
         assertReinjectedInstructions(
           yield* runTurn("Continue after compaction."),
@@ -5173,54 +5158,49 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect.each(
-    [false, true].flatMap((followAgentWorkState) => [
-      { ending: "agent process exits mid-prompt", followAgentWorkState },
-      { ending: "prompt returns an RPC error", followAgentWorkState },
-    ]),
-  )(
-    "ends an open tool call when its $ending (followAgentWorkState: $followAgentWorkState)",
-    ({ ending, followAgentWorkState }) =>
-      Effect.gen(function* () {
-        const agentExits = ending === "agent process exits mid-prompt";
-        const harness = yield* makePromptInactivityHarness({
-          followAgentWorkState,
-          environment: (runtimeOrdinal) =>
-            runtimeOrdinal === 1
-              ? {
-                  T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute",
-                  ...(agentExits ? {} : { T3_ACP_FAIL_PROMPT: "1" }),
-                }
-              : {},
-        });
-        yield* harness.startTurn(1);
-        let exited = !agentExits;
-        const events = yield* harness.runtime.events.pipe(
-          Stream.takeUntil((event) => event.type === "turn.terminal"),
-          // The agent dies while its tool call is open.
-          Stream.tap((event) =>
-            exited ||
-            event.type !== "turn_item.updated" ||
-            event.turnItem.nativeItemRef?.nativeId !== "tracked-tool-call"
-              ? Effect.void
-              : Effect.sync(() => (exited = true)).pipe(
-                  Effect.andThen(harness.natives[0]!.notify("_test/exit", {})),
-                ),
-          ),
-          Stream.runCollect,
-          Effect.map((collected) => Array.from(collected)),
-        );
-        const toolStatuses = events.flatMap((event) =>
-          event.type === "turn_item.updated" &&
-          event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call"
-            ? [event.turnItem.status]
-            : [],
-        );
-        // regression: #37368 the tool call stayed open in the failed turn.
-        assert.equal(toolStatuses.at(-1), "failed");
-        const terminal = events.at(-1);
-        assert.equal(terminal?.type === "turn.terminal" ? terminal.status : undefined, "failed");
-      }).pipe(Effect.provide(layerTest)),
+  it.effect.each([
+    { ending: "agent process exits mid-prompt" },
+    { ending: "prompt returns an RPC error" },
+  ])("ends an open tool call when its $ending", ({ ending }) =>
+    Effect.gen(function* () {
+      const agentExits = ending === "agent process exits mid-prompt";
+      const harness = yield* makePromptInactivityHarness({
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1
+            ? {
+                T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute",
+                ...(agentExits ? {} : { T3_ACP_FAIL_PROMPT: "1" }),
+              }
+            : {},
+      });
+      yield* harness.startTurn(1);
+      let exited = !agentExits;
+      const events = yield* harness.runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        // The agent dies while its tool call is open.
+        Stream.tap((event) =>
+          exited ||
+          event.type !== "turn_item.updated" ||
+          event.turnItem.nativeItemRef?.nativeId !== "tracked-tool-call"
+            ? Effect.void
+            : Effect.sync(() => (exited = true)).pipe(
+                Effect.andThen(harness.natives[0]!.notify("_test/exit", {})),
+              ),
+        ),
+        Stream.runCollect,
+        Effect.map((collected) => Array.from(collected)),
+      );
+      const toolStatuses = events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call"
+          ? [event.turnItem.status]
+          : [],
+      );
+      // regression: #37368 the tool call stayed open in the failed turn.
+      assert.equal(toolStatuses.at(-1), "failed");
+      const terminal = events.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" ? terminal.status : undefined, "failed");
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("ends a running T3 MCP tool call when its session closes mid-prompt", () =>
@@ -6789,134 +6769,6 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("resends T3 notes after rollback when the replaced runtime's prompt settles late", () =>
-    Effect.gen(function* () {
-      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const path = yield* Path.Path;
-      const selfInvocation = yield* resolveSelfInvocation();
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
-      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
-      let firstSessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
-      const firstPromptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
-      const firstPromptCallbackDone = yield* Deferred.make<void>();
-      const replacementPromptText = yield* Deferred.make<string>();
-      const instanceId = ProviderInstanceId.make("acp-test-late-prompt-rollback");
-      const adapter = yield* makeAcpAdapterV2({
-        instanceId,
-        testHooks: {
-          afterPromptCallback: () =>
-            Deferred.succeed(firstPromptCallbackDone, undefined).pipe(Effect.asVoid),
-        },
-        flavor: {
-          driver: ACP_TEST_DRIVER,
-          capabilities: AcpProviderCapabilitiesV2,
-          followAgentWorkState: true,
-          makeRuntime: makeMockRuntime({
-            childProcessSpawner,
-            mockAgentPath,
-            wrapRuntime: (runtime, runtimeOrdinal) =>
-              runtimeOrdinal === 1
-                ? {
-                    ...runtime,
-                    handleSessionUpdate: (handler) =>
-                      Effect.sync(() => {
-                        firstSessionUpdate = handler;
-                      }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
-                    prompt: () => Deferred.await(firstPromptGate),
-                  }
-                : {
-                    ...runtime,
-                    prompt: (payload, options) =>
-                      Deferred.succeed(
-                        replacementPromptText,
-                        payload.prompt
-                          .flatMap((block) => (block.type === "text" ? [block.text] : []))
-                          .join("\n"),
-                      ).pipe(Effect.andThen(runtime.prompt(payload, options))),
-                  },
-          }),
-        },
-        selfInvocation,
-        continuationRequests: { offer: () => Effect.void },
-      });
-      const threadId = ThreadId.make("thread-acp-late-prompt-rollback");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-acp-late-prompt-rollback"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-      yield* runtime.events.pipe(
-        Stream.runForEach((event) => Queue.offer(events, event)),
-        Effect.forkScoped,
-      );
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-      });
-      yield* runtime.startTurn(
-        makeTurnInput({
-          threadId,
-          providerThread,
-          instanceId,
-          runtimePolicy,
-          now: yield* DateTime.now,
-        }),
-      );
-      if (firstSessionUpdate === undefined) {
-        return yield* Effect.die("the first runtime's session handler must be wired");
-      }
-      // The agent goes idle while its prompt RPC is still open, which ends the turn.
-      yield* firstSessionUpdate({
-        sessionId: "mock-session-1",
-        update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "echo" } },
-      });
-      yield* firstSessionUpdate({
-        sessionId: "mock-session-1",
-        update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
-      });
-      while ((yield* Queue.take(events)).type !== "turn.terminal") {}
-
-      const rolledBack = yield* runtime.rollbackThread({
-        providerThread,
-        providerThreadTurns: [],
-        target: {
-          type: "thread_start",
-          checkpointId: CheckpointId.make("checkpoint-acp-late-prompt-rollback"),
-          appRunOrdinal: 0,
-        },
-      });
-      // The replaced runtime's prompt settles late. A successful result would record delivery
-      // without the generation check; a cancelled one never records it, so it proves nothing.
-      // Its completion callback must finish before the next turn reads delivery state.
-      yield* Deferred.succeed(firstPromptGate, { stopReason: "end_turn" });
-      yield* Deferred.await(firstPromptCallbackDone);
-      yield* runtime.startTurn(
-        makeTurnInput({
-          threadId,
-          providerThread: rolledBack.providerThread,
-          instanceId,
-          runtimePolicy,
-          now: yield* DateTime.now,
-          ordinal: 2,
-        }),
-      );
-      const replacementPrompt = yield* Deferred.await(replacementPromptText);
-      assert.include(replacementPrompt, "Hobotnica interaction mode: Default");
-      assert.include(replacementPrompt, "<runtime_info>");
-    }).pipe(Effect.provide(layerTest)),
-  );
-
   it.effect("quarantines callbacks from a failed rollback replacement before retrying", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -7385,13 +7237,6 @@ describe("AcpAdapterV2", () => {
                   suppressNormalTool: tool.status !== "failed",
                 }
               : undefined,
-          isCancelledToolCall: Schema.is(
-            Schema.Struct({
-              update: Schema.Struct({
-                toolCallId: Schema.Literals(["native-cancel-tool", "native-unseen-cancel-tool"]),
-              }),
-            }),
-          ),
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath: yield* bundledMockAgentPath,
@@ -7498,7 +7343,8 @@ describe("AcpAdapterV2", () => {
             : [],
         )
         .at(-1);
-      assert.equal(failure?.status, "failed");
+      // With no cancellation signal from the agent, every failure after Stop reads as the Stop.
+      assert.equal(failure?.status, "interrupted");
       const subagent = untilTerminal
         .flatMap((event) =>
           event.type === "turn_item.updated" && event.turnItem.type === "subagent"
@@ -7506,7 +7352,7 @@ describe("AcpAdapterV2", () => {
             : [],
         )
         .at(-1);
-      assert.equal(subagent?.status, "failed");
+      assert.equal(subagent?.status, "interrupted");
       assert.include(
         failure?.type === "command_execution" ? failure.output : "",
         "Permission denied",
@@ -9192,7 +9038,6 @@ describe("AcpAdapterV2", () => {
             capabilities: AcpProviderCapabilitiesV2,
             deferFinalizeForBackgroundWork: true,
             restartRuntimeAfterInterrupt: true,
-            restartRuntimeOnEveryInterrupt: true,
             terminateRuntimeProcessGroupOnInterrupt: true,
             preserveRuntimeOnSettledInterrupt: true,
             extractSubagentUpdate: (toolCall) =>
@@ -9324,79 +9169,6 @@ describe("AcpAdapterV2", () => {
           "settled soft steer must not respawn the ACP runtime process",
         );
       }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.live("preserveRuntimeOnSettledInterrupt does not soften a mid-prompt steering interrupt", () =>
-    Effect.gen(function* () {
-      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const selfInvocation = yield* resolveSelfInvocation();
-      const mockAgentPath = yield* bundledMockAgentPath;
-      const protocolEvents = yield* Queue.bounded<EffectAcpProtocol.AcpProtocolLogEvent>(256);
-      const instanceId = ProviderInstanceId.make("acp-test");
-      const adapter = yield* makeAcpAdapterV2({
-        instanceId,
-        flavor: {
-          driver: ACP_TEST_DRIVER,
-          capabilities: AcpProviderCapabilitiesV2,
-          restartRuntimeAfterInterrupt: true,
-          restartRuntimeOnEveryInterrupt: true,
-          terminateRuntimeProcessGroupOnInterrupt: true,
-          preserveRuntimeOnSettledInterrupt: true,
-          makeRuntime: makeMockRuntime({
-            childProcessSpawner,
-            mockAgentPath,
-            environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
-            protocolEvents,
-          }),
-        },
-        selfInvocation,
-      });
-      const threadId = ThreadId.make("thread-acp-unsettled-steer-stays-hard");
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: process.cwd(),
-      });
-      const modelSelection = { instanceId, model: "default" } as const;
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make(
-          "provider-session-acp-unsettled-steer-stays-hard",
-        ),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-      });
-      const now = yield* DateTime.now;
-      yield* runtime
-        .startTurn(
-          makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now, ordinal: 1 }),
-        )
-        .pipe(Effect.forkScoped);
-      yield* Stream.fromQueue(protocolEvents).pipe(
-        Stream.filter(
-          (event) =>
-            event.direction === "outgoing" && rawProtocolMethod(event) === "session/prompt",
-        ),
-        Stream.runHead,
-      );
-      const providerTurnId = idAllocator.derive.providerTurn({
-        driver: ACP_TEST_DRIVER,
-        nativeTurnId: acpScopedNativeId(instanceId, "mock-session-1:turn:1"),
-      });
-      const interruptExit = yield* runtime
-        .interruptTurn({ providerThread, providerTurnId })
-        .pipe(Effect.exit);
-      if (Exit.isSuccess(interruptExit)) {
-        assert.fail("mid-prompt steering interrupt must still take the hard teardown path");
-      }
-      assert.include(Cause.pretty(interruptExit.cause), "session is poisoned");
-    }).pipe(Effect.provide(layerTest)),
   );
 
   it.live("direct Stop quarantine drops late background task mutations from the stopped run", () =>

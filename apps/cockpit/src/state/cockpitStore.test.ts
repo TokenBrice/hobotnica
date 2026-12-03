@@ -1122,9 +1122,7 @@ describe("cockpitStore", () => {
         sessionCookieName: "hobotnica_session_13873",
       },
       cwd: "/repo",
-      keybindingsConfigPath: "/repo/kb.json",
-      keybindings: [],
-      issues: [],
+      settingsPath: "/repo/settings.json",
       providers: [makeProvider("codex", "codex"), makeProvider("claudeAgent", "claudeAgent")],
       availableEditors: ["vscode"],
       observability: {
@@ -3579,9 +3577,7 @@ describe("cockpitStore", () => {
         sessionCookieName: "hobotnica_session_13873",
       },
       cwd: "/repo",
-      keybindingsConfigPath: "/repo/kb.json",
-      keybindings: [],
-      issues: [],
+      settingsPath: "/repo/settings.json",
       providers: [makeProvider("codex", "codex")],
       availableEditors: ["vscode"],
       observability: {
@@ -4271,9 +4267,7 @@ describe("cockpitStore", () => {
               sessionCookieName: "hobotnica_session_13873",
             },
             cwd: "/repo",
-            keybindingsConfigPath: "/repo/kb.json",
-            keybindings: [],
-            issues: [],
+            settingsPath: "/repo/settings.json",
             providers: [makeProvider("codex", "codex"), makeProvider("claudeAgent", "claudeAgent")],
             availableEditors: ["vscode"],
             observability: {
@@ -5282,9 +5276,7 @@ describe("cockpitStore drain, build and verification RPCs", () => {
         sessionCookieName: "hobotnica_session_13873",
       },
       cwd: "/repo",
-      keybindingsConfigPath: "/repo/kb.json",
-      keybindings: [],
-      issues: [],
+      settingsPath: "/repo/settings.json",
       providers: [],
       availableEditors: [],
       observability: {

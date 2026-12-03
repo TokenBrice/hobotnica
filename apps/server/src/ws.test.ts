@@ -84,7 +84,6 @@ import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import * as ServerConfigModule from "./config.ts";
-import * as Keybindings from "./keybindings.ts";
 import { USAGE_LIMITS_COMMAND } from "@hobotnica/shared/usageLimits";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
@@ -1042,7 +1041,6 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
 );
 
 const layerConfigSources = Layer.mergeAll(
-  Keybindings.layer,
   AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
   WorkspacePreviewRevisions.layer,
   ServerSettings.layer.pipe(Layer.provide(ServerSecretStore.layer)),
@@ -1136,17 +1134,11 @@ it.live.each([
 
 it.effect("preserves initial config and updates through discovery and ACK", () =>
   Effect.gen(function* () {
-    const keybindings = yield* Keybindings.Keybindings;
     const settings = yield* ServerSettings.ServerSettingsService;
-    const keybindingsSubscribed = yield* Deferred.make<void>();
     const settingsSubscribed = yield* Deferred.make<void>();
-    const keybindingsChanges = keybindings.subscribeChanges.pipe(
-      Effect.tap(() => Deferred.succeed(keybindingsSubscribed, undefined)),
-    );
     const settingsChanges = settings.subscribeChanges.pipe(
       Effect.tap(() => Deferred.succeed(settingsSubscribed, undefined)),
     );
-    const initialKeybindings = (yield* keybindings.getSnapshot).keybindings;
     const discoveryStarted = yield* Deferred.make<void>();
     const finishDiscovery = yield* Deferred.make<void>();
     const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
@@ -1188,11 +1180,6 @@ it.effect("preserves initial config and updates through discovery and ACK", () =
       }),
       // Signal subscription on either accessor so the test also fails, rather
       // than hangs, against a handler that subscribes after the snapshot.
-      Layer.succeed(Keybindings.Keybindings, {
-        ...keybindings,
-        streamChanges: Stream.unwrap(keybindingsChanges),
-        subscribeChanges: keybindingsChanges,
-      }),
       Layer.succeed(ServerSettings.ServerSettingsService, {
         ...settings,
         streamChanges: Stream.unwrap(settingsChanges),
@@ -1237,41 +1224,23 @@ it.effect("preserves initial config and updates through discovery and ACK", () =
     assert.equal(snapshot.type, "snapshot");
     if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
     assert.isFalse(snapshot.config.settings.defaultAutoPull);
-    assert.deepEqual(snapshot.config.keybindings, initialKeybindings);
-    const duringAck = yield* keybindings.upsertKeybindingRule({
-      key: "mod+alt+y",
-      command: "terminal.toggle",
-    });
+    const duringAck = yield* settings.updateSettings({ defaultAutoPull: false });
     yield* acknowledge;
-    yield* Deferred.await(keybindingsSubscribed);
     yield* Deferred.await(settingsSubscribed);
 
     // Later updates expose a dropped buffered event as a value mismatch, not a timeout.
     const latestSettings = yield* settings.updateSettings({ enableProviderUpdateChecks: false });
-    const latestKeybindings = yield* keybindings.upsertKeybindingRule({
-      key: "mod+alt+z",
-      command: "terminal.split",
-    });
-    const expectedSettings = [duringDiscovery, latestSettings].map((value) =>
+    const expectedSettings = [duringDiscovery, duringAck, latestSettings].map((value) =>
       ServerSettings.redactServerSettingsForClient(value, { secretReferences: true }),
     );
-    const expectedKeybindings = [duringAck.keybindings, latestKeybindings.keybindings];
-    // The two sources can interleave, but each must retain its own publication order.
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       const event = yield* Queue.take(responses);
-      if (event.type === "settingsUpdated") {
-        assert.deepEqual(event.payload.settings, expectedSettings.shift());
-      } else {
-        assert.equal(event.type, "keybindingsUpdated");
-        if (event.type !== "keybindingsUpdated")
-          return yield* Effect.die("Unexpected config event");
-        assert.deepEqual(event.payload.keybindings, expectedKeybindings.shift());
-        assert.deepEqual(event.payload.issues, []);
-      }
+      assert.equal(event.type, "settingsUpdated");
+      if (event.type !== "settingsUpdated") return yield* Effect.die("Unexpected config event");
+      assert.deepEqual(event.payload.settings, expectedSettings.shift());
       yield* acknowledge;
     }
     assert.isEmpty(expectedSettings);
-    assert.isEmpty(expectedKeybindings);
     yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
