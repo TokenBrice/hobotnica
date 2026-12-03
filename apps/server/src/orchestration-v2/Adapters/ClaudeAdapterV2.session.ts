@@ -2,15 +2,19 @@ import type {
   OrchestrationV2ProviderSession,
   ProviderInstanceId,
   OrchestrationV2ProviderThread,
-  OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ExecutionNode,
-  ThreadId,
+  OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
+  OrchestrationV2PendingBackgroundTask,
+  ThreadId,
   OrchestrationV2ProviderTurn,
   OrchestrationV2SubagentWorkflow,
   OrchestrationV2WorkflowRunHandles,
   RunId,
   OrchestrationV2PlanStep,
+  ProviderApprovalPushHooks,
+  ProviderApprovalOption,
+  OrchestrationV2UserInputQuestion,
   MessageId,
   OrchestrationV2ProviderFailure,
   ModelSelection,
@@ -25,28 +29,30 @@ import {
   providerThreadRecord,
 } from "@hobotnica/provider-core/server/adapterSession";
 import { CLAUDE_PROVIDER, ClaudeProviderCapabilitiesV2 } from "./claudeIdentity.ts";
-import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import type * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
+import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import type {
+  ActiveClaudeTurnContext,
+  ClaudeLiveQueryContext,
+  ClaudeMessageUsage,
+  ActiveClaudeSubagent,
+  ActiveClaudeToolCall,
+  ClaudeSubagentProjectionTarget,
+  ClaudeAdapterV2Options,
+  ActiveClaudeProviderRetry,
+  PendingClaudeRuntimeRequest,
+  PendingClaudeSubagentLaunch,
+} from "./ClaudeAdapterV2.types.ts";
 import type { BackgroundWorkReport } from "@hobotnica/provider-core/server/notification";
 import type {
   SDKMessage,
   McpServerStatus as ClaudeMcpServerStatus,
   SDKAssistantMessage,
   SDKResultMessage,
+  CanUseTool,
+  Options as ClaudeQueryOptions,
 } from "@anthropic-ai/claude-agent-sdk";
-import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import type {
-  ActiveClaudeTurnContext,
-  ClaudeMessageUsage,
-  ActiveClaudeSubagent,
-  ActiveClaudeToolCall,
-  ClaudeSubagentProjectionTarget,
-  ClaudeLiveQueryContext,
-  ClaudeAdapterV2Options,
-  ActiveClaudeProviderRetry,
-  PendingClaudeRuntimeRequest,
-  PendingClaudeSubagentLaunch,
-} from "./ClaudeAdapterV2.types.ts";
 import type { ClaudeAgentSdkQuerySession } from "./claudeQueryRunner.ts";
 import * as Ref from "effect/Ref";
 import type { ClaudeToolClassification, ClaudeNativeToolInput } from "./ClaudeAdapterV2.tools.ts";
@@ -54,30 +60,46 @@ import type {
   ClaudeNativeToolOutput,
   ClaudeToolPresentation,
   ClaudeToolResultContentBlock,
+  claudeApprovalPresentation,
 } from "./claudeToolProjection.ts";
-import * as Deferred from "effect/Deferred";
+import type * as Deferred from "effect/Deferred";
 import type { ProviderTextDeltaCoalescer } from "@hobotnica/provider-core/server/textDeltaCoalescer";
-import * as Cause from "effect/Cause";
-import { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
+import type * as Cause from "effect/Cause";
+import type {
+  ClaudeAgentSdkQueryRunnerError,
+  ClaudeBackgroundWorkBlocksQueryReplacementError,
+  ClaudeSettingsLaunchArgError,
+  ClaudeAppendSystemPromptMissingValueError,
+  ClaudeAppendSystemPromptFileError,
+} from "./claudeQueryErrors.ts";
+import type { PlatformError } from "effect/PlatformError";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
+  type ClaudeModelCatalog,
   BUNDLED_CLAUDE_MODEL_CATALOG,
   scopeClaudeModelCatalog,
   resolveClaudeCatalogContextWindowTokens,
 } from "../../provider/ClaudeModelCatalog.ts";
-import { compileClaudeModelSelection } from "../../claudeModelOptions.ts";
+import {
+  type CompiledClaudeModelSelection,
+  compileClaudeModelSelection,
+} from "../../claudeModelOptions.ts";
 import { resolveClaudeHomePath } from "../../provider/Drivers/ClaudeHome.ts";
 import * as Path from "effect/Path";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { resolveClaudeModeAvailability } from "./claudeRuntimePolicy.ts";
+import {
+  type ClaudeRuntimeQueryPolicy,
+  type ClaudeBypassAvailability,
+  resolveClaudeModeAvailability,
+} from "./claudeRuntimePolicy.ts";
 import { makeClaudeLaunchSettings } from "./ClaudeAdapterV2.launch.ts";
 import { discoverClaudeSkills } from "../../provider/Drivers/ClaudeSkills.ts";
 import * as FileSystem from "effect/FileSystem";
 import { claudeProgramReader } from "../../provider/Drivers/ClaudeExecutable.ts";
 import * as Queue from "effect/Queue";
-import * as Fiber from "effect/Fiber";
+import type * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import type { WorkflowAgentTranscriptCursor } from "../workflowAgentTranscript.ts";
 import type { WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
@@ -85,7 +107,6 @@ import type { ClaudeLedgerUsage } from "../../provider/ClaudeTurnTokenUsage.ts";
 import { makeClaudeAttachmentBudget } from "./claudeUserMessage.ts";
 import type { ClaudeTaskList } from "./ClaudeAdapterV2.tasks.ts";
 import { makePendingRuntimeRequests } from "@hobotnica/provider-core/server/PendingRuntimeRequests";
-import type { ClaudeBypassAvailability } from "./claudeRuntimePolicy.ts";
 import { normalizeClaudeSessionTitle } from "./ClaudeAdapterV2.turn.ts";
 import { strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
 
@@ -130,8 +151,25 @@ export function makeProviderThread(input: {
   };
 }
 
+type ClaudeApprovalArtifacts = {
+  node: OrchestrationV2ExecutionNode;
+  request: OrchestrationV2RuntimeRequest;
+  turnItem: Extract<OrchestrationV2TurnItem, { type: "approval_request" | "user_input_request" }>;
+};
+
 export interface ClaudeOps {
   readonly stopTaskOutputTail: (toolUseId: string) => Effect.Effect<void>;
+  readonly queryPolicyForTurn: (
+    turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+  ) => Effect.Effect<ClaudeRuntimeQueryPolicy>;
+  readonly observeQuotaPolicy: (
+    turn: ActiveClaudeTurnContext,
+    live: ClaudeLiveQueryContext,
+  ) => void;
+  readonly announceAutoFallback: (
+    turn: ActiveClaudeTurnContext,
+    live: ClaudeLiveQueryContext,
+  ) => Effect.Effect<void>;
   readonly isNestedSubagentTask: (taskId: string) => Effect.Effect<boolean>;
   readonly recordWakeReport: (
     nativeThreadId: string,
@@ -492,6 +530,23 @@ export interface ClaudeOps {
     shownUuids: Set<string>,
     finish: Deferred.Deferred<void>,
   ) => Effect.Effect<void>;
+  readonly buildApprovalRequestArtifacts: (input: {
+    readonly context: ActiveClaudeTurnContext;
+    readonly nativeItemId: string;
+    readonly nativeRequestId: string;
+    readonly parentNodeId?: OrchestrationV2ExecutionNode["id"];
+    readonly requestKind: OrchestrationV2RuntimeRequest["kind"];
+    readonly prompt?: string;
+    readonly appName?: string;
+    readonly pushHooks?: ProviderApprovalPushHooks | undefined;
+    readonly options?: ReadonlyArray<ProviderApprovalOption>;
+    readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
+    readonly questions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  }) => Effect.Effect<
+    ClaudeApprovalArtifacts,
+    ProviderAdapter.ProviderAdapterProtocolError | IdAllocator.IdAllocatorV2AllocationError
+  >;
+  readonly cancelWithdrawnRequest: (artifacts: ClaudeApprovalArtifacts) => Effect.Effect<void>;
   readonly ensureReasoningBlock: (
     context: ActiveClaudeTurnContext,
     itemId: string,
@@ -578,10 +633,41 @@ export interface ClaudeOps {
     nativeThreadId: string,
     message: SDKMessage,
   ) => Effect.Effect<ActiveClaudeTurnContext | null>;
+  readonly heldToolUseIds: (context: ActiveClaudeTurnContext) => ReadonlySet<string>;
+  readonly releaseHeldRootFrames: (context: ActiveClaudeTurnContext) => Effect.Effect<void>;
+  readonly handleSdkMessage: (input: {
+    readonly query: ClaudeAgentSdkQuerySession;
+    readonly message: SDKMessage;
+  }) => Effect.Effect<void>;
+  readonly canUseTool: CanUseTool;
+  readonly onElicitation: NonNullable<ClaudeQueryOptions["onElicitation"]>;
+  readonly onUserDialog: NonNullable<ClaudeQueryOptions["onUserDialog"]>;
   readonly liveProcessRunsBackgroundWork: (
     live: ClaudeLiveQueryContext,
     options?: { readonly forGoalCheck?: boolean } | undefined,
   ) => Effect.Effect<boolean>;
+  readonly claudeProjectsDir: Effect.Effect<string>;
+  readonly routedCatalogFor: (live: ClaudeLiveQueryContext) => Effect.Effect<ClaudeModelCatalog>;
+  readonly applySelectionLive: (
+    live: ClaudeLiveQueryContext,
+    selection: CompiledClaudeModelSelection,
+  ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  readonly openQuery: (
+    turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+    nativeThreadId: string,
+    queryPolicy: ClaudeRuntimeQueryPolicy,
+  ) => Effect.Effect<
+    ClaudeLiveQueryContext,
+    | ProviderAdapter.ProviderAdapterProtocolError
+    | ClaudeAgentSdkQueryRunnerError
+    | ClaudeSettingsLaunchArgError
+    | ClaudeBackgroundWorkBlocksQueryReplacementError
+    | ClaudeAppendSystemPromptMissingValueError
+    | ClaudeAppendSystemPromptFileError
+  >;
+  readonly startTurn: (
+    turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+  ) => Effect.Effect<undefined, ProviderAdapter.ProviderAdapterTurnStartError>;
   readonly interruptTurn: (
     turnInput: ProviderAdapter.ProviderAdapterV2InterruptInput,
   ) => Effect.Effect<
@@ -593,6 +679,14 @@ export interface ClaudeOps {
     live: ClaudeLiveQueryContext,
     deadline: number,
   ) => Effect.Effect<void>;
+  readonly steerTurn: (
+    turnInput: ProviderAdapter.ProviderAdapterV2SteerInput,
+  ) => Effect.Effect<undefined, ProviderAdapter.ProviderAdapterSteerRunError>;
+  readonly closeSession: () => Effect.Effect<void>;
+  readonly closeLiveQueryForNativeThread: (nativeThreadId: string) => Effect.Effect<void>;
+  readonly claudeTranscriptState: (
+    nativeThreadId: string,
+  ) => Effect.Effect<"missing" | "conversation" | "empty", PlatformError>;
 }
 
 export function* makeClaudeSessionAdapter(adapterOptions: ClaudeAdapterV2Options) {
