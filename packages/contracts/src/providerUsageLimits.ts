@@ -101,11 +101,6 @@ export const HttpQuotaAccount = Schema.Struct({
   ),
 });
 
-export const HttpQuotaResponse = Schema.Struct({
-  version: Schema.Literal(1),
-  accounts: Schema.Array(HttpQuotaAccount),
-});
-
 export const UsageLimitSourceSnapshot = Schema.Struct({
   id: UsageLimitSourceId,
   kind: Schema.Literals(["cliproxy", "http"]),
@@ -149,24 +144,3 @@ export class UsageLimitSourceError extends Schema.TaggedError<UsageLimitSourceEr
     return this.detail;
   }
 }
-
-export const UsageLimitsReport = Schema.Struct({
-  createdAt: IsoDateTime,
-  accounts: Schema.Array(
-    Schema.Struct({
-      id: TrimmedNonEmptyString,
-      driver: ProviderDriverKind,
-      label: TrimmedNonEmptyString,
-      plan: Schema.optional(TrimmedNonEmptyString),
-      email: Schema.optional(TrimmedNonEmptyString),
-      sourceLabel: Schema.optional(TrimmedNonEmptyString),
-      instanceId: Schema.optional(ProviderInstanceId),
-      resetCreditInput: Schema.optional(ProviderConsumeResetCreditInput),
-      displayName: Schema.optional(Schema.String),
-      accentColor: Schema.optional(Schema.String),
-      limits: ServerProviderUsageLimits,
-    }),
-  ),
-  notices: Schema.Array(Schema.String),
-});
-export type UsageLimitsReport = typeof UsageLimitsReport.Type;

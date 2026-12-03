@@ -515,50 +515,6 @@ export const OrchestratorMcpTaskCancelResult = Schema.Union([
 ]);
 export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelResult.Type;
 
-export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
-  prompt: Schema.optional(OrchestratorMcpPrompt),
-  title: Schema.optional(OrchestratorMcpTitle),
-  target: Schema.optional(OrchestratorMcpTarget),
-  runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
-  interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
-});
-export type OrchestratorMcpCreateThreadRequest = typeof OrchestratorMcpCreateThreadRequest.Type;
-
-export const OrchestratorMcpCreateThreadsInput = Schema.Struct({
-  threads: Schema.Array(OrchestratorMcpCreateThreadRequest).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(20),
-  ),
-  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
-});
-export type OrchestratorMcpCreateThreadsInput = typeof OrchestratorMcpCreateThreadsInput.Type;
-
-export const OrchestratorMcpCreatedThreadStatus = Schema.Union([
-  Schema.Literal("idle"),
-  Schema.Literal("preparing"),
-  OrchestratorMcpDelegatedTaskStatus,
-  Schema.Literal("rolled_back"),
-]);
-export type OrchestratorMcpCreatedThreadStatus = typeof OrchestratorMcpCreatedThreadStatus.Type;
-
-export const OrchestratorMcpCreatedThread = Schema.Struct({
-  threadId: ThreadId,
-  link: Schema.optional(Schema.String),
-  runId: Schema.NullOr(RunId),
-  status: OrchestratorMcpCreatedThreadStatus,
-  title: Schema.String,
-  createdBy: OrchestrationV2Actor,
-  creationSource: OrchestrationV2CreationSource,
-  providerInstanceId: ProviderInstanceId,
-  model: Schema.String,
-});
-export type OrchestratorMcpCreatedThread = typeof OrchestratorMcpCreatedThread.Type;
-
-export const OrchestratorMcpCreateThreadsResult = Schema.Struct({
-  threads: Schema.Array(OrchestratorMcpCreatedThread),
-});
-export type OrchestratorMcpCreateThreadsResult = typeof OrchestratorMcpCreateThreadsResult.Type;
-
 export const OrchestratorMcpThreadStatus = Schema.Union([
   Schema.Literal("idle"),
   OrchestrationV2RunStatus,

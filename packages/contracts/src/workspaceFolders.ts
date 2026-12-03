@@ -68,18 +68,6 @@ export const TaskFolder = Schema.Struct({
 });
 export type TaskFolder = typeof TaskFolder.Type;
 
-export const WorkspaceTaskFolderInput = Schema.Struct({
-  /** A thread's `worktreePath`, or any path inside its task folder. */
-  worktreePath: TrimmedNonEmptyString,
-});
-export type WorkspaceTaskFolderInput = typeof WorkspaceTaskFolderInput.Type;
-
-export const WorkspaceTaskFolderResult = Schema.Struct({
-  /** Null for a thread whose worktree is a single checkout. */
-  taskFolder: Schema.NullOr(TaskFolder),
-});
-export type WorkspaceTaskFolderResult = typeof WorkspaceTaskFolderResult.Type;
-
 export class TaskFolderError extends Schema.TaggedError<TaskFolderError>()("TaskFolderError", {
   operation: Schema.Literals(["plan", "create", "remove", "read"]),
   detail: Schema.String,

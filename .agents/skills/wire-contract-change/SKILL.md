@@ -26,7 +26,7 @@ Wire changes start in `packages/contracts` so the server and cockpit stay aligne
    Review the fixture diff: every change in it must be intended.
 
 4. **Mounted RPCs.** When adding, renaming or removing an RPC, update `EXPECTED_MOUNTED_WS_RPC_TAGS` and the tag count assertion in [ws.mountedRpcs.test.ts](../../../apps/server/src/ws.mountedRpcs.test.ts), and `RPC_AGGREGATES` in [RpcInstrumentation.ts](../../../apps/server/src/observability/RpcInstrumentation.ts). Derive the count from the test output; do not copy it from docs or memory.
-5. **Client scopes.** If the RPC writes, kills processes or touches source control, add it to `CLIENT_GUARDED_RPC_SCOPES` in [clientRpcPermissions.ts](../../../packages/contracts/src/clientRpcPermissions.ts). The server still authorizes every request.
+5. **Server authorization.** When an RPC writes, kills processes or touches source control, verify that the [server handler](../../../apps/server/src/ws.ts) enforces the required permissions.
 6. **Wire budgets.** For projection, history paging, shell sync or thread state changes, follow [Wire and payload budgets](../../../docs/internals/16_performance-regressions.md#wire-and-payload-budgets) and run its integration test.
 7. **Cockpit consumers.** Update the callers under [apps/cockpit/src/state](../../../apps/cockpit/src/state/) and the transport in [apps/cockpit/src/wire](../../../apps/cockpit/src/wire/). Import contracts as types only; the cockpit has zero Effect runtime.
 

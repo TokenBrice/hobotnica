@@ -3310,106 +3310,6 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
 ]);
 export type OrchestrationV2TurnItemJson = typeof OrchestrationV2TurnItemJson.Type;
 
-export const OrchestrationV2ProjectedTurnItemJson = OrchestrationV2ProjectedTurnItem.mapFields(
-  (fields) => ({
-    ...fields,
-    item: OrchestrationV2TurnItemJson,
-  }),
-);
-export type OrchestrationV2ProjectedTurnItemJson = typeof OrchestrationV2ProjectedTurnItemJson.Type;
-
-export const OrchestrationV2ThreadProjectionJson = OrchestrationV2ThreadProjection.mapFields(
-  (fields) => ({
-    ...fields,
-    thread: OrchestrationV2AppThreadJson,
-    runs: Schema.Array(OrchestrationV2RunJson),
-    attempts: Schema.Array(OrchestrationV2RunAttemptJson),
-    nodes: Schema.Array(OrchestrationV2ExecutionNodeJson),
-    subagents: Schema.Array(OrchestrationV2SubagentJson),
-    providerSessions: Schema.Array(OrchestrationV2ProviderSessionJson),
-    providerThreads: Schema.Array(OrchestrationV2ProviderThreadJson),
-    providerTurns: Schema.Array(OrchestrationV2ProviderTurnJson),
-    runtimeRequests: Schema.Array(OrchestrationV2RuntimeRequestJson),
-    messages: Schema.Array(OrchestrationV2ConversationMessageJson),
-    plans: Schema.Array(OrchestrationV2PlanArtifact),
-    turnItems: turnItemArray(OrchestrationV2TurnItemJson),
-    checkpointScopes: Schema.Array(OrchestrationV2CheckpointScopeJson),
-    contextHandoffs: Schema.Array(OrchestrationV2ContextHandoffJson),
-    contextTransfers: Schema.Array(OrchestrationV2ContextTransferJson),
-    visibleTurnItems: projectedTurnItemArray(
-      OrchestrationV2ProjectedTurnItemJson,
-      OrchestrationV2ProjectedTurnItemJson.mapFields((fields) => ({
-        ...fields,
-        item: ForwardCompatibleUnion(OrchestrationV2TurnItemJson.members, "type"),
-      })),
-    ),
-    updatedAt: Schema.DateTimeUtcFromString,
-  }),
-);
-export type OrchestrationV2ThreadProjectionJson = typeof OrchestrationV2ThreadProjectionJson.Type;
-
-export const OrchestrationV2PendingRuntimeRequestSummaryJson =
-  OrchestrationV2PendingRuntimeRequestSummary.mapFields((fields) => ({
-    ...fields,
-    createdAt: Schema.DateTimeUtcFromString,
-  }));
-export type OrchestrationV2PendingRuntimeRequestSummaryJson =
-  typeof OrchestrationV2PendingRuntimeRequestSummaryJson.Type;
-
-export const OrchestrationV2LatestVisibleMessageSummaryJson =
-  OrchestrationV2LatestVisibleMessageSummary.mapFields((fields) => ({
-    ...fields,
-    updatedAt: Schema.DateTimeUtcFromString,
-  }));
-export type OrchestrationV2LatestVisibleMessageSummaryJson =
-  typeof OrchestrationV2LatestVisibleMessageSummaryJson.Type;
-
-export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFields((fields) => ({
-  ...fields,
-  latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummaryJson),
-  latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
-  latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtcFromString),
-  latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  createdAt: Schema.DateTimeUtcFromString,
-  updatedAt: Schema.DateTimeUtcFromString,
-  archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
-  settledAt: Schema.NullOr(Schema.DateTimeUtcFromString),
-  unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
-  titleRegeneration: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({
-        requestId: CommandId,
-        startedAt: Schema.DateTimeUtcFromString,
-      }),
-    ),
-  ),
-  lastTitleRegeneration: Schema.optional(
-    Schema.NullOr(
-      OrchestrationV2LastTitleRegeneration.mapFields((fields) => ({
-        ...fields,
-        completedAt: Schema.DateTimeUtcFromString,
-      })),
-    ),
-  ),
-  deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
-}));
-export type OrchestrationV2ThreadShellJson = typeof OrchestrationV2ThreadShellJson.Type;
-
-export const OrchestrationV2ShellSnapshotJson = OrchestrationV2ShellSnapshot.mapFields(
-  (fields) => ({
-    ...fields,
-    threads: Schema.Array(OrchestrationV2ThreadShellJson),
-    archivedThreads: Schema.Array(OrchestrationV2ThreadShellJson),
-  }),
-);
-export type OrchestrationV2ShellSnapshotJson = typeof OrchestrationV2ShellSnapshotJson.Type;
-
 const OrchestrationV2JsonEventBaseFields = {
   ...OrchestrationV2EventBase.fields,
   occurredAt: Schema.DateTimeUtcFromString,
@@ -4511,23 +4411,11 @@ export class OrchestrationV2CommandOutputError extends Schema.TaggedError<Orches
   },
 ) {}
 
-export const OrchestrationV2SubscribePromptSuggestionInput = Schema.Struct({
-  threadId: ThreadId,
-});
-
 /** Unpersisted predicted next prompt for the run that produced it; null when there is none. */
 export const OrchestrationV2PromptSuggestion = Schema.NullOr(
   Schema.Struct({ runId: RunId, text: Schema.String }),
 );
 export type OrchestrationV2PromptSuggestion = typeof OrchestrationV2PromptSuggestion.Type;
-
-export const OrchestrationV2ArchivedShellSnapshot = Schema.Struct({
-  schemaVersion: PositiveInt,
-  snapshotSequence: NonNegativeInt,
-  projects: Schema.Array(OrchestrationProjectShell),
-  threads: Schema.Array(OrchestrationV2ThreadShell),
-});
-export type OrchestrationV2ArchivedShellSnapshot = typeof OrchestrationV2ArchivedShellSnapshot.Type;
 
 export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   commandId: CommandId,
@@ -4567,12 +4455,6 @@ export const OrchestrationV2DispatchCommandResult = Schema.Struct({
   sequence: NonNegativeInt,
 });
 export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2DispatchCommandResult.Type;
-
-export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
-  threadId: ThreadId,
-});
-export type OrchestrationV2GetThreadProjectionInput =
-  typeof OrchestrationV2GetThreadProjectionInput.Type;
 
 export const OrchestrationV2SubscribeShellInput = Schema.Struct({
   afterSequence: Schema.optionalKey(NonNegativeInt),
@@ -4616,24 +4498,11 @@ export const OrchestrationV2ThreadFamily = Schema.Struct({
 });
 export type OrchestrationV2ThreadFamily = typeof OrchestrationV2ThreadFamily.Type;
 
-export const OrchestrationV2GetThreadTitlesInput = Schema.Struct({
-  threadIds: Schema.Array(ThreadId),
-});
-
-/** Titles of the requested threads that exist, archived ones included. Deleted and unknown ids are absent. */
-export const OrchestrationV2ThreadTitles = Schema.Record(ThreadId, Schema.String);
-
 export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
   title: Schema.String,
   projectId: Schema.NullOr(ProjectId),
 });
 export type OrchestrationV2ThreadLinkMetadata = typeof OrchestrationV2ThreadLinkMetadata.Type;
-
-export const OrchestrationV2GetWorktreeThreadIdsInput = Schema.Struct({
-  worktreePath: TrimmedNonEmptyString,
-});
-export type OrchestrationV2GetWorktreeThreadIdsInput =
-  typeof OrchestrationV2GetWorktreeThreadIdsInput.Type;
 
 /**
  * The client's thread search. With `olderSettledBefore`, the result also carries the rows of the
@@ -4689,12 +4558,6 @@ export const OrchestrationV2OlderSettledThreadsPage = Schema.Struct({
 });
 export type OrchestrationV2OlderSettledThreadsPage =
   typeof OrchestrationV2OlderSettledThreadsPage.Type;
-
-/** Active threads on a worktree path, including subagent children a shell may leave out. */
-export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
-  threadIds: Schema.Array(ThreadId),
-});
-export type OrchestrationV2WorktreeThreadIds = typeof OrchestrationV2WorktreeThreadIds.Type;
 
 export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   threadId: ThreadId,
@@ -4945,21 +4808,6 @@ export class OrchestrationV2ForceStopThreadError extends Schema.TaggedError<Orch
   }
 }
 
-export const OrchestrationV2GetWorkflowScriptInput = Schema.Struct({
-  threadId: ThreadId,
-  scriptPath: TrimmedNonEmptyString,
-});
-export type OrchestrationV2GetWorkflowScriptInput =
-  typeof OrchestrationV2GetWorkflowScriptInput.Type;
-
-export const OrchestrationV2GetWorkflowScriptResult = Schema.Struct({
-  scriptPath: TrimmedNonEmptyString,
-  contents: Schema.String,
-  truncated: Schema.Boolean,
-});
-export type OrchestrationV2GetWorkflowScriptResult =
-  typeof OrchestrationV2GetWorkflowScriptResult.Type;
-
 /** Names a provider-native subagent's child thread. */
 export const OrchestrationV2GetNativeChildWorkInput = Schema.Struct({
   threadId: ThreadId,
@@ -5053,39 +4901,6 @@ export const OrchestrationV2GetTurnItemResult = Schema.Struct({
 });
 export type OrchestrationV2GetTurnItemResult = typeof OrchestrationV2GetTurnItemResult.Type;
 
-const WORKFLOW_SCRIPT_ERROR_MESSAGES = {
-  "invalid-path": "Workflow scripts must be absolute .js paths.",
-  "root-unavailable": "Script root unavailable.",
-  "not-found": "Script not found.",
-  "outside-root": "Script path is outside the workflow scripts root.",
-  "not-js": "Resolved script is not a .js file.",
-  "not-regular-file": "Script is not a regular file.",
-  "changed-during-read": "Script changed between resolution and open.",
-  "read-failed": "Script read failed.",
-} as const;
-
-export class OrchestrationGetWorkflowScriptError extends Schema.TaggedError<OrchestrationGetWorkflowScriptError>()(
-  "OrchestrationGetWorkflowScriptError",
-  {
-    reason: Schema.Literals([
-      "invalid-path",
-      "root-unavailable",
-      "not-found",
-      "outside-root",
-      "not-js",
-      "not-regular-file",
-      "changed-during-read",
-      "read-failed",
-    ]),
-    scriptPath: Schema.String,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
-  override get message(): string {
-    return WORKFLOW_SCRIPT_ERROR_MESSAGES[this.reason];
-  }
-}
-
 export const OrchestrationV2SearchThreadInput = Schema.Struct({
   threadId: ThreadId,
   theme: Schema.optionalKey(Schema.Literals(["dark", "light"])),
@@ -5129,15 +4944,6 @@ export const OrchestrationV2SearchThreadResult = Schema.Struct({
   ),
 });
 export type OrchestrationV2SearchThreadResult = typeof OrchestrationV2SearchThreadResult.Type;
-
-export class OrchestrationV2SearchThreadError extends Schema.TaggedError<OrchestrationV2SearchThreadError>()(
-  "OrchestrationV2SearchThreadError",
-  { cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return "Could not search this thread. Please retry.";
-  }
-}
 
 export const QuotaSwitchOffer = Schema.NullOr(
   Schema.Struct({

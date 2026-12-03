@@ -1,5 +1,4 @@
 import * as Schema from "effect/Schema";
-import * as Effect from "effect/Effect";
 import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
@@ -219,8 +218,6 @@ export const PullRequestOverviewThread = Schema.Struct({
   line: Schema.Null,
 });
 export type PullRequestOverviewThread = typeof PullRequestOverviewThread.Type;
-
-export type PullRequestConversationThread = PullRequestReviewThread | PullRequestOverviewThread;
 
 export const PullRequestReviewerKind = Schema.Literals(["user", "team"]);
 export type PullRequestReviewerKind = typeof PullRequestReviewerKind.Type;
@@ -650,14 +647,6 @@ export const PullRequestActivity = Schema.Struct({
 });
 export type PullRequestActivity = typeof PullRequestActivity.Type;
 
-export const PullRequestDetailView = Schema.Struct({
-  ...PullRequestDetail.fields,
-  ...PullRequestActivity.fields,
-  author: Schema.NullOr(PullRequestActor),
-  reviewers: Schema.Array(PullRequestActor),
-});
-export type PullRequestDetailView = typeof PullRequestDetailView.Type;
-
 /** GitHub refuses diffs past 300 files, so callers must page large changes. */
 export const PullRequestDiffInput = Schema.Struct({
   ...PullRequestRef.fields,
@@ -688,30 +677,6 @@ export const PullRequestDiffResult = Schema.Struct({
   withheldFilesReadable: Schema.optional(Schema.Boolean),
 });
 export type PullRequestDiffResult = typeof PullRequestDiffResult.Type;
-
-const PullRequestLineCount = Schema.Struct({
-  additions: NonNegativeInt,
-  deletions: NonNegativeInt,
-});
-
-/**
- * A change's line counts split by what the changed files are, judged from their paths. Null when
- * the host gives no per-file counts, or has more files than one read covers: a split of part of
- * the change would not add up to the totals shown beside it.
- */
-export const PullRequestChangeBreakdown = Schema.NullOr(
-  Schema.Struct({
-    code: PullRequestLineCount,
-    tests: PullRequestLineCount,
-    mocks: PullRequestLineCount,
-    generated: PullRequestLineCount,
-    // Servers from before the docs split send no key; their docs lines sit in `code`.
-    docs: PullRequestLineCount.pipe(
-      Schema.withDecodingDefault(Effect.succeed({ additions: 0, deletions: 0 })),
-    ),
-  }),
-);
-export type PullRequestChangeBreakdown = typeof PullRequestChangeBreakdown.Type;
 
 export const PullRequestStackHead = Schema.Struct({
   number: PositiveInt,

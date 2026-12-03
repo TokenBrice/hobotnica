@@ -17,7 +17,7 @@ import {
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
   OrchestrationV2Subagent,
-  OrchestrationV2ThreadShellJson,
+  OrchestrationV2ThreadShell,
   OrchestrationV2SubagentJson,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
@@ -487,7 +487,7 @@ describe("thread open stats", () => {
       settledAt: null,
       deletedAt: null,
     };
-    const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson);
+    const decode = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2ThreadShell));
     const opens = { openedAt: 1, score: 1, picks: [{ query: "upl", at: 1 }] };
     expect(decode({ ...shell, opens }).opens).toEqual(opens);
     expect(decode({ ...shell, opens: { openedAt: "2026-10-01", score: 1 } }).opens).toBeNull();

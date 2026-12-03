@@ -8,9 +8,6 @@
     "url": "https://github.com/TokenBrice/hobotnica.git",
     "directory": "packages/contracts"
   },
-  "files": [
-    "dist"
-  ],
   "type": "module",
   "exports": {
     ".": {

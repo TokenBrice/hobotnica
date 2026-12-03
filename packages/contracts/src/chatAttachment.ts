@@ -2,10 +2,8 @@ import * as Schema from "effect/Schema";
 
 import {
   IsoDateTime,
-  MessageId,
   NonNegativeInt,
   PositiveInt,
-  ThreadId,
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
@@ -28,7 +26,6 @@ const PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPE_SET = new Set<string>(
 export function isProviderSendTurnSupportedImageMimeType(mimeType: string): boolean {
   return PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPE_SET.has(mimeType.toLowerCase());
 }
-const PROVIDER_SEND_TURN_MAX_IMAGE_DATA_URL_CHARS = 14_000_000;
 const CHAT_ATTACHMENT_ID_MAX_CHARS = 128;
 
 export const ChatAttachmentId = TrimmedNonEmptyString.check(
@@ -185,19 +182,6 @@ export const ChatUnknownAttachment = Schema.Struct({
 });
 export type ChatUnknownAttachment = typeof ChatUnknownAttachment.Type;
 
-export const UploadChatImageAttachment = Schema.Struct({
-  id: Schema.optional(ChatAttachmentId),
-  type: Schema.Literal("image"),
-  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
-  mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100), Schema.isPattern(/^image\//i)),
-  sizeBytes: NonNegativeInt.check(Schema.isLessThanOrEqualTo(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)),
-  dataUrl: TrimmedNonEmptyString.check(
-    Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_IMAGE_DATA_URL_CHARS),
-  ),
-  source: Schema.optional(SnapShotSource),
-});
-export type UploadChatImageAttachment = typeof UploadChatImageAttachment.Type;
-
 export const ChatAttachment = Schema.Union([
   ChatImageAttachment,
   ChatFileAttachment,
@@ -223,26 +207,3 @@ export function getProviderAttachmentLimitError(
     return "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.";
   }
 }
-
-export const UploadChatAttachment = Schema.Union([UploadChatImageAttachment]);
-export type UploadChatAttachment = typeof UploadChatAttachment.Type;
-
-export const PersistChatAttachmentsInput = Schema.Struct({
-  threadId: ThreadId,
-  messageId: MessageId,
-  attachments: Schema.Array(UploadChatAttachment),
-});
-export type PersistChatAttachmentsInput = typeof PersistChatAttachmentsInput.Type;
-
-export const PersistChatAttachmentsResult = Schema.Struct({
-  attachments: Schema.Array(ChatAttachment),
-});
-export type PersistChatAttachmentsResult = typeof PersistChatAttachmentsResult.Type;
-
-export class PersistChatAttachmentsError extends Schema.TaggedError<PersistChatAttachmentsError>()(
-  "PersistChatAttachmentsError",
-  {
-    message: Schema.String,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {}

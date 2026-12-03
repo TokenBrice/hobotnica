@@ -1,11 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import {
-  ClientSurface,
-  ClientWebDeployment,
-  EnvironmentId,
-  TrimmedNonEmptyString,
-} from "./baseSchemas.ts";
+import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const ServerAuthPolicy = Schema.Literals([
   "desktop-managed-local",
@@ -66,15 +61,6 @@ export const AuthEnvironmentScope = Schema.Literals([
   AuthRelayConfigureScope,
 ]);
 export type AuthEnvironmentScope = typeof AuthEnvironmentScope.Type;
-export const AuthEnvironmentScopes = Schema.Array(AuthEnvironmentScope);
-export type AuthEnvironmentScopes = typeof AuthEnvironmentScopes.Type;
-
-export const AuthGrantScope = Schema.Literals(
-  AuthEnvironmentScope.literals.filter((scope) => scope !== AuthReviewWriteScope),
-);
-export type AuthGrantScope = typeof AuthGrantScope.Type;
-export const AuthGrantScopes = Schema.Array(AuthGrantScope);
-export type AuthGrantScopes = typeof AuthGrantScopes.Type;
 
 const legacyScopes = new Set<AuthEnvironmentScope>([
   AuthOrchestrationReadScope,
@@ -175,28 +161,6 @@ export const LocalAuthDeleteSessionResult = Schema.Struct({
   environmentId: Schema.optionalKey(EnvironmentId),
 });
 export type LocalAuthDeleteSessionResult = typeof LocalAuthDeleteSessionResult.Type;
-
-export const AuthClientMetadataDeviceType = Schema.Literals([
-  "desktop",
-  "mobile",
-  "tablet",
-  "bot",
-  "unknown",
-]);
-export type AuthClientMetadataDeviceType = typeof AuthClientMetadataDeviceType.Type;
-
-export const AuthClientPresentationMetadata = Schema.Struct({
-  label: Schema.optionalKey(TrimmedNonEmptyString),
-  deviceType: Schema.optionalKey(AuthClientMetadataDeviceType),
-  os: Schema.optionalKey(TrimmedNonEmptyString),
-  osMajorVersion: Schema.optionalKey(Schema.Int),
-  deviceModel: Schema.optionalKey(TrimmedNonEmptyString),
-  surface: Schema.optionalKey(ClientSurface),
-  webDeployment: Schema.optionalKey(ClientWebDeployment),
-  browser: Schema.optionalKey(TrimmedNonEmptyString),
-  appVersion: Schema.optionalKey(TrimmedNonEmptyString),
-});
-export type AuthClientPresentationMetadata = typeof AuthClientPresentationMetadata.Type;
 
 export const AuthMcpClientAccess = Schema.Literals([
   "read-only",

@@ -99,11 +99,6 @@ export const ProviderAuthStartInput = Schema.Struct({
 });
 export type ProviderAuthStartInput = typeof ProviderAuthStartInput.Type;
 
-export const ProviderAuthRemoveMethodInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  methodId: SetupOperationId,
-});
-
 export const ProviderAuthRespondInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   flowId: SetupOperationId,

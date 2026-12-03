@@ -16,7 +16,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
-  OrchestrationV2ThreadProjectionJson,
+  OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShellSnapshot,
   NodeId,
   PlanId,
@@ -4632,9 +4632,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ProjectionStore.emptyProjection(threadCreated),
         recordedRun,
       );
-      const encodeProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
+      const encodeProjectionRaw = Schema.encodeEffect(
+        Schema.toCodecJson(OrchestrationV2ThreadProjection),
+      );
+      const encodeProjection = (value: OrchestrationV2ThreadProjection) =>
+        encodeProjectionRaw(value).pipe(
+          Effect.map((encoded) => encoded as unknown as WireOrchestrationV2ThreadProjection),
+        );
       const encodeEvent = Schema.encodeEffect(OrchestrationV2DomainEventJson);
-      let cockpit = (yield* encodeProjection(memory)) as WireOrchestrationV2ThreadProjection;
+      let cockpit = yield* encodeProjection(memory);
 
       const stale = {
         ...run,

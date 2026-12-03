@@ -2,10 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import {
-  AuthEnvironmentScopes,
   AuthEnvironmentScope,
   authScopeRequiredResponse,
-  AuthGrantScopes,
   AuthStandardClientScopes,
   authScopeResponse,
   LocalAuthCreateSessionRequest,
@@ -14,12 +12,9 @@ import {
 
 describe("authorization grants", () => {
   it("decodes legacy review credentials without offering them in new grants", () => {
-    const decodeAuthEnvironmentScopes = Schema.decodeSync(AuthEnvironmentScopes);
+    const decodeAuthEnvironmentScope = Schema.decodeUnknownSync(AuthEnvironmentScope);
 
-    expect(decodeAuthEnvironmentScopes(["review:write"])).toEqual(["review:write"]);
-    const decodeAuthGrantScopes = Schema.decodeUnknownSync(AuthGrantScopes);
-
-    expect(() => decodeAuthGrantScopes(["review:write"])).toThrow();
+    expect(decodeAuthEnvironmentScope("review:write")).toBe("review:write");
     expect(AuthStandardClientScopes).not.toContain("review:write");
   });
 
