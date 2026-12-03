@@ -1,0 +1,2043 @@
+{
+  "plain paragraph": {
+    "imageSources": [],
+    "stripLinks": "Hello world, this is a reply.",
+    "user": ["Hello world, this is a reply."],
+    "assistant": ["Hello world, this is a reply."],
+    "plan": ["Proposed plan", "Hello world, this is a reply."],
+    "generated": "Hello world, this is a reply.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Hello world, this is a reply."
+  },
+  "two paragraphs": {
+    "imageSources": [],
+    "stripLinks": "First paragraph.\n\nSecond paragraph.",
+    "user": ["First paragraph.", "Second paragraph."],
+    "assistant": ["First paragraph.", "Second paragraph."],
+    "plan": ["Proposed plan", "First paragraph.", "Second paragraph."],
+    "generated": "First paragraph.\n\nSecond paragraph.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "First paragraph.\n\nSecond paragraph."
+  },
+  "soft break": {
+    "imageSources": [],
+    "stripLinks": "line one\nline two\nline three",
+    "user": ["line one", " line two", " line three"],
+    "assistant": ["line one line two line three"],
+    "plan": ["Proposed plan", "line one line two line three"],
+    "generated": "line one\nline two\nline three\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "line one\nline two\nline three"
+  },
+  "cr soft break": {
+    "imageSources": [],
+    "stripLinks": "First\rsecond\r\nthird",
+    "user": ["First", " second", " third"],
+    "assistant": ["First second third"],
+    "plan": ["Proposed plan", "First second third"],
+    "generated": "First\rsecond\r\nthird\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "First\rsecond\r\nthird"
+  },
+  "hard breaks": {
+    "imageSources": [],
+    "stripLinks": "trailing spaces  \nnext\\\nlast",
+    "user": ["trailing spaces", " next", " last"],
+    "assistant": ["trailing spaces", " next", " last"],
+    "plan": ["Proposed plan", "trailing spaces", " next", " last"],
+    "generated": "trailing spaces  \nnext\\\nlast\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "trailing spaces  \nnext\\\nlast"
+  },
+  "emphasis": {
+    "imageSources": [],
+    "stripLinks": "Some *em*, **strong**, ***both*** and _under_ __score__ words.",
+    "user": ["Some em, strong, both and under score words."],
+    "assistant": ["Some em, strong, both and under score words."],
+    "plan": ["Proposed plan", "Some em, strong, both and under score words."],
+    "generated": "Some *em*, **strong**, ***both*** and _under_ __score__ words.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Some *em*, **strong**, ***both*** and _under_ __score__ words."
+  },
+  "emphasis edge": {
+    "imageSources": [],
+    "stripLinks": "snake_case_name and 2*3*4 and **unclosed and *a **b** c*",
+    "user": ["snake_case_name and 234 and **unclosed and a b c"],
+    "assistant": ["snake_case_name and 234 and **unclosed and a b c"],
+    "plan": ["Proposed plan", "snake_case_name and 234 and **unclosed and a b c"],
+    "generated": "snake_case_name and 2*3*4 and **unclosed and *a **b** c*\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "snake_case_name and 2*3*4 and **unclosed and *a **b** c*"
+  },
+  "intraword underscore": {
+    "imageSources": [],
+    "stripLinks": "foo_bar_baz __init__.py *a*b",
+    "user": ["foo_bar_baz init.py ab"],
+    "assistant": ["foo_bar_baz init.py ab"],
+    "plan": ["Proposed plan", "foo_bar_baz init.py ab"],
+    "generated": "foo_bar_baz __init__.py *a*b\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "foo_bar_baz __init__.py *a*b"
+  },
+  "strikethrough": {
+    "imageSources": [],
+    "stripLinks": "~~gone~~ and ~single~ and ~~~three~~~",
+    "user": ["gone and ~single~ and ~~~three~~~"],
+    "assistant": ["gone and single and ~~~three~~~"],
+    "plan": ["Proposed plan", "gone and single and ~~~three~~~"],
+    "generated": "~~gone~~ and ~single~ and ~~~three~~~\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "~~gone~~ and ~single~ and ~~~three~~~"
+  },
+  "tilde paths": {
+    "imageSources": [],
+    "stripLinks": "Install as ~/a/x, then read (~/a/guide.md).",
+    "user": ["Install as ~/a/x, then read (~/a/guide.md)."],
+    "assistant": ["Install as /a/x, then read (/a/guide.md)."],
+    "plan": ["Proposed plan", "Install as /a/x, then read (/a/guide.md)."],
+    "generated": "Install as ~/a/x, then read (~/a/guide.md).\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Install as ~/a/x, then read (~/a/guide.md)."
+  },
+  "escapes": {
+    "imageSources": [],
+    "stripLinks": "\\*not em\\* and \\_x\\_ and \\[x\\] and \\\\ and \\a",
+    "user": ["*not em* and _x_ and [x] and \\ and \\a"],
+    "assistant": ["*not em* and _x_ and [x] and \\ and \\a"],
+    "plan": ["Proposed plan", "*not em* and _x_ and [x] and \\ and \\a"],
+    "generated": "\\*not em\\* and \\_x\\_ and \\[x\\] and \\\\ and \\a\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "\\*not em\\* and \\_x\\_ and \\[x\\] and \\\\ and \\a"
+  },
+  "entities": {
+    "imageSources": [],
+    "stripLinks": "AT&amp;T &lt;tag&gt; &copy; &#65;&#x42; &nbsp;x &bogus; &quot;q&quot;",
+    "user": ["AT&T <tag> © AB  x &bogus; \"q\""],
+    "assistant": ["AT&T <tag> © AB  x &bogus; \"q\""],
+    "plan": ["Proposed plan", "AT&T <tag> © AB  x &bogus; \"q\""],
+    "generated": "AT&amp;T &lt;tag&gt; &copy; &#65;&#x42; &nbsp;x &bogus; &quot;q&quot;\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "AT&amp;T &lt;tag&gt; &copy; &#65;&#x42; &nbsp;x &bogus; &quot;q&quot;"
+  },
+  "headings": {
+    "imageSources": [],
+    "stripLinks": "# Title\n\n## Sub *title*\n\n### Third ###\n\nSetext\n===\n\nOther\n---",
+    "user": ["Title", "Sub title", "Third", "Setext", "Other"],
+    "assistant": ["Title", "Sub title", "Third", "Setext", "Other"],
+    "plan": ["Title", "Sub title", "Third", "Setext", "Other"],
+    "generated": "# Title\n\n## Sub *title*\n\n### Third ###\n\nSetext\n===\n\nOther\n---\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "# Title\n\n## Sub *title*\n\n### Third ###\n\nSetext\n===\n\nOther\n---"
+  },
+  "thematic break": {
+    "imageSources": [],
+    "stripLinks": "above\n\n---\n\nbelow\n\n***\n\n___",
+    "user": ["above", "below"],
+    "assistant": ["above", "below"],
+    "plan": ["Proposed plan", "above", "below"],
+    "generated": "above\n\n---\n\nbelow\n\n***\n\n___\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "above\n\n---\n\nbelow\n\n***\n\n___"
+  },
+  "inline code": {
+    "imageSources": [],
+    "stripLinks": "Use `npm install` and ``code with ` tick`` and ` spaced `.",
+    "user": ["Use npm install and code with ` tick and spaced."],
+    "assistant": ["Use npm install and code with ` tick and spaced."],
+    "plan": ["Proposed plan", "Use npm install and code with ` tick and spaced."],
+    "generated": "Use `npm install` and ``code with ` tick`` and ` spaced `.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Use `npm install` and ``code with ` tick`` and ` spaced `."
+  },
+  "inline code path": {
+    "imageSources": [],
+    "stripLinks": "See `/tmp/inline-example.ts:42` and `src/main.ts` and `npm run`.",
+    "user": ["See inline-example.ts · L42 and src/main.ts and npm run."],
+    "assistant": ["See inline-example.ts · L42 and src/main.ts and npm run."],
+    "plan": ["Proposed plan", "See inline-example.ts · L42 and src/main.ts and npm run."],
+    "generated": "See `/tmp/inline-example.ts:42` and `src/main.ts` and `npm run`.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "See `/tmp/inline-example.ts:42` and `src/main.ts` and `npm run`."
+  },
+  "fenced code": {
+    "imageSources": [],
+    "stripLinks": "Intro\n\n```ts\nconst x = 1;\n/tmp/file.ts:42\n```\n\nOutro",
+    "user": ["Intro", "const x = 1;\n/tmp/file.ts:42\n", "Outro"],
+    "assistant": ["Intro", "const x = 1;\n/tmp/file.ts:42\n", "Outro"],
+    "plan": ["Proposed plan", "Intro", "const x = 1;\n/tmp/file.ts:42\n", "Outro"],
+    "generated": "Intro\n\n```ts\nconst x = 1;\n/tmp/file.ts:42\n```\n\nOutro\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Intro\n\n```ts\nconst x = 1;\n/tmp/file.ts:42\n```\n\nOutro"
+  },
+  "fenced tilde": {
+    "imageSources": [],
+    "stripLinks": "~~~\ncode ~~~ here\n~~~~\nafter",
+    "user": ["code ~~~ here\n", "after"],
+    "assistant": ["code ~~~ here\n", "after"],
+    "plan": ["Proposed plan", "code ~~~ here\n", "after"],
+    "generated": "~~~\ncode ~~~ here\n~~~~\nafter\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "~~~\ncode ~~~ here\n~~~~\nafter"
+  },
+  "fence longer closer": {
+    "imageSources": [],
+    "stripLinks": "````md\n```\ninner\n```\n````\ntext",
+    "user": ["```\ninner\n```\n", "text"],
+    "assistant": ["```\ninner\n```\n", "text"],
+    "plan": ["Proposed plan", "```\ninner\n```\n", "text"],
+    "generated": "````md\n```\ninner\n```\n````\ntext\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "````md\n```\ninner\n```\n````\ntext"
+  },
+  "unclosed fence": {
+    "imageSources": [],
+    "stripLinks": "before\n\n```js\nconsole.log(1)\nmore",
+    "user": ["before", "console.log(1)\nmore\n"],
+    "assistant": ["before", "console.log(1)\nmore\n"],
+    "plan": ["Proposed plan", "before", "console.log(1)\nmore\n"],
+    "generated": "before\n\n```js\nconsole.log(1)\nmore\n```\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "before\n\n```js\nconsole.log(1)\nmore"
+  },
+  "indented code": {
+    "imageSources": [],
+    "stripLinks": "para\n\n    indented code\n    more\n\nafter",
+    "user": ["para", "indented code\nmore\n", "after"],
+    "assistant": ["para", "indented code\nmore\n", "after"],
+    "plan": ["Proposed plan", "para", "indented code\nmore\n", "after"],
+    "generated": "para\n\n    indented code\n    more\n\nafter\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "para\n\n    indented code\n    more\n\nafter"
+  },
+  "indented after para": {
+    "imageSources": [],
+    "stripLinks": "para\n    not code",
+    "user": ["para", "     not code"],
+    "assistant": ["para not code"],
+    "plan": ["Proposed plan", "para not code"],
+    "generated": "para\n    not code\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "para\n    not code"
+  },
+  "blockquote": {
+    "imageSources": [],
+    "stripLinks": "> quoted *text*\n> more\n\nafter",
+    "user": ["quoted text", " more", "after"],
+    "assistant": ["quoted text more", "after"],
+    "plan": ["Proposed plan", "quoted text more", "after"],
+    "generated": "> quoted *text*\n> more\n\nafter\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "> quoted *text*\n> more\n\nafter"
+  },
+  "nested blockquote": {
+    "imageSources": [],
+    "stripLinks": "> outer\n> > inner\n> back",
+    "user": ["outer", "inner", " back"],
+    "assistant": ["outer", "inner back"],
+    "plan": ["Proposed plan", "outer", "inner back"],
+    "generated": "> outer\n> > inner\n> back\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "> outer\n> > inner\n> back"
+  },
+  "lazy blockquote": {
+    "imageSources": [],
+    "stripLinks": "> quote\nlazy continuation\n\nnew",
+    "user": ["quote", " lazy continuation", "new"],
+    "assistant": ["quote lazy continuation", "new"],
+    "plan": ["Proposed plan", "quote lazy continuation", "new"],
+    "generated": "> quote\nlazy continuation\n\nnew\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "> quote\nlazy continuation\n\nnew"
+  },
+  "alert": {
+    "imageSources": [],
+    "stripLinks": "> [!NOTE]\n> Useful info here.",
+    "user": ["Useful info here."],
+    "assistant": ["Useful info here."],
+    "plan": ["Proposed plan", "Useful info here."],
+    "generated": "> [!NOTE]\n> Useful info here.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "> [!NOTE]\n> Useful info here."
+  },
+  "alert inline": {
+    "imageSources": [],
+    "stripLinks": "> [!WARNING] Be careful\n> really",
+    "user": ["[!WARNING] Be careful", " really"],
+    "assistant": ["[!WARNING] Be careful really"],
+    "plan": ["Proposed plan", "[!WARNING] Be careful really"],
+    "generated": "> [!WARNING] Be careful\n> really\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "> [!WARNING] Be careful\n> really"
+  },
+  "alert cr": {
+    "imageSources": [],
+    "stripLinks": "> [!NOTE]\r> hi",
+    "user": ["hi"],
+    "assistant": ["hi"],
+    "plan": ["Proposed plan", "hi"],
+    "generated": "> [!NOTE]\r> hi\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "> [!NOTE]\r> hi"
+  },
+  "bullet list": {
+    "imageSources": [],
+    "stripLinks": "- one\n- two\n- three",
+    "user": ["one", "two", "three"],
+    "assistant": ["one", "two", "three"],
+    "plan": ["Proposed plan", "one", "two", "three"],
+    "generated": "- one\n- two\n- three\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- one\n- two\n- three"
+  },
+  "loose list": {
+    "imageSources": [],
+    "stripLinks": "- one\n\n- two\n\n- three",
+    "user": ["one", "two", "three"],
+    "assistant": ["one", "two", "three"],
+    "plan": ["Proposed plan", "one", "two", "three"],
+    "generated": "- one\n\n- two\n\n- three\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- one\n\n- two\n\n- three"
+  },
+  "ordered list": {
+    "imageSources": [],
+    "stripLinks": "1. first\n2. second\n3. third",
+    "user": ["first", "second", "third"],
+    "assistant": ["first", "second", "third"],
+    "plan": ["Proposed plan", "first", "second", "third"],
+    "generated": "1. first\n2. second\n3. third\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "1. first\n2. second\n3. third"
+  },
+  "ordered start": {
+    "imageSources": [],
+    "stripLinks": "3. three\n5. five",
+    "user": ["three", "five"],
+    "assistant": ["three", "five"],
+    "plan": ["Proposed plan", "three", "five"],
+    "generated": "3. three\n5. five\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "3. three\n5. five"
+  },
+  "nested list": {
+    "imageSources": [],
+    "stripLinks": "- a\n  - b\n    - c\n- d",
+    "user": ["a ", "b ", "c", "d"],
+    "assistant": ["a ", "b ", "c", "d"],
+    "plan": ["Proposed plan", "a ", "b ", "c", "d"],
+    "generated": "- a\n  - b\n    - c\n- d\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- a\n  - b\n    - c\n- d"
+  },
+  "list with para": {
+    "imageSources": [],
+    "stripLinks": "1. item\n\n   continued para\n\n2. next",
+    "user": ["item", "continued para", "next"],
+    "assistant": ["item", "continued para", "next"],
+    "plan": ["Proposed plan", "item", "continued para", "next"],
+    "generated": "1. item\n\n   continued para\n\n2. next\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "1. item\n\n   continued para\n\n2. next"
+  },
+  "list with code": {
+    "imageSources": [],
+    "stripLinks": "- step\n\n  ```sh\n  run it\n  ```\n- done",
+    "user": ["step", "run it\n", "done"],
+    "assistant": ["step", "run it\n", "done"],
+    "plan": ["Proposed plan", "step", "run it\n", "done"],
+    "generated": "- step\n\n  ```sh\n  run it\n  ```\n- done\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- step\n\n  ```sh\n  run it\n  ```\n- done"
+  },
+  "task list": {
+    "imageSources": [],
+    "stripLinks": "- [ ] todo\n- [x] done\n- [X] Done",
+    "user": [" todo", " done", " Done"],
+    "assistant": [" todo", " done", " Done"],
+    "plan": ["Proposed plan", " todo", " done", " Done"],
+    "generated": "- [ ] todo\n- [x] done\n- [X] Done\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- [ ] todo\n- [x] done\n- [X] Done"
+  },
+  "list star plus": {
+    "imageSources": [],
+    "stripLinks": "* star\n+ plus\n- dash",
+    "user": ["star", "plus", "dash"],
+    "assistant": ["star", "plus", "dash"],
+    "plan": ["Proposed plan", "star", "plus", "dash"],
+    "generated": "* star\n+ plus\n- dash\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "* star\n+ plus\n- dash"
+  },
+  "list interrupt": {
+    "imageSources": [],
+    "stripLinks": "Text\n- item\n\nText\n2. not list",
+    "user": ["Text", "item", "Text", " 2. not list"],
+    "assistant": ["Text", "item", "Text 2. not list"],
+    "plan": ["Proposed plan", "Text", "item", "Text 2. not list"],
+    "generated": "Text\n- item\n\nText\n2. not list\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Text\n- item\n\nText\n2. not list"
+  },
+  "list over-indented": {
+    "imageSources": [],
+    "stripLinks": "-     code-ish item\n- normal",
+    "user": ["code-ish item\n", "normal"],
+    "assistant": ["code-ish item\n", "normal"],
+    "plan": ["Proposed plan", "code-ish item\n", "normal"],
+    "generated": "-     code-ish item\n- normal\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "-     code-ish item\n- normal"
+  },
+  "table": {
+    "imageSources": [],
+    "stripLinks": "| a | b |\n|---|:-:|\n| 1 | `x|y` |\n| 2 | **bold** |",
+    "user": ["a", "b", "1", "`x", "2", "bold"],
+    "assistant": ["a", "b", "1", "`x", "2", "bold"],
+    "plan": ["Proposed plan", "a", "b", "1", "`x", "2", "bold"],
+    "generated": "| a | b |\n|---|:-:|\n| 1 | `x|y` |\n| 2 | **bold** |\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "| a | b |\n|---|:-:|\n| 1 | `x|y` |\n| 2 | **bold** |"
+  },
+  "table escaped pipe": {
+    "imageSources": [],
+    "stripLinks": "| a | b |\n| - | - |\n| c \\| d | e |",
+    "user": ["a", "b", "c | d", "e"],
+    "assistant": ["a", "b", "c | d", "e"],
+    "plan": ["Proposed plan", "a", "b", "c | d", "e"],
+    "generated": "| a | b |\n| - | - |\n| c \\| d | e |\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "| a | b |\n| - | - |\n| c \\| d | e |"
+  },
+  "table no outer pipes": {
+    "imageSources": [],
+    "stripLinks": "a | b\n--|--\nc | d\n\nafter",
+    "user": ["a", "b", "c", "d", "after"],
+    "assistant": ["a", "b", "c", "d", "after"],
+    "plan": ["Proposed plan", "a", "b", "c", "d", "after"],
+    "generated": "a | b\n--|--\nc | d\n\nafter\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "a | b\n--|--\nc | d\n\nafter"
+  },
+  "table after para": {
+    "imageSources": [],
+    "stripLinks": "para\n| a |\n| - |\n| b |",
+    "user": ["para", "a", "b"],
+    "assistant": ["para", "a", "b"],
+    "plan": ["Proposed plan", "para", "a", "b"],
+    "generated": "para\n| a |\n| - |\n| b |\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "para\n| a |\n| - |\n| b |"
+  },
+  "link": {
+    "imageSources": [],
+    "stripLinks": "See the docs for more.",
+    "user": ["See the docs for more."],
+    "assistant": ["See the docs for more."],
+    "plan": ["Proposed plan", "See the docs for more."],
+    "generated": "See [the docs](https://example.com/docs) for more.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "See [the docs](https://example.com/docs) for more."
+  },
+  "link title": {
+    "imageSources": [],
+    "stripLinks": "x y z",
+    "user": ["x y z"],
+    "assistant": ["x y z"],
+    "plan": ["Proposed plan", "x y z"],
+    "generated": "[x](https://a.com \"Title\") [y](<b c.md> 't') [z](c.md (paren))\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[x](https://a.com \"Title\") [y](<b c.md> 't') [z](c.md (paren))"
+  },
+  "reference link": {
+    "imageSources": [],
+    "stripLinks": "See [docs][ref] and [Ref] and [ref][].\n\n[ref]: https://example.com",
+    "user": ["See docs and Ref and ref."],
+    "assistant": ["See docs and Ref and ref."],
+    "plan": ["Proposed plan", "See docs and Ref and ref."],
+    "generated": "See [docs][ref] and [Ref] and [ref][].\n\n[ref]: https://example.com\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "See [docs][ref] and [Ref] and [ref][].\n\n[ref]: https://example.com"
+  },
+  "reference image": {
+    "imageSources": ["./pic.png"],
+    "stripLinks": "![alt][img]\n\n[img]: ./pic.png",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "![alt][img]\n\n[img]: ./pic.png\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![alt][img]\n\n[img]: ./pic.png"
+  },
+  "file link label": {
+    "imageSources": [],
+    "stripLinks": "important description. `/tmp/inline-example.ts:42`",
+    "user": ["important description actual.ts. inline-example.ts · L42"],
+    "assistant": ["important description actual.ts. inline-example.ts · L42"],
+    "plan": ["Proposed plan", "important description actual.ts. inline-example.ts · L42"],
+    "generated": "[important description](/tmp/actual.ts). `/tmp/inline-example.ts:42`\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[important description](/tmp/actual.ts). `/tmp/inline-example.ts:42`"
+  },
+  "file link cwd": {
+    "imageSources": [],
+    "stripLinks": "label",
+    "user": ["label main.ts · L3:C2"],
+    "assistant": ["label main.ts · L3:C2"],
+    "plan": ["Proposed plan", "label main.ts · L3:C2"],
+    "generated": "[label](src/main.ts#L3C2)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[label](src/main.ts#L3C2)"
+  },
+  "file link same label": {
+    "imageSources": [],
+    "stripLinks": "src/main.ts and main.ts",
+    "user": ["main.ts · repo/src and main.ts · workspace/repo · L4"],
+    "assistant": ["main.ts · repo/src and main.ts · workspace/repo · L4"],
+    "plan": ["Proposed plan", "main.ts · repo/src and main.ts · workspace/repo · L4"],
+    "generated": "[src/main.ts](src/main.ts) and [main.ts](./main.ts:4)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[src/main.ts](src/main.ts) and [main.ts](./main.ts:4)"
+  },
+  "file links parens": {
+    "imageSources": [],
+    "stripLinks": "a and b",
+    "user": ["a page.tsx · app/(a) and b page.tsx · app/(b)"],
+    "assistant": ["a page.tsx · app/(a) and b page.tsx · app/(b)"],
+    "plan": ["Proposed plan", "a page.tsx · app/(a) and b page.tsx · app/(b)"],
+    "generated": "[a](/repo/app/(a)/page.tsx) and [b](/repo/app/(b)/page.tsx)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[a](/repo/app/(a)/page.tsx) and [b](/repo/app/(b)/page.tsx)"
+  },
+  "file links escaped parens": {
+    "imageSources": [],
+    "stripLinks": "a and b",
+    "user": ["a page.tsx · app/(a) and b page.tsx · app/(b)"],
+    "assistant": ["a page.tsx · app/(a) and b page.tsx · app/(b)"],
+    "plan": ["Proposed plan", "a page.tsx · app/(a) and b page.tsx · app/(b)"],
+    "generated": "[a](/repo/app/\\(a\\)/page.tsx) and [b](/repo/app/\\(b\\)/page.tsx)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[a](/repo/app/\\(a\\)/page.tsx) and [b](/repo/app/\\(b\\)/page.tsx)"
+  },
+  "windows link": {
+    "imageSources": [],
+    "stripLinks": "a and b",
+    "user": ["a page.tsx · repo/.a and b page.tsx · repo/.b"],
+    "assistant": ["a page.tsx · repo/.a and b page.tsx · repo/.b"],
+    "plan": ["Proposed plan", "a page.tsx · repo/.a and b page.tsx · repo/.b"],
+    "generated": "[a](C:\\repo\\.a\\page.tsx) and [b](C:\\repo\\.b\\page.tsx)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[a](C:\\repo\\.a\\page.tsx) and [b](C:\\repo\\.b\\page.tsx)"
+  },
+  "windows prose path": {
+    "imageSources": [],
+    "stripLinks": "Open C:\\repo\\.config\\a.txt and \\*this\\*",
+    "user": ["Open C:\\repo\\.config\\a.txt and *this*"],
+    "assistant": ["Open C:\\repo\\.config\\a.txt and *this*"],
+    "plan": ["Proposed plan", "Open C:\\repo\\.config\\a.txt and *this*"],
+    "generated": "Open C:\\repo\\.config\\a.txt and \\*this\\*\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Open C:\\repo\\.config\\a.txt and \\*this\\*"
+  },
+  "angle destination": {
+    "imageSources": [],
+    "stripLinks": "a and b",
+    "user": ["a page.tsx · repo/a&b) and b page.tsx · repo/c&d)"],
+    "assistant": ["a page.tsx · repo/a&b) and b page.tsx · repo/c&d)"],
+    "plan": ["Proposed plan", "a page.tsx · repo/a&b) and b page.tsx · repo/c&d)"],
+    "generated": "[a](</repo/a&b)/page.tsx>) and [b](</repo/c&d)/page.tsx>)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[a](</repo/a&b)/page.tsx>) and [b](</repo/c&d)/page.tsx>)"
+  },
+  "entity destination": {
+    "imageSources": [],
+    "stripLinks": "a and b",
+    "user": ["a page.tsx · repo/a&b and b page.tsx · repo/c&d"],
+    "assistant": ["a page.tsx · repo/a&b and b page.tsx · repo/c&d"],
+    "plan": ["Proposed plan", "a page.tsx · repo/a&b and b page.tsx · repo/c&d"],
+    "generated": "[a](/repo/a&amp;b/page.tsx) and [b](/repo/c&amp;d/page.tsx)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[a](/repo/a&amp;b/page.tsx) and [b](/repo/c&amp;d/page.tsx)"
+  },
+  "nested image link": {
+    "imageSources": ["https://example.com/a.png", "https://example.com/b.png"],
+    "stripLinks": "a b",
+    "user": ["index.ts · repo/src index.ts · repo/lib"],
+    "assistant": ["index.ts · repo/src index.ts · repo/lib"],
+    "plan": ["Proposed plan", "index.ts · repo/src index.ts · repo/lib"],
+    "generated": "[![a](https://example.com/a.png)](src/index.ts) [![b](https://example.com/b.png)](lib/index.ts)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[![a](https://example.com/a.png)](src/index.ts) [![b](https://example.com/b.png)](lib/index.ts)"
+  },
+  "link in link": {
+    "imageSources": [],
+    "stripLinks": "[outer inner text](b.md)",
+    "user": ["[outer inner text](b.md)"],
+    "assistant": ["[outer inner text](b.md)"],
+    "plan": ["Proposed plan", "[outer inner text](b.md)"],
+    "generated": "[outer [inner](a.md) text](b.md)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[outer [inner](a.md) text](b.md)"
+  },
+  "bracket text": {
+    "imageSources": [],
+    "stripLinks": "array[0] and [not a link] and [x]: y",
+    "user": ["array[0] and [not a link] and [x]: y"],
+    "assistant": ["array[0] and [not a link] and [x]: y"],
+    "plan": ["Proposed plan", "array[0] and [not a link] and [x]: y"],
+    "generated": "array[0] and [not a link] and [x]: y\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "array[0] and [not a link] and [x]: y"
+  },
+  "autolinks": {
+    "imageSources": [],
+    "stripLinks": "<https://example.com/path> and <mailto:me@example.com> and <me@example.com>",
+    "user": ["https://example.com/path and mailto:me@example.com and me@example.com"],
+    "assistant": ["https://example.com/path and mailto:me@example.com and me@example.com"],
+    "plan": [
+      "Proposed plan",
+      "https://example.com/path and mailto:me@example.com and me@example.com"
+    ],
+    "generated": "<https://example.com/path> and <mailto:me@example.com> and <me@example.com>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<https://example.com/path> and <mailto:me@example.com> and <me@example.com>"
+  },
+  "bare urls": {
+    "imageSources": [],
+    "stripLinks": "Visit https://example.com/a_b_ or www.example.com. Thanks",
+    "user": ["Visit https://example.com/a_b_ or www.example.com. Thanks"],
+    "assistant": ["Visit https://example.com/a_b_ or www.example.com. Thanks"],
+    "plan": ["Proposed plan", "Visit https://example.com/a_b_ or www.example.com. Thanks"],
+    "generated": "Visit https://example.com/a_b_ or www.example.com. Thanks\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Visit https://example.com/a_b_ or www.example.com. Thanks"
+  },
+  "prose absolute path": {
+    "imageSources": [],
+    "stripLinks": "Edited /tmp/project/src/app.ts and (/home/me/notes.md) today.",
+    "user": ["Edited app.ts and (notes.md) today."],
+    "assistant": ["Edited app.ts and (notes.md) today."],
+    "plan": ["Proposed plan", "Edited app.ts and (notes.md) today."],
+    "generated": "Edited /tmp/project/src/app.ts and (/home/me/notes.md) today.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Edited /tmp/project/src/app.ts and (/home/me/notes.md) today."
+  },
+  "prose route": {
+    "imageSources": [],
+    "stripLinks": "Call /api/users.json then /tmp/x.ts:12",
+    "user": ["Call /api/users.json then x.ts · L12"],
+    "assistant": ["Call /api/users.json then x.ts · L12"],
+    "plan": ["Proposed plan", "Call /api/users.json then x.ts · L12"],
+    "generated": "Call /api/users.json then /tmp/x.ts:12\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Call /api/users.json then /tmp/x.ts:12"
+  },
+  "markdown image": {
+    "imageSources": ["/tmp/shot.png"],
+    "stripLinks": "Screenshot:\n\nshot",
+    "user": ["Screenshot:"],
+    "assistant": ["Screenshot:"],
+    "plan": ["Proposed plan", "Screenshot:"],
+    "generated": "Screenshot:\n\n![shot](/tmp/shot.png)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Screenshot:\n\n![shot](/tmp/shot.png)"
+  },
+  "image with title": {
+    "imageSources": ["./img/a.png", "./img/b%20c.png"],
+    "stripLinks": "a b",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "![a](./img/a.png \"Title\") ![b](<./img/b c.png>)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![a](./img/a.png \"Title\") ![b](<./img/b c.png>)"
+  },
+  "image inline caption": {
+    "imageSources": ["./palette.png"],
+    "stripLinks": "**Palette**\npalette\nmore text",
+    "user": ["Palette", " more text"],
+    "assistant": ["Palette", " more text"],
+    "plan": ["Proposed plan", "Palette", " more text"],
+    "generated": "**Palette**\n![palette](./palette.png)\nmore text\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "**Palette**\n![palette](./palette.png)\nmore text"
+  },
+  "image file chip": {
+    "imageSources": ["src/notes.ts#L42-L64", "src/screenshot.png#L42-L64"],
+    "stripLinks": "note screenshot",
+    "user": ["notes.ts · L42–64 "],
+    "assistant": ["notes.ts · L42–64 "],
+    "plan": ["Proposed plan", "notes.ts · L42–64 "],
+    "generated": "![note](src/notes.ts#L42-L64) ![screenshot](src/screenshot.png#L42-L64)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![note](src/notes.ts#L42-L64) ![screenshot](src/screenshot.png#L42-L64)"
+  },
+  "image protocols": {
+    "imageSources": ["https://x.com/a.png", "//cdn/x.png", "file:///tmp/e.png"],
+    "stripLinks": "a b c d e f",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "![a](javascript:alert(1)) ![b](HTTPS://x.com/a.png) ![c](data:image/png;base64,AA) ![d](//cdn/x.png) ![e](file:///tmp/e.png) ![f](FILE:///tmp/f.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![a](javascript:alert(1)) ![b](HTTPS://x.com/a.png) ![c](data:image/png;base64,AA) ![d](//cdn/x.png) ![e](file:///tmp/e.png) ![f](FILE:///tmp/f.png)"
+  },
+  "image windows": {
+    "imageSources": ["C:%5CUsers%5Cme%5C.t3%5Cshot.png", "%5C%5Cserver%5Cshare%5Cx.png"],
+    "stripLinks": "w u",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "![w](C:\\Users\\me\\.t3\\shot.png) ![u](\\\\server\\share\\x.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![w](C:\\Users\\me\\.t3\\shot.png) ![u](\\\\server\\share\\x.png)"
+  },
+  "image non-ascii": {
+    "imageSources": ["/tmp/sp%20ace.png", "/tmp/a%20b.png"],
+    "stripLinks": "![x](/tmp/ünï code.png) y z",
+    "user": ["![x](/tmp/ünï code.png)"],
+    "assistant": ["![x](/tmp/ünï code.png)"],
+    "plan": ["Proposed plan", "![x](/tmp/ünï code.png)"],
+    "generated": "![x](/tmp/ünï code.png) ![y](</tmp/sp ace.png>) ![z](/tmp/a%20b.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![x](/tmp/ünï code.png) ![y](</tmp/sp ace.png>) ![z](/tmp/a%20b.png)"
+  },
+  "image in code": {
+    "imageSources": [],
+    "stripLinks": "`a`\n\n```\nb\n```\n\n    c",
+    "user": ["![a](/tmp/in-span.png)", "![b](/tmp/in-fence.png)\n", "![c](/tmp/indented.png)\n"],
+    "assistant": [
+      "![a](/tmp/in-span.png)",
+      "![b](/tmp/in-fence.png)\n",
+      "![c](/tmp/indented.png)\n"
+    ],
+    "plan": [
+      "Proposed plan",
+      "![a](/tmp/in-span.png)",
+      "![b](/tmp/in-fence.png)\n",
+      "![c](/tmp/indented.png)\n"
+    ],
+    "generated": "`![a](/tmp/in-span.png)`\n\n```\n![b](/tmp/in-fence.png)\n```\n\n    ![c](/tmp/indented.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "`![a](/tmp/in-span.png)`\n\n```\n![b](/tmp/in-fence.png)\n```\n\n    ![c](/tmp/indented.png)"
+  },
+  "image in html comment": {
+    "imageSources": ["/tmp/shown.png"],
+    "stripLinks": "<!-- a -->\n\nafter b",
+    "user": ["<!-- ![a](/tmp/commented.png) --> ", "after"],
+    "assistant": ["after"],
+    "plan": ["Proposed plan", "after"],
+    "generated": "<!-- ![a](/tmp/commented.png) -->\n\nafter ![b](/tmp/shown.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<!-- ![a](/tmp/commented.png) -->\n\nafter ![b](/tmp/shown.png)"
+  },
+  "html img": {
+    "imageSources": ["/tmp/html.png", "/tmp/p.png"],
+    "stripLinks": "<img src=\"/tmp/html.png\" alt=\"x\">\n\n<p><img src='/tmp/p.png'></p>",
+    "user": ["<img src=\"/tmp/html.png\" alt=\"x\"> <p><img src='/tmp/p.png'></p>"],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "<img src=\"/tmp/html.png\" alt=\"x\">\n\n<p><img src='/tmp/p.png'></p>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<img src=\"/tmp/html.png\" alt=\"x\">\n\n<p><img src='/tmp/p.png'></p>"
+  },
+  "html img themes": {
+    "imageSources": ["/tmp/fallback.png", "/tmp/dark.png", "/tmp/light.png"],
+    "stripLinks": "<img src=\"/tmp/fallback.png\" data-dark-src=\"/tmp/dark.png\" data-light-src=\"/tmp/light.png\">",
+    "user": [
+      "<img src=\"/tmp/fallback.png\" data-dark-src=\"/tmp/dark.png\" data-light-src=\"/tmp/light.png\">"
+    ],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "<img src=\"/tmp/fallback.png\" data-dark-src=\"/tmp/dark.png\" data-light-src=\"/tmp/light.png\">\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<img src=\"/tmp/fallback.png\" data-dark-src=\"/tmp/dark.png\" data-light-src=\"/tmp/light.png\">"
+  },
+  "picture sources": {
+    "imageSources": ["/tmp/f.png", "/tmp/d.png", "/tmp/l.png"],
+    "stripLinks": "<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"/tmp/d.png 2x\">\n<source media=\"(prefers-color-scheme: light)\" srcset=\"/tmp/l.png\">\n<img src=\"/tmp/f.png\">\n</picture>",
+    "user": [
+      "<picture> <source media=\"(prefers-color-scheme: dark)\" srcset=\"/tmp/d.png 2x\"> <source media=\"(prefers-color-scheme: light)\" srcset=\"/tmp/l.png\"> <img src=\"/tmp/f.png\"> </picture>"
+    ],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"/tmp/d.png 2x\">\n<source media=\"(prefers-color-scheme: light)\" srcset=\"/tmp/l.png\">\n<img src=\"/tmp/f.png\">\n</picture>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"/tmp/d.png 2x\">\n<source media=\"(prefers-color-scheme: light)\" srcset=\"/tmp/l.png\">\n<img src=\"/tmp/f.png\">\n</picture>"
+  },
+  "html inline img": {
+    "imageSources": ["/tmp/inline.png"],
+    "stripLinks": "Text <img src=\"/tmp/inline.png\"> more and `<img src=\"/tmp/code.png\">`",
+    "user": ["Text <img src=\"/tmp/inline.png\"> more and <img src=\"/tmp/code.png\">"],
+    "assistant": ["Text  more and <img src=\"/tmp/code.png\">"],
+    "plan": ["Proposed plan", "Text  more and <img src=\"/tmp/code.png\">"],
+    "generated": "Text <img src=\"/tmp/inline.png\"> more and `<img src=\"/tmp/code.png\">`\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Text <img src=\"/tmp/inline.png\"> more and `<img src=\"/tmp/code.png\">`"
+  },
+  "html script": {
+    "imageSources": [],
+    "stripLinks": "<script>\nconst s = \"x\";\n</script>\n\nvisible",
+    "user": ["<script> const s = \"![x](/tmp/script.png)\"; </script> ", "visible"],
+    "assistant": ["visible"],
+    "plan": ["Proposed plan", "visible"],
+    "generated": "<script>\nconst s = \"![x](/tmp/script.png)\";\n</script>\n\nvisible\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<script>\nconst s = \"![x](/tmp/script.png)\";\n</script>\n\nvisible"
+  },
+  "html details": {
+    "imageSources": [],
+    "stripLinks": "<details><summary>Outer</summary><p>first</p><details><summary>Inner</summary><p>second</p></details></details>",
+    "user": [
+      "<details><summary>Outer</summary><p>first</p><details><summary>Inner</summary><p>second</p></details></details>"
+    ],
+    "assistant": ["Outer", "first", "Inner", "second"],
+    "plan": ["Proposed plan", "Outer", "first", "Inner", "second"],
+    "generated": "<details><summary>Outer</summary><p>first</p><details><summary>Inner</summary><p>second</p></details></details>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<details><summary>Outer</summary><p>first</p><details><summary>Inner</summary><p>second</p></details></details>"
+  },
+  "html details markdown": {
+    "imageSources": [],
+    "stripLinks": "<details>\n<summary>Click</summary>\n\n**Body** text\n\n</details>\n\nafter",
+    "user": ["<details> <summary>Click</summary> ", "Body text", " </details> ", "after"],
+    "assistant": ["Click", "Body text", "after"],
+    "plan": ["Proposed plan", "Click", "Body text", "after"],
+    "generated": "<details>\n<summary>Click</summary>\n\n**Body** text\n\n</details>\n\nafter\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<details>\n<summary>Click</summary>\n\n**Body** text\n\n</details>\n\nafter"
+  },
+  "html inline tags": {
+    "imageSources": [],
+    "stripLinks": "Press <kbd>Ctrl</kbd>+<kbd>C</kbd> and <span style=\"x\">styled</span>.",
+    "user": ["Press <kbd>Ctrl</kbd>+<kbd>C</kbd> and <span style=\"x\">styled</span>."],
+    "assistant": ["Press Ctrl+C and styled."],
+    "plan": ["Proposed plan", "Press Ctrl+C and styled."],
+    "generated": "Press <kbd>Ctrl</kbd>+<kbd>C</kbd> and <span style=\"x\">styled</span>.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Press <kbd>Ctrl</kbd>+<kbd>C</kbd> and <span style=\"x\">styled</span>."
+  },
+  "html div block": {
+    "imageSources": [],
+    "stripLinks": "<div align=\"center\">\n  <b>centered</b>\n</div>\n\ntext",
+    "user": ["<div align=\"center\">   <b>centered</b> </div> ", "text"],
+    "assistant": ["   centered ", "text"],
+    "plan": ["Proposed plan", "   centered ", "text"],
+    "generated": "<div align=\"center\">\n  <b>centered</b>\n</div>\n\ntext\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<div align=\"center\">\n  <b>centered</b>\n</div>\n\ntext"
+  },
+  "html br": {
+    "imageSources": [],
+    "stripLinks": "one<br>two<br/>three",
+    "user": ["one<br>two<br/>three"],
+    "assistant": ["one", "two", "three"],
+    "plan": ["Proposed plan", "one", "two", "three"],
+    "generated": "one<br>two<br/>three\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "one<br>two<br/>three"
+  },
+  "html style": {
+    "imageSources": [],
+    "stripLinks": "<style>\n.a { color: red }\n</style>\n\nbody",
+    "user": ["<style> .a { color: red } </style> ", "body"],
+    "assistant": [" .a { color: red }  ", "body"],
+    "plan": ["Proposed plan", " .a { color: red }  ", "body"],
+    "generated": "<style>\n.a { color: red }\n</style>\n\nbody\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<style>\n.a { color: red }\n</style>\n\nbody"
+  },
+  "bare anchor": {
+    "imageSources": [],
+    "stripLinks": "Use <a> as placeholder",
+    "user": ["Use <a> as placeholder"],
+    "assistant": ["Use <a> as placeholder"],
+    "plan": ["Proposed plan", "Use <a> as placeholder"],
+    "generated": "Use <a> as placeholder\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Use <a> as placeholder"
+  },
+  "html anchor": {
+    "imageSources": [],
+    "stripLinks": "See <a href=\"/tmp/anchor.ts\">the anchor</a> here",
+    "user": ["See <a href=\"/tmp/anchor.ts\">the anchor</a> here"],
+    "assistant": ["See the anchor anchor.ts here"],
+    "plan": ["Proposed plan", "See the anchor anchor.ts here"],
+    "generated": "See <a href=\"/tmp/anchor.ts\">the anchor</a> here\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "See <a href=\"/tmp/anchor.ts\">the anchor</a> here"
+  },
+  "html unknown": {
+    "imageSources": [],
+    "stripLinks": "<custom-tag>inner</custom-tag> and <section>sec</section>",
+    "user": ["<custom-tag>inner</custom-tag> and <section>sec</section>"],
+    "assistant": ["inner and ", "sec"],
+    "plan": ["Proposed plan", "inner and ", "sec"],
+    "generated": "<custom-tag>inner</custom-tag> and <section>sec</section>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<custom-tag>inner</custom-tag> and <section>sec</section>"
+  },
+  "review comment": {
+    "imageSources": [],
+    "stripLinks": "Before **review**\n<review_comment sectionId=\"turn:2\" sectionTitle=\"Turn 2\" filePath=\"hidden.ts\" startIndex=\"3\" endIndex=\"14\" rangeLabel=\"L4\">\nKeep **this literal** comment.\n</review_comment>\nAfter review",
+    "user": ["Before review", " After review"],
+    "userContext": [
+      "Before review",
+      " <review_comment sectionId=\"turn:2\" sectionTitle=\"Turn 2\" filePath=\"hidden.ts\" startIndex=\"3\" endIndex=\"14\" rangeLabel=\"L4\">",
+      " Keep this literal comment.",
+      " </review_comment>",
+      " After review"
+    ],
+    "assistant": [
+      "Before review <review_comment sectionId=\"turn:2\" sectionTitle=\"Turn 2\" filePath=\"hidden.ts\" startIndex=\"3\" endIndex=\"14\" rangeLabel=\"L4\"> Keep this literal comment. </review_comment> After review"
+    ],
+    "plan": [
+      "Proposed plan",
+      "Before review <review_comment sectionId=\"turn:2\" sectionTitle=\"Turn 2\" filePath=\"hidden.ts\" startIndex=\"3\" endIndex=\"14\" rangeLabel=\"L4\"> Keep this literal comment. </review_comment> After review"
+    ],
+    "generated": "Before **review**\n<review_comment sectionId=\"turn:2\" sectionTitle=\"Turn 2\" filePath=\"hidden.ts\" startIndex=\"3\" endIndex=\"14\" rangeLabel=\"L4\">\nKeep **this literal** comment.\n</review_comment>\nAfter review\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Before **review**\n<review_comment sectionId=\"turn:2\" sectionTitle=\"Turn 2\" filePath=\"hidden.ts\" startIndex=\"3\" endIndex=\"14\" rangeLabel=\"L4\">\nKeep **this literal** comment.\n</review_comment>\nAfter review"
+  },
+  "codex citation": {
+    "imageSources": [],
+    "stripLinks": "See :codex-file-citation{path=\"/tmp/cited.ts\" line_range_start=12} for details.",
+    "user": ["See cited.ts · L12 for details."],
+    "assistant": ["See cited.ts · L12 for details."],
+    "plan": ["Proposed plan", "See cited.ts · L12 for details."],
+    "generated": "See :codex-file-citation{path=\"/tmp/cited.ts\" line_range_start=12} for details.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "See [cited.ts](</tmp/cited.ts#L12>) for details."
+  },
+  "codex citation in code": {
+    "imageSources": [],
+    "stripLinks": "`:codex-file-citation{path=\"/tmp/cited.ts\"}`",
+    "user": [":codex-file-citation{path=\"/tmp/cited.ts\"}"],
+    "assistant": [":codex-file-citation{path=\"/tmp/cited.ts\"}"],
+    "plan": ["Proposed plan", ":codex-file-citation{path=\"/tmp/cited.ts\"}"],
+    "generated": "`:codex-file-citation{path=\"/tmp/cited.ts\"}`\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "`:codex-file-citation{path=\"/tmp/cited.ts\"}`"
+  },
+  "codex followup": {
+    "imageSources": [],
+    "stripLinks": "Try :codex-followup[Run tests]{prompt=\"run the tests\"} next.",
+    "user": ["Try Run tests next."],
+    "assistant": ["Try Run tests next."],
+    "plan": ["Proposed plan", "Try Run tests next."],
+    "generated": "Try :codex-followup[Run tests]{prompt=\"run the tests\"} next.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Try Run tests next."
+  },
+  "codex artifact": {
+    "imageSources": [],
+    "stripLinks": "Here:\n\n::artifact-template{artifact_kind=\"document\" display_name=\"My Doc\" skill_directory=\"/skills/doc\" skill_name=\"doc\"}\n\nDone.",
+    "user": [
+      "Here:",
+      "::artifact-template{artifact_kind=\"document\" display_name=\"My Doc\" skill_directory=\"/skills/doc\" skill_name=\"doc\"}",
+      "Done."
+    ],
+    "assistant": [
+      "Here:",
+      "::artifact-template{artifact_kind=\"document\" display_name=\"My Doc\" skill_directory=\"/skills/doc\" skill_name=\"doc\"}",
+      "Done."
+    ],
+    "plan": [
+      "Proposed plan",
+      "Here:",
+      "::artifact-template{artifact_kind=\"document\" display_name=\"My Doc\" skill_directory=\"/skills/doc\" skill_name=\"doc\"}",
+      "Done."
+    ],
+    "generated": "Here:\n\n::artifact-template{artifact_kind=\"document\" display_name=\"My Doc\" skill_directory=\"/skills/doc\" skill_name=\"doc\"}\n\nDone.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Here:\n\n::artifact-template{artifact_kind=\"document\" display_name=\"My Doc\" skill_directory=\"/skills/doc\" skill_name=\"doc\"}\n\nDone."
+  },
+  "codex artifact valid": {
+    "imageSources": [],
+    "stripLinks": "Intro\n::artifact-template{artifact_kind=\"presentation\" display_name=\"Deck\" skill_directory=\"/skills/deck\" skill_name=\"artifact-template-deck\"}\n\n`::artifact-template{x}`",
+    "user": ["Intro", "Deck", "Presentation template", "::artifact-template{x}"],
+    "assistant": ["Intro", "Deck", "Presentation template", "::artifact-template{x}"],
+    "plan": ["Proposed plan", "Intro", "Deck", "Presentation template", "::artifact-template{x}"],
+    "generated": "Intro\n::artifact-template{artifact_kind=\"presentation\" display_name=\"Deck\" skill_directory=\"/skills/deck\" skill_name=\"artifact-template-deck\"}\n\n`::artifact-template{x}`\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Intro\n::artifact-template{artifact_kind=\"presentation\" display_name=\"Deck\" skill_directory=\"/skills/deck\" skill_name=\"artifact-template-deck\"}\n\n`::artifact-template{x}`"
+  },
+  "codex citation in link": {
+    "imageSources": [],
+    "stripLinks": "see :codex-file-citation{path=\"/tmp/x.ts\"} and :codex-file-citation[label]{path=\"/tmp/y.ts\" line_range_start=3}",
+    "user": ["see :codex-file-citation{path=\"/tmp/x.ts\"} and y.ts · L3"],
+    "assistant": ["see :codex-file-citation{path=\"/tmp/x.ts\"} and y.ts · L3"],
+    "plan": ["Proposed plan", "see :codex-file-citation{path=\"/tmp/x.ts\"} and y.ts · L3"],
+    "generated": "[see :codex-file-citation{path=\"/tmp/x.ts\"}](https://a.com) and :codex-file-citation[label]{path=\"/tmp/y.ts\" line_range_start=3}\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[see :codex-file-citation{path=\"/tmp/x.ts\"}](https://a.com) and [y.ts](</tmp/y.ts#L3>)"
+  },
+  "codex artifact invalid": {
+    "imageSources": [],
+    "stripLinks": "::artifact-template{artifact_kind=\"nope\"}\n\nDone.",
+    "user": ["::artifact-template{artifact_kind=\"nope\"}", "Done."],
+    "assistant": ["::artifact-template{artifact_kind=\"nope\"}", "Done."],
+    "plan": ["Proposed plan", "::artifact-template{artifact_kind=\"nope\"}", "Done."],
+    "generated": "::artifact-template{artifact_kind=\"nope\"}\n\nDone.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "::artifact-template{artifact_kind=\"nope\"}\n\nDone."
+  },
+  "skills": {
+    "imageSources": [],
+    "stripLinks": "Use $test-t3-app to check and $unknown-skill here.",
+    "user": ["Use T3 App Testing to check and $unknown-skill here."],
+    "assistant": ["Use T3 App Testing to check and $unknown-skill here."],
+    "plan": ["Proposed plan", "Use $test-t3-app to check and $unknown-skill here."],
+    "generated": "Use $test-t3-app to check and $unknown-skill here.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Use $test-t3-app to check and $unknown-skill here."
+  },
+  "insight": {
+    "imageSources": [],
+    "stripLinks": "★ Insight ─────\nVisible body.\n─────",
+    "user": ["★ Insight ─────", " Visible body.", " ─────"],
+    "assistant": ["Visible body."],
+    "plan": ["Proposed plan", "★ Insight ───── Visible body. ─────"],
+    "generated": "★ Insight ─────\nVisible body.\n─────\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "★ Insight ─────\nVisible body.\n─────"
+  },
+  "insight backticked": {
+    "imageSources": [],
+    "stripLinks": "`★ Insight ─────`\nfirst line\nsecond line\n`─────`",
+    "user": ["★ Insight ─────", " first line", " second line", " ─────"],
+    "assistant": ["first line", " second line"],
+    "plan": ["Proposed plan", "★ Insight ───── first line second line ─────"],
+    "generated": "`★ Insight ─────`\nfirst line\nsecond line\n`─────`\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "`★ Insight ─────`\nfirst line\nsecond line\n`─────`"
+  },
+  "insight prose": {
+    "imageSources": [],
+    "stripLinks": "`★ Insight ─────` opens a callout.\nfirst line\nsecond line",
+    "user": ["★ Insight ───── opens a callout.", " first line", " second line"],
+    "assistant": ["★ Insight ───── opens a callout. first line second line"],
+    "plan": ["Proposed plan", "★ Insight ───── opens a callout. first line second line"],
+    "generated": "`★ Insight ─────` opens a callout.\nfirst line\nsecond line\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "`★ Insight ─────` opens a callout.\nfirst line\nsecond line"
+  },
+  "insight in fence": {
+    "imageSources": [],
+    "stripLinks": "```text\n★ Insight ─────\nVisible body.\n─────\n```",
+    "user": ["★ Insight ─────\nVisible body.\n─────\n"],
+    "assistant": ["★ Insight ─────\nVisible body.\n─────\n"],
+    "plan": ["Proposed plan", "★ Insight ─────\nVisible body.\n─────\n"],
+    "generated": "```text\n★ Insight ─────\nVisible body.\n─────\n```\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "```text\n★ Insight ─────\nVisible body.\n─────\n```"
+  },
+  "insight with list": {
+    "imageSources": [],
+    "stripLinks": "Intro\n\n★ Insight ─────\n- point one\n- point two\n─────\n\nOutro",
+    "user": ["Intro", "★ Insight ─────", "point one", "point two", " ─────", "Outro"],
+    "assistant": ["Intro", "point one", "point two", "Outro"],
+    "plan": ["Proposed plan", "Intro", "★ Insight ─────", "point one", "point two ─────", "Outro"],
+    "generated": "Intro\n\n★ Insight ─────\n- point one\n- point two\n─────\n\nOutro\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Intro\n\n★ Insight ─────\n- point one\n- point two\n─────\n\nOutro"
+  },
+  "context chip": {
+    "imageSources": [],
+    "stripLinks": "beforehidden labelafter",
+    "user": ["before", "after"],
+    "assistant": ["beforehidden labelafter"],
+    "plan": ["Proposed plan", "beforehidden labelafter"],
+    "generated": "before[hidden label](t3-context://v1/terminal/terminal_1)after\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [[6, 57]],
+    "inlineDirectives": "before[hidden label](t3-context://v1/terminal/terminal_1)after"
+  },
+  "context fence": {
+    "imageSources": [],
+    "stripLinks": "```\nx\n```\ny",
+    "user": ["[x](t3-context://v1/terminal/terminal_1)\n"],
+    "assistant": ["[x](t3-context://v1/terminal/terminal_1)\n", "y"],
+    "plan": ["Proposed plan", "[x](t3-context://v1/terminal/terminal_1)\n", "y"],
+    "generated": "```\n[x](t3-context://v1/terminal/terminal_1)\n```\n[y](t3-context://v1/terminal/terminal_2)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [[49, 89]],
+    "inlineDirectives": "```\n[x](t3-context://v1/terminal/terminal_1)\n```\n[y](t3-context://v1/terminal/terminal_2)"
+  },
+  "context in list fence": {
+    "imageSources": [],
+    "stripLinks": "- item\n  ```\n  x\n  ```\ny",
+    "user": ["item ", "[x](t3-context://v1/terminal/terminal_1)\n"],
+    "assistant": ["item ", "[x](t3-context://v1/terminal/terminal_1)\n", "y"],
+    "plan": ["Proposed plan", "item ", "[x](t3-context://v1/terminal/terminal_1)\n", "y"],
+    "generated": "- item\n  ```\n  [x](t3-context://v1/terminal/terminal_1)\n  ```\n[y](t3-context://v1/terminal/terminal_2)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [[62, 102]],
+    "inlineDirectives": "- item\n  ```\n  [x](t3-context://v1/terminal/terminal_1)\n  ```\n[y](t3-context://v1/terminal/terminal_2)"
+  },
+  "context in unclosed fence": {
+    "imageSources": [],
+    "stripLinks": "```\nx",
+    "user": ["[x](t3-context://v1/terminal/terminal_1)\n"],
+    "assistant": ["[x](t3-context://v1/terminal/terminal_1)\n"],
+    "plan": ["Proposed plan", "[x](t3-context://v1/terminal/terminal_1)\n"],
+    "generated": "```\n[x](t3-context://v1/terminal/terminal_1)\n```\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [[4, 44]],
+    "inlineDirectives": "```\n[x](t3-context://v1/terminal/terminal_1)"
+  },
+  "leading whitespace": {
+    "imageSources": [],
+    "stripLinks": "Plan\n   Step one\n\tDetail",
+    "user": ["Plan", "    Step one", " \tDetail"],
+    "assistant": ["Plan Step one Detail"],
+    "plan": ["Proposed plan", "Plan Step one Detail"],
+    "generated": "Plan\n   Step one\n\tDetail\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Plan\n   Step one\n\tDetail"
+  },
+  "task continuation": {
+    "imageSources": [],
+    "stripLinks": "- [ ] task\n    detail",
+    "user": [" task", "   detail"],
+    "assistant": [" task detail"],
+    "plan": ["Proposed plan", " task detail"],
+    "generated": "- [ ] task\n    detail\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- [ ] task\n    detail"
+  },
+  "footnote": {
+    "imageSources": [],
+    "stripLinks": "Text with note[^1].\n\n[^1]: The note.",
+    "user": ["Text with note1.", "Footnotes", "The note. ↩"],
+    "assistant": ["Text with note1.", "Footnotes", "The note. ↩"],
+    "plan": ["Proposed plan", "Text with note1.", "Footnotes", "The note. ↩"],
+    "generated": "Text with note[^1].\n\n[^1]: The note.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Text with note[^1].\n\n[^1]: The note."
+  },
+  "math-ish": {
+    "imageSources": [],
+    "stripLinks": "Inline $x^2$ and $$y$$ math",
+    "user": ["Inline $x^2$ and $$y$$ math"],
+    "assistant": ["Inline $x^2$ and $$y$$ math"],
+    "plan": ["Proposed plan", "Inline $x^2$ and $$y$$ math"],
+    "generated": "Inline $x^2$ and $$y$$ math\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Inline $x^2$ and $$y$$ math"
+  },
+  "cjk url": {
+    "imageSources": [],
+    "stripLinks": "访问https://example.com/路径，然后继续。",
+    "user": ["访问https://example.com/路径，然后继续。"],
+    "assistant": ["访问https://example.com/路径，然后继续。"],
+    "plan": ["Proposed plan", "访问https://example.com/路径，然后继续。"],
+    "generated": "访问https://example.com/路径，然后继续。\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "访问https://example.com/路径，然后继续。"
+  },
+  "long mixed": {
+    "imageSources": ["./docs/diagram.png"],
+    "stripLinks": "# Summary\n\nI updated **three** files:\n\n1. `src/a.ts`: fixed the *parser*\n2. b.ts: added tests\n3. /tmp/c.md: notes\n\n> [!TIP]\n> Run `vp test` after.\n\n| File | Change |\n| --- | --- |\n| a.ts | +10 |\n\n```diff\n- old\n+ new\n```\n\ndiagram\n\nThanks!",
+    "user": [
+      "Summary",
+      "I updated three files:",
+      "a.ts: fixed the parser",
+      "b.ts · L10: added tests",
+      "c.md: notes",
+      "Run vp test after.",
+      "File",
+      "Change",
+      "a.ts",
+      "+10",
+      "- old\n+ new\n",
+      "Thanks!"
+    ],
+    "assistant": [
+      "Summary",
+      "I updated three files:",
+      "a.ts: fixed the parser",
+      "b.ts · L10: added tests",
+      "c.md: notes",
+      "Run vp test after.",
+      "File",
+      "Change",
+      "a.ts",
+      "+10",
+      "- old\n+ new\n",
+      "Thanks!"
+    ],
+    "plan": [
+      "Summary",
+      "I updated three files:",
+      "a.ts: fixed the parser",
+      "b.ts · L10: added tests",
+      "c.md: notes",
+      "Run vp test after.",
+      "File",
+      "Change",
+      "a.ts",
+      "+10",
+      "- old\n+ new\n",
+      "Thanks!"
+    ],
+    "generated": "# Summary\n\nI updated **three** files:\n\n1. `src/a.ts`: fixed the *parser*\n2. [b.ts](src/b.ts#L10): added tests\n3. /tmp/c.md: notes\n\n> [!TIP]\n> Run `vp test` after.\n\n| File | Change |\n| --- | --- |\n| a.ts | +10 |\n\n```diff\n- old\n+ new\n```\n\n![diagram](./docs/diagram.png)\n\nThanks!\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "# Summary\n\nI updated **three** files:\n\n1. `src/a.ts`: fixed the *parser*\n2. [b.ts](src/b.ts#L10): added tests\n3. /tmp/c.md: notes\n\n> [!TIP]\n> Run `vp test` after.\n\n| File | Change |\n| --- | --- |\n| a.ts | +10 |\n\n```diff\n- old\n+ new\n```\n\n![diagram](./docs/diagram.png)\n\nThanks!"
+  },
+  "empty": {
+    "imageSources": [],
+    "stripLinks": "",
+    "user": [],
+    "assistant": ["(empty response)"],
+    "plan": ["Proposed plan"],
+    "generated": "![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": ""
+  },
+  "whitespace only": {
+    "imageSources": [],
+    "stripLinks": "   \n\n  ",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "   \n\n  \n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "   \n\n  "
+  },
+  "html block unclosed comment": {
+    "imageSources": [],
+    "stripLinks": "text\n\n<!-- never closed\n\nx",
+    "user": ["text", " <!-- never closed  ![x](/tmp/after-comment.png)"],
+    "assistant": ["text"],
+    "plan": ["Proposed plan", "text"],
+    "generated": "text\n\n<!-- never closed\n\n![x](/tmp/after-comment.png)\n-->\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "text\n\n<!-- never closed\n\n![x](/tmp/after-comment.png)"
+  },
+  "html pre unclosed": {
+    "imageSources": [],
+    "stripLinks": "text\n\n<pre>\nx",
+    "user": ["text", " <pre> ![x](/tmp/in-pre.png)"],
+    "assistant": ["text", "![x](/tmp/in-pre.png)"],
+    "plan": ["Proposed plan", "text", "![x](/tmp/in-pre.png)"],
+    "generated": "text\n\n<pre>\n![x](/tmp/in-pre.png)\n</pre>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "text\n\n<pre>\n![x](/tmp/in-pre.png)"
+  },
+  "nested emphasis link": {
+    "imageSources": [],
+    "stripLinks": "**bold link** and *em*",
+    "user": ["bold link and em"],
+    "assistant": ["bold link and em"],
+    "plan": ["Proposed plan", "bold link and em"],
+    "generated": "**[bold link](https://x.com)** and *[em](./a.md)*\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "**[bold link](https://x.com)** and *[em](./a.md)*"
+  },
+  "image in link title": {
+    "imageSources": [],
+    "stripLinks": "x",
+    "user": ["x"],
+    "assistant": ["x"],
+    "plan": ["Proposed plan", "x"],
+    "generated": "[x](./a.md \"![t](/tmp/t.png)\")\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[x](./a.md \"![t](/tmp/t.png)\")"
+  },
+  "image alt with brackets": {
+    "imageSources": ["/tmp/brackets.png", "/tmp/empty-alt.png"],
+    "stripLinks": "a [b] c ",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "![a [b] c](/tmp/brackets.png) ![](/tmp/empty-alt.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![a [b] c](/tmp/brackets.png) ![](/tmp/empty-alt.png)"
+  },
+  "unicode heading": {
+    "imageSources": [],
+    "stripLinks": "## Ünïcödé · 标题 🚀\n\ntext",
+    "user": ["Ünïcödé · 标题 🚀", "text"],
+    "assistant": ["Ünïcödé · 标题 🚀", "text"],
+    "plan": ["Ünïcödé · 标题 🚀", "text"],
+    "generated": "## Ünïcödé · 标题 🚀\n\ntext\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "## Ünïcödé · 标题 🚀\n\ntext"
+  },
+  "numbered paren": {
+    "imageSources": [],
+    "stripLinks": "1) one\n2) two",
+    "user": ["one", "two"],
+    "assistant": ["one", "two"],
+    "plan": ["Proposed plan", "one", "two"],
+    "generated": "1) one\n2) two\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "1) one\n2) two"
+  },
+  "deep indent code in list": {
+    "imageSources": [],
+    "stripLinks": "1. item\n\n       code in item\n\n2. next",
+    "user": ["item", "code in item\n", "next"],
+    "assistant": ["item", "code in item\n", "next"],
+    "plan": ["Proposed plan", "item", "code in item\n", "next"],
+    "generated": "1. item\n\n       code in item\n\n2. next\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "1. item\n\n       code in item\n\n2. next"
+  },
+  "blockquote code": {
+    "imageSources": [],
+    "stripLinks": "> ```\n> quoted code q\n> ```\n> after",
+    "user": ["quoted code ![q](/tmp/quoted.png)\n", "after"],
+    "assistant": ["quoted code ![q](/tmp/quoted.png)\n", "after"],
+    "plan": ["Proposed plan", "quoted code ![q](/tmp/quoted.png)\n", "after"],
+    "generated": "> ```\n> quoted code ![q](/tmp/quoted.png)\n> ```\n> after\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "> ```\n> quoted code ![q](/tmp/quoted.png)\n> ```\n> after"
+  },
+  "blockquote image": {
+    "imageSources": ["/tmp/quote-image.png"],
+    "stripLinks": "> q",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "> ![q](/tmp/quote-image.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "> ![q](/tmp/quote-image.png)"
+  },
+  "list image": {
+    "imageSources": ["/tmp/list-image.png"],
+    "stripLinks": "- li\n- text",
+    "user": ["text"],
+    "assistant": ["text"],
+    "plan": ["Proposed plan", "text"],
+    "generated": "- ![li](/tmp/list-image.png)\n- text\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- ![li](/tmp/list-image.png)\n- text"
+  },
+  "table image": {
+    "imageSources": ["/tmp/table-image.png"],
+    "stripLinks": "| img |\n| --- |\n| t |",
+    "user": ["img"],
+    "assistant": ["img"],
+    "plan": ["Proposed plan", "img"],
+    "generated": "| img |\n| --- |\n| ![t](/tmp/table-image.png) |\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "| img |\n| --- |\n| ![t](/tmp/table-image.png) |"
+  },
+  "link definitions only": {
+    "imageSources": [],
+    "stripLinks": "[a]: /tmp/a.png\n[b]: </tmp/b c.png> \"T\"",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "[a]: /tmp/a.png\n[b]: </tmp/b c.png> \"T\"\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[a]: /tmp/a.png\n[b]: </tmp/b c.png> \"T\""
+  },
+  "emphasis around code": {
+    "imageSources": [],
+    "stripLinks": "**`code`** and _`x`_",
+    "user": ["code and x"],
+    "assistant": ["code and x"],
+    "plan": ["Proposed plan", "code and x"],
+    "generated": "**`code`** and _`x`_\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "**`code`** and _`x`_"
+  },
+  "html entity in code": {
+    "imageSources": [],
+    "stripLinks": "`&amp;` and ```&lt;```",
+    "user": ["&amp; and &lt;"],
+    "assistant": ["&amp; and &lt;"],
+    "plan": ["Proposed plan", "&amp; and &lt;"],
+    "generated": "`&amp;` and ```&lt;```\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "`&amp;` and ```&lt;```"
+  },
+  "backslash in code": {
+    "imageSources": [],
+    "stripLinks": "`C:\\path\\to` and `a\\*b`",
+    "user": ["to and a\\*b"],
+    "assistant": ["to and a\\*b"],
+    "plan": ["Proposed plan", "to and a\\*b"],
+    "generated": "`C:\\path\\to` and `a\\*b`\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "`C:\\path\\to` and `a\\*b`"
+  },
+  "heading closing hashes": {
+    "imageSources": [],
+    "stripLinks": "# Heading #\n#NotHeading\n####### seven",
+    "user": ["Heading", "#NotHeading", " ####### seven"],
+    "assistant": ["Heading", "#NotHeading ####### seven"],
+    "plan": ["Heading", "#NotHeading ####### seven"],
+    "generated": "# Heading #\n#NotHeading\n####### seven\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "# Heading #\n#NotHeading\n####### seven"
+  },
+  "setext multi": {
+    "imageSources": [],
+    "stripLinks": "Line one\nLine two\n---",
+    "user": ["Line one", " Line two"],
+    "assistant": ["Line one Line two"],
+    "plan": ["Proposed plan", "Line one Line two"],
+    "generated": "Line one\nLine two\n---\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Line one\nLine two\n---"
+  },
+  "mixed line endings": {
+    "imageSources": [],
+    "stripLinks": "a\r\nb\rc\nd\r\n\r\ne",
+    "user": ["a", " b", " c", " d", "e"],
+    "assistant": ["a b c d", "e"],
+    "plan": ["Proposed plan", "a b c d", "e"],
+    "generated": "a\r\nb\rc\nd\r\n\r\ne\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "a\r\nb\rc\nd\r\n\r\ne"
+  },
+  "url emphasis chars": {
+    "imageSources": [],
+    "stripLinks": "See https://a.com/*x* and https://x.com/dimasike_ next and **https://b.com/path**.",
+    "user": ["See https://a.com/*x* and https://x.com/dimasike_ next and https://b.com/path."],
+    "assistant": ["See https://a.com/*x* and https://x.com/dimasike_ next and https://b.com/path."],
+    "plan": [
+      "Proposed plan",
+      "See https://a.com/*x* and https://x.com/dimasike_ next and https://b.com/path."
+    ],
+    "generated": "See https://a.com/*x* and https://x.com/dimasike_ next and **https://b.com/path**.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "See https://a.com/*x* and https://x.com/dimasike_ next and **https://b.com/path**."
+  },
+  "url boundaries": {
+    "imageSources": [],
+    "stripLinks": "See https://example.com/a_(b)_, http://example.com/name__! and www.example.com/name~_ next (https://example.com/x) and HTTPS://example.com/name_.",
+    "user": [
+      "See https://example.com/a_(b), http://example.com/name__! and www.example.com/name~ next (https://example.com/x) and HTTPS://example.com/name_."
+    ],
+    "assistant": [
+      "See https://example.com/a_(b), http://example.com/name__! and www.example.com/name~ next (https://example.com/x) and HTTPS://example.com/name_."
+    ],
+    "plan": [
+      "Proposed plan",
+      "See https://example.com/a_(b), http://example.com/name__! and www.example.com/name~ next (https://example.com/x) and HTTPS://example.com/name_."
+    ],
+    "generated": "See https://example.com/a_(b)_, http://example.com/name__! and www.example.com/name~_ next (https://example.com/x) and HTTPS://example.com/name_.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "See https://example.com/a_(b)_, http://example.com/name__! and www.example.com/name~_ next (https://example.com/x) and HTTPS://example.com/name_."
+  },
+  "url trailing entity": {
+    "imageSources": [],
+    "stripLinks": "Go to https://example.com/a&amp; then https://example.com/q?x=1&y=2.",
+    "user": ["Go to https://example.com/a& then https://example.com/q?x=1&y=2."],
+    "assistant": ["Go to https://example.com/a& then https://example.com/q?x=1&y=2."],
+    "plan": ["Proposed plan", "Go to https://example.com/a& then https://example.com/q?x=1&y=2."],
+    "generated": "Go to https://example.com/a&amp; then https://example.com/q?x=1&y=2.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Go to https://example.com/a&amp; then https://example.com/q?x=1&y=2."
+  },
+  "url skill": {
+    "imageSources": [],
+    "stripLinks": "Use https://example.com/$test-t3-app and $test-t3-app.",
+    "user": ["Use https://example.com/$test-t3-app and $test-t3-app."],
+    "assistant": ["Use https://example.com/$test-t3-app and $test-t3-app."],
+    "plan": ["Proposed plan", "Use https://example.com/$test-t3-app and $test-t3-app."],
+    "generated": "Use https://example.com/$test-t3-app and $test-t3-app.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Use https://example.com/$test-t3-app and $test-t3-app."
+  },
+  "windows prose escapes": {
+    "imageSources": [],
+    "stripLinks": "Saved to C:\\Users\\me\\.t3\\_build and (C:\\.scratch) and C:/work\\.config.\n\nEscaped C:\\\\Users\\\\me\n\nSee C:\\x and \\*this\\* and Note:\\*that\\*.\n\n`C:\\me\\.t3` and C:\\me\\.t3",
+    "user": [
+      "Saved to C:\\Users\\me\\.t3\\_build and (C:\\.scratch) and C:/work\\.config.",
+      "Escaped C:\\\\Users\\\\me",
+      "See C:\\x and *this* and Note:*that*.",
+      ".t3 and C:\\me\\.t3"
+    ],
+    "assistant": [
+      "Saved to C:\\Users\\me\\.t3\\_build and (C:\\.scratch) and C:/work\\.config.",
+      "Escaped C:\\\\Users\\\\me",
+      "See C:\\x and *this* and Note:*that*.",
+      ".t3 and C:\\me\\.t3"
+    ],
+    "plan": [
+      "Proposed plan",
+      "Saved to C:\\Users\\me\\.t3\\_build and (C:\\.scratch) and C:/work\\.config.",
+      "Escaped C:\\\\Users\\\\me",
+      "See C:\\x and *this* and Note:*that*.",
+      ".t3 and C:\\me\\.t3"
+    ],
+    "generated": "Saved to C:\\Users\\me\\.t3\\_build and (C:\\.scratch) and C:/work\\.config.\n\nEscaped C:\\\\Users\\\\me\n\nSee C:\\x and \\*this\\* and Note:\\*that\\*.\n\n`C:\\me\\.t3` and C:\\me\\.t3\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Saved to C:\\Users\\me\\.t3\\_build and (C:\\.scratch) and C:/work\\.config.\n\nEscaped C:\\\\Users\\\\me\n\nSee C:\\x and \\*this\\* and Note:\\*that\\*.\n\n`C:\\me\\.t3` and C:\\me\\.t3"
+  },
+  "image label lines": {
+    "imageSources": ["/tmp/palette.png", "/tmp/hero.png", "/ci.svg", "/a.png", "/b.png"],
+    "stripLinks": "**Palette**\nPalette\n**Hero** (dark)\nHero\n\nBuilt CI\nand wrapped\n\n**Dialog** (native) a b\n\nHard-wrapped\nprose",
+    "user": [
+      "Palette",
+      " Hero (dark)",
+      "Built ",
+      " and wrapped",
+      "Dialog (native)",
+      "Hard-wrapped",
+      " prose"
+    ],
+    "assistant": [
+      "Palette",
+      " Hero (dark)",
+      "Built  and wrapped",
+      "Dialog (native)",
+      "Hard-wrapped prose"
+    ],
+    "plan": [
+      "Proposed plan",
+      "Palette",
+      " Hero (dark)",
+      "Built  and wrapped",
+      "Dialog (native)",
+      "Hard-wrapped prose"
+    ],
+    "generated": "**Palette**\n![Palette](/tmp/palette.png)\n**Hero** (dark)\n![Hero](/tmp/hero.png)\n\nBuilt [![CI](/ci.svg)](/ci)\nand wrapped\n\n**Dialog** (native) ![a](/a.png) ![b](/b.png)\n\nHard-wrapped\nprose\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "**Palette**\n![Palette](/tmp/palette.png)\n**Hero** (dark)\n![Hero](/tmp/hero.png)\n\nBuilt [![CI](/ci.svg)](/ci)\nand wrapped\n\n**Dialog** (native) ![a](/a.png) ![b](/b.png)\n\nHard-wrapped\nprose"
+  },
+  "prose paths": {
+    "imageSources": [],
+    "stripLinks": "Saved to /tmp/claude-1000/-home-user--t3-worktrees-app-t3-abc123/session/scratchpad/notes.md and /tmp/other.txt.\n\nSee (/tmp/x/notes.md:12).\n\nSee /tmp/report(1).txt. and /tmp/app/[id]/page.tsx.\n\n(see /tmp/claude-1000/...). and /tmp/claude-1000/….\n\nServed at /index.html; GET /api/users.json; see /tmp/x.md:3.\n\n<a title=\"</a>\" href=\"https://example.com\">/tmp/notes.md</a> and **<a href=\"x\">/tmp/a.md</a>**\n\nConfig lives in /Users/me/Library/Application Support/Acme App/settings.json now.\n\n/chat/settings and https://example.com/tmp/x/notes.md",
+    "user": [
+      "Saved to notes.md and other.txt.",
+      "See (notes.md · L12).",
+      "See report(1).txt. and page.tsx.",
+      "(see /tmp/claude-1000/...). and /tmp/claude-1000/….",
+      "Served at /index.html; GET /api/users.json; see x.md · L3.",
+      "<a title=\"</a>\" href=\"https://example.com\">/tmp/notes.md</a> and <a href=\"x\">/tmp/a.md</a>",
+      "Config lives in /Users/me/Library/Application Support/Acme App/settings.json now.",
+      "/chat/settings and https://example.com/tmp/x/notes.md"
+    ],
+    "assistant": [
+      "Saved to notes.md and other.txt.",
+      "See (notes.md · L12).",
+      "See report(1).txt. and page.tsx.",
+      "(see /tmp/claude-1000/...). and /tmp/claude-1000/….",
+      "Served at /index.html; GET /api/users.json; see x.md · L3.",
+      "/tmp/notes.md and /tmp/a.md",
+      "Config lives in /Users/me/Library/Application Support/Acme App/settings.json now.",
+      "/chat/settings and https://example.com/tmp/x/notes.md"
+    ],
+    "plan": [
+      "Proposed plan",
+      "Saved to notes.md and other.txt.",
+      "See (notes.md · L12).",
+      "See report(1).txt. and page.tsx.",
+      "(see /tmp/claude-1000/...). and /tmp/claude-1000/….",
+      "Served at /index.html; GET /api/users.json; see x.md · L3.",
+      "/tmp/notes.md and /tmp/a.md",
+      "Config lives in /Users/me/Library/Application Support/Acme App/settings.json now.",
+      "/chat/settings and https://example.com/tmp/x/notes.md"
+    ],
+    "generated": "Saved to /tmp/claude-1000/-home-user--t3-worktrees-app-t3-abc123/session/scratchpad/notes.md and /tmp/other.txt.\n\nSee (/tmp/x/notes.md:12).\n\nSee /tmp/report(1).txt. and /tmp/app/[id]/page.tsx.\n\n(see /tmp/claude-1000/...). and /tmp/claude-1000/….\n\nServed at /index.html; GET /api/users.json; see /tmp/x.md:3.\n\n<a title=\"</a>\" href=\"https://example.com\">/tmp/notes.md</a> and **<a href=\"x\">/tmp/a.md</a>**\n\nConfig lives in /Users/me/Library/Application Support/Acme App/settings.json now.\n\n/chat/settings and https://example.com/tmp/x/notes.md\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Saved to /tmp/claude-1000/-home-user--t3-worktrees-app-t3-abc123/session/scratchpad/notes.md and /tmp/other.txt.\n\nSee (/tmp/x/notes.md:12).\n\nSee /tmp/report(1).txt. and /tmp/app/[id]/page.tsx.\n\n(see /tmp/claude-1000/...). and /tmp/claude-1000/….\n\nServed at /index.html; GET /api/users.json; see /tmp/x.md:3.\n\n<a title=\"</a>\" href=\"https://example.com\">/tmp/notes.md</a> and **<a href=\"x\">/tmp/a.md</a>**\n\nConfig lives in /Users/me/Library/Application Support/Acme App/settings.json now.\n\n/chat/settings and https://example.com/tmp/x/notes.md"
+  },
+  "thread link": {
+    "imageSources": [],
+    "stripLinks": "thread and ed and bad and Up",
+    "user": ["thread and ed and bad and Up"],
+    "assistant": ["thread and ed and bad and Up"],
+    "plan": ["Proposed plan", "thread and ed and bad and Up"],
+    "generated": "[thread](hobotnica-thread://thread/abc) and [ed](vscode://file/tmp/a.ts:3) and [bad](javascript:alert(1)) and [Up](HTTP://x.com)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[thread](hobotnica-thread://thread/abc) and [ed](vscode://file/tmp/a.ts:3) and [bad](javascript:alert(1)) and [Up](HTTP://x.com)"
+  },
+  "sandbox link": {
+    "imageSources": [],
+    "stripLinks": "file and bad and SB",
+    "user": ["file report.csv and bad and SB x.txt"],
+    "assistant": ["file report.csv and bad and SB x.txt"],
+    "plan": ["Proposed plan", "file report.csv and bad and SB x.txt"],
+    "generated": "[file](sandbox:/mnt/data/report.csv) and [bad](sandbox:relative) and [SB](SANDBOX:/mnt/x.txt)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[file](sandbox:/mnt/data/report.csv) and [bad](sandbox:relative) and [SB](SANDBOX:/mnt/x.txt)"
+  },
+  "ordered list gap": {
+    "imageSources": [],
+    "stripLinks": "1. one\n1. two\n\n3. three\n7. seven",
+    "user": ["one", "two", "three", "seven"],
+    "assistant": ["one", "two", "three", "seven"],
+    "plan": ["Proposed plan", "one", "two", "three", "seven"],
+    "generated": "1. one\n1. two\n\n3. three\n7. seven\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "1. one\n1. two\n\n3. three\n7. seven"
+  },
+  "html comment inline image": {
+    "imageSources": ["/tmp/shown-inline.png"],
+    "stripLinks": "Before <!-- x --> after y",
+    "user": ["Before <!-- ![x](/tmp/hidden-inline.png) --> after"],
+    "assistant": ["Before  after"],
+    "plan": ["Proposed plan", "Before  after"],
+    "generated": "Before <!-- ![x](/tmp/hidden-inline.png) --> after ![y](/tmp/shown-inline.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Before <!-- ![x](/tmp/hidden-inline.png) --> after ![y](/tmp/shown-inline.png)"
+  },
+  "html nested picture": {
+    "imageSources": ["./light.png", "file:///C:/shots/dark.png"],
+    "stripLinks": "<p align=\"center\">\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"C:\\shots\\dark.png\">\n    <img src=\"./light.png\" alt=\"logo\">\n  </picture>\n</p>",
+    "user": [
+      "<p align=\"center\">   <picture>     <source media=\"(prefers-color-scheme: dark)\" srcset=\"C:\\shots\\dark.png\">     <img src=\"./light.png\" alt=\"logo\">   </picture> </p>"
+    ],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "<p align=\"center\">\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"C:\\shots\\dark.png\">\n    <img src=\"./light.png\" alt=\"logo\">\n  </picture>\n</p>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<p align=\"center\">\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"C:\\shots\\dark.png\">\n    <img src=\"./light.png\" alt=\"logo\">\n  </picture>\n</p>"
+  },
+  "html img attributes": {
+    "imageSources": ["t3-context://v1/image/abc", "/tmp/upper.png"],
+    "stripLinks": "<img src=\"javascript:alert(1)\" data-dark-src=\"FILE:///tmp/d.png\" data-light-src=\"t3-context://v1/image/abc\"> <img SRC='/tmp/upper.png'> <img src=/tmp/unquoted.png>",
+    "user": [
+      "<img src=\"javascript:alert(1)\" data-dark-src=\"FILE:///tmp/d.png\" data-light-src=\"t3-context://v1/image/abc\"> <img SRC='/tmp/upper.png'> <img src=/tmp/unquoted.png>"
+    ],
+    "assistant": ["  <img src=/tmp/unquoted.png>"],
+    "plan": ["Proposed plan", "  <img src=/tmp/unquoted.png>"],
+    "generated": "<img src=\"javascript:alert(1)\" data-dark-src=\"FILE:///tmp/d.png\" data-light-src=\"t3-context://v1/image/abc\"> <img SRC='/tmp/upper.png'> <img src=/tmp/unquoted.png>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<img src=\"javascript:alert(1)\" data-dark-src=\"FILE:///tmp/d.png\" data-light-src=\"t3-context://v1/image/abc\"> <img SRC='/tmp/upper.png'> <img src=/tmp/unquoted.png>"
+  },
+  "html img local src": {
+    "imageSources": ["x.png"],
+    "stripLinks": "<img src=\"x.png\" data-local-src=\"/tmp/secret.png\">",
+    "user": ["<img src=\"x.png\" data-local-src=\"/tmp/secret.png\">"],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "<img src=\"x.png\" data-local-src=\"/tmp/secret.png\">\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<img src=\"x.png\" data-local-src=\"/tmp/secret.png\">"
+  },
+  "image reference case": {
+    "imageSources": ["/tmp/logo%20file.png", "/tmp/logo%20file.png"],
+    "stripLinks": "![Logo][LOGO] ![logo]\n\n[logo]: </tmp/logo file.png> 'Logo'",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "![Logo][LOGO] ![logo]\n\n[logo]: </tmp/logo file.png> 'Logo'\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![Logo][LOGO] ![logo]\n\n[logo]: </tmp/logo file.png> 'Logo'"
+  },
+  "image in heading table quote": {
+    "imageSources": ["/tmp/h.png", "/tmp/q.png", "/tmp/c.png"],
+    "stripLinks": "# Title h\n\n> > q\n\n| a |\n|---|\n| c |",
+    "user": ["Title ", "a"],
+    "assistant": ["Title ", "a"],
+    "plan": ["Title ![h](/tmp/h.png)", "a"],
+    "generated": "# Title ![h](/tmp/h.png)\n\n> > ![q](/tmp/q.png)\n\n| a |\n|---|\n| ![c](/tmp/c.png) |\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "# Title ![h](/tmp/h.png)\n\n> > ![q](/tmp/q.png)\n\n| a |\n|---|\n| ![c](/tmp/c.png) |"
+  },
+  "image escaped": {
+    "imageSources": ["/tmp/yes).png"],
+    "stripLinks": "\\!not and !\\[no](/tmp/no.png) and yes",
+    "user": ["!not not.png and ![no](no.png) and"],
+    "assistant": ["!not not.png and ![no](no.png) and"],
+    "plan": ["Proposed plan", "!not not.png and ![no](no.png) and"],
+    "generated": "\\![not](/tmp/not.png) and !\\[no](/tmp/no.png) and ![yes](/tmp/yes\\).png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "\\![not](/tmp/not.png) and !\\[no](/tmp/no.png) and ![yes](/tmp/yes\\).png)"
+  },
+  "image in code span multi": {
+    "imageSources": ["/tmp/b.png"],
+    "stripLinks": "`` a `` and `unclosed b",
+    "user": ["![a](/tmp/a.png) and `unclosed"],
+    "assistant": ["![a](/tmp/a.png) and `unclosed"],
+    "plan": ["Proposed plan", "![a](/tmp/a.png) and `unclosed"],
+    "generated": "`` ![a](/tmp/a.png) `` and `unclosed ![b](/tmp/b.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "`` ![a](/tmp/a.png) `` and `unclosed ![b](/tmp/b.png)"
+  },
+  "image in tilde fence list": {
+    "imageSources": ["/tmp/item-b.png"],
+    "stripLinks": "- item\n\n  ~~~\n  a\n  ~~~\n- b",
+    "user": ["item", "![a](/tmp/fenced-item.png)\n"],
+    "assistant": ["item", "![a](/tmp/fenced-item.png)\n"],
+    "plan": ["Proposed plan", "item", "![a](/tmp/fenced-item.png)\n"],
+    "generated": "- item\n\n  ~~~\n  ![a](/tmp/fenced-item.png)\n  ~~~\n- ![b](/tmp/item-b.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- item\n\n  ~~~\n  ![a](/tmp/fenced-item.png)\n  ~~~\n- ![b](/tmp/item-b.png)"
+  },
+  "image after unclosed fence": {
+    "imageSources": [],
+    "stripLinks": "```\ncode\n\na",
+    "user": ["code\n\n![a](/tmp/after-unclosed.png)\n"],
+    "assistant": ["code\n\n![a](/tmp/after-unclosed.png)\n"],
+    "plan": ["Proposed plan", "code\n\n![a](/tmp/after-unclosed.png)\n"],
+    "generated": "```\ncode\n\n![a](/tmp/after-unclosed.png)\n```\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "```\ncode\n\n![a](/tmp/after-unclosed.png)"
+  },
+  "image after indented fence": {
+    "imageSources": ["/tmp/after-indented.png"],
+    "stripLinks": "    ```\na",
+    "user": ["```\n"],
+    "assistant": ["```\n"],
+    "plan": ["Proposed plan", "```\n"],
+    "generated": "    ```\n![a](/tmp/after-indented.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "    ```\n![a](/tmp/after-indented.png)"
+  },
+  "image html block 7": {
+    "imageSources": ["/tmp/out.png"],
+    "stripLinks": "<custom>\nmd\n</custom>\n\nout",
+    "user": ["<custom> ![md](/tmp/in-html-block.png) </custom> "],
+    "assistant": [" ![md](/tmp/in-html-block.png)  "],
+    "plan": ["Proposed plan", " ![md](/tmp/in-html-block.png)  "],
+    "generated": "<custom>\n![md](/tmp/in-html-block.png)\n</custom>\n\n![out](/tmp/out.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<custom>\n![md](/tmp/in-html-block.png)\n</custom>\n\n![out](/tmp/out.png)"
+  },
+  "image textarea": {
+    "imageSources": [],
+    "stripLinks": "<textarea>\nx\n</textarea>\n\n<style>img{background:url(/tmp/style.png)}</style>",
+    "user": [
+      "<textarea> ![x](/tmp/textarea.png) </textarea> <style>img{background:url(/tmp/style.png)}</style>"
+    ],
+    "assistant": ["![x](/tmp/textarea.png)  img{background:url(/tmp/style.png)}"],
+    "plan": ["Proposed plan", "![x](/tmp/textarea.png)  img{background:url(/tmp/style.png)}"],
+    "generated": "<textarea>\n![x](/tmp/textarea.png)\n</textarea>\n\n<style>img{background:url(/tmp/style.png)}</style>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<textarea>\n![x](/tmp/textarea.png)\n</textarea>\n\n<style>img{background:url(/tmp/style.png)}</style>"
+  },
+  "image data uri": {
+    "imageSources": [],
+    "stripLinks": "d b",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "![d](data:image/png;base64,iVBORw0KGgo=) ![b](blob:https://x/y)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![d](data:image/png;base64,iVBORw0KGgo=) ![b](blob:https://x/y)"
+  },
+  "image autolink in alt": {
+    "imageSources": ["/tmp/alt-url.png"],
+    "stripLinks": "see https://x.com/a.png",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "![see https://x.com/a.png](/tmp/alt-url.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "![see https://x.com/a.png](/tmp/alt-url.png)"
+  },
+  "image tab indent": {
+    "imageSources": [],
+    "stripLinks": "\ttab\n\n  \tmixed",
+    "user": ["![tab](/tmp/tab-indented.png)\n\n![mixed](/tmp/mixed.png)\n"],
+    "assistant": ["![tab](/tmp/tab-indented.png)\n\n![mixed](/tmp/mixed.png)\n"],
+    "plan": ["Proposed plan", "![tab](/tmp/tab-indented.png)\n\n![mixed](/tmp/mixed.png)\n"],
+    "generated": "\t![tab](/tmp/tab-indented.png)\n\n  \t![mixed](/tmp/mixed.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "\t![tab](/tmp/tab-indented.png)\n\n  \t![mixed](/tmp/mixed.png)"
+  },
+  "image list over indent": {
+    "imageSources": ["/tmp/four.png"],
+    "stripLinks": "-     code\n-    four",
+    "user": ["![code](/tmp/over-indented.png)\n"],
+    "assistant": ["![code](/tmp/over-indented.png)\n"],
+    "plan": ["Proposed plan", "![code](/tmp/over-indented.png)\n"],
+    "generated": "-     ![code](/tmp/over-indented.png)\n-    ![four](/tmp/four.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "-     ![code](/tmp/over-indented.png)\n-    ![four](/tmp/four.png)"
+  },
+  "image crlf": {
+    "imageSources": ["/tmp/crlf.png"],
+    "stripLinks": "Caption\r\ncrlf\r\n\r\n```\r\nx\r\n```",
+    "user": ["Caption", "![x](/tmp/crlf-code.png)\n"],
+    "assistant": ["Caption ", "![x](/tmp/crlf-code.png)\n"],
+    "plan": ["Proposed plan", "Caption", "![x](/tmp/crlf-code.png)\n"],
+    "generated": "Caption\r\n![crlf](/tmp/crlf.png)\r\n\r\n```\r\n![x](/tmp/crlf-code.png)\r\n```\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Caption\r\n![crlf](/tmp/crlf.png)\r\n\r\n```\r\n![x](/tmp/crlf-code.png)\r\n```"
+  },
+  "link nested image deep": {
+    "imageSources": ["/tmp/outer.png"],
+    "stripLinks": "a b",
+    "user": [],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "[![a ![b](/tmp/inner.png)](/tmp/outer.png)](https://x.com)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[![a ![b](/tmp/inner.png)](/tmp/outer.png)](https://x.com)"
+  },
+  "html entity src": {
+    "imageSources": ["/tmp/a&b.png", "/tmp/c&d.png", "/tmp/%E2%9C%93.png"],
+    "stripLinks": "<img src=\"/tmp/a&amp;b.png\"> e f",
+    "user": ["<img src=\"/tmp/a&amp;b.png\">"],
+    "assistant": [],
+    "plan": ["Proposed plan"],
+    "generated": "<img src=\"/tmp/a&amp;b.png\"> ![e](/tmp/c&amp;d.png) ![f](/tmp/%E2%9C%93.png)\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<img src=\"/tmp/a&amp;b.png\"> ![e](/tmp/c&amp;d.png) ![f](/tmp/%E2%9C%93.png)"
+  },
+  "codex citation variants": {
+    "imageSources": [],
+    "stripLinks": ":codex-file-citation{path=\"C:\\Users\\test\\[draft]\\report.md\" line_range_start=\"7\"} :codex-file-citation{path=\"/tmp/a&amp;copy;.txt\"} \\:codex-file-citation{path=\"/tmp/esc.ts\"} :codex-file-citation-extra{path=\"x\"} :codex-followup[ ]{prompt=\"p\"} :codex-followup[Review **document**]{prompt=\"Review it.\"} Meeting at 10:30",
+    "user": [
+      "report.md · L7 a&copy;.txt :codex-file-citation{path=\"esc.ts\"} :codex-file-citation-extra{path=\"x\"} :codex-followup[ ]{prompt=\"p\"} Review document Meeting at 10:30"
+    ],
+    "assistant": [
+      "report.md · L7 a&copy;.txt :codex-file-citation{path=\"esc.ts\"} :codex-file-citation-extra{path=\"x\"} :codex-followup[ ]{prompt=\"p\"} Review document Meeting at 10:30"
+    ],
+    "plan": [
+      "Proposed plan",
+      "report.md · L7 a&copy;.txt :codex-file-citation{path=\"esc.ts\"} :codex-file-citation-extra{path=\"x\"} :codex-followup[ ]{prompt=\"p\"} Review document Meeting at 10:30"
+    ],
+    "generated": ":codex-file-citation{path=\"C:\\Users\\test\\[draft]\\report.md\" line_range_start=\"7\"} :codex-file-citation{path=\"/tmp/a&amp;copy;.txt\"} \\:codex-file-citation{path=\"/tmp/esc.ts\"} :codex-file-citation-extra{path=\"x\"} :codex-followup[ ]{prompt=\"p\"} :codex-followup[Review **document**]{prompt=\"Review it.\"} Meeting at 10:30\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[report.md](<C:%5CUsers%5Ctest%5C[draft]%5Creport.md#L7>) [a\\&copy;.txt](</tmp/a%26copy;.txt>) \\:codex-file-citation{path=\"/tmp/esc.ts\"} :codex-file-citation-extra{path=\"x\"} :codex-followup[ ]{prompt=\"p\"} Review **document** Meeting at 10:30"
+  },
+  "directive fence": {
+    "imageSources": [],
+    "stripLinks": ":::note\ncontent\n:::\n\n::artifact-template{bad\n\n::artifact-template",
+    "user": [":::note", " content", " :::", "::artifact-template{bad", "::artifact-template"],
+    "assistant": [":::note content :::", "::artifact-template{bad", "::artifact-template"],
+    "plan": [
+      "Proposed plan",
+      ":::note content :::",
+      "::artifact-template{bad",
+      "::artifact-template"
+    ],
+    "generated": ":::note\ncontent\n:::\n\n::artifact-template{bad\n\n::artifact-template\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": ":::note\ncontent\n:::\n\n::artifact-template{bad\n\n::artifact-template"
+  },
+  "emphasis rule of three": {
+    "imageSources": [],
+    "stripLinks": "*foo**bar**baz* and **foo*bar*baz** and *foo**bar* and ***a** b*",
+    "user": ["foobarbaz and foobarbaz and foo**bar and a b"],
+    "assistant": ["foobarbaz and foobarbaz and foo**bar and a b"],
+    "plan": ["Proposed plan", "foobarbaz and foobarbaz and foo**bar and a b"],
+    "generated": "*foo**bar**baz* and **foo*bar*baz** and *foo**bar* and ***a** b*\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "*foo**bar**baz* and **foo*bar*baz** and *foo**bar* and ***a** b*"
+  },
+  "emphasis punctuation": {
+    "imageSources": [],
+    "stripLinks": "*(*foo*)* and _(_bar_)_ and **\"quoted\"** and *$*x",
+    "user": ["(foo) and (bar) and \"quoted\" and *$*x"],
+    "assistant": ["(foo) and (bar) and \"quoted\" and *$*x"],
+    "plan": ["Proposed plan", "(foo) and (bar) and \"quoted\" and *$*x"],
+    "generated": "*(*foo*)* and _(_bar_)_ and **\"quoted\"** and *$*x\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "*(*foo*)* and _(_bar_)_ and **\"quoted\"** and *$*x"
+  },
+  "strikethrough mixed": {
+    "imageSources": [],
+    "stripLinks": "~~a ~b~ c~~ and ~~~x~~~ and a~b~c and ~~ spaced ~~",
+    "user": ["a ~b~ c and ~~~x~~~ and a~b~c and ~~ spaced ~~"],
+    "assistant": ["a b c and ~~~x~~~ and abc and ~~ spaced ~~"],
+    "plan": ["Proposed plan", "a b c and ~~~x~~~ and abc and ~~ spaced ~~"],
+    "generated": "~~a ~b~ c~~ and ~~~x~~~ and a~b~c and ~~ spaced ~~\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "~~a ~b~ c~~ and ~~~x~~~ and a~b~c and ~~ spaced ~~"
+  },
+  "lists mixed": {
+    "imageSources": [],
+    "stripLinks": "- a\n- b\n\n\n- c\n1. one\n2. two\n* star\n\n  para in star\n\n    code in star",
+    "user": ["a", "b", "c", "one", "two", "star", "para in star", "  code in star"],
+    "assistant": ["a", "b", "c", "one", "two", "star", "para in star", "code in star"],
+    "plan": ["Proposed plan", "a", "b", "c", "one", "two", "star", "para in star", "code in star"],
+    "generated": "- a\n- b\n\n\n- c\n1. one\n2. two\n* star\n\n  para in star\n\n    code in star\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- a\n- b\n\n\n- c\n1. one\n2. two\n* star\n\n  para in star\n\n    code in star"
+  },
+  "blockquote list lazy": {
+    "imageSources": [],
+    "stripLinks": "> - item\ncontinued lazily\n> - next\n\n>     quoted code\n> not code",
+    "user": ["item", " continued lazily", "next", "quoted code\n", "not code"],
+    "assistant": ["item continued lazily", "next", "quoted code\n", "not code"],
+    "plan": ["Proposed plan", "item continued lazily", "next", "quoted code\n", "not code"],
+    "generated": "> - item\ncontinued lazily\n> - next\n\n>     quoted code\n> not code\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "> - item\ncontinued lazily\n> - next\n\n>     quoted code\n> not code"
+  },
+  "heading variants": {
+    "imageSources": [],
+    "stripLinks": "#\n\n## \n\n### ### \n\n#5 bolt\n\n  ## indented ##\n\nFoo *bar*\n=========\n\nFoo\n    ---",
+    "user": ["#5 bolt", "indented", "Foo bar", "Foo", "     ---"],
+    "assistant": ["#5 bolt", "indented", "Foo bar", "Foo ---"],
+    "plan": ["indented", "#5 bolt", "indented", "Foo bar", "Foo ---"],
+    "generated": "#\n\n## \n\n### ### \n\n#5 bolt\n\n  ## indented ##\n\nFoo *bar*\n=========\n\nFoo\n    ---\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "#\n\n## \n\n### ### \n\n#5 bolt\n\n  ## indented ##\n\nFoo *bar*\n=========\n\nFoo\n    ---"
+  },
+  "html blocks various": {
+    "imageSources": [],
+    "stripLinks": "<?php echo 1; ?>\n\n<!DOCTYPE html>\n\n<![CDATA[\nc\n]]>\n\n<div>\n*not em*\n\n*em*\n</div>",
+    "user": [
+      "<?php echo 1; ?> <!DOCTYPE html> <![CDATA[ ![c](/tmp/cdata.png) ]]> <div> *not em* ",
+      "em",
+      " </div>"
+    ],
+    "assistant": [" *not em* ", "em"],
+    "plan": ["Proposed plan", " *not em* ", "em"],
+    "generated": "<?php echo 1; ?>\n\n<!DOCTYPE html>\n\n<![CDATA[\n![c](/tmp/cdata.png)\n]]>\n\n<div>\n*not em*\n\n*em*\n</div>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<?php echo 1; ?>\n\n<!DOCTYPE html>\n\n<![CDATA[\n![c](/tmp/cdata.png)\n]]>\n\n<div>\n*not em*\n\n*em*\n</div>"
+  },
+  "html inline in heading": {
+    "imageSources": [],
+    "stripLinks": "# Title <small>v2</small>\n\nText <b>bold\n\nnext</b> para",
+    "user": ["Title <small>v2</small>", "Text <b>bold", "next</b> para"],
+    "assistant": ["Title v2", "Text bold", "next para"],
+    "plan": ["Title <small>v2</small>", "Text bold", "next para"],
+    "generated": "# Title <small>v2</small>\n\nText <b>bold\n\nnext</b> para\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "# Title <small>v2</small>\n\nText <b>bold\n\nnext</b> para"
+  },
+  "html p close": {
+    "imageSources": [],
+    "stripLinks": "Para <div>block</div> tail\n\nnext",
+    "user": ["Para <div>block</div> tail", "next"],
+    "assistant": ["Para ", "block", " tail", "next"],
+    "plan": ["Proposed plan", "Para ", "block", " tail", "next"],
+    "generated": "Para <div>block</div> tail\n\nnext\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "Para <div>block</div> tail\n\nnext"
+  },
+  "html li close": {
+    "imageSources": [],
+    "stripLinks": "<ul><li>one<li>two</ul>",
+    "user": ["<ul><li>one<li>two</ul>"],
+    "assistant": ["one", "two"],
+    "plan": ["Proposed plan", "one", "two"],
+    "generated": "<ul><li>one<li>two</ul>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<ul><li>one<li>two</ul>"
+  },
+  "table edge": {
+    "imageSources": [],
+    "stripLinks": "| a | b |\n|---|---|\n| only one |\n| 1 | 2 | 3 |\n|\n\n|x|\n|-|\n|`a|b`|",
+    "user": ["a", "b", "only one", "1", "2", "x", "`a"],
+    "assistant": ["a", "b", "only one", "1", "2", "x", "`a"],
+    "plan": ["Proposed plan", "a", "b", "only one", "1", "2", "x", "`a"],
+    "generated": "| a | b |\n|---|---|\n| only one |\n| 1 | 2 | 3 |\n|\n\n|x|\n|-|\n|`a|b`|\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "| a | b |\n|---|---|\n| only one |\n| 1 | 2 | 3 |\n|\n\n|x|\n|-|\n|`a|b`|"
+  },
+  "table in list": {
+    "imageSources": [],
+    "stripLinks": "- | h |\n  | - |\n  | c |",
+    "user": ["h", "c"],
+    "assistant": ["h", "c"],
+    "plan": ["Proposed plan", "h", "c"],
+    "generated": "- | h |\n  | - |\n  | c |\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "- | h |\n  | - |\n  | c |"
+  },
+  "footnote multi": {
+    "imageSources": [],
+    "stripLinks": "A[^a] and B[^b] and A again[^a] and missing[^c].\n\n[^b]: Bee *note*.\n[^a]: Ay note\n    continued.",
+    "user": [
+      "A1 and B2 and A again1 and missing[^c].",
+      "Footnotes",
+      "Ay note",
+      " continued. ↩ ↩2",
+      "Bee note. ↩"
+    ],
+    "assistant": [
+      "A1 and B2 and A again1 and missing[^c].",
+      "Footnotes",
+      "Ay note continued. ↩ ↩2",
+      "Bee note. ↩"
+    ],
+    "plan": [
+      "Proposed plan",
+      "A1 and B2 and A again1 and missing[^c].",
+      "Footnotes",
+      "Ay note continued. ↩ ↩2",
+      "Bee note. ↩"
+    ],
+    "generated": "A[^a] and B[^b] and A again[^a] and missing[^c].\n\n[^b]: Bee *note*.\n[^a]: Ay note\n    continued.\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "A[^a] and B[^b] and A again[^a] and missing[^c].\n\n[^b]: Bee *note*.\n[^a]: Ay note\n    continued."
+  },
+  "reference definitions edge": {
+    "imageSources": [],
+    "stripLinks": "[foo]: /url \"title\"\n\n[foo]\n\n[bar]: /bar\n'not a title' junk\n\n[bar] [Foo] [FOO][] [ foo ][]",
+    "user": ["foo", "'not a title' junk", "bar Foo FOO  foo "],
+    "assistant": ["foo", "'not a title' junk", "bar Foo FOO  foo "],
+    "plan": ["Proposed plan", "foo", "'not a title' junk", "bar Foo FOO  foo "],
+    "generated": "[foo]: /url \"title\"\n\n[foo]\n\n[bar]: /bar\n'not a title' junk\n\n[bar] [Foo] [FOO][] [ foo ][]\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "[foo]: /url \"title\"\n\n[foo]\n\n[bar]: /bar\n'not a title' junk\n\n[bar] [Foo] [FOO][] [ foo ][]"
+  },
+  "entity edge": {
+    "imageSources": [],
+    "stripLinks": "&nbsp;&amp;&#0;&#x110000;&#9;&unknown; &AMP; &frac12; &hellip;",
+    "user": [" &��\t&unknown; & ½ …"],
+    "assistant": [" &��\t&unknown; & ½ …"],
+    "plan": ["Proposed plan", " &��\t&unknown; & ½ …"],
+    "generated": "&nbsp;&amp;&#0;&#x110000;&#9;&unknown; &AMP; &frac12; &hellip;\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "&nbsp;&amp;&#0;&#x110000;&#9;&unknown; &AMP; &frac12; &hellip;"
+  },
+  "autolink edge": {
+    "imageSources": [],
+    "stripLinks": "<http://a.com/b c> <https://a.com/<x>> <MAILTO:X@Y.Z> <a@b> <ftp://x.y/z>",
+    "user": ["<http://a.com/b c> <https://a.com/<x>> MAILTO:X@Y.Z a@b ftp://x.y/z"],
+    "assistant": ["<http://a.com/b c> <https://a.com/> MAILTO:X@Y.Z a@b ftp://x.y/z"],
+    "plan": ["Proposed plan", "<http://a.com/b c> <https://a.com/> MAILTO:X@Y.Z a@b ftp://x.y/z"],
+    "generated": "<http://a.com/b c> <https://a.com/<x>> <MAILTO:X@Y.Z> <a@b> <ftp://x.y/z>\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "<http://a.com/b c> <https://a.com/<x>> <MAILTO:X@Y.Z> <a@b> <ftp://x.y/z>"
+  },
+  "leading whitespace list": {
+    "imageSources": [],
+    "stripLinks": "1. step\n     indented more\n   aligned\n\n> quote\n>    spaced quote",
+    "user": ["step", "   indented more", " aligned", "quote", "    spaced quote"],
+    "assistant": ["step indented more aligned", "quote spaced quote"],
+    "plan": ["Proposed plan", "step indented more aligned", "quote spaced quote"],
+    "generated": "1. step\n     indented more\n   aligned\n\n> quote\n>    spaced quote\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "1. step\n     indented more\n   aligned\n\n> quote\n>    spaced quote"
+  },
+  "user tabs": {
+    "imageSources": [],
+    "stripLinks": "\tTabbed start\n  \tmixed\n\n    code block for user?",
+    "user": ["Tabbed start\nmixed\n\ncode block for user?\n"],
+    "assistant": ["Tabbed start\nmixed\n\ncode block for user?\n"],
+    "plan": ["Proposed plan", "Tabbed start\nmixed\n\ncode block for user?\n"],
+    "generated": "\tTabbed start\n  \tmixed\n\n    code block for user?\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "\tTabbed start\n  \tmixed\n\n    code block for user?"
+  },
+  "insight variants": {
+    "imageSources": [],
+    "stripLinks": "  ★ Insight ─────\n  - in insight\n  ─────\n\n> ★ Insight ─────\n> quoted\n> ─────\n\n★ Insight ───\nunclosed insight body",
+    "user": [
+      "  ★ Insight ─────",
+      "in insight",
+      " ─────",
+      "★ Insight ─────",
+      " quoted",
+      " ─────",
+      "★ Insight ───",
+      " unclosed insight body"
+    ],
+    "assistant": ["in insight", "★ Insight ─────", " quoted", " ─────", "unclosed insight body"],
+    "plan": [
+      "Proposed plan",
+      "★ Insight ─────",
+      "in insight ─────",
+      "★ Insight ───── quoted ─────",
+      "★ Insight ─── unclosed insight body"
+    ],
+    "generated": "  ★ Insight ─────\n  - in insight\n  ─────\n\n> ★ Insight ─────\n> quoted\n> ─────\n\n★ Insight ───\nunclosed insight body\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "  ★ Insight ─────\n  - in insight\n  ─────\n\n> ★ Insight ─────\n> quoted\n> ─────\n\n★ Insight ───\nunclosed insight body"
+  },
+  "codex followup in code": {
+    "imageSources": [],
+    "stripLinks": "`:codex-followup[x]{prompt=\"y\"}` and ```\n:codex-followup[z]{prompt=\"w\"}\n```",
+    "user": [":codex-followup[x]{prompt=\"y\"} and ```", " z"],
+    "assistant": [":codex-followup[x]{prompt=\"y\"} and ``` z"],
+    "plan": ["Proposed plan", ":codex-followup[x]{prompt=\"y\"} and ``` z"],
+    "generated": "`:codex-followup[x]{prompt=\"y\"}` and ```\n:codex-followup[z]{prompt=\"w\"}\n```\n```\n\n![](</tmp/shot.png>)\n\n![](</tmp/new.png>)",
+    "contextRefs": [],
+    "inlineDirectives": "`:codex-followup[x]{prompt=\"y\"}` and ```\n:codex-followup[z]{prompt=\"w\"}\n```"
+  }
+}

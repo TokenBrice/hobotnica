@@ -1,0 +1,250 @@
+// @effect-diagnostics nodeBuiltinImport:off -- UPDATE_GOLDEN=1 rewrites the committed fixture file.
+import * as NodeFS from "node:fs";
+
+import { describe, expect, it } from "vite-plus/test";
+import { format } from "vite-plus/fmt";
+
+import goldenFixture from "./__fixtures__/markdownText.golden.json" with { type: "json" };
+import { collectComposerContextReferences } from "./composerContextReferences.ts";
+import { appendGeneratedImageEmbeds } from "./generatedImageMarkdown.ts";
+import {
+  extractMarkdownLinkHrefs,
+  parseMarkdownFileLink,
+  stripMarkdownLinkTargets,
+} from "./markdownLinks.ts";
+import { MARKDOWN_CORPUS } from "./testing/markdownTextCorpus.ts";
+import {
+  chatMarkdownImageSources,
+  decodeMarkdownLinkEscapes,
+  lastMarkdownBlock,
+  markdownCodeBlocks,
+  markdownTree,
+  type MarkdownNode,
+  renderCodexInlineDirectivesAsMarkdown,
+} from "./markdownText.ts";
+import { searchableMessageSegments, searchablePlanSegments } from "./threadFindText.ts";
+
+const GOLDEN_FIXTURE_URL = new URL("./__fixtures__/markdownText.golden.json", import.meta.url);
+const SKILLS = [{ name: "test-t3-app", displayName: "T3 App Testing" }] as never;
+
+/** A variant output is recorded only where it differs from its base output. */
+function variant<T>(key: string, value: T, base: T) {
+  return JSON.stringify(value) === JSON.stringify(base) ? {} : { [key]: value };
+}
+
+function corpusOutputs(text: string, cwd: string | undefined) {
+  const user = searchableMessageSegments({ role: "user", text, streaming: false }, cwd, SKILLS);
+  const assistant = searchableMessageSegments(
+    { role: "assistant", text, streaming: false },
+    cwd,
+    SKILLS,
+  );
+  return {
+    imageSources: chatMarkdownImageSources(text),
+    stripLinks: stripMarkdownLinkTargets(text),
+    user,
+    ...variant(
+      "userContext",
+      searchableMessageSegments(
+        { role: "user", text, streaming: false, context: { version: 1, records: [] } },
+        cwd,
+        SKILLS,
+      ),
+      user,
+    ),
+    assistant,
+    ...variant(
+      "assistantDark",
+      searchableMessageSegments({ role: "assistant", text, streaming: false }, cwd, SKILLS, "dark"),
+      assistant,
+    ),
+    plan: searchablePlanSegments(text, cwd),
+    generated: appendGeneratedImageEmbeds(text, ["/tmp/shot.png", "/tmp/new.png"]),
+    contextRefs: collectComposerContextReferences(text).map(({ start, end }) => [start, end]),
+    inlineDirectives: renderCodexInlineDirectivesAsMarkdown(text),
+  };
+}
+
+function buildGolden() {
+  return Object.fromEntries(
+    MARKDOWN_CORPUS.map(({ name, text, cwd }) => [name, corpusOutputs(text, cwd)]),
+  );
+}
+
+function findElement(node: MarkdownNode, tagName: string): MarkdownNode | undefined {
+  if (node.tagName === tagName) return node;
+  for (const child of node.children ?? []) {
+    const found = findElement(child, tagName);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+// The corpus outputs were first captured from the unified/remark/rehype pipeline this module
+// replaced; every case matched it except the two intentional divergences pinned below.
+describe("markdown corpus golden", () => {
+  it("matches the committed markdownText.golden.json", async () => {
+    const generated = buildGolden();
+    if (process.env.UPDATE_GOLDEN === "1") {
+      if (process.env.CI) throw new Error("UPDATE_GOLDEN=1 is forbidden under CI");
+      const { code, errors } = await format(
+        "markdownText.golden.json",
+        JSON.stringify(generated, null, 2),
+      );
+      expect(errors).toEqual([]);
+      NodeFS.writeFileSync(GOLDEN_FIXTURE_URL, code);
+      return;
+    }
+    expect(goldenFixture, "Regenerate intentional changes with UPDATE_GOLDEN=1").toEqual(generated);
+  });
+
+  it("has unique case names", () => {
+    const names = MARKDOWN_CORPUS.map(({ name }) => name);
+    expect(new Set(names).size).toBe(names.length);
+  });
+});
+
+describe("chatMarkdownImageSources", () => {
+  it.each([
+    [
+      "markdown images",
+      "![a](/tmp/a.png) and ![b](<C:\\shots\\b.png>)",
+      ["/tmp/a.png", "C:%5Cshots%5Cb.png"],
+    ],
+    ["reference images", "![r][ref]\n\n[ref]: /tmp/ref.png", ["/tmp/ref.png"]],
+    [
+      "html images",
+      "<img src=\"/tmp/h.png\"> <img src='/tmp/q.png'>",
+      ["/tmp/h.png", "/tmp/q.png"],
+    ],
+    [
+      "picture color-scheme sources",
+      '<picture><source media="(prefers-color-scheme: dark)" srcset="/tmp/dark.png 2x"><img src="/tmp/light.png"></picture>',
+      ["/tmp/light.png", "/tmp/dark.png"],
+    ],
+    ["fenced code", '```\n![x](/tmp/fenced.png)\n<img src="/tmp/fenced.png">\n```', []],
+    ["indented code", "    ![x](/tmp/indented.png)", []],
+    ["inline code", '`![x](/tmp/inline.png)` `<img src="/tmp/inline.png">`', []],
+    ["html comment", "<!-- ![x](/tmp/comment.png) -->", []],
+    ["escaped image", "\\![x](/tmp/escaped.png)", []],
+    ["script body", '<script>\n<img src="/tmp/script.png">\n</script>', []],
+    ["unsafe protocol", '<img src="javascript:alert(1)"> ![x](data:image/png;base64,AA)', []],
+    ["unquoted value with slash", "<img src=/tmp/unquoted.png>", []],
+  ])("%s", (_name, markdown, expected) => {
+    expect(chatMarkdownImageSources(markdown)).toEqual(expected);
+  });
+
+  it("ignores an authored data-local-src and keeps the sanitized src", () => {
+    // The replaced pipeline returned "/tmp/secret.png"; only a Windows drive src sets the local src.
+    expect(chatMarkdownImageSources('<img src="x.png" data-local-src="/tmp/secret.png">')).toEqual([
+      "x.png",
+    ]);
+  });
+});
+
+describe("markdown blocks", () => {
+  it("reports closed fenced code ranges", () => {
+    const markdown = "a\n\n```ts\ncode\n```\n\n~~~\nopen";
+    expect(markdownCodeBlocks(markdown)).toEqual([
+      { start: 3, end: 17, fence: "```", closed: true },
+      { start: 19, end: markdown.length, fence: "~~~", closed: false },
+    ]);
+  });
+
+  it("describes the last top-level block", () => {
+    expect(lastMarkdownBlock("text\n\n```\ncode")).toMatchObject({ kind: "code", closed: false });
+    expect(lastMarkdownBlock("text\n\n<div>\nhtml")).toMatchObject({ kind: "html" });
+    expect(lastMarkdownBlock("text")).toMatchObject({ kind: "paragraph", source: "text" });
+  });
+});
+
+const FILE_CITATION = ':codex-file-citation{path="outputs/report.xlsx" purpose="output"}';
+const FOLLOW_UP =
+  ':codex-followup[Prepare print version]{prompt="Prepare the document for printing."}';
+const ARTIFACT_TEMPLATE =
+  '::artifact-template{skill_name="artifact-template-hello-world" skill_directory="/Users/test/.codex/skills/artifact-template-hello-world" display_name="Hello World" artifact_kind="document"}';
+
+describe("codex directives", () => {
+  it("renders a file citation as a link", () => {
+    expect(findElement(markdownTree(`Created ${FILE_CITATION}.`), "a")).toMatchObject({
+      properties: { href: "outputs/report.xlsx" },
+      children: [{ type: "text", value: "report.xlsx" }],
+    });
+  });
+
+  it("renders an artifact template as block metadata", () => {
+    expect(findElement(markdownTree(ARTIFACT_TEMPLATE), "div")).toMatchObject({
+      properties: {
+        dataCodexArtifactTemplate: "true",
+        dataArtifactKind: "document",
+        dataDisplayName: "Hello World",
+        dataSkillName: "artifact-template-hello-world",
+      },
+    });
+  });
+
+  it.each([
+    "Meeting at 10:30",
+    ":::note\ncontent\n:::",
+    ':codex-file-citation-extra{path="outputs/report.xlsx"}',
+    ':codex-followup-extra[Label]{prompt="Prompt"}',
+    ':codex-file-citation{purpose="output"}',
+    ":codex-followup[Prepare print version]",
+    ':codex-followup[ ]{prompt="Prepare the document for printing."}',
+  ])("keeps unrelated and malformed colon syntax literal: %s", (markdown) => {
+    expect(renderCodexInlineDirectivesAsMarkdown(markdown)).toBe(markdown);
+    expect(findElement(markdownTree(markdown), "a")).toBeUndefined();
+  });
+
+  it("renders follow-up suggestions as their label Markdown", () => {
+    expect(
+      renderCodexInlineDirectivesAsMarkdown(
+        `- ${FOLLOW_UP}\n- :codex-followup[Review **document**]{prompt="Review it."}`,
+      ),
+    ).toBe("- Prepare print version\n- Review **document**");
+  });
+
+  it.each([
+    `\\${FILE_CITATION}`,
+    `\`${FILE_CITATION}\``,
+    `[See ${FILE_CITATION}](https://example.com)`,
+    `\`\`\`\n${FILE_CITATION}\n\`\`\``,
+    `    ${FILE_CITATION}`,
+  ])("does not render excluded citation syntax: %s", (markdown) => {
+    expect(renderCodexInlineDirectivesAsMarkdown(markdown)).toBe(markdown);
+  });
+
+  it("renders a directive between and after code blocks", () => {
+    const fence = `\`\`\`\n${FILE_CITATION}\n\`\`\``;
+    const rendered = renderCodexInlineDirectivesAsMarkdown(
+      `${fence}\n\n${FOLLOW_UP}\n\n${fence}\n\n${FOLLOW_UP}`,
+    );
+    expect(rendered).toBe(`${fence}\n\nPrepare print version\n\n${fence}\n\nPrepare print version`);
+  });
+
+  it("leaves a directive inside a multi-line code span as written", () => {
+    // The replaced pipeline rendered the follow-up label inside this code span.
+    const markdown = '```\n:codex-followup[z]{prompt="w"}\n```';
+    expect(renderCodexInlineDirectivesAsMarkdown(`and ${markdown}`)).toBe(`and ${markdown}`);
+  });
+
+  // regression: #12243 copied Codex citations keep their backslashes
+  it.each([
+    ["C:\\Users\\test\\[draft]\\report.md", "C:\\Users\\test\\[draft]\\report.md"],
+    ["\\\\server\\share\\report.md", "\\\\server\\share\\report.md"],
+    ["/tmp/report%5C.md", "/tmp/report%5C.md"],
+    ["~\\reports\\draft.md", "~/reports/draft.md"],
+    ["reports/100% #1? draft.md", "./reports/100% #1? draft.md"],
+    ["./reports/draft.md", "./reports/draft.md"],
+    ["/tmp/a&amp;copy;.txt", "/tmp/a&copy;.txt"],
+  ])("round-trips the citation path and line: %s", (path, linkPath) => {
+    const markdown = renderCodexInlineDirectivesAsMarkdown(
+      `:codex-file-citation{path="${path}" line_range_start="7"}`,
+    );
+    const [href] = extractMarkdownLinkHrefs(markdown);
+    expect(parseMarkdownFileLink(decodeMarkdownLinkEscapes(href ?? ""))).toEqual({
+      path: linkPath,
+      line: 7,
+    });
+  });
+});

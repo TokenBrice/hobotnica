@@ -134,15 +134,6 @@ export function appendCodexArtifactTemplateUsePrompt(
   return `${draft}${needsLeadingSpace ? " " : ""}${prompt}`;
 }
 
-export const CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES = [
-  "dataCodexArtifactTemplate",
-  "dataArtifactKind",
-  "dataDisplayName",
-  "dataGalleryKind",
-  "dataSkillDirectory",
-  "dataSkillName",
-] as const;
-
 export function artifactTemplateFromHastProperties(
   properties: Readonly<Record<string, unknown>> | null | undefined,
 ): CodexArtifactTemplate | null {

@@ -55,7 +55,7 @@ import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../atta
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
-import { chatMarkdownImageSources } from "@hobotnica/shared/markdownPipeline";
+import { chatMarkdownImageSources } from "@hobotnica/shared/markdownText";
 import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";

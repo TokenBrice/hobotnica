@@ -10,9 +10,7 @@ import {
   type ThreadContextRecord,
 } from "@hobotnica/contracts";
 
-import type { Nodes } from "mdast";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
+import { markdownCodeBlocks } from "./markdownText.ts";
 
 import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
 import { replaceThreadLinks, threadLinkCandidates } from "./threadLinks.ts";
@@ -159,40 +157,12 @@ export interface ComposerContextReferenceOccurrence {
   end: number;
 }
 
-const markdownParser = unified().use(remarkParse);
-const FENCE_OPENER = /^(?:`{3,}|~{3,})/;
-const FENCE_CLOSER = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/;
-
 // Parsed rather than matched: a fence ends with its list item or blockquote, and a four-space
 // indent is not one. Only closed fences count: chips are appended at the end of the prompt, and
 // an unclosed fence above them would run to the end and silently drop their context.
 function fencedCodeRanges(markdown: string) {
-  const ranges: Array<{ start: number; end: number }> = [];
-  if (!markdown.includes("```") && !markdown.includes("~~~")) return ranges;
-  const visit = (node: Nodes) => {
-    if (node.type === "code") {
-      const start = node.position?.start.offset;
-      const end = node.position?.end.offset;
-      if (start === undefined || end === undefined) return;
-      const source = markdown.slice(start, end);
-      const opener = FENCE_OPENER.exec(source)?.[0];
-      const lastLineStart = Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r")) + 1;
-      const closer = FENCE_CLOSER.exec(source.slice(lastLineStart))?.[1];
-      if (
-        opener !== undefined &&
-        lastLineStart > 0 &&
-        closer !== undefined &&
-        closer[0] === opener[0] &&
-        closer.length >= opener.length
-      ) {
-        ranges.push({ start, end });
-      }
-    } else if ("children" in node) {
-      for (const child of node.children) visit(child);
-    }
-  };
-  visit(markdownParser.parse(markdown));
-  return ranges;
+  if (!markdown.includes("```") && !markdown.includes("~~~")) return [];
+  return markdownCodeBlocks(markdown).filter((block) => block.fence !== undefined && block.closed);
 }
 
 export function collectComposerContextReferences(

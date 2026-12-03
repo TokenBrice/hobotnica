@@ -5,19 +5,6 @@
       "license": "OFL-1.1",
       "name": "Bundled UI fonts (Adwaita Sans / Inter & JetBrains Mono)",
       "noticeFile": "apps/cockpit/src/assets/fonts/LICENSE.txt"
-    },
-    {
-      "bundles": ["server"],
-      "license": "MIT",
-      "name": "micromark-extension-llm-math",
-      "version": "3.1.0",
-      "sourceUrl": "https://github.com/ofk/micromark-extension-llm-math",
-      "generatedNotices": [
-        {
-          "licenseId": "MIT",
-          "copyrights": ["Copyright (c) 2020 Titus Wormer <tituswormer@gmail.com>"]
-        }
-      ]
     }
   ],
   "packageOverrides": [
@@ -48,15 +35,6 @@
           "Copyright (c) Contributors",
           "Copyright (c) Isaac Z. Schlueter and Contributors"
         ]
-      }
-    },
-    {
-      "name": "remark-math",
-      "version": "6.0.0",
-      "sourceUrl": "https://github.com/remarkjs/remark-math/blob/main/license",
-      "generatedNotice": {
-        "licenseId": "MIT",
-        "copyrights": ["Copyright (c) Junyoung Choi <fluke8259@gmail.com>"]
       }
     }
   ]

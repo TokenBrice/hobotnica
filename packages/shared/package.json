@@ -289,37 +289,17 @@
       "types": "./src/codexFileCitations.ts",
       "import": "./src/codexFileCitations.ts"
     },
-    "./codexMarkdownDirectives": {
-      "types": "./src/codexMarkdownDirectives.ts",
-      "import": "./src/codexMarkdownDirectives.ts"
-    },
-    "./markdownGithubAlerts": {
-      "types": "./src/markdownGithubAlerts.ts",
-      "import": "./src/markdownGithubAlerts.ts"
-    },
-    "./markdownHast": {
-      "types": "./src/markdownHast.ts",
-      "import": "./src/markdownHast.ts"
-    },
-    "./markdownListIndentation": {
-      "types": "./src/markdownListIndentation.ts",
-      "import": "./src/markdownListIndentation.ts"
-    },
     "./proposedPlanText": {
       "types": "./src/proposedPlanText.ts",
       "import": "./src/proposedPlanText.ts"
-    },
-    "./markdownWindowsPaths": {
-      "types": "./src/markdownWindowsPaths.ts",
-      "import": "./src/markdownWindowsPaths.ts"
     },
     "./generatedImageMarkdown": {
       "types": "./src/generatedImageMarkdown.ts",
       "import": "./src/generatedImageMarkdown.ts"
     },
-    "./markdownPipeline": {
-      "types": "./src/markdownPipeline.ts",
-      "import": "./src/markdownPipeline.ts"
+    "./markdownText": {
+      "types": "./src/markdownText.ts",
+      "import": "./src/markdownText.ts"
     },
     "./threadFindText": {
       "types": "./src/threadFindText.ts",
@@ -378,28 +358,12 @@
     "@hobotnica/contracts": "workspace:*",
     "effect": "catalog:",
     "get-east-asian-width": "^1.7.0",
-    "hast-util-sanitize": "^5.0.2",
-    "mdast-util-directive": "catalog:",
-    "micromark-extension-directive": "catalog:",
-    "micromark-util-character": "catalog:",
-    "micromark-util-decode-string": "catalog:",
-    "property-information": "^7.2.0",
-    "rehype-raw": "catalog:",
-    "rehype-sanitize": "catalog:",
-    "remark-breaks": "catalog:",
-    "remark-gfm": "catalog:",
-    "remark-parse": "catalog:",
-    "remark-rehype": "catalog:",
-    "unified": "catalog:",
     "yaml": "catalog:"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
-    "@types/mdast": "^4.0.4",
     "@types/node": "catalog:",
-    "hast-util-to-html": "^9.0.7",
-    "micromark-util-types": "catalog:",
     "vite-plus": "catalog:"
   }
 }

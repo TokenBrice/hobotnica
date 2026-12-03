@@ -1,4 +1,3 @@
-import { renderCodexInlineDirectivesAsMarkdown } from "./codexMarkdownDirectives.ts";
 import {
   artifactTemplateFromHastProperties,
   codexArtifactTemplatePresentationLabel,
@@ -22,19 +21,13 @@ import {
 import { parseAssistantCitationHref } from "./assistantCitations.ts";
 import type { OrchestrationV2ConversationMessage } from "@hobotnica/contracts";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "./proposedPlanText.ts";
-import { unified } from "unified";
-import remarkParse from "remark-parse";
-import remarkRehype from "remark-rehype";
 import {
-  remarkAssistantInsights,
-  CHAT_MARKDOWN_REHYPE_PLUGINS,
-  CHAT_MARKDOWN_REMARK_PLUGINS,
-  CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
-  CHAT_USER_MARKDOWN_REMARK_PLUGINS,
   chatMarkdownImageSource,
   decodeMarkdownLinkEscapes,
+  markdownTree,
+  renderCodexInlineDirectivesAsMarkdown,
   type ChatMarkdownImageProperties,
-} from "./markdownPipeline.ts";
+} from "./markdownText.ts";
 import type { ServerProviderSkill } from "@hobotnica/contracts";
 
 type InlineSkill = Pick<ServerProviderSkill, "name" | "displayName">;
@@ -113,24 +106,6 @@ function shouldPreserveAssistantLineBreaks(text: string): boolean {
 
 // Inline wrappers (including Shiki token spans) must not split a search phrase.
 
-function assistantTextProcessor(lineBreaks = false, renderInsights = false) {
-  return unified()
-    .use(remarkParse)
-    .use(renderInsights ? [remarkAssistantInsights] : [])
-    .use(lineBreaks ? CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS : CHAT_MARKDOWN_REMARK_PLUGINS)
-    .use(remarkRehype, { allowDangerousHtml: true })
-    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
-}
-const assistantProcessor = assistantTextProcessor();
-const assistantBreaksProcessor = assistantTextProcessor(true);
-const insightProcessor = assistantTextProcessor(false, true);
-const insightBreaksProcessor = assistantTextProcessor(true, true);
-const userProcessor = unified()
-  .use(remarkParse)
-  .use(CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS)
-  .use(CHAT_USER_MARKDOWN_REMARK_PLUGINS)
-  .use(remarkRehype, { allowDangerousHtml: true });
-
 interface TextTree {
   readonly type: string;
   readonly tagName?: string;
@@ -160,17 +135,12 @@ function markdownThreadFindText(
     theme: "dark" | "light" | undefined;
   },
 ): string[] {
-  const processor = userMessage
-    ? userProcessor
-    : lineBreaks
-      ? assistantBreaksProcessor
-      : assistantProcessor;
-  const renderer = renderInsights
-    ? lineBreaks
-      ? insightBreaksProcessor
-      : insightProcessor
-    : processor;
-  const tree = renderer.runSync(renderer.parse(markdown), markdown);
+  const tree = markdownTree(
+    markdown,
+    userMessage
+      ? { breaks: true, singleTilde: false, leadingWhitespace: true }
+      : { breaks: lineBreaks, html: true, insights: renderInsights },
+  );
   const paths = [
     ...extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown)).map(
       decodeMarkdownLinkEscapes,
