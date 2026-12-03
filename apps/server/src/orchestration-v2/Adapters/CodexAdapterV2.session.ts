@@ -178,11 +178,6 @@ export interface CodexOps {
     threadId: ThreadId,
     resume: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E, R>;
-  readonly samplePromptSuggestion: (
-    context: ActiveCodexTurnContext,
-    nativeThreadId: string,
-    nativeTurnId: string,
-  ) => Effect.Effect<void>;
   readonly emitMcpStartupFailures: (context: ActiveCodexTurnContext) => Effect.Effect<void>;
 
   readonly applyThreadName: (threadId: string, name: string) => Effect.Effect<void>;

@@ -95,7 +95,6 @@ function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSe
     sidebarAutoSettleAfterDays: 7,
     compactIdleThreads: false,
     autoResumeLimitedThreads: false,
-    promptSuggestionsEnabled: true,
     sidebarAutoSettleKeepPullRequests: true,
     sidebarAutoSettleOnMerge: true,
     backgroundActivity: {

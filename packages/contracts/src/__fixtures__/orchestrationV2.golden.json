@@ -6611,7 +6611,6 @@
           "sidebarAutoSettleAfterDays": 7,
           "compactIdleThreads": false,
           "autoResumeLimitedThreads": false,
-          "promptSuggestionsEnabled": false,
           "sidebarAutoSettleKeepPullRequests": false,
           "sidebarAutoSettleOnMerge": true,
           "backgroundActivity": {
@@ -6770,7 +6769,6 @@
           "sidebarAutoSettleAfterDays": 7,
           "compactIdleThreads": false,
           "autoResumeLimitedThreads": false,
-          "promptSuggestionsEnabled": false,
           "sidebarAutoSettleKeepPullRequests": false,
           "sidebarAutoSettleOnMerge": true,
           "backgroundActivity": {

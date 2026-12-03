@@ -101,7 +101,6 @@ export {
   normalizeCodexThreadLoadModelSelection,
   canReuseCodexContextUsage,
 } from "./CodexAdapterV2.threads.ts";
-export { CODEX_PROMPT_SUGGESTION_PROMPT } from "./CodexAdapterV2.protocol.ts";
 export type { CodexAdapterV2Options } from "./CodexAdapterV2.types.ts";
 
 export { CodexAppServerClientFactory } from "./codexAppServer.ts";

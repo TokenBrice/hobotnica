@@ -419,6 +419,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect.each([true, "invalid"])(
+    "ignores the retired promptSuggestionsEnabled setting with value %s",
+    (promptSuggestionsEnabled) =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({ promptSuggestionsEnabled, responseStreamingMode: "turn" }),
+        );
+
+        const settings = yield* service.getSettings;
+        assert.equal(settings.responseStreamingMode, "turn");
+        assert.notProperty(settings, "promptSuggestionsEnabled");
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("loads a legacy settings file holding secret providers and removed settings", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

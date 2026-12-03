@@ -1,7 +1,6 @@
 import {
   type ModelSelection,
   type OrchestrationV2ProviderSession,
-  type OrchestrationV2PromptSuggestion,
   type OrchestrationV2ProviderThread,
   ProviderInstanceId,
   ProviderSessionId,
@@ -17,7 +16,6 @@ import type * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type * as Semaphore from "effect/Semaphore";
-import type * as Stream from "effect/Stream";
 import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 
@@ -173,10 +171,6 @@ export interface ProviderSessionManagerV2Shape {
     readonly modelSelection: ModelSelection;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   }) => Effect.Effect<void>;
-  /** The thread's latest predicted next prompt, then each replacement. */
-  readonly subscribePromptSuggestion: (
-    threadId: ThreadId,
-  ) => Stream.Stream<OrchestrationV2PromptSuggestion>;
 }
 
 export interface LiveSessionEntry {

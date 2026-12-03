@@ -122,7 +122,6 @@
   "src/orchestration-v2/Adapters/CodexAdapterV2.session.test.ts": 2.563,
   "src/orchestration-v2/Adapters/CodexAdapterV2.steering-mcp.test.ts": 0.085,
   "src/orchestration-v2/Adapters/CodexAdapterV2.subagents-goals.test.ts": 0.188,
-  "src/orchestration-v2/Adapters/CodexAdapterV2.suggestions.test.ts": 0.056,
   "src/orchestration-v2/Adapters/claudeWorkflowProgress.test.ts": 0.007,
   "src/orchestration-v2/AttachmentClaims.test.ts": 0.097,
   "src/orchestration-v2/BackgroundWorkStop.integration.test.ts": 1.702,

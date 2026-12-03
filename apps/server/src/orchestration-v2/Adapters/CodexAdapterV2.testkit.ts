@@ -587,7 +587,6 @@ export const makeCodexReplayHarness = (
   readChildMetadata?: Parameters<typeof withCodexReplayChildMetadata>[2],
   beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
   onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"],
-  promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
   onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
   models?: CodexAdapterV2.CodexAdapterV2Options["models"],
 ) =>
@@ -670,7 +669,6 @@ export const makeCodexReplayHarness = (
       providerSessionId: ProviderSessionId.make(`provider-session-${transcript.scenario}`),
       modelSelection: CODEX_TEST_MODEL_SELECTION,
       runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-      promptSuggestions,
     });
     const providerThread = yield* runtime.ensureThread({
       threadId,

@@ -417,12 +417,6 @@ export const makeCodexRootHolds = (ctx: CodexSessionContext) => {
     });
     yield* emitRootTerminal(hold.context, { ...hold.event, status });
     yield* Deferred.succeed(hold.next, undefined);
-    const nativeThreadId = hold.context.providerThread.nativeThreadRef?.nativeId;
-    if (status === "completed" && nativeThreadId != null) {
-      yield* ops
-        .samplePromptSuggestion(hold.context, nativeThreadId, hold.context.nativeTurnId)
-        .pipe(Effect.forkIn(scope));
-    }
   });
 
   const releaseGoalHold = Effect.fnUntraced(function* (

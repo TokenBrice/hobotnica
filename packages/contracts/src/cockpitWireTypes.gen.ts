@@ -5652,7 +5652,6 @@ export interface WireServerSettings {
   readonly compactIdleThreads: "off" | WireOrchestrationV2IdleCompaction | boolean;
   readonly idleCompaction?: "off" | WireOrchestrationV2IdleCompaction;
   readonly autoResumeLimitedThreads: boolean;
-  readonly promptSuggestionsEnabled: boolean;
   readonly backgroundActivity: WireBackgroundActivitySettings;
   readonly automaticGitFetchInterval: number;
   readonly providerHealthRefreshInterval: number;
@@ -5867,7 +5866,6 @@ export interface WireClientServerSettingsPatch {
   readonly compactIdleThreads?: "off" | WireOrchestrationV2IdleCompaction | boolean;
   readonly idleCompaction?: "off" | WireOrchestrationV2IdleCompaction;
   readonly autoResumeLimitedThreads?: boolean;
-  readonly promptSuggestionsEnabled?: boolean;
   readonly backgroundActivity?: {
     readonly schemaVersion?: 1;
     readonly profile?: "balanced" | "battery-saver" | "custom" | "performance";

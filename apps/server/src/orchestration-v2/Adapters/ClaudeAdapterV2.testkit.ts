@@ -1473,7 +1473,6 @@ export const makeWakeHarnessWithOptions = (options?: {
     message: SDKUserMessage,
     beforeYield: Effect.Effect<boolean> | undefined,
   ) => Effect.Effect<void>;
-  readonly promptSuggestions?: boolean;
   readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
 }) =>
   Effect.gen(function* () {
@@ -1665,7 +1664,6 @@ export const makeWakeHarnessWithOptions = (options?: {
       providerSessionId: ProviderSessionId.make("provider-session-claude-wake"),
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
       runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
-      promptSuggestions: Effect.succeed(options?.promptSuggestions === true),
     });
     const providerThread = yield* runtime.ensureThread({
       threadId,

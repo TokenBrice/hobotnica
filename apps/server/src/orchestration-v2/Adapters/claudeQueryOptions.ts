@@ -79,7 +79,6 @@ export function makeClaudeQueryOptions(input: {
   readonly workspaceContext?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspaceContext"];
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
-  readonly promptSuggestions?: boolean;
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
@@ -201,7 +200,6 @@ export function makeClaudeQueryOptions(input: {
         ? "bypassPermissions"
         : (input.permissionMode ?? "default")),
     includePartialMessages: true,
-    promptSuggestions: input.promptSuggestions === true,
     ...(compiledSelection.effort === undefined
       ? {}
       : {

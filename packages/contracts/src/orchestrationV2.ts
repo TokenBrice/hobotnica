@@ -4402,12 +4402,6 @@ export class OrchestrationV2CommandOutputError extends Schema.TaggedError<Orches
   },
 ) {}
 
-/** Unpersisted predicted next prompt for the run that produced it; null when there is none. */
-export const OrchestrationV2PromptSuggestion = Schema.NullOr(
-  Schema.Struct({ runId: RunId, text: Schema.String }),
-);
-export type OrchestrationV2PromptSuggestion = typeof OrchestrationV2PromptSuggestion.Type;
-
 export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   commandId: CommandId,
   creationSource: Schema.optional(OrchestrationV2CreationSource),

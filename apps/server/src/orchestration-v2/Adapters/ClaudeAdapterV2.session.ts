@@ -807,7 +807,6 @@ export function* makeClaudeSessionState(
   input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
 ) {
   const { adapterOptions } = adapter;
-  const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
   const sessionScope = yield* Effect.scope;
   const now = yield* DateTime.now;
   const session = providerSession({
@@ -1004,7 +1003,6 @@ export function* makeClaudeSessionState(
   // Only a process's first API request is startup; a reused process is already connected.
   const requestedQueries = new WeakSet<ClaudeAgentSdkQuerySession>();
   return {
-    promptSuggestionsEnabled,
     sessionScope,
     session,
     readProgram,

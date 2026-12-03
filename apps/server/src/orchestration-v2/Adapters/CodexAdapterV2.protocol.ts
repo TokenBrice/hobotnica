@@ -23,11 +23,6 @@ export const decodeCodexBackgroundTerminalTerminateResponse = Schema.decodeUnkno
 export const decodeCodexBackgroundTerminalsListResponse = Schema.decodeUnknownEffect(
   CodexBackgroundTerminalsListResponse,
 );
-const CodexThreadSampleResponse = Schema.Struct({ text: Schema.NullOr(Schema.String) });
-export const decodeCodexThreadSampleResponse =
-  Schema.decodeUnknownEffect(CodexThreadSampleResponse);
-export const CODEX_PROMPT_SUGGESTION_PROMPT =
-  "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing.";
 export const isProviderMcpSignInError = Schema.is(ProviderMcpSignInError);
 
 /** Codex names an expired sign-in, but a missing one only in text that says to run `codex mcp login`. */

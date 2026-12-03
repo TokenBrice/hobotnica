@@ -182,27 +182,8 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
     }
 
     const message = input.message;
-    if (message.type === "prompt_suggestion") {
-      // Arrives after `result`; offer it only while the completed turn is still the latest.
-      // A continuation can settle from buffered frames first, so its suggestion may be a user turn's.
-      const settled = settledTurnByNativeThread.get(liveQuery.nativeThreadId);
-      const text = message.suggestion.trim();
-      if (
-        settled !== undefined &&
-        !isClaudeProviderContinuationTurn(settled.input) &&
-        text.length > 0 &&
-        (yield* Ref.get(activeTurn)) === null
-      ) {
-        yield* ctx.ops.emitProviderEvent({
-          type: "prompt_suggestion.updated",
-          driver: CLAUDE_PROVIDER,
-          threadId: settled.input.threadId,
-          runId: settled.input.runId,
-          text,
-        });
-      }
-      return;
-    }
+    // The SDK can emit a late suggestion even when this query did not request one.
+    if (message.type === "prompt_suggestion") return;
     // Track before routing: idle-wake Monitors report tasks before replaying their tool calls.
     yield* ctx.ops.trackClaudeMonitorCalls(message);
     yield* ctx.ops.trackClaudeScheduledWakeup(liveQuery.nativeThreadId, message);

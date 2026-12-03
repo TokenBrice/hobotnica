@@ -1,23 +1,15 @@
-import {
-  isDelegatedAppThread,
-  type ThreadId,
-  type OrchestrationV2ProviderSession,
-} from "@hobotnica/contracts";
+import { type ThreadId, type OrchestrationV2ProviderSession } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { CODEX_DRIVER_KIND as CODEX_PROVIDER } from "./codexIdentity.ts";
 import type { ActiveCodexTurnContext } from "./CodexAdapterV2.types.ts";
-import {
-  CODEX_PROMPT_SUGGESTION_PROMPT,
-  decodeCodexThreadSampleResponse,
-} from "./CodexAdapterV2.protocol.ts";
 import { codexNativeItemRef } from "./CodexAdapterV2.items.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
 export const makeCodexSessionEvents = (ctx: CodexSessionContext) => {
-  const { client, adapterOptions } = ctx.adapter;
+  const { adapterOptions } = ctx.adapter;
   const { idAllocator } = adapterOptions;
   const {
     events,
@@ -27,7 +19,7 @@ export const makeCodexSessionEvents = (ctx: CodexSessionContext) => {
     session,
     mcpStartupFailures,
   } = ctx.state;
-  const { input, ops } = ctx;
+  const { ops } = ctx;
 
   const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
     Queue.offer(events, event).pipe(Effect.asVoid);
@@ -81,37 +73,6 @@ export const makeCodexSessionEvents = (ctx: CodexSessionContext) => {
       ),
     );
 
-  const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
-
-  // Best effort: older Codex lacks thread/sample, and a sample fails once the user sends again.
-  // Delegated threads share this session but have no one typing, so they never sample.
-  const samplePromptSuggestion = Effect.fn("CodexAdapterV2.samplePromptSuggestion")(
-    function* (context: ActiveCodexTurnContext, nativeThreadId: string, nativeTurnId: string) {
-      if (isDelegatedAppThread(context.input.appThread) || !(yield* promptSuggestionsEnabled)) {
-        return;
-      }
-      const response = yield* client.raw.request("thread/sample", {
-        threadId: nativeThreadId,
-        expectedTurnId: nativeTurnId,
-        prompt: CODEX_PROMPT_SUGGESTION_PROMPT,
-        effort: "low",
-      });
-      const suggestion = (yield* decodeCodexThreadSampleResponse(response)).text?.trim() ?? "";
-      // Delegated completion wakes arrive as user input, so samples can imitate one.
-      if (suggestion.length === 0 || suggestion.startsWith("Delegated task")) return;
-      yield* emitProviderEvent({
-        type: "prompt_suggestion.updated",
-        driver: CODEX_PROVIDER,
-        threadId: context.projectionThreadId,
-        runId: context.input.runId,
-        text: suggestion,
-      });
-    },
-    Effect.catchCause((cause) =>
-      Effect.logDebug("orchestration-v2.codex-prompt-suggestion-failed", { cause }),
-    ),
-  );
-
   const emitMcpStartupFailures = Effect.fn("CodexAdapterV2.emitMcpStartupFailures")(function* (
     context: ActiveCodexTurnContext,
   ) {
@@ -157,7 +118,6 @@ export const makeCodexSessionEvents = (ctx: CodexSessionContext) => {
     withStartupPhase,
     reportStartupPhase,
     reportingResume,
-    samplePromptSuggestion,
     emitMcpStartupFailures,
   } satisfies Pick<
     CodexOps,
@@ -165,7 +125,6 @@ export const makeCodexSessionEvents = (ctx: CodexSessionContext) => {
     | "withStartupPhase"
     | "reportStartupPhase"
     | "reportingResume"
-    | "samplePromptSuggestion"
     | "emitMcpStartupFailures"
   >;
 };

@@ -1,6 +1,5 @@
 import {
   isOrchestrationV2WorkActive,
-  type OrchestrationV2PromptSuggestion,
   type ThreadId,
   type OrchestrationV2TurnItem,
   type ProviderThreadId,
@@ -15,7 +14,6 @@ import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as CommandOutputHub from "../CommandOutputHub.ts";
 import type * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -34,9 +32,6 @@ type ProviderRetryItem = ProviderErrorItem & {
   readonly providerThreadId: ProviderThreadId;
   readonly retry: NonNullable<ProviderErrorItem["retry"]>;
 };
-/** Suggestions outlive their sessions, so keep only the most recently updated threads. */
-const MAX_PROMPT_SUGGESTIONS = 256;
-
 function sessionScopedArtifactThreadId(
   event: ProviderAdapter.ProviderAdapterV2Event,
 ): ThreadId | undefined {
@@ -65,7 +60,6 @@ function sessionScopedArtifactThreadId(
 
 export const makeSessionEventPump = ({
   commandOutput,
-  promptSuggestionStore,
   providerEventIngestor,
   projectionStore,
   layerScope,
@@ -76,9 +70,6 @@ export const makeSessionEventPump = ({
   lifetime,
 }: {
   readonly commandOutput: CommandOutputHub.CommandOutputHub["Service"];
-  readonly promptSuggestionStore: SubscriptionRef.SubscriptionRef<
-    ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
-  >;
   readonly providerEventIngestor: ProviderEventIngestor.ProviderEventIngestorV2["Service"];
   readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
   readonly layerScope: Scope.Scope;
@@ -335,21 +326,6 @@ export const makeSessionEventPump = ({
               }),
           ),
         );
-      }
-      if (nativeEvent.type === "prompt_suggestion.updated") {
-        return SubscriptionRef.update(promptSuggestionStore, (current) => {
-          const next = new Map(current);
-          next.delete(nativeEvent.threadId);
-          next.set(nativeEvent.threadId, {
-            runId: nativeEvent.runId,
-            text: nativeEvent.text,
-          });
-          for (const threadId of next.keys()) {
-            if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
-            next.delete(threadId);
-          }
-          return next;
-        });
       }
       const tracked = retryStalls.track(nativeEvent);
       const event = tracked.event;

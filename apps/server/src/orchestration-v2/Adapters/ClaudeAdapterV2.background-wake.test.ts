@@ -3201,49 +3201,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       );
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
-
-      // The continuation settled with no result of its own, so a late suggestion belongs to B.
-      yield* harness.offerAndWait(
-        claudeSdkFrame({
-          type: "prompt_suggestion",
-          suggestion: "Check the build logs",
-          uuid: "00000000-0000-4000-8000-000000000692",
-          session_id: WAKE_NATIVE_SESSION,
-        }),
-      );
-      const userTurn = makeClaudeTestTurnInput({
-        threadId: harness.threadId,
-        providerThread: harness.providerThread,
-        now,
-        attemptId: RunAttemptId.make("attempt-claude-wake-4d"),
-        text: "Ship it.",
-        attachments: [],
-        providerTurnOrdinal: 4,
-      });
-      yield* harness.runtime.startTurn(userTurn);
-      yield* Queue.offer(
-        harness.sdkMessages,
-        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000693", result: "Shipped." }),
-      );
-      yield* harness.awaitTerminal(4);
-      yield* Queue.offer(
-        harness.sdkMessages,
-        claudeSdkFrame({
-          type: "prompt_suggestion",
-          suggestion: "Open the release notes",
-          uuid: "00000000-0000-4000-8000-000000000694",
-          session_id: WAKE_NATIVE_SESSION,
-        }),
-      );
-      yield* harness.until(() =>
-        harness.events.some((event) => event.type === "prompt_suggestion.updated"),
-      );
-      assert.deepEqual(
-        harness.events.flatMap((event) =>
-          event.type === "prompt_suggestion.updated" ? [[event.runId, event.text]] : [],
-        ),
-        [[userTurn.runId, "Open the release notes"]],
-      );
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

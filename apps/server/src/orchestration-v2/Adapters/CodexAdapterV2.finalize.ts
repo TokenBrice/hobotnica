@@ -331,18 +331,6 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
         const retainSettledContext =
           input.status === "completed" &&
           (yield* ops.turnHasRetainedBackgroundWork(input.nativeTurnId));
-        // A held goal predicts when settleGoalHold completes it.
-        if (
-          input.status === "completed" &&
-          input.context.subagent === null &&
-          !input.continueRun &&
-          !holdsForGoal &&
-          nativeThreadId != null
-        ) {
-          yield* ops
-            .samplePromptSuggestion(input.context, nativeThreadId, input.nativeTurnId)
-            .pipe(Effect.forkIn(scope));
-        }
         if (retainSettledContext) {
           yield* Ref.update(settledTurns, (current) => {
             const updated = new Map(current);

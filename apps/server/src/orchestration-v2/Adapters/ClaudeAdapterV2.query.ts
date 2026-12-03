@@ -79,7 +79,6 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     readProgram,
     clearedNativeSessions,
     openedNativeThreads,
-    promptSuggestionsEnabled,
     appliedSessionTitles,
     sdkMessageLock,
     resultLedgerUsage,
@@ -419,9 +418,6 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
         : {}),
       attachmentsDir,
       settings: adapterOptions.settings,
-      // Delegated threads have no one typing, so they never ask for suggestions.
-      promptSuggestions:
-        !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
       ...(launchArgSettings === undefined
         ? {}
         : { sdkSettings: claudeSdkLaunchArgSettings(launchArgSettings) }),
