@@ -89,43 +89,6 @@ import { resolveClaudeSdkExecutablePath } from "../../provider/Drivers/ClaudeExe
 import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
 import { ProviderAdapterDriverCreateError } from "@hobotnica/provider-core/server/adapterDriver";
 
-export {
-  claudeQueryEnvironment,
-  claudeToolSearchOverride,
-  isClaudePromptUuid,
-  claudeAutoModeUnavailableNotice,
-} from "./ClaudeAdapterV2.launch.ts";
-
-export type { ClaudeAdapterV2Options } from "./ClaudeAdapterV2.types.ts";
-
-export {
-  CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD,
-  CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS,
-  CLAUDE_HOBOTNICA_MCP_TOOL_TIMEOUT_MS,
-  claudeMcpQueryOverrides,
-} from "./ClaudeAdapterV2.mcp.ts";
-
-export { makeClaudeUserMessage } from "./claudeUserMessage.ts";
-
-export { makeClaudeQueryOptions } from "./claudeQueryOptions.ts";
-
-export { type ClaudeAgentSdkQueryTools } from "./claudeRuntimePolicy.ts";
-
-export {
-  type ClaudeAgentSdkQueryOpenInput,
-  type ClaudeAgentSdkQueryOptions,
-  ClaudeAgentSdkQueryRunner,
-  type ClaudeAgentSdkQuerySession,
-  type ClaudeAgentSdkSessionForkInput,
-  type ClaudeAgentSdkSubagentLookupInput,
-} from "./claudeQueryRunner.ts";
-
-export { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts";
-
-export { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
-
-export { awaitClaudeApprovalDecision } from "./ClaudeAdapterV2.permissions.ts";
-
 export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   adapterOptions: ClaudeAdapterV2Options,
 ) {
@@ -161,7 +124,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           appliedSessionTitles,
           missingNativeThreads,
           openedNativeThreads,
-          workflowStopRequestedAt,
           awaitedBackgroundTasksByNativeThread,
           activeTurn,
           sdkMessageLock,
@@ -438,37 +400,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               return;
             }
             yield* ctx.ops.applySessionTitle(live.query, live.nativeThreadId, title);
-          }),
-          stopTask: Effect.fn("ClaudeAdapterV2.stopTask")(function* ({ providerThread, taskId }) {
-            const liveQuery = yield* Ref.get(queryContext);
-            const task = (yield* Ref.get(sessionSubagentsByTaskId)).get(taskId);
-            if (
-              liveQuery === null ||
-              liveQuery.stopping ||
-              liveQuery.nativeThreadId !== providerThread.nativeThreadRef?.nativeId ||
-              task === undefined ||
-              task.task.threadId !== providerThread.appThreadId ||
-              task.task.workflow === undefined ||
-              task.task.status !== "running" ||
-              liveQuery.subagentsFromEarlierProcesses.has(task)
-            ) {
-              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                driver: CLAUDE_PROVIDER,
-                detail: "No running workflow task belongs to this provider thread",
-              });
-            }
-            workflowStopRequestedAt.set(taskId, DateTime.toEpochMillis(yield* DateTime.now));
-            yield* liveQuery.query.stopTask(taskId).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: CLAUDE_PROVIDER,
-                    detail: "Workflow stop request failed",
-                    cause,
-                  }),
-              ),
-              Effect.onError(() => Effect.sync(() => workflowStopRequestedAt.delete(taskId))),
-            );
           }),
           awaitBackgroundTasks: Effect.fn("ClaudeAdapterV2.awaitBackgroundTasks")(
             function* ({ providerThread, taskIds, awaited }) {

@@ -843,7 +843,6 @@ it.effect.each([false, true])("groups shutdown commits with rollback=%s", (fail)
         EffectWorker.OrchestrationEffectWorkerV2,
         EffectWorker.OrchestrationEffectWorkerV2.of({
           awaitWork: Effect.void,
-          runRecoveryOnce: Effect.succeed(false),
           runOnce: () => Effect.succeed(false),
           nextClaimableAt: () => Effect.succeedNone,
           drain: () => Effect.succeed(0),
@@ -3692,7 +3691,6 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           EffectWorker.OrchestrationEffectWorkerV2,
           EffectWorker.OrchestrationEffectWorkerV2.of({
             awaitWork: Effect.void,
-            runRecoveryOnce: Effect.succeed(false),
             runOnce: () => Effect.succeed(false),
             nextClaimableAt: () => Effect.succeedNone,
             drain: () => Effect.succeed(0),
@@ -3878,7 +3876,6 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
           EffectWorker.OrchestrationEffectWorkerV2,
           EffectWorker.OrchestrationEffectWorkerV2.of({
             awaitWork: Effect.void,
-            runRecoveryOnce: Effect.succeed(false),
             runOnce: () => Effect.succeed(false),
             nextClaimableAt: () => Effect.succeedNone,
             drain: () => Effect.succeed(0),

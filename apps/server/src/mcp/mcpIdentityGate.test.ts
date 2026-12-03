@@ -18,7 +18,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD,
   CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS,
-} from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+} from "../orchestration-v2/Adapters/ClaudeAdapterV2.mcp.ts";
 import { antigravityPermissionDisposition } from "../provider/acp/AntigravityAcpSupport.ts";
 import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.ts";
 

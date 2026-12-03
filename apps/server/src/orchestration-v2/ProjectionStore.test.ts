@@ -34,7 +34,6 @@ import {
   type ThreadPullRequestLink,
   type WorktreeCleanupState,
   isLiveSubagentShell,
-  isListedThreadLineage,
 } from "@hobotnica/contracts";
 import type {
   WireOrchestrationV2DomainEvent,
@@ -52,7 +51,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { projectThreadAwarenessV2 } from "@hobotnica/shared/agentAwareness";
 import {
   decodeDelegatedTaskLifecycle,
   isDelegatedTaskLifecyclePaused,
@@ -543,37 +541,6 @@ const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
   const snapshot = yield* store.getShellSnapshot();
   const shells = snapshot.threads;
   const index = yield* store.listActiveShellIndex();
-  const { tracer, statements, queryTransactions } = traceSqlStatements();
-  const activity = yield* store.getAgentAwarenessSnapshot().pipe(Effect.withTracer(tracer));
-  assert.equal(activity.snapshotSequence, snapshot.snapshotSequence);
-  const awareness = (thread: Parameters<typeof projectThreadAwarenessV2>[0]["thread"]) =>
-    projectThreadAwarenessV2({
-      environmentId: EnvironmentId.make("test"),
-      project: { title: "Test" },
-      thread,
-    });
-  assert.deepEqual(
-    activity.threads.map(awareness),
-    shells.filter((thread) => isListedThreadLineage(thread.lineage)).map(awareness),
-  );
-  assert.deepEqual(
-    activity.threads.map((thread) => [thread.id, thread.projectId, thread.latestRunCompletedAt]),
-    shells
-      .filter((thread) => isListedThreadLineage(thread.lineage))
-      .map((thread) => [thread.id, thread.projectId, thread.latestRunCompletedAt]),
-  );
-  assert.isFalse(statements.some((statement) => /COUNT\(\*\)|GROUP BY/i.test(statement)));
-  assert.isTrue(queryTransactions.every((transaction) => transaction !== null));
-  assert.equal(new Set(queryTransactions).size, 1);
-  for (const shell of [...shells, ...snapshot.archivedThreads]) {
-    const targeted = yield* store
-      .getAgentAwarenessSnapshot(shell.id)
-      .pipe(Effect.withTracer(tracer));
-    assert.deepEqual(targeted.threads.map(awareness), [awareness(shell)]);
-    assert.deepEqual(targeted.threads[0]?.archivedAt, shell.archivedAt);
-  }
-  assert.isFalse(statements.some((statement) => /COUNT\(\*\)|GROUP BY/i.test(statement)));
-
   const iso = (value: DateTime.Utc | null | undefined) =>
     value == null ? null : DateTime.formatIso(value);
   const trimmed = (
@@ -864,7 +831,7 @@ it.effect("routes full projection reads to readers and retains uncommitted write
       }),
     });
     const { queries, trace } = traceSqlRouting();
-    yield* store.getAgentAwarenessSnapshot().pipe(trace);
+    yield* store.getShellSnapshot({ threadIds: [threadId] }).pipe(trace);
     const projection = yield* store.getThreadProjection(threadId).pipe(trace);
     assert.equal(projection.thread.id, threadId);
     assert.deepEqual(
@@ -937,12 +904,7 @@ it.effect("routes full projection reads to readers and retains uncommitted write
           (yield* store.getMessagesById(threadId, [messageId])).get(messageId)?.text,
           "Uncommitted message",
         );
-        assert.equal(
-          (yield* store.getAgentAwarenessSnapshot()).threads.find(
-            (thread) => thread.id === threadId,
-          )?.title,
-          "Uncommitted title",
-        );
+        assert.equal((yield* store.getThreadShell(threadId))?.title, "Uncommitted title");
         assert.equal(
           (yield* store.getThreadProjection(threadId)).thread.title,
           "Uncommitted title",
@@ -2678,35 +2640,6 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
     { threadId: ThreadId.make("thread:active"), worktreePath: "/worktrees/active" },
     { threadId: ThreadId.make("thread:archived"), worktreePath: "/worktrees/archived" },
   ]);
-  assert.deepEqual(
-    yield* store.getThreadLinkMetadata([
-      deleted.id,
-      ThreadId.make("thread:active"),
-      ThreadId.make("thread:archived"),
-      ThreadId.make("unknown"),
-    ]),
-    {
-      [ThreadId.make("thread:active")]: {
-        title: "Title for thread:active",
-        projectId: ProjectId.make("project:worktree-paths"),
-      },
-      [ThreadId.make("thread:archived")]: {
-        title: "Title for thread:archived",
-        projectId: ProjectId.make("project:worktree-paths"),
-      },
-    },
-  );
-  assert.deepEqual(
-    yield* store.getThreadTitles([
-      deleted.id,
-      ThreadId.make("thread:active"),
-      ThreadId.make("thread:archived"),
-    ]),
-    {
-      [ThreadId.make("thread:active")]: "Title for thread:active",
-      [ThreadId.make("thread:archived")]: "Title for thread:archived",
-    },
-  );
 });
 
 const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
@@ -4565,7 +4498,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     () => snapshotsReadDeletedThreadAsMissing,
   );
   it.effect(
-    "worktree path and title lookups skip deleted threads, and can include archived ones",
+    "worktree path lookups skip deleted threads, and can include archived ones",
     () => threadWorktreePathsIncludeArchivedOnRequest,
   );
 
@@ -12341,16 +12274,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           occurredAt: at,
           payload: { ...thread, pullRequests },
         });
-      const project = { title: "Project" };
-      const environmentId = EnvironmentId.make("environment:watched-pull-request");
-      const phase = Effect.gen(function* () {
+      const isLive = Effect.gen(function* () {
         const shell = yield* store.getThreadShell(threadId);
         const listed = (yield* store.getShellSnapshot()).threads.find(
           (candidate) => candidate.id === threadId,
         );
         assert.deepEqual(listed?.pendingBackgroundTasks, shell?.pendingBackgroundTasks);
         yield* assertShellIndexCoversShells();
-        return shell && projectThreadAwarenessV2({ environmentId, project, thread: shell })?.phase;
+        return shell === null ? null : isLiveSubagentShell(shell);
       });
 
       yield* syncPullRequests("watched", [
@@ -12377,11 +12308,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           awaited: true,
         },
       ]);
-      assert.equal(yield* phase, "running");
+      assert.isTrue(yield* isLive);
 
       yield* syncPullRequests("unwatched", [link]);
       assert.deepEqual((yield* store.getThreadShell(threadId))?.pendingBackgroundTasks, []);
-      assert.equal(yield* phase, "completed");
+      assert.isFalse(yield* isLive);
     }),
   );
 
@@ -12450,14 +12381,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         occurredAt: completedAt,
         payload: providerThread,
       });
-      const project = { title: "Project" };
-      const environmentId = EnvironmentId.make("environment:held-completion");
       yield* assertShellIndexCoversShells();
       const held = yield* store.getThreadShell(threadId);
-      assert.equal(
-        held && projectThreadAwarenessV2({ environmentId, project, thread: held })?.phase,
-        "running",
-      );
+      assert.isTrue(held !== null && isLiveSubagentShell(held));
 
       yield* store.apply({
         id: EventId.make("event:held-completion:monitor-ended"),
@@ -12470,10 +12396,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       yield* assertShellIndexCoversShells();
       const released = yield* store.getThreadShell(threadId);
-      const state =
-        released && projectThreadAwarenessV2({ environmentId, project, thread: released });
-      assert.equal(state?.phase, "completed");
-      assert.equal(state?.updatedAt, DateTime.formatIso(releasedAt));
+      assert.isTrue(released !== null && !isLiveSubagentShell(released));
+      assert.equal(released?.status, "completed");
+      assert.deepEqual(released?.updatedAt, releasedAt);
 
       yield* store.apply({
         id: EventId.make("event:held-completion:monitor-restarted"),

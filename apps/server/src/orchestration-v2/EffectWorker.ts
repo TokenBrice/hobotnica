@@ -918,7 +918,6 @@ export interface OrchestrationEffectWorkerV2Shape {
   readonly runOnce: (input?: {
     readonly maxRunningTitleGenerations?: number;
   }) => Effect.Effect<boolean, OrchestrationEffectWorkerError>;
-  readonly runRecoveryOnce: Effect.Effect<boolean, OrchestrationEffectWorkerError>;
   readonly nextClaimableAt: (input?: {
     readonly maxRunningTitleGenerations?: number;
   }) => Effect.Effect<Option.Option<DateTime.Utc>, OrchestrationEffectWorkerError>;
@@ -1209,7 +1208,6 @@ export const layerWithOptions = (
       return OrchestrationEffectWorkerV2.of({
         awaitWork: outbox.awaitAvailable,
         runOnce,
-        runRecoveryOnce: runOnce({ excludeRestartContinuations: true }),
         // Idle workers poll this; a span per poll would bury useful traces.
         nextClaimableAt: Effect.fnUntraced(
           function* (input) {

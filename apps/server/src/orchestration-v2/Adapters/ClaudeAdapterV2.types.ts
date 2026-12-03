@@ -275,7 +275,6 @@ export interface ClaudeSubagentProjectionTarget {
   readonly childRootNodeId: OrchestrationV2ExecutionNode["id"];
   readonly nextOrdinal: () => number;
   readonly toolCalls: Map<string, ActiveClaudeToolCall>;
-  readonly stopRequestedAt?: number | undefined;
 }
 
 export interface PendingClaudeSubagentLaunch {

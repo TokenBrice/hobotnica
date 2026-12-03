@@ -107,7 +107,6 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
     sessionSubagentsByTaskId,
     sessionSubagentTaskIdsByToolUseId,
     workflowMemberStates,
-    workflowStopRequestedAt,
     session,
     wakeBuffers,
     appliedSubagentOutcomes,
@@ -311,19 +310,13 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
       if ((yield* Ref.get(sessionSubagentsByTaskId)).get(taskId) !== input.coordinator) return;
       const memberKey = `${input.coordinator.childThreadId}:agent:${member.index}`;
       const previous = seen.get(memberKey);
-      const stopRequestedAt = workflowStopRequestedAt.get(taskId);
       const status =
         (member.state === "queued" || member.state === "running") &&
         input.coordinator.task.status !== "running"
           ? input.coordinator.task.status
           : member.state === "queued"
             ? "pending"
-            : member.state === "failed" &&
-                stopRequestedAt !== undefined &&
-                // lastProgressAt (completedAt) is the last tick, often before Stop for a blocked tool.
-                previous?.status !== "failed"
-              ? "cancelled"
-              : member.state;
+            : member.state;
       const settled = status !== "pending" && status !== "running";
       const prompt = member.prompt ?? member.label;
       const model = member.model ?? parentThread.modelSelection.model;
@@ -472,7 +465,6 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
         childRootNodeId,
         nextOrdinal: () => ++nextItemOrdinal,
         toolCalls,
-        stopRequestedAt,
       };
       const endOpenToolCalls = Effect.fnUntraced(function* () {
         if (toolCalls.size === 0) return;
@@ -1268,11 +1260,6 @@ export function makeClaudeSubagentTranscripts(ctx: ClaudeSessionContext) {
         toolResult,
         output,
         completedAt: at,
-        // A denial written before Stop (a declined approval) is not the Stop's.
-        stopped:
-          target.stopRequestedAt !== undefined &&
-          field(line, "toolDenialKind") !== undefined &&
-          DateTime.toEpochMillis(at) >= target.stopRequestedAt,
       });
     }
     if (line.type !== "assistant") return false;

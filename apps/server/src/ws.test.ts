@@ -63,6 +63,10 @@ import * as LocalAuth from "./security/LocalAuth.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorDomainEventStreamError,
+  OrchestratorProjectionError,
+} from "./orchestration-v2/orchestrator/errors.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -200,7 +204,7 @@ const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
 );
 
 const domainStreamError = (threadId: ThreadId, cause: unknown) =>
-  new Orchestrator.OrchestratorDomainEventStreamError({
+  new OrchestratorDomainEventStreamError({
     cause: new EventSink.EventSinkStreamError({
       threadId,
       cause: new EventStoreReadEventsError({ threadId, cause }),
@@ -221,7 +225,7 @@ it.effect("marks missing thread snapshots without marking transient failures", (
           Layer.mock(ThreadManagement.ThreadManagementService)({
             getThreadSnapshot: () =>
               Effect.fail(
-                new Orchestrator.OrchestratorProjectionError({
+                new OrchestratorProjectionError({
                   threadId,
                   cause: new ProjectionStore.ProjectionStoreReadError({ threadId, cause }),
                 }),

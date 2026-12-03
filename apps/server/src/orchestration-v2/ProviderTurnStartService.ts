@@ -69,8 +69,7 @@ import {
   openNativeSession,
 } from "./turnStart/loadNativeThread.ts";
 import { deliverHandoffs } from "./turnStart/deliverHandoffs.ts";
-export { isProviderTurnStartError, ProviderTurnStartError } from "./turnStart/attempt.ts";
-export { abandonedProviderTurns } from "./turnStart/loadNativeThread.ts";
+export { isProviderTurnStartError } from "./turnStart/attempt.ts";
 
 class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScriptFailedError>()(
   "WorktreeSetupScriptFailedError",

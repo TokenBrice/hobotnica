@@ -36,6 +36,18 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../../config.ts";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts";
+import { type ClaudeAdapterV2Options } from "./ClaudeAdapterV2.types.ts";
+import {
+  type ClaudeAgentSdkQueryOpenInput,
+  type ClaudeAgentSdkQueryOptions,
+  ClaudeAgentSdkQueryRunner,
+  type ClaudeAgentSdkQueryRunnerShape,
+  type ClaudeAgentSdkQuerySession,
+  type ClaudeAgentSdkSessionForkInput,
+  type ClaudeAgentSdkSubagentLookupInput,
+} from "./claudeQueryRunner.ts";
+import { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
 import { claudeTaskOutputRoot } from "./ClaudeTaskOutputTail.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
@@ -54,13 +66,6 @@ import * as Queue from "effect/Queue";
 import type { ClaudeModelCatalog } from "../../provider/ClaudeModelCatalog.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
-import type {
-  ClaudeAgentSdkQueryOptions,
-  ClaudeAgentSdkQueryRunnerShape,
-  ClaudeAgentSdkQuerySession,
-} from "./claudeQueryRunner.ts";
-import { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts";
-import { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
 import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
 
 export const CLAUDE_AGENT_SDK_REPLAY_PROTOCOL = "claude-agent-sdk.query" as const;
@@ -70,7 +75,7 @@ export const claudeBackgroundWakeResultLabel = (wakeNumber: number) =>
 export const DEFAULT_CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({});
 
 export const ClaudeAgentSdkReplayTranscript = Schema.Struct({
-  provider: Schema.Literal(ClaudeAdapterV2.CLAUDE_PROVIDER),
+  provider: Schema.Literal(CLAUDE_PROVIDER),
   protocol: Schema.Literal(CLAUDE_AGENT_SDK_REPLAY_PROTOCOL),
   version: Schema.String,
   scenario: Schema.String,
@@ -192,7 +197,7 @@ export type ClaudeOrchestratorReplayHarnessError = typeof ClaudeOrchestratorRepl
 
 interface ClaudeQueryOpenFrame {
   readonly type: "query.open";
-  readonly options: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions;
+  readonly options: ClaudeAgentSdkQueryOptions;
 }
 
 interface ClaudePromptOfferFrame {
@@ -269,9 +274,7 @@ type ClaudeOutboundFrame =
   | ClaudeQuerySetModelFrame
   | {
       readonly type: "query.apply_flag_settings";
-      readonly settings: Parameters<
-        ClaudeAdapterV2.ClaudeAgentSdkQuerySession["applyFlagSettings"]
-      >[0];
+      readonly settings: Parameters<ClaudeAgentSdkQuerySession["applyFlagSettings"]>[0];
     }
   | ClaudeQuerySetPermissionModeFrame
   | ClaudeQueryInterruptFrame
@@ -280,15 +283,9 @@ type ClaudeOutboundFrame =
   | ClaudeSubagentLookupFrame;
 
 interface ClaudeQueryRunner {
-  readonly open: (
-    input: ClaudeAdapterV2.ClaudeAgentSdkQueryOpenInput,
-  ) => ClaudeAdapterV2.ClaudeAgentSdkQuerySession;
-  readonly forkSession: (
-    input: ClaudeAdapterV2.ClaudeAgentSdkSessionForkInput,
-  ) => ClaudeSessionForkedFrame;
-  readonly subagentLaunchToolUseId: (
-    input: ClaudeAdapterV2.ClaudeAgentSdkSubagentLookupInput,
-  ) => string | null;
+  readonly open: (input: ClaudeAgentSdkQueryOpenInput) => ClaudeAgentSdkQuerySession;
+  readonly forkSession: (input: ClaudeAgentSdkSessionForkInput) => ClaudeSessionForkedFrame;
+  readonly subagentLaunchToolUseId: (input: ClaudeAgentSdkSubagentLookupInput) => string | null;
   readonly assertComplete: () => void;
 }
 
@@ -450,9 +447,7 @@ async function waitForReplayDelay(afterMs: number, signal: AbortSignal): Promise
   }
 }
 
-function stableClaudeQueryOptions(
-  options: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions,
-): ClaudeAdapterV2.ClaudeAgentSdkQueryOptions {
+function stableClaudeQueryOptions(options: ClaudeAgentSdkQueryOptions): ClaudeAgentSdkQueryOptions {
   const stable = {
     model: options.model,
     tools: options.tools,
@@ -472,7 +467,7 @@ function stableClaudeQueryOptions(
 }
 
 export function makeClaudeQueryOpenFrame(
-  input: Pick<ClaudeAdapterV2.ClaudeAgentSdkQueryOpenInput, "options">,
+  input: Pick<ClaudeAgentSdkQueryOpenInput, "options">,
 ): ClaudeQueryOpenFrame {
   return {
     type: "query.open",
@@ -488,7 +483,7 @@ export function makeClaudePromptOfferFrame(message: SDKUserMessage): ClaudePromp
 }
 
 function makeClaudeSessionForkFrame(
-  input: ClaudeAdapterV2.ClaudeAgentSdkSessionForkInput,
+  input: ClaudeAgentSdkSessionForkInput,
   scenario: string,
 ): ClaudeSessionForkFrame {
   return {
@@ -541,7 +536,7 @@ function makeReplayQueryRunner(
   };
 
   async function* replayMessages(
-    options: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions,
+    options: ClaudeAgentSdkQueryOptions,
     signal: AbortSignal,
   ): AsyncGenerator<SDKMessage, void> {
     while (true) {
@@ -642,7 +637,7 @@ function makeReplayQueryRunner(
   }
 
   const replayMessagesWithGateCleanup = (
-    options: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions,
+    options: ClaudeAgentSdkQueryOptions,
   ): AsyncIterable<SDKMessage> => ({
     [Symbol.asyncIterator]: () => {
       const abortController = new AbortController();
@@ -932,20 +927,20 @@ function nativeSessionIdFor(transcript: ClaudeAgentSdkReplayTranscript): string 
     : "00000000-0000-4000-8000-000000000000";
 }
 
-const isClaudeAgentSdkQueryRunnerError = Schema.is(ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError);
+const isClaudeAgentSdkQueryRunnerError = Schema.is(ClaudeAgentSdkQueryRunnerError);
 const isClaudeAgentSdkReplayError = Schema.is(ClaudeAgentSdkReplayError);
 
 function replayQueryRunnerError(
   transcript: ClaudeAgentSdkReplayTranscript,
   cause: unknown,
-): ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError {
+): ClaudeAgentSdkQueryRunnerError {
   if (isClaudeAgentSdkQueryRunnerError(cause)) {
     return cause;
   }
   const replayCause = isClaudeAgentSdkReplayError(cause)
     ? cause
     : new ClaudeReplayDriverError({ scenario: transcript.scenario, cause });
-  return new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+  return new ClaudeAgentSdkQueryRunnerError({
     cause: replayCause,
     method: `replay-scenario:${transcript.scenario}`,
   });
@@ -954,13 +949,13 @@ function replayQueryRunnerError(
 function replayQueryRunnerService(
   transcript: ClaudeAgentSdkReplayTranscript,
   queryRunner: ClaudeQueryRunner,
-): ClaudeAdapterV2.ClaudeAgentSdkQueryRunner["Service"] {
+): ClaudeAgentSdkQueryRunner["Service"] {
   const replay = <A>(run: () => A) =>
     Effect.try({
       try: run,
       catch: (cause) => replayQueryRunnerError(transcript, cause),
     });
-  return ClaudeAdapterV2.ClaudeAgentSdkQueryRunner.of({
+  return ClaudeAgentSdkQueryRunner.of({
     allocateSessionId: Effect.succeed(nativeSessionIdFor(transcript)),
     open: (input) => replay(() => queryRunner.open(input)),
     forkSession: (input) => replay(() => queryRunner.forkSession(input)),
@@ -976,16 +971,16 @@ function layerClaudeAgentSdkReplay(
     readonly replayGate?: ProviderReplayGate;
     readonly queryRunner?: ClaudeQueryRunner;
   } = {},
-): Layer.Layer<ClaudeAdapterV2.ClaudeAgentSdkQueryRunner> {
+): Layer.Layer<ClaudeAgentSdkQueryRunner> {
   if (options.queryRunner !== undefined) {
     return Layer.succeed(
-      ClaudeAdapterV2.ClaudeAgentSdkQueryRunner,
+      ClaudeAgentSdkQueryRunner,
       replayQueryRunnerService(transcript, options.queryRunner),
     );
   }
   const queryRunner = makeReplayQueryRunner(transcript, options);
   return Layer.effect(
-    ClaudeAdapterV2.ClaudeAgentSdkQueryRunner,
+    ClaudeAgentSdkQueryRunner,
     Effect.gen(function* () {
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -1061,7 +1056,7 @@ function layerClaudeProviderAdapterRegistryReplay(
         ProviderAdapterRegistry.layerFromAdaptersEffect(
           ClaudeAdapterV2.createClaudeAdapterV2(
             {
-              instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+              instanceId: CLAUDE_DEFAULT_INSTANCE_ID,
               displayName: undefined,
               environment: [{ name: "CLAUDE_CODE_TMPDIR", value: tmpRoot, sensitive: false }],
               enabled: true,
@@ -1099,7 +1094,7 @@ export const ClaudeOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarnes
   ClaudeAgentSdkReplayTranscript,
   ClaudeOrchestratorReplayHarnessError
 > = {
-  driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+  driver: CLAUDE_PROVIDER,
   decodeTranscript: (transcript) =>
     decodeClaudeAgentSdkReplayTranscript(transcript).pipe(
       Effect.mapError(
@@ -1473,7 +1468,7 @@ export const makeWakeHarnessWithOptions = (options?: {
     message: SDKUserMessage,
     beforeYield: Effect.Effect<boolean> | undefined,
   ) => Effect.Effect<void>;
-  readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
+  readonly routeModelCatalog?: ClaudeAdapterV2Options["routeModelCatalog"];
 }) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

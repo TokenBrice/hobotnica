@@ -37,6 +37,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/codexIdentity.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { OrchestratorCommandPreviouslyRejectedError } from "../orchestration-v2/orchestrator/errors.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
@@ -555,7 +556,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                     scenario.rejectedWake !== undefined
                   ) {
                     checkedRejectedWake = true;
-                    return yield* new Orchestrator.OrchestratorCommandPreviouslyRejectedError({
+                    return yield* new OrchestratorCommandPreviouslyRejectedError({
                       commandId: command.commandId,
                       commandType: command.type,
                       detail: "Previously rejected.",

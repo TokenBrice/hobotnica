@@ -33,6 +33,7 @@ import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
+import { formatThreadTitleContext } from "@hobotnica/provider-core/server/threadTitleContext";
 import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { placeholderThreadTitle } from "./placeholderThreadTitle.ts";
@@ -308,7 +309,7 @@ function forkSeededSource(prefix: string, sideChat = false, rollbackPriorRun = t
 
 describe("formatThreadTitleContext", () => {
   it("pins the first user message ahead of the retained tail once content stops fitting", () => {
-    const context = ThreadTitleRegeneration.formatThreadTitleContext([
+    const context = formatThreadTitleContext([
       { role: "user", text: `Ancient context that anchors the topic ${"x".repeat(600)}` },
       { role: "assistant", text: "y".repeat(6_000) },
       { role: "user", text: "z".repeat(1_500) },

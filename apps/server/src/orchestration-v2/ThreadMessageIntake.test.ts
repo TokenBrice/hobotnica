@@ -27,10 +27,8 @@ import {
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import {
-  OrchestratorCommandPreviouslyRejectedError,
-  OrchestratorDispatchError,
-} from "./Orchestrator.ts";
+import { OrchestratorDispatchError } from "./Orchestrator.ts";
+import { OrchestratorCommandPreviouslyRejectedError } from "./orchestrator/errors.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import { events, turnItemFixture } from "./testkit/OrchestrationBuilders.ts";

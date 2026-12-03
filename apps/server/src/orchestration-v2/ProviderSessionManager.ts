@@ -55,19 +55,7 @@ import {
   type ProviderSessionManagerV2LayerOptions,
   type ProviderSessionManagerV2Shape,
 } from "./providerSession/sessionTypes.ts";
-export { delegatedTaskWillWake } from "./providerSession/mcpCredentials.ts";
-export { PROVIDER_INTERRUPT_TIMEOUT_MS } from "./providerSession/sessionRuntime.ts";
-export {
-  ProviderSessionActivityError,
-  ProviderSessionCloseError,
-  ProviderSessionLookupError,
-  ProviderSessionManagerV2Error,
-  ProviderSessionOpenError,
-  ProviderSessionReleaseError,
-  ProviderSessionReleaseReason,
-  type ProviderSessionManagerV2LayerOptions,
-  type ProviderSessionManagerV2Shape,
-} from "./providerSession/sessionTypes.ts";
+export { ProviderSessionManagerV2Error } from "./providerSession/sessionTypes.ts";
 
 const WORKING_RUN_STATUSES: ReadonlySet<string> = new Set([
   "preparing",
@@ -487,39 +475,6 @@ export const layerWithOptions = (
                 }),
             ),
           ),
-        closeInstance: Effect.fn("ProviderSessionManager.closeInstance")(
-          function* (instanceId) {
-            const active = [...(yield* Ref.get(sessions)).values()].filter(
-              (entry) => entry.runtime.instanceId === instanceId,
-            );
-            const outcomes = yield* Effect.forEach(
-              active,
-              (entry) =>
-                releaseEntry({
-                  providerSessionId: entry.runtime.providerSessionId,
-                  reason: "manual_shutdown",
-                  detail: `Provider instance ${instanceId} logged out.`,
-                }).pipe(Effect.exit),
-              { concurrency: "unbounded" },
-            );
-            const failure = outcomes.find(Exit.isFailure);
-            if (failure !== undefined && Exit.isFailure(failure)) {
-              return yield* Effect.failCause(failure.cause);
-            }
-          },
-          (effect, instanceId) =>
-            effect.pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderSessionCloseError({
-                    providerSessionId: ProviderSessionId.make(
-                      `provider-session:provider-instance:${instanceId}`,
-                    ),
-                    cause,
-                  }),
-              ),
-            ),
-        ),
         release: releaseEntry,
         releaseUnlessBusy,
         otherWorkingThreads: Effect.fn("ProviderSessionManager.otherWorkingThreads")(

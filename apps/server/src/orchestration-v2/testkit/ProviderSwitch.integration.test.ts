@@ -44,7 +44,7 @@ import {
   ClaudeBackgroundWorkBlocksQueryReplacementError,
 } from "../Adapters/claudeQueryErrors.ts";
 import { ClaudeProviderCapabilitiesV2 } from "../Adapters/claudeIdentity.ts";
-import { canReuseCodexContextUsage } from "../Adapters/CodexAdapterV2.ts";
+import { canReuseCodexContextUsage } from "../Adapters/CodexAdapterV2.threads.ts";
 import { CodexProviderCapabilitiesV2 } from "../Adapters/codexIdentity.ts";
 import { AcpProviderCapabilitiesV2 } from "@hobotnica/provider-acp/server/adapter";
 import * as EventSink from "../EventSink.ts";

@@ -1,37 +1,9 @@
 import { MessageId, ProviderDriverKind, ThreadId } from "@hobotnica/contracts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
-import { assert, describe, expect, it, vi } from "vite-plus/test";
-import { makeAssistantStreamingFilter, splitBufferedAssistantText } from "./assistantStreaming.ts";
+import { assert, expect, it, vi } from "vite-plus/test";
+import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { messageFixture } from "./testkit/OrchestrationBuilders.ts";
-
-describe("V2 assistant streaming", () => {
-  it("keeps code fences intact", () => {
-    expect(splitBufferedAssistantText("Intro\n\n```ts\nx()\n\n")).toEqual({
-      ready: "Intro\n\n",
-      rest: "```ts\nx()\n\n",
-    });
-    expect(splitBufferedAssistantText("```ts\nx()\n```\nrest")).toEqual({
-      ready: "```ts\nx()\n```\n",
-      rest: "rest",
-    });
-    expect(splitBufferedAssistantText("```a``` is inline.\n\n```\ncode\n\nmore\n")).toEqual({
-      ready: "```a``` is inline.\n\n",
-      rest: "```\ncode\n\nmore\n",
-    });
-  });
-});
-
-it("holds a streamed section heading until its content has a boundary", () => {
-  expect(splitBufferedAssistantText("Intro\n\n## Results\n\n")).toEqual({
-    ready: "Intro\n\n",
-    rest: "## Results\n\n",
-  });
-  expect(splitBufferedAssistantText("**Results**\n\nBody\n\nNext")).toEqual({
-    ready: "**Results**\n\nBody\n\n",
-    rest: "Next",
-  });
-});
 
 type Step =
   // A snapshot at `at` ms, and the text it delivers at once (null when held back).
@@ -72,6 +44,38 @@ it.each<{ readonly name: string; readonly mode?: "turn"; readonly steps: Readonl
       { dueAt: null },
       { at: 1_300, text: "A\n\n```ts\nx()\n```\n\nB", shows: "A\n\n```ts\nx()\n```\n\n" },
     ],
+  },
+  {
+    name: "a fenced block after an introduction",
+    steps: [
+      { at: 0, text: "Intro\n\n```ts\nx()\n\n", shows: "Intro\n\n" },
+      { idle: 800, shows: ["Intro\n\n```ts\nx()\n\n"] },
+    ],
+  },
+  {
+    name: "a closed fence before a partial line",
+    steps: [{ at: 0, text: "```ts\nx()\n```\nrest", shows: "```ts\nx()\n```\n" }],
+  },
+  {
+    name: "inline backticks followed by an open fence",
+    steps: [
+      { at: 0, text: "```a``` is inline.\n\n```\ncode\n\nmore\n", shows: "```a``` is inline.\n\n" },
+    ],
+  },
+  {
+    name: "a heading waiting for its body",
+    steps: [
+      { at: 0, text: "Intro\n\n## Results\n\n", shows: "Intro\n\n" },
+      {
+        at: 400,
+        text: "Intro\n\n## Results\n\nBody\n\nNext",
+        shows: "Intro\n\n## Results\n\nBody\n\n",
+      },
+    ],
+  },
+  {
+    name: "a bold heading with a complete paragraph",
+    steps: [{ at: 0, text: "**Results**\n\nBody\n\nNext", shows: "**Results**\n\nBody\n\n" }],
   },
   {
     name: "a list's partial last item",

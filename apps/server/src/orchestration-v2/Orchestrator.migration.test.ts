@@ -13,7 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { applyToProjection } from "./ProjectionStore.ts";
 
-import { shouldPrepareLegacyImportHandoff } from "./Orchestrator.ts";
+import { shouldPrepareLegacyImportHandoff } from "./orchestrator/helpers.ts";
 
 it("reissues imported context until a V2 run completes", () => {
   assert.isTrue(

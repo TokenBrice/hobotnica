@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { OrchestratorProjectionError } from "./orchestrator/errors.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 
 const THREAD_ID = ThreadId.make("thread-1");
@@ -34,7 +35,7 @@ describe("ThreadIssueService", () => {
               SqlitePersistence.layerMemory,
               Layer.mock(Orchestrator.OrchestratorV2)({
                 getThreadShell: (threadId) =>
-                  Effect.fail(new Orchestrator.OrchestratorProjectionError({ threadId })),
+                  Effect.fail(new OrchestratorProjectionError({ threadId })),
               }),
               Layer.succeed(
                 SecureRandom.SecureRandom,

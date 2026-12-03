@@ -47,7 +47,7 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { normalizeCodexThreadLoadModelSelection } from "./Adapters/CodexAdapterV2.ts";
+import { normalizeCodexThreadLoadModelSelection } from "./Adapters/CodexAdapterV2.threads.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -61,6 +61,8 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { PROVIDER_INTERRUPT_TIMEOUT_MS } from "./providerSession/sessionRuntime.ts";
+import { delegatedTaskWillWake } from "./providerSession/mcpCredentials.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
@@ -1118,7 +1120,7 @@ it.effect("ProviderSessionManagerV2 opens independent sessions concurrently", ()
   }),
 );
 
-it.effect("ProviderSessionManagerV2 closes every live session for a provider instance", () =>
+it.effect("ProviderSessionManagerV2 stops the event pumps when releasing sessions", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
     const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
@@ -1127,8 +1129,8 @@ it.effect("ProviderSessionManagerV2 closes every live session for a provider ins
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const now = yield* DateTime.now;
-      const firstThreadId = ThreadId.make("thread-provider-session-manager-logout-a");
-      const secondThreadId = ThreadId.make("thread-provider-session-manager-logout-b");
+      const firstThreadId = ThreadId.make("thread-provider-session-manager-release-a");
+      const secondThreadId = ThreadId.make("thread-provider-session-manager-release-b");
       const firstProviderSessionId = yield* idAllocator.allocate.providerSession({
         providerInstanceId: modelSelection.instanceId,
         threadId: firstThreadId,
@@ -1157,7 +1159,14 @@ it.effect("ProviderSessionManagerV2 closes every live session for a provider ins
         runtimePolicy,
       });
 
-      yield* manager.closeInstance(modelSelection.instanceId);
+      yield* manager.release({
+        providerSessionId: firstProviderSessionId,
+        reason: "manual_shutdown",
+      });
+      yield* manager.release({
+        providerSessionId: secondProviderSessionId,
+        reason: "manual_shutdown",
+      });
 
       assert.isTrue(Option.isNone(yield* manager.get(firstProviderSessionId)));
       assert.isTrue(Option.isNone(yield* manager.get(secondProviderSessionId)));
@@ -1653,7 +1662,7 @@ it.effect("ProviderSessionManagerV2 gives up on a provider that never confirms a
           }),
         })
         .pipe(Effect.flip, Effect.forkChild);
-      yield* TestClock.adjust(ProviderSessionManager.PROVIDER_INTERRUPT_TIMEOUT_MS);
+      yield* TestClock.adjust(PROVIDER_INTERRUPT_TIMEOUT_MS);
       assert.equal((yield* Fiber.join(stopping))._tag, "ProviderAdapterInterruptTimeoutError");
     }).pipe(
       Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, interruptTurn: Effect.never })),
@@ -2643,7 +2652,7 @@ it("ProviderSessionManagerV2 counts a delegated task as a wake only while its re
     delegatedCompletion: { disposition, nextGeneration: 1, delivery: null },
   });
   assert.isTrue(
-    ProviderSessionManager.delegatedTaskWillWake({
+    delegatedTaskWillWake({
       thread,
       runs: [run("open")],
       subagents: [task],
@@ -2651,14 +2660,14 @@ it("ProviderSessionManagerV2 counts a delegated task as a wake only while its re
   );
   // An interrupted completion wake disposes the cohort, so the result never wakes the thread.
   assert.isFalse(
-    ProviderSessionManager.delegatedTaskWillWake({
+    delegatedTaskWillWake({
       thread,
       runs: [run("disposed")],
       subagents: [task],
     }),
   );
   assert.isFalse(
-    ProviderSessionManager.delegatedTaskWillWake({
+    delegatedTaskWillWake({
       thread,
       runs: [run("open")],
       subagents: [{ ...task, origin: "provider_native" }],

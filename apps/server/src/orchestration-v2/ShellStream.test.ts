@@ -8,6 +8,7 @@ import type {
 import {
   EnvironmentId,
   EventId,
+  isLiveSubagentShell,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -27,14 +28,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
-  activeShellRowsForSubscriber,
   bufferShellLiveStream,
   composeShellStreamWithEnrichment,
   dedupeShellEnrichment,
   loadOlderSettledThreadsPage,
   loadSubscriberShellSnapshot,
-  omitIdleSubagentShells,
-  omitOlderSettledShells,
   shellStreamItemFromEnrichmentRefresh,
   shellStreamItemsFromInitialSnapshot,
   shouldPublishShellApplicationEvent,
@@ -160,7 +158,40 @@ function shellFixture(overrides: Partial<OrchestrationV2ThreadShell>): Orchestra
   return { id: "thread-a", archivedAt: null, ...overrides } as OrchestrationV2ThreadShell;
 }
 
-describe("omitIdleSubagentShells", () => {
+const loadShellFixtures = Effect.fnUntraced(function* (
+  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+  options: { readonly omitIdleSubagents: boolean; readonly omitOlderSettled: boolean },
+) {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* loadSubscriberShellSnapshot({
+    sql,
+    listShellIndex: Effect.succeed(
+      threads.map((thread) => ({
+        id: thread.id,
+        projectId: thread.projectId,
+        lineage: thread.lineage,
+        settledOverride: thread.settledOverride,
+        settledAt: thread.settledAt,
+        hasDelegatedFrom: thread.delegatedFrom != null,
+        mayBeLive: isLiveSubagentShell(thread),
+        hasRemoteTasks: false,
+      })),
+    ),
+    readThreads: (ids) =>
+      Effect.succeed(
+        Effect.succeed({
+          ...emptyShellSnapshot,
+          threads:
+            ids === undefined ? threads : threads.filter((thread) => ids.includes(thread.id)),
+        }),
+      ),
+    listProjects: Effect.succeed([]),
+    latestSequence: Effect.succeed(7),
+    options,
+  });
+}, Effect.provide(SqlitePersistence.layerMemory));
+
+describe("subscribers that omit idle subagents", () => {
   const row = (
     id: string,
     parent: string | null,
@@ -180,57 +211,70 @@ describe("omitIdleSubagentShells", () => {
       ...overrides,
     });
 
-  it("drops idle leaf children but keeps live ones and the middle of nested chains", () => {
-    const threads = [
-      row("root", null),
-      row("idle", "root"),
-      row("running", "root", { activityRunStatus: "running" }),
-      row("queued", "root", { status: "queued" }),
-      row("asking", "root", {
-        pendingRuntimeRequest: {
-          id: "request" as never,
-          kind: "user_input",
-          createdAt: DateTime.makeUnsafe(0),
-        },
-      }),
-      row("background", "root", {
-        pendingBackgroundTasks: [{ kind: "subagent" } as never],
-      }),
-      // Idle, but a woken grandchild walks through it to reach the root's badge.
-      row("middle", "root"),
-      row("grandchild", "middle", { pendingOperatorActionCount: 1 }),
-    ];
-    expect(omitIdleSubagentShells(threads).map((thread) => thread.id)).toEqual([
-      "root",
-      "running",
-      "queued",
-      "asking",
-      "background",
-      "middle",
-      "grandchild",
-    ]);
-  });
-
-  it("still filters the transcript events of omitted children for a subscriber that opts in", () => {
-    const threads = [row("root", null), row("idle", "root")];
-    const omitted = activeShellRowsForSubscriber(threads, true);
-    expect(omitted.threads.map((thread) => thread.id)).toEqual(["root"]);
-    expect(
-      shouldPublishShellApplicationEvent(
-        {
-          event: {
-            threadId: "idle",
-            type: "turn-item.updated",
-            payload: { type: "command_execution" },
+  it.effect("drops idle leaf children but keeps live ones and the middle of nested chains", () =>
+    Effect.gen(function* () {
+      const threads = [
+        row("root", null),
+        row("idle", "root"),
+        row("running", "root", { activityRunStatus: "running" }),
+        row("queued", "root", { status: "queued" }),
+        row("asking", "root", {
+          pendingRuntimeRequest: {
+            id: "request" as never,
+            kind: "user_input",
+            createdAt: DateTime.makeUnsafe(0),
           },
-        } as ApplicationStoredEvent,
-        omitted.subagentThreadIds,
-      ),
-    ).toBe(false);
-  });
+        }),
+        row("background", "root", {
+          pendingBackgroundTasks: [{ kind: "subagent" } as never],
+        }),
+        // Idle, but a woken grandchild walks through it to reach the root's badge.
+        row("middle", "root"),
+        row("grandchild", "middle", { pendingOperatorActionCount: 1 }),
+      ];
+      const { snapshot } = yield* loadShellFixtures(threads, {
+        omitIdleSubagents: true,
+        omitOlderSettled: false,
+      });
+      expect(snapshot.threads.map((thread) => thread.id)).toEqual([
+        "root",
+        "running",
+        "queued",
+        "asking",
+        "background",
+        "middle",
+        "grandchild",
+      ]);
+    }),
+  );
+
+  it.effect(
+    "still filters the transcript events of omitted children for a subscriber that opts in",
+    () =>
+      Effect.gen(function* () {
+        const threads = [row("root", null), row("idle", "root")];
+        const { snapshot, subagentThreadIds } = yield* loadShellFixtures(threads, {
+          omitIdleSubagents: true,
+          omitOlderSettled: false,
+        });
+        expect(snapshot.threads.map((thread) => thread.id)).toEqual(["root"]);
+        expect(
+          shouldPublishShellApplicationEvent(
+            {
+              event: {
+                threadId: "idle",
+                type: "turn-item.updated",
+                payload: { type: "command_execution" },
+              },
+            } as ApplicationStoredEvent,
+            subagentThreadIds,
+          ),
+        ).toBe(false);
+      }),
+  );
 });
 
-describe("omitOlderSettledShells", () => {
+describe("subscribers that omit older settled threads", () => {
   const DAY = 24 * 60 * 60 * 1000;
   const now = DateTime.makeUnsafe(100 * DAY);
   const row = (
@@ -256,210 +300,229 @@ describe("omitOlderSettledShells", () => {
       ...overrides,
     });
   const newest = Array.from({ length: 25 }, (_, index) => row(`new-${index}`, index / 10));
-  const omit = (threads: ReadonlyArray<OrchestrationV2ThreadShell>) =>
-    omitOlderSettledShells({ threads, snapshotSequence: 7, now });
+  const loadOlderSettled = (
+    threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+    omitIdleSubagents = false,
+  ) =>
+    loadShellFixtures(threads, { omitIdleSubagents, omitOlderSettled: true }).pipe(
+      Effect.map(({ snapshot }) => snapshot),
+    );
 
-  it("keeps the 25 newest settled threads and counts the rest per project", () => {
-    const sideChat = row("side-chat", 0, {
-      lineage: {
-        parentThreadId: ThreadId.make("new-0"),
-        relationshipToParent: "fork",
-        rootThreadId: ThreadId.make("new-0"),
-        sideChat: true,
-      },
-    });
-    const result = omit([
-      ...newest,
-      sideChat,
-      row("old", 30),
-      row("b-old", 40),
-      row("unsettled", null),
-    ]);
-    expect(result.threads.map((thread) => thread.id)).toEqual([
-      ...newest.map((thread) => thread.id),
-      "side-chat",
-      "unsettled",
-    ]);
-    expect(result.olderSettled).toEqual({
-      before: DateTime.formatIso(DateTime.makeUnsafe(100 * DAY - 2.4 * DAY)),
-      asOfSequence: 7,
-      counts: [
-        { projectId: "project-a", count: 1 },
-        { projectId: "project-b", count: 1 },
-      ],
-    });
-  });
-
-  it("keeps threads tied with the 25th newest", () => {
-    const result = omit([...newest, row("tie", 2.4), row("older", 2.5)]);
-    expect(result.threads.map((thread) => thread.id).slice(25)).toEqual(["tie"]);
-  });
-
-  it("omits nothing with fewer than 25 settled threads, however old", () => {
-    const old = Array.from({ length: 5 }, (_, index) => row(`old-${index}`, 300 + index));
-    const result = omit(old);
-    expect(result.threads).toEqual(old);
-    expect(result.olderSettled.counts).toEqual([]);
-  });
-
-  it("keeps older rows that are live, or above a kept subagent or side chat, and still counts them", () => {
-    // A row stored before snooze and pin were removed no longer stays for them.
-    const legacy = {
-      ...row("legacy-snoozed-pinned", 30),
-      snoozedUntil: DateTime.makeUnsafe(101 * DAY),
-      pinnedAt: DateTime.makeUnsafe(DAY),
-    };
-    const threads = [
-      ...newest,
-      legacy,
-      row("running", 30, { activityRunStatus: "running" }),
-      row("parent", 30),
-      row("middle", null, {
+  it.effect("keeps the 25 newest settled threads and counts the rest per project", () =>
+    Effect.gen(function* () {
+      const sideChat = row("side-chat", 0, {
         lineage: {
-          parentThreadId: ThreadId.make("parent"),
-          relationshipToParent: "subagent",
-          rootThreadId: ThreadId.make("parent"),
-        },
-        status: "completed",
-        pendingRuntimeRequest: null,
-      }),
-      shellFixture({
-        id: ThreadId.make("child"),
-        projectId: ProjectId.make("project-a"),
-        lineage: {
-          parentThreadId: ThreadId.make("middle"),
-          relationshipToParent: "subagent",
-          rootThreadId: ThreadId.make("parent"),
-        },
-        status: "completed",
-        pendingRuntimeRequest: null,
-        pendingOperatorActionCount: 1,
-        settledOverride: null,
-        settledAt: null,
-      }),
-      row("side-chat-parent", 30),
-      row("side-chat", null, {
-        lineage: {
-          parentThreadId: ThreadId.make("side-chat-parent"),
+          parentThreadId: ThreadId.make("new-0"),
           relationshipToParent: "fork",
-          rootThreadId: ThreadId.make("side-chat-parent"),
+          rootThreadId: ThreadId.make("new-0"),
           sideChat: true,
         },
+      });
+      const result = yield* loadOlderSettled([
+        ...newest,
+        sideChat,
+        row("old", 30),
+        row("b-old", 40),
+        row("unsettled", null),
+      ]);
+      expect(result.threads.map((thread) => thread.id)).toEqual([
+        ...newest.map((thread) => thread.id),
+        "side-chat",
+        "unsettled",
+      ]);
+      expect(result.olderSettled).toEqual({
+        before: DateTime.formatIso(DateTime.makeUnsafe(100 * DAY - 2.4 * DAY)),
+        asOfSequence: 7,
+        counts: [
+          { projectId: "project-a", count: 1 },
+          { projectId: "project-b", count: 1 },
+        ],
+      });
+    }),
+  );
+
+  it.effect("keeps threads tied with the 25th newest", () =>
+    Effect.gen(function* () {
+      const result = yield* loadOlderSettled([...newest, row("tie", 2.4), row("older", 2.5)]);
+      expect(result.threads.map((thread) => thread.id).slice(25)).toEqual(["tie"]);
+    }),
+  );
+
+  it.effect("omits nothing with fewer than 25 settled threads, however old", () =>
+    Effect.gen(function* () {
+      const old = Array.from({ length: 5 }, (_, index) => row(`old-${index}`, 300 + index));
+      const result = yield* loadOlderSettled(old);
+      expect(result.threads).toEqual(old);
+      expect(result.olderSettled?.counts).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "keeps older rows that are live, or above a kept subagent or side chat, and still counts them",
+    () =>
+      Effect.gen(function* () {
+        // A row stored before snooze and pin were removed no longer stays for them.
+        const legacy = {
+          ...row("legacy-snoozed-pinned", 30),
+          snoozedUntil: DateTime.makeUnsafe(101 * DAY),
+          pinnedAt: DateTime.makeUnsafe(DAY),
+        };
+        const threads = [
+          ...newest,
+          legacy,
+          row("running", 30, { activityRunStatus: "running" }),
+          row("parent", 30),
+          row("middle", null, {
+            lineage: {
+              parentThreadId: ThreadId.make("parent"),
+              relationshipToParent: "subagent",
+              rootThreadId: ThreadId.make("parent"),
+            },
+            status: "completed",
+            pendingRuntimeRequest: null,
+          }),
+          shellFixture({
+            id: ThreadId.make("child"),
+            projectId: ProjectId.make("project-a"),
+            lineage: {
+              parentThreadId: ThreadId.make("middle"),
+              relationshipToParent: "subagent",
+              rootThreadId: ThreadId.make("parent"),
+            },
+            status: "completed",
+            pendingRuntimeRequest: null,
+            pendingOperatorActionCount: 1,
+            settledOverride: null,
+            settledAt: null,
+          }),
+          row("side-chat-parent", 30),
+          row("side-chat", null, {
+            lineage: {
+              parentThreadId: ThreadId.make("side-chat-parent"),
+              relationshipToParent: "fork",
+              rootThreadId: ThreadId.make("side-chat-parent"),
+              sideChat: true,
+            },
+          }),
+        ];
+        const result = yield* loadOlderSettled(threads, true);
+        expect(result.threads.map((thread) => thread.id).slice(25)).toEqual([
+          "running",
+          "parent",
+          "middle",
+          "child",
+          "side-chat-parent",
+          "side-chat",
+        ]);
+        expect(result.olderSettled?.counts).toEqual([{ projectId: "project-a", count: 4 }]);
       }),
-    ];
-    const result = omit(omitIdleSubagentShells(threads));
-    expect(result.threads.map((thread) => thread.id).slice(25)).toEqual([
-      "running",
-      "parent",
-      "middle",
-      "child",
-      "side-chat-parent",
-      "side-chat",
-    ]);
-    expect(result.olderSettled.counts).toEqual([{ projectId: "project-a", count: 4 }]);
-  });
+  );
 
-  it("excludes settled delegated and workflowStep threads from olderSettled.counts and trims idle ones from snapshots", () => {
-    const delegatedRecent = row("delegated-recent", 0, {
-      delegatedFrom: {
-        environmentId: EnvironmentId.make("env-remote"),
-        threadId: ThreadId.make("remote-parent-1"),
-        title: "Remote parent",
-      },
-    });
-    const delegatedOld = row("delegated-old", 30, {
-      delegatedFrom: {
-        environmentId: EnvironmentId.make("env-remote"),
-        threadId: ThreadId.make("remote-parent-2"),
-        title: "Remote parent 2",
-      },
-    });
-    const delegatedLive = row("delegated-live", 30, {
-      activityRunStatus: "running",
-      delegatedFrom: {
-        environmentId: EnvironmentId.make("env-remote"),
-        threadId: ThreadId.make("remote-parent-3"),
-        title: "Remote parent 3",
-      },
-    });
-    const delegatedParent = row("delegated-parent", 30, {
-      delegatedFrom: {
-        environmentId: EnvironmentId.make("env-remote"),
-        threadId: ThreadId.make("remote-parent-4"),
-        title: "Remote parent 4",
-      },
-    });
-    const delegatedChild = shellFixture({
-      id: ThreadId.make("delegated-child"),
-      projectId: ProjectId.make("project-a"),
-      lineage: {
-        parentThreadId: ThreadId.make("delegated-parent"),
-        relationshipToParent: "subagent",
-        rootThreadId: ThreadId.make("delegated-parent"),
-      },
-      settledOverride: null,
-      settledAt: null,
-    });
-    const workflowRecent = row("workflow-recent", 0, {
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: ThreadId.make("workflow-recent"),
-        workflowStep: true,
-      },
-    });
-    const workflowOld = row("workflow-old", 30, {
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: ThreadId.make("workflow-old"),
-        workflowStep: true,
-      },
-    });
-    const workflowOpen = row("workflow-open", null, {
-      lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: ThreadId.make("workflow-open"),
-        workflowStep: true,
-      },
-    });
-    const result = omit([
-      ...newest,
-      delegatedRecent,
-      delegatedOld,
-      delegatedLive,
-      delegatedParent,
-      delegatedChild,
-      workflowRecent,
-      workflowOld,
-      workflowOpen,
-      row("old-root", 30),
-    ]);
-    // Delegated and workflowStep rows stay out of olderSettled.counts and cutoff slots.
-    expect(result.olderSettled).toEqual({
-      before: DateTime.formatIso(DateTime.makeUnsafe(100 * DAY - 2.4 * DAY)),
-      asOfSequence: 7,
-      counts: [{ projectId: "project-a", count: 1 }],
-    });
-    const ids = result.threads.map((thread) => thread.id);
-    // Settled idle hidden root threads are trimmed so websocket snapshots stay bounded.
-    expect(ids).not.toContain("delegated-recent");
-    expect(ids).not.toContain("delegated-old");
-    expect(ids).not.toContain("workflow-recent");
-    expect(ids).not.toContain("workflow-old");
-    expect(ids).not.toContain("old-root");
-    // Live, unsettled, and active-parent hidden root threads stay in the snapshot.
-    expect(ids).toContain("delegated-live");
-    expect(ids).toContain("delegated-parent");
-    expect(ids).toContain("delegated-child");
-    expect(ids).toContain("workflow-open");
+  it.effect(
+    "excludes settled delegated and workflowStep threads from olderSettled.counts and trims idle ones from snapshots",
+    () =>
+      Effect.gen(function* () {
+        const delegatedRecent = row("delegated-recent", 0, {
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env-remote"),
+            threadId: ThreadId.make("remote-parent-1"),
+            title: "Remote parent",
+          },
+        });
+        const delegatedOld = row("delegated-old", 30, {
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env-remote"),
+            threadId: ThreadId.make("remote-parent-2"),
+            title: "Remote parent 2",
+          },
+        });
+        const delegatedLive = row("delegated-live", 30, {
+          activityRunStatus: "running",
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env-remote"),
+            threadId: ThreadId.make("remote-parent-3"),
+            title: "Remote parent 3",
+          },
+        });
+        const delegatedParent = row("delegated-parent", 30, {
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env-remote"),
+            threadId: ThreadId.make("remote-parent-4"),
+            title: "Remote parent 4",
+          },
+        });
+        const delegatedChild = shellFixture({
+          id: ThreadId.make("delegated-child"),
+          projectId: ProjectId.make("project-a"),
+          lineage: {
+            parentThreadId: ThreadId.make("delegated-parent"),
+            relationshipToParent: "subagent",
+            rootThreadId: ThreadId.make("delegated-parent"),
+          },
+          settledOverride: null,
+          settledAt: null,
+        });
+        const workflowRecent = row("workflow-recent", 0, {
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ThreadId.make("workflow-recent"),
+            workflowStep: true,
+          },
+        });
+        const workflowOld = row("workflow-old", 30, {
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ThreadId.make("workflow-old"),
+            workflowStep: true,
+          },
+        });
+        const workflowOpen = row("workflow-open", null, {
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ThreadId.make("workflow-open"),
+            workflowStep: true,
+          },
+        });
+        const result = yield* loadOlderSettled([
+          ...newest,
+          delegatedRecent,
+          delegatedOld,
+          delegatedLive,
+          delegatedParent,
+          delegatedChild,
+          workflowRecent,
+          workflowOld,
+          workflowOpen,
+          row("old-root", 30),
+        ]);
+        // Delegated and workflowStep rows stay out of olderSettled.counts and cutoff slots.
+        expect(result.olderSettled).toEqual({
+          before: DateTime.formatIso(DateTime.makeUnsafe(100 * DAY - 2.4 * DAY)),
+          asOfSequence: 7,
+          counts: [{ projectId: "project-a", count: 1 }],
+        });
+        const ids = result.threads.map((thread) => thread.id);
+        // Settled idle hidden root threads are trimmed so websocket snapshots stay bounded.
+        expect(ids).not.toContain("delegated-recent");
+        expect(ids).not.toContain("delegated-old");
+        expect(ids).not.toContain("workflow-recent");
+        expect(ids).not.toContain("workflow-old");
+        expect(ids).not.toContain("old-root");
+        // Live, unsettled, and active-parent hidden root threads stay in the snapshot.
+        expect(ids).toContain("delegated-live");
+        expect(ids).toContain("delegated-parent");
+        expect(ids).toContain("delegated-child");
+        expect(ids).toContain("workflow-open");
 
-    // Even with zero listed settled threads, settled idle hidden root threads are trimmed.
-    const workerOnly = omit([delegatedOld, workflowOld, workflowOpen]);
-    expect(workerOnly.olderSettled.counts).toEqual([]);
-    expect(workerOnly.threads.map((thread) => thread.id)).toEqual(["workflow-open"]);
-  });
+        // Even with zero listed settled threads, settled idle hidden root threads are trimmed.
+        const workerOnly = yield* loadOlderSettled([delegatedOld, workflowOld, workflowOpen]);
+        expect(workerOnly.olderSettled?.counts).toEqual([]);
+        expect(workerOnly.threads.map((thread) => thread.id)).toEqual(["workflow-open"]);
+      }),
+  );
 
   it.effect(
     "excludes settled delegated and workflowStep threads from olderSettled.counts, getOlderSettledThreads, and trimmed snapshots",

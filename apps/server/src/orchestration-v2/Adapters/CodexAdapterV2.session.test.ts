@@ -53,6 +53,7 @@ import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../../provider/CodexDeveloperInstructions.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
+import { type CodexAdapterV2Options } from "./CodexAdapterV2.types.ts";
 import { codexProviderTurnTokenUsage } from "./codexTurnOutcome.ts";
 import {
   CodexAppServerClientFactory,
@@ -936,7 +937,7 @@ describe("CodexAdapterV2 session initialize", () => {
   const openReplaySession = (
     transcript: CodexReplay.CodexAppServerReplayTranscript,
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
-    compatibility?: CodexAdapterV2.CodexAdapterV2Options["compatibility"],
+    compatibility?: CodexAdapterV2Options["compatibility"],
   ) =>
     Effect.gen(function* () {
       const driver = yield* CodexReplay.makeReplayDriver(

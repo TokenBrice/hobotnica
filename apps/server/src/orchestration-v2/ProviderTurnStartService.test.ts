@@ -79,7 +79,9 @@ import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { ProviderSessionOpenError } from "./providerSession/sessionTypes.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
+import { abandonedProviderTurns } from "./turnStart/loadNativeThread.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -1263,7 +1265,7 @@ function makeLocalCommandHarness(input: {
                 }).pipe(
                   Effect.andThen(
                     Effect.fail(
-                      new ProviderSessionManager.ProviderSessionOpenError({
+                      new ProviderSessionOpenError({
                         instanceId: newInstanceId,
                         providerSessionId,
                         cause: input.openFailure,
@@ -1861,7 +1863,7 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
     );
     harness.open.mockImplementationOnce(() =>
       Effect.fail(
-        new ProviderSessionManager.ProviderSessionOpenError({
+        new ProviderSessionOpenError({
           instanceId: harness.newInstanceId,
           providerSessionId: projection.providerThreads[0]!.providerSessionId!,
           cause: "transient session failure",
@@ -2422,13 +2424,9 @@ it("finds abandoned turns in a long history reading each record a bounded number
     runs: runs.map(counted),
     attempts: attempts.map(counted),
     providerTurns: providerTurns.map(counted),
-  } as unknown as Parameters<typeof ProviderTurnStart.abandonedProviderTurns>[0];
+  } as unknown as Parameters<typeof abandonedProviderTurns>[0];
 
-  const abandoned = ProviderTurnStart.abandonedProviderTurns(
-    projection,
-    { ordinal: 2_001 },
-    providerThreadId,
-  );
+  const abandoned = abandonedProviderTurns(projection, { ordinal: 2_001 }, providerThreadId);
 
   expect(abandoned.map(({ turn, run }) => [turn.id, run.id])).toEqual([
     ["t-a10-steered", "r10"],

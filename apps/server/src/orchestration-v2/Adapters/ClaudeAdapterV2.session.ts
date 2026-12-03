@@ -501,7 +501,6 @@ export interface ClaudeOps {
     readonly toolResult: ClaudeToolResultContentBlock;
     readonly output: ClaudeNativeToolOutput;
     readonly completedAt: DateTime.Utc;
-    readonly stopped?: boolean;
   }) => Effect.Effect<void>;
   readonly emitSubagentThinking: (
     target: ClaudeSubagentProjectionTarget,
@@ -901,7 +900,6 @@ export function* makeClaudeSessionState(
     Deferred.Deferred<ProviderAdapter.ProviderAdapterV2SubagentOutcome>
   >();
   // Claude reports a stopped workflow's members as failed; this is the only evidence it was Stop.
-  const workflowStopRequestedAt = new Map<string, number>();
   // Buffered idle outcomes must not settle a resumed child again.
   const appliedSubagentOutcomes = new WeakSet<SDKMessage>();
   // A forked skill's frames arrive only after its task_notification; hold that until they are in.
@@ -1029,7 +1027,6 @@ export function* makeClaudeSessionState(
     pendingSubagentLaunchesByToolUseId,
     settledTurnByNativeThread,
     subagentStopOutcomes,
-    workflowStopRequestedAt,
     appliedSubagentOutcomes,
     forkedSkillToolUseIdsByTaskId,
     heldForkedSkillNotifications,

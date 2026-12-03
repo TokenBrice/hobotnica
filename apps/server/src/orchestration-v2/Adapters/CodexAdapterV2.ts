@@ -89,14 +89,6 @@ import { makeCodexGoals } from "./CodexAdapterV2.goals.ts";
 import { makeCodexRuntime } from "./CodexAdapterV2.runtime.ts";
 import { makeCodexNotifications } from "./CodexAdapterV2.notifications.ts";
 
-export {
-  normalizeCodexThreadLoadModelSelection,
-  canReuseCodexContextUsage,
-} from "./CodexAdapterV2.threads.ts";
-export type { CodexAdapterV2Options } from "./CodexAdapterV2.types.ts";
-
-export { CodexAppServerClientFactory } from "./codexAppServer.ts";
-export { CODEX_DRIVER_KIND, CODEX_DEFAULT_INSTANCE_ID } from "./codexIdentity.ts";
 // Each session is one native app-server process, lighter than the default agent CLI budget assumes.
 const CODEX_MAX_CONCURRENT_DELEGATED_SESSIONS = 16;
 

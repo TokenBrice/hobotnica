@@ -30,7 +30,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as OrchestrationHttp from "./http.ts";
 import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
-import { OrchestratorProjectionError } from "./Orchestrator.ts";
+import { OrchestratorProjectionError } from "./orchestrator/errors.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";

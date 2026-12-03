@@ -572,7 +572,6 @@ export function makeClaudeToolSettlement(ctx: ClaudeSessionContext) {
     readonly toolResult: ClaudeToolResultContentBlock;
     readonly output: ClaudeNativeToolOutput;
     readonly completedAt: DateTime.Utc;
-    readonly stopped?: boolean;
   }) {
     const { toolCall } = input;
     const toolNonExecutionKind = claudeToolNonExecutionKind(
@@ -582,10 +581,9 @@ export function makeClaudeToolSettlement(ctx: ClaudeSessionContext) {
     // Stop denial metadata distinguishes cancelled work from a real error
     // that happens to arrive after the turn was interrupted.
     const stopped =
-      input.stopped === true ||
-      (toolNonExecutionKind === "user-rejected" &&
-        input.context !== null &&
-        (yield* Ref.get(interruptedTurns)).has(input.context.providerTurnId));
+      toolNonExecutionKind === "user-rejected" &&
+      input.context !== null &&
+      (yield* Ref.get(interruptedTurns)).has(input.context.providerTurnId);
     yield* ctx.ops.stopTaskOutputTail(toolCall.nativeItemId);
     yield* ctx.ops.emitToolCallArtifacts(
       ctx.ops.buildToolCallArtifacts({

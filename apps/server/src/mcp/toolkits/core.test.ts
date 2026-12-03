@@ -34,9 +34,11 @@ import { FetchHttpClient } from "effect/http";
 import {
   OrchestratorCommandRejectedError,
   OrchestratorDispatchError,
+} from "../../orchestration-v2/Orchestrator.ts";
+import {
   OrchestratorProjectionError,
   OrchestratorProviderSelectionBusyError,
-} from "../../orchestration-v2/Orchestrator.ts";
+} from "../../orchestration-v2/orchestrator/errors.ts";
 
 import * as ServerSecretStore from "../../security/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";

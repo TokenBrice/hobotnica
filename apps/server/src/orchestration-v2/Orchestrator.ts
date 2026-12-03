@@ -10,7 +10,6 @@ import { wakeGroupAdmissionError } from "./WakeGroups.ts";
 import type { ThreadFindInput } from "./ThreadFind.ts";
 import * as Cause from "effect/Cause";
 import type {
-  OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2SearchThreadResult,
   OrchestrationV2ThreadHistoryPage,
   ProjectId,
@@ -140,25 +139,12 @@ import { OrchestratorV2 } from "./orchestrator/service.ts";
 export { OrchestratorV2 } from "./orchestrator/service.ts";
 
 export {
-  OrchestratorCommandIdConflictError,
-  OrchestratorCommandPreviouslyRejectedError,
   OrchestratorCommandRejectedError,
   OrchestratorDispatchError,
-  OrchestratorDomainEventStreamError,
-  OrchestratorProjectionError,
-  OrchestratorProviderAdapterError,
-  OrchestratorProviderSelectionBusyError,
-  OrchestratorSubagentThreadReadOnlyError,
-  OrchestratorThreadAboveModeLimitError,
-  OrchestratorThreadAlreadyExistsError,
   OrchestratorV2Error,
   isStoredEventStreamOverflow,
 } from "./orchestrator/errors.ts";
-export {
-  type OrchestratorV2DispatchResult,
-  providerTurnForRun,
-  shouldPrepareLegacyImportHandoff,
-} from "./orchestrator/helpers.ts";
+export { type OrchestratorV2DispatchResult } from "./orchestrator/helpers.ts";
 
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
 
@@ -305,12 +291,6 @@ export interface OrchestratorV2Shape {
     Effect.Success<ReturnType<ProjectionStoreV2["Service"]["getPullRequestSnapshot"]>>,
     OrchestratorV2Error
   >;
-  readonly getAgentAwarenessSnapshot: (
-    threadId?: ThreadId,
-  ) => Effect.Effect<
-    Effect.Success<ReturnType<ProjectionStoreV2["Service"]["getAgentAwarenessSnapshot"]>>,
-    OrchestratorV2Error
-  >;
   readonly getShellSnapshot: (
     options?: ShellSnapshotOptions,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, OrchestratorV2Error>;
@@ -318,7 +298,6 @@ export interface OrchestratorV2Shape {
     ReadonlyArray<ThreadId>,
     OrchestratorV2Error
   >;
-  readonly countThreads: () => Effect.Effect<number, OrchestratorV2Error>;
   readonly listActiveShellIndex: () => Effect.Effect<
     ReadonlyArray<ActiveShellIndexEntry>,
     OrchestratorV2Error
@@ -338,13 +317,6 @@ export interface OrchestratorV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, OrchestratorV2Error>;
-  /** Titles of the given threads that exist, archived ones included. */
-  readonly getThreadLinkMetadata: (
-    threadIds: ReadonlyArray<ThreadId>,
-  ) => Effect.Effect<Record<ThreadId, OrchestrationV2ThreadLinkMetadata>, OrchestratorV2Error>;
-  readonly getThreadTitles: (
-    threadIds: ReadonlyArray<ThreadId>,
-  ) => Effect.Effect<Record<ThreadId, string>, OrchestratorV2Error>;
   readonly getThreadEventSequence: (
     threadId: ThreadId,
   ) => Effect.Effect<number, OrchestratorV2Error>;
@@ -2731,13 +2703,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getPullRequestSnapshot(options)
         .pipe(Effect.mapError(shellProjectionError));
     }),
-    getAgentAwarenessSnapshot: Effect.fn("OrchestratorV2.getAgentAwarenessSnapshot")(
-      function (threadId) {
-        return projectionStore
-          .getAgentAwarenessSnapshot(threadId)
-          .pipe(Effect.mapError(shellProjectionError));
-      },
-    ),
     getShellSnapshot: Effect.fn("OrchestratorV2.getShellSnapshot")(function (options) {
       return projectionStore.getShellSnapshot(options).pipe(Effect.mapError(shellProjectionError));
     }),
@@ -2748,9 +2713,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(Effect.mapError(shellProjectionError));
       },
     ),
-    countThreads: Effect.fn("OrchestratorV2.countThreads")(function () {
-      return projectionStore.countThreads().pipe(Effect.mapError(shellProjectionError));
-    }),
     listActiveShellIndex: Effect.fn("OrchestratorV2.listActiveShellIndex")(function () {
       return projectionStore.listActiveShellIndex().pipe(Effect.mapError(shellProjectionError));
     }),
@@ -2776,14 +2738,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return projectionStore
         .getThreadShell(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-    }),
-    getThreadLinkMetadata: Effect.fn("OrchestratorV2.getThreadLinkMetadata")(function (threadIds) {
-      return projectionStore
-        .getThreadLinkMetadata(threadIds)
-        .pipe(Effect.mapError(shellProjectionError));
-    }),
-    getThreadTitles: Effect.fn("OrchestratorV2.getThreadTitles")(function (threadIds) {
-      return projectionStore.getThreadTitles(threadIds).pipe(Effect.mapError(shellProjectionError));
     }),
     getThreadEventSequence: Effect.fn("OrchestratorV2.getThreadEventSequence")(function (threadId) {
       return eventSink

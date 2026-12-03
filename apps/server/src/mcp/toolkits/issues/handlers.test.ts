@@ -21,6 +21,7 @@ import type { Tool } from "effect/ai";
 
 import * as IssueService from "../../../issue/IssueService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import { OrchestratorProjectionError } from "../../../orchestration-v2/orchestrator/errors.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
 import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -240,9 +241,7 @@ describe("issue toolkit handlers", () => {
       expect(yield* Ref.get(creates)).toBe(2);
       const failing = yield* makeHarness([], layer, {
         link: () =>
-          Effect.fail(
-            new Orchestrator.OrchestratorProjectionError({ threadId: THREAD_ID, cause: "stopped" }),
-          ),
+          Effect.fail(new OrchestratorProjectionError({ threadId: THREAD_ID, cause: "stopped" })),
       });
       expect(yield* failing.call("create_issue", params)).toMatchObject({
         ...created,

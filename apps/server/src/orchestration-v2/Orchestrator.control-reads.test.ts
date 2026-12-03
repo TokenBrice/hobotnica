@@ -47,6 +47,11 @@ import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import {
+  OrchestratorProjectionError,
+  OrchestratorProviderSelectionBusyError,
+} from "./orchestrator/errors.ts";
+import { providerTurnForRun } from "./orchestrator/helpers.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { restartStopRequested } from "./RestartContinuation.ts";
@@ -228,7 +233,7 @@ it.effect.each(
       );
       assert.equal(yield* orchestrator.getThreadEventSequence(threadId), sequence);
       assert.ok(Result.isFailure(outcome));
-      assert.instanceOf(outcome.failure, Orchestrator.OrchestratorProviderSelectionBusyError);
+      assert.instanceOf(outcome.failure, OrchestratorProviderSelectionBusyError);
     } else {
       assert.ok(Result.isSuccess(outcome));
       assert.deepEqual(after.thread.modelSelection, target);
@@ -856,7 +861,7 @@ it.effect("keeps the store's read failure as the cause when a command projection
       },
     ] as const) {
       const failure = yield* orchestrator.dispatch(command).pipe(Effect.flip);
-      assert.instanceOf(failure, Orchestrator.OrchestratorProjectionError);
+      assert.instanceOf(failure, OrchestratorProjectionError);
       assert.instanceOf(failure.cause, ProjectionStore.ProjectionStoreReadError);
     }
   }).pipe(Effect.provide(layerTest)),
@@ -3015,7 +3020,7 @@ it.each([
       requestedAt: DateTime.makeUnsafe(0),
     });
 
-    const turn = Orchestrator.providerTurnForRun({ attempts, providerTurns }, owner);
+    const turn = providerTurnForRun({ attempts, providerTurns }, owner);
 
     assert.strictEqual(turn, findsFirstLegacy ? providerTurns[size - 2] : undefined);
     assert.isAtMost(reads.count, 2 * (size + size));

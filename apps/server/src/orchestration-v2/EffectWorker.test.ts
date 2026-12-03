@@ -35,6 +35,7 @@ import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
+import { ProviderTurnStartError } from "./turnStart/attempt.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -120,7 +121,6 @@ function layerExecutorFor(input: {
         get: () => Effect.succeedNone,
         isLive: () => Effect.succeed(false),
         close: () => Effect.void,
-        closeInstance: () => Effect.void,
         release: () => record("release"),
         detach: () => record("detach"),
         otherWorkingThreads: () => Effect.succeed([]),
@@ -139,7 +139,7 @@ function layerExecutorFor(input: {
               input.failFirstStart !== undefined &&
               (yield* Ref.getAndSet(input.failFirstStart, false))
             ) {
-              return yield* new ProviderTurnStartService.ProviderTurnStartError({
+              return yield* new ProviderTurnStartError({
                 runId,
                 cause: "simulated first start failure",
               });
@@ -230,7 +230,7 @@ it.effect.each([
         Effect.gen(function* () {
           assert.deepEqual(input, { threadId, runId, attemptId: replacementAttemptId, rootNodeId });
           if (yield* Ref.getAndSet(failSettlement, false)) {
-            return yield* new ProviderTurnStartService.ProviderTurnStartError({
+            return yield* new ProviderTurnStartError({
               runId,
               cause: new SqlError.SqlError({
                 reason: new SqlError.LockTimeoutError({ cause: null }),

@@ -272,7 +272,7 @@ function hiddenChildAncestorIds(
   return ancestorIds;
 }
 
-function omitIdleSubagentShellsWith(
+function filterIdleSubagentShells(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   facts: Pick<ShellTrimFacts, "subagentParentIds" | "remoteTaskParentIds">,
 ): ReadonlyArray<OrchestrationV2ThreadShell> {
@@ -285,7 +285,7 @@ function omitIdleSubagentShellsWith(
   );
 }
 
-function omitOlderSettledShellsWith(
+function trimOlderSettledShells(
   input: {
     readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly snapshotSequence: number;
@@ -322,53 +322,6 @@ function omitOlderSettledShellsWith(
   };
 }
 
-/**
- * Idle subagent children have no sidebar row, so clients that opt in read them from their thread
- * family instead. A child stays while it is live or the parent of another child, so the request
- * and working walks over shell rows never meet a gap in a nested chain. It also stays as the
- * parent of a task in a linked environment, whose clients nest that task under it.
- */
-export function omitIdleSubagentShells(
-  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
-): ReadonlyArray<OrchestrationV2ThreadShell> {
-  return omitIdleSubagentShellsWith(threads, shellTrimFacts(threads));
-}
-
-/**
- * The active rows a shell subscriber gets, and the subagent ids whose transcript events its stream
- * drops. The ids come from every row, so an omitted child that wakes keeps that filter.
- */
-export function activeShellRowsForSubscriber(
-  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
-  omitIdleSubagents: boolean,
-): {
-  readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
-  readonly subagentThreadIds: Set<string>;
-} {
-  const facts = shellTrimFacts(threads);
-  return {
-    threads: omitIdleSubagents ? omitIdleSubagentShellsWith(threads, facts) : threads,
-    subagentThreadIds: facts.subagentThreadIds,
-  };
-}
-
-/**
- * Opted-in snapshots keep the 25 newest settled top-level threads (and ties) and count the rest per
- * project in `olderSettled`; clients page them with `getOlderSettledThreads`. Older rows stay while
- * live, above a kept subagent or side chat, or the parent of a task in a linked environment, so
- * walks over shell rows and other environments' tasks still find them.
- */
-export function omitOlderSettledShells(input: {
-  readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
-  readonly snapshotSequence: number;
-  readonly now: DateTime.Utc;
-}): {
-  readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
-  readonly olderSettled: OrchestrationV2OlderSettledThreads;
-} {
-  return omitOlderSettledShellsWith(input, shellTrimFacts(input.threads));
-}
-
 interface ShellSubscriberOptions {
   readonly omitIdleSubagents: boolean;
   readonly omitOlderSettled: boolean;
@@ -380,10 +333,10 @@ function trimShellSnapshot(
   options: ShellSubscriberOptions & { readonly now: DateTime.Utc },
 ): OrchestrationV2ShellSnapshot {
   const threads = options.omitIdleSubagents
-    ? omitIdleSubagentShellsWith(base.threads, facts)
+    ? filterIdleSubagentShells(base.threads, facts)
     : base.threads;
   if (!options.omitOlderSettled) return { ...base, threads };
-  const older = omitOlderSettledShellsWith(
+  const older = trimOlderSettledShells(
     { threads, snapshotSequence: base.snapshotSequence, now: options.now },
     facts,
   );

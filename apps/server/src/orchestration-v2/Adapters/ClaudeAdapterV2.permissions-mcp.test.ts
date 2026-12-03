@@ -56,6 +56,14 @@ import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapte
 import { PROVIDER_RETRY_BUDGET_MS } from "@hobotnica/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 import {
+  CLAUDE_HOBOTNICA_MCP_TOOL_TIMEOUT_MS,
+  CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD,
+  CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS,
+  claudeMcpQueryOverrides,
+} from "./ClaudeAdapterV2.mcp.ts";
+import { awaitClaudeApprovalDecision } from "./ClaudeAdapterV2.permissions.ts";
+import { claudeAutoModeUnavailableNotice } from "./ClaudeAdapterV2.launch.ts";
+import {
   claudeApprovalPresentation,
   claudeMcpElicitationAcceptance,
   permissionResultFromDecision,
@@ -110,7 +118,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       headers: {
         Authorization: "Bearer secret-claude-token",
       },
-      timeout: ClaudeAdapterV2.CLAUDE_HOBOTNICA_MCP_TOOL_TIMEOUT_MS,
+      timeout: CLAUDE_HOBOTNICA_MCP_TOOL_TIMEOUT_MS,
     },
   } as const;
 
@@ -130,7 +138,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
   it("pre-approves only read-only hobotnica tools in a read-only sandbox", () => {
     const threadId = ThreadId.make("thread-claude-mcp-read-only");
     const mcpSession = mcpSessionFor(threadId);
-    const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+    const overrides = claudeMcpQueryOverrides({
       mcpSession,
       readOnlySandbox: true,
       allowedTools: [...CLAUDE_READ_ONLY_ALLOWED_TOOLS],
@@ -139,13 +147,11 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.deepEqual(overrides, {
       allowedTools: [
         ...CLAUDE_READ_ONLY_ALLOWED_TOOLS,
-        ...ClaudeAdapterV2.CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS,
+        ...CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS,
       ],
       mcpServers: HOBOTNICA_MCP_SERVERS,
     });
-    assert.isFalse(
-      overrides.allowedTools?.includes(ClaudeAdapterV2.CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD),
-    );
+    assert.isFalse(overrides.allowedTools?.includes(CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD));
   });
 
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
@@ -160,19 +166,19 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     );
     const initialKey = claudeEffectiveQueryPolicyKey(
       queryPolicy,
-      ClaudeAdapterV2.claudeMcpQueryOverrides({ mcpSession, readOnlySandbox: false }),
+      claudeMcpQueryOverrides({ mcpSession, readOnlySandbox: false }),
     );
 
     const rotatedKey = claudeEffectiveQueryPolicyKey(
       queryPolicy,
-      ClaudeAdapterV2.claudeMcpQueryOverrides({
+      claudeMcpQueryOverrides({
         mcpSession: mcpSessionFor(threadId, "Bearer rotated-claude-token"),
         readOnlySandbox: false,
       }),
     );
     assert.notEqual(rotatedKey, initialKey);
     // A query fixes its directories at start, so a changed folder list needs a new one too.
-    const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+    const overrides = claudeMcpQueryOverrides({
       mcpSession,
       readOnlySandbox: false,
     });
@@ -208,10 +214,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
 
     // regression: #32022 Claude Plan mode asks before every non-read-only MCP call
     assert.include(readOnlyToolNames, "mcp__hobotnica__hobotnica_background_wait");
-    assert.deepEqual(
-      [...ClaudeAdapterV2.CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS].sort(),
-      readOnlyToolNames,
-    );
+    assert.deepEqual([...CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS].sort(), readOnlyToolNames);
   });
 });
 
@@ -673,10 +676,7 @@ describe("ClaudeAdapterV2 approval cancellation", () => {
         decision: ProviderApprovalDecision;
         feedback?: string;
       }>();
-      const result = yield* ClaudeAdapterV2.awaitClaudeApprovalDecision(
-        decision,
-        AbortSignal.abort(),
-      );
+      const result = yield* awaitClaudeApprovalDecision(decision, AbortSignal.abort());
 
       assert.deepEqual(result, { decision: "cancel" });
     }),
@@ -1219,7 +1219,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             ? [event.turnItem.message]
             : [],
         ),
-        reported === "auto" ? [] : [ClaudeAdapterV2.claudeAutoModeUnavailableNotice(undefined)],
+        reported === "auto" ? [] : [claudeAutoModeUnavailableNotice(undefined)],
       );
     }).pipe(
       Effect.scoped,

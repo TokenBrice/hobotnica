@@ -26,7 +26,12 @@ import {
   isWindowsClaudeLauncherShimPath,
   resolveClaudeSdkExecutablePath,
 } from "../src/provider/Drivers/ClaudeExecutable.ts";
-import * as ClaudeAdapterV2 from "../src/orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { CLAUDE_PROVIDER } from "../src/orchestration-v2/Adapters/claudeIdentity.ts";
+import { type ClaudeAgentSdkQueryOptions } from "../src/orchestration-v2/Adapters/claudeQueryRunner.ts";
+import { type ClaudeAgentSdkQueryTools } from "../src/orchestration-v2/Adapters/claudeRuntimePolicy.ts";
+import { isClaudePromptUuid } from "../src/orchestration-v2/Adapters/ClaudeAdapterV2.launch.ts";
+import { makeClaudeQueryOptions } from "../src/orchestration-v2/Adapters/claudeQueryOptions.ts";
+import { makeClaudeUserMessage } from "../src/orchestration-v2/Adapters/claudeUserMessage.ts";
 import {
   CLAUDE_AGENT_SDK_REPLAY_PROTOCOL,
   claudeBackgroundWakeResultLabel,
@@ -492,8 +497,8 @@ async function recordClaudeStreamingQuery(input: {
   readonly sessionId: string;
   readonly entries: Array<ProviderReplayEntry>;
   readonly enableTools?: boolean;
-  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
-  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAgentSdkQueryOptions["permissionMode"];
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: boolean;
@@ -532,7 +537,7 @@ async function recordClaudeStreamingQuery(input: {
           return result;
         }
       : undefined;
-  const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+  const options = makeClaudeQueryOptions({
     modelSelection: input.modelSelection,
     nativeThreadId: input.sessionId,
     resume: false,
@@ -589,12 +594,12 @@ async function recordClaudeStreamingQuery(input: {
   };
   try {
     for (const [index, prompt] of input.prompts.entries()) {
-      const message = ClaudeAdapterV2.makeClaudeUserMessage({
+      const message = makeClaudeUserMessage({
         text: prompt,
         uuid: await Effect.runPromise(
           SecureRandom.SecureRandom.pipe(
             Effect.flatMap((random) => random.uuidV4()),
-            Effect.filterOrFail(ClaudeAdapterV2.isClaudePromptUuid),
+            Effect.filterOrFail(isClaudePromptUuid),
             Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
         ),
@@ -649,8 +654,8 @@ async function recordClaudeActiveSteeringQuery(input: {
   readonly sessionId: string;
   readonly entries: Array<ProviderReplayEntry>;
   readonly enableTools?: boolean;
-  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
-  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAgentSdkQueryOptions["permissionMode"];
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: boolean;
@@ -663,7 +668,7 @@ async function recordClaudeActiveSteeringQuery(input: {
 
   const promptQueue = new RecordingPromptQueue();
   const offerPrompt = (index: number, priority?: SDKUserMessage["priority"]) => {
-    const message = ClaudeAdapterV2.makeClaudeUserMessage({
+    const message = makeClaudeUserMessage({
       text: input.prompts[index]!,
       ...(priority === undefined ? {} : { priority }),
     });
@@ -709,7 +714,7 @@ async function recordClaudeActiveSteeringQuery(input: {
           return result;
         }
       : undefined;
-  const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+  const options = makeClaudeQueryOptions({
     modelSelection: input.modelSelection,
     nativeThreadId: input.sessionId,
     resume: false,
@@ -777,15 +782,15 @@ async function recordClaudeRestartingQueries(input: {
   readonly sessionId: string;
   readonly entries: Array<ProviderReplayEntry>;
   readonly enableTools?: boolean;
-  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
-  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAgentSdkQueryOptions["permissionMode"];
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: boolean;
 }): Promise<void> {
   for (const [index, prompt] of input.prompts.entries()) {
     const promptQueue = new RecordingPromptQueue();
-    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+    const options = makeClaudeQueryOptions({
       modelSelection: input.modelSelection,
       nativeThreadId: input.sessionId,
       resume: index > 0,
@@ -810,7 +815,7 @@ async function recordClaudeRestartingQueries(input: {
       label: `query.open:${index + 1}`,
       frame: makeClaudeQueryOpenFrame({ options }),
     });
-    const message = ClaudeAdapterV2.makeClaudeUserMessage({ text: prompt });
+    const message = makeClaudeUserMessage({ text: prompt });
     input.entries.push({
       type: "expect_outbound",
       label: `prompt.offer:${index + 1}`,
@@ -865,8 +870,8 @@ async function recordClaudeResumeAtCursorQuery(input: {
   readonly entries: Array<ProviderReplayEntry>;
   readonly metadata: Record<string, unknown>;
   readonly enableTools?: boolean;
-  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
-  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAgentSdkQueryOptions["permissionMode"];
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: boolean;
@@ -878,7 +883,7 @@ async function recordClaudeResumeAtCursorQuery(input: {
   }
 
   const sourcePromptQueue = new RecordingPromptQueue();
-  const sourceOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+  const sourceOptions = makeClaudeQueryOptions({
     modelSelection: input.modelSelection,
     nativeThreadId: input.sessionId,
     resume: false,
@@ -912,7 +917,7 @@ async function recordClaudeResumeAtCursorQuery(input: {
   try {
     const sourceCursors: Array<SDKAssistantMessage["uuid"]> = [];
     for (const [index, prompt] of input.prompts.slice(0, 2).entries()) {
-      const message = ClaudeAdapterV2.makeClaudeUserMessage({ text: prompt });
+      const message = makeClaudeUserMessage({ text: prompt });
       input.entries.push({
         type: "expect_outbound",
         label: `prompt.offer:${index + 1}`,
@@ -948,7 +953,7 @@ async function recordClaudeResumeAtCursorQuery(input: {
 
     const resumedPromptQueue = new RecordingPromptQueue();
     const resumedOptions = {
-      ...ClaudeAdapterV2.makeClaudeQueryOptions({
+      ...makeClaudeQueryOptions({
         modelSelection: input.modelSelection,
         nativeThreadId: input.sessionId,
         resume: true,
@@ -968,13 +973,13 @@ async function recordClaudeResumeAtCursorQuery(input: {
           : {}),
       }),
       resumeSessionAt,
-    } satisfies ClaudeAdapterV2.ClaudeAgentSdkQueryOptions;
+    } satisfies ClaudeAgentSdkQueryOptions;
     input.entries.push({
       type: "expect_outbound",
       label: "query.open:resume_at_cursor",
       frame: makeClaudeQueryOpenFrame({ options: resumedOptions }),
     });
-    const resumedMessage = ClaudeAdapterV2.makeClaudeUserMessage({ text: input.prompts[2]! });
+    const resumedMessage = makeClaudeUserMessage({ text: input.prompts[2]! });
     input.entries.push({
       type: "expect_outbound",
       label: "prompt.offer:3",
@@ -1029,8 +1034,8 @@ async function recordClaudeForkSessionQuery(input: {
   readonly forkPromptGroups?: ReadonlyArray<ReadonlyArray<string>>;
   readonly sourceContinuationPromptCount?: number;
   readonly enableTools?: boolean;
-  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
-  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAgentSdkQueryOptions["permissionMode"];
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: boolean;
@@ -1061,7 +1066,7 @@ async function recordClaudeForkSessionQuery(input: {
   }
 
   const sourcePromptQueue = new RecordingPromptQueue();
-  const sourceOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+  const sourceOptions = makeClaudeQueryOptions({
     modelSelection: input.modelSelection,
     nativeThreadId: input.sessionId,
     resume: false,
@@ -1094,7 +1099,7 @@ async function recordClaudeForkSessionQuery(input: {
   try {
     const sourceCursors: Array<SDKAssistantMessage["uuid"]> = [];
     for (const [index, prompt] of input.prompts.slice(0, sourcePromptCount).entries()) {
-      const message = ClaudeAdapterV2.makeClaudeUserMessage({ text: prompt });
+      const message = makeClaudeUserMessage({ text: prompt });
       input.entries.push({
         type: "expect_outbound",
         label: `prompt.offer:${index + 1}`,
@@ -1165,7 +1170,7 @@ async function recordClaudeForkSessionQuery(input: {
       });
 
       const targetPromptQueue = new RecordingPromptQueue();
-      const targetOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+      const targetOptions = makeClaudeQueryOptions({
         modelSelection: input.modelSelection,
         nativeThreadId: forked.sessionId,
         resume: true,
@@ -1196,7 +1201,7 @@ async function recordClaudeForkSessionQuery(input: {
       const targetIterator = targetRuntime[Symbol.asyncIterator]();
       for (const prompt of forkPrompts) {
         promptOrdinal += 1;
-        const targetMessage = ClaudeAdapterV2.makeClaudeUserMessage({ text: prompt });
+        const targetMessage = makeClaudeUserMessage({ text: prompt });
         input.entries.push({
           type: "expect_outbound",
           label: `prompt.offer:${promptOrdinal}`,
@@ -1223,7 +1228,7 @@ async function recordClaudeForkSessionQuery(input: {
     input.metadata.forkedNativeSessionIds = forkedNativeSessionIds;
     if (sourceContinuationPromptCount > 0) {
       const continuationPromptQueue = new RecordingPromptQueue();
-      const continuationOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+      const continuationOptions = makeClaudeQueryOptions({
         modelSelection: input.modelSelection,
         nativeThreadId: input.sessionId,
         resume: true,
@@ -1254,7 +1259,7 @@ async function recordClaudeForkSessionQuery(input: {
       const continuationIterator = continuationRuntime[Symbol.asyncIterator]();
       for (const prompt of input.prompts.slice(forkPromptEnd)) {
         promptOrdinal += 1;
-        const continuationMessage = ClaudeAdapterV2.makeClaudeUserMessage({ text: prompt });
+        const continuationMessage = makeClaudeUserMessage({ text: prompt });
         input.entries.push({
           type: "expect_outbound",
           label: `prompt.offer:${promptOrdinal}`,
@@ -1306,14 +1311,14 @@ async function recordInterruptedClaudeQuery(input: {
   readonly interruptAfter?: "prompt_offer" | "tool_use";
   readonly interruptAfterToolUses?: number;
   readonly enableTools?: boolean;
-  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
-  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAgentSdkQueryOptions["permissionMode"];
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: boolean;
 }): Promise<void> {
   const promptQueue = new RecordingPromptQueue();
-  const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+  const options = makeClaudeQueryOptions({
     modelSelection: input.modelSelection,
     nativeThreadId: input.sessionId,
     resume: input.resume,
@@ -1342,7 +1347,7 @@ async function recordInterruptedClaudeQuery(input: {
     options,
   });
   const iterator = runtime[Symbol.asyncIterator]();
-  const message = ClaudeAdapterV2.makeClaudeUserMessage({ text: input.prompt });
+  const message = makeClaudeUserMessage({ text: input.prompt });
   input.entries.push({
     type: "expect_outbound",
     label: input.promptOfferLabel,
@@ -1410,8 +1415,8 @@ async function recordClaudeInterruptQuery(input: {
   readonly sessionId: string;
   readonly entries: Array<ProviderReplayEntry>;
   readonly enableTools?: boolean;
-  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
-  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAgentSdkQueryOptions["permissionMode"];
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: boolean;
@@ -1458,8 +1463,8 @@ async function recordClaudeInterruptRestartQuery(input: {
   readonly sessionId: string;
   readonly entries: Array<ProviderReplayEntry>;
   readonly enableTools?: boolean;
-  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
-  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAgentSdkQueryOptions["permissionMode"];
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: boolean;
@@ -1494,7 +1499,7 @@ async function recordClaudeInterruptRestartQuery(input: {
   });
 
   const secondPromptQueue = new RecordingPromptQueue();
-  const secondOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+  const secondOptions = makeClaudeQueryOptions({
     modelSelection: input.modelSelection,
     nativeThreadId: input.sessionId,
     resume: true,
@@ -1518,7 +1523,7 @@ async function recordClaudeInterruptRestartQuery(input: {
     label: "query.open:2",
     frame: makeClaudeQueryOpenFrame({ options: secondOptions }),
   });
-  const secondMessage = ClaudeAdapterV2.makeClaudeUserMessage({ text: input.prompts[1]! });
+  const secondMessage = makeClaudeUserMessage({ text: input.prompts[1]! });
   input.entries.push({
     type: "expect_outbound",
     label: "prompt.offer:2",
@@ -1570,8 +1575,8 @@ export async function recordClaudeAgentSdkReplayTranscript(input: {
     | "interrupt"
     | "interrupt_restart";
   readonly enableTools?: boolean;
-  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
-  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly tools?: ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAgentSdkQueryOptions["permissionMode"];
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: boolean;
@@ -1740,7 +1745,7 @@ export async function recordClaudeAgentSdkReplayTranscript(input: {
   }
 
   return {
-    provider: ClaudeAdapterV2.CLAUDE_PROVIDER,
+    provider: CLAUDE_PROVIDER,
     protocol: CLAUDE_AGENT_SDK_REPLAY_PROTOCOL,
     version: "0.2.111",
     scenario: input.scenario,

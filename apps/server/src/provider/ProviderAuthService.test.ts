@@ -22,6 +22,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import { ProviderSessionReleaseError } from "../orchestration-v2/providerSession/sessionTypes.ts";
 import { AcpProviderCapabilitiesV2 } from "@hobotnica/provider-acp/server/adapter";
 import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
 import * as ProviderAuthService from "./ProviderAuthService.ts";
@@ -281,7 +282,7 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
               actions.push(`stop:${providerSessionId}`);
               yield* input.beforeStop ?? Effect.void;
               if (input.stopError) {
-                return yield* new ProviderSessionManager.ProviderSessionReleaseError({
+                return yield* new ProviderSessionReleaseError({
                   providerSessionId,
                   reason,
                   cause: new Error("private process diagnostics"),

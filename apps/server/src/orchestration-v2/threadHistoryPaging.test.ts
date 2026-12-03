@@ -14,7 +14,6 @@ import * as DateTime from "effect/DateTime";
 import {
   buildBoundedThreadProjection,
   deferWorkHistoryRows,
-  boundedTimelineEncodedBytes,
   computeLatestLocalTurnOrdinal,
   decodeThreadHistoryCursor,
   encodeThreadHistoryCursor,
@@ -32,6 +31,20 @@ const NOW = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
 const THREAD = ThreadId.make("thread-1");
 const RUN = RunId.make("run-interrupt-1");
 const NODE = NodeId.make("node-interrupt-1");
+
+function boundedTimelineEncodedBytes(input: {
+  readonly visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+}): number {
+  let total = 0;
+  for (const row of input.visibleTurnItems) {
+    total += projectedRowEncodedBytes(row);
+  }
+  for (const item of input.turnItems) {
+    total += Buffer.byteLength(JSON.stringify(item), "utf8");
+  }
+  return total;
+}
 
 function makeRow(
   index: number,

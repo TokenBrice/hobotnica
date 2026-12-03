@@ -33,6 +33,9 @@ import {
 } from "../testkit/ProviderReplayHarness.ts";
 import type { ProviderReplayGate } from "@hobotnica/provider-testing/replayGate";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
+import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./codexIdentity.ts";
+import { type CodexAdapterV2Options } from "./CodexAdapterV2.types.ts";
+import { CodexAppServerClientFactory } from "./codexAppServer.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
@@ -43,7 +46,6 @@ import packageJson from "../../../package.json" with { type: "json" };
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import type { CodexAppServerClientFactoryShape } from "./codexAppServer.ts";
 import { CODEX_THREAD_CONFIG } from "./codexTurnStart.ts";
-import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./codexIdentity.ts";
 import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
 
 export const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
@@ -128,14 +130,14 @@ export function layer(input: {
     input.driver === undefined
       ? CodexReplay.layerReplay(input.transcript)
       : CodexReplay.layerReplayWithDriver(input.driver);
-  const layerReplayClientFactory = Layer.succeed(CodexAdapterV2.CodexAppServerClientFactory, {
+  const layerReplayClientFactory = Layer.succeed(CodexAppServerClientFactory, {
     open: (openInput) =>
       Effect.gen(function* () {
         const context = yield* Layer.build(layerReplay).pipe(
           Effect.mapError(
             (cause) =>
               new ProviderAdapter.ProviderAdapterOpenSessionError({
-                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                driver: CODEX_DRIVER_KIND,
                 providerSessionId: openInput.providerSessionId,
                 cause,
               }),
@@ -153,7 +155,7 @@ export function layer(input: {
   ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
   const layerRegistry = ProviderAdapterRegistry.layerFromAdaptersEffect(
     CodexAdapterV2.createCodexAdapterV2({
-      instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      instanceId: CODEX_DEFAULT_INSTANCE_ID,
       displayName: undefined,
       environment: [],
       enabled: true,
@@ -182,7 +184,7 @@ export const CodexOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness
   CodexReplay.CodexAppServerReplayTranscript,
   CodexOrchestratorReplayHarnessError
 > = {
-  driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+  driver: CODEX_DRIVER_KIND,
   decodeTranscript: (transcript) =>
     decodeCodexAppServerReplayTranscript(transcript).pipe(
       Effect.mapError(
@@ -586,9 +588,9 @@ export const makeCodexReplayHarness = (
   onRequest: (method: string, params: unknown) => Effect.Effect<void> = () => Effect.void,
   readChildMetadata?: Parameters<typeof withCodexReplayChildMetadata>[2],
   beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
-  onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"],
+  onUsageLimits?: CodexAdapterV2Options["onUsageLimits"],
   onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
-  models?: CodexAdapterV2.CodexAdapterV2Options["models"],
+  models?: CodexAdapterV2Options["models"],
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

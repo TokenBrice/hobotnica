@@ -38,7 +38,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorDomainEventStreamError,
+  OrchestratorProjectionError,
+} from "../orchestration-v2/orchestrator/errors.ts";
 import { EventSinkStreamError } from "../orchestration-v2/EventSink.ts";
 import { LiveStreamBufferError } from "../orchestration-v2/LiveStreamBudget.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -213,7 +216,7 @@ it("readThread preserves caller access errors and prefers activity-run status ov
           getThreadRecords: (threadId) =>
             callerUnavailable
               ? Effect.fail(
-                  new Orchestrator.OrchestratorProjectionError({
+                  new OrchestratorProjectionError({
                     threadId,
                     cause: "Caller unavailable",
                   }),
@@ -1964,7 +1967,7 @@ it.each([false, true])(
                       yield* Deferred.succeed(firstListen, undefined);
                       yield* Deferred.await(overflow);
                       return Stream.fail(
-                        new Orchestrator.OrchestratorDomainEventStreamError({
+                        new OrchestratorDomainEventStreamError({
                           cause: new EventSinkStreamError({
                             cause: new LiveStreamBufferError({ message: "buffer is full" }),
                           }),

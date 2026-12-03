@@ -34,6 +34,11 @@ import { ClaudeExecutableFileCheck } from "../../provider/Drivers/ClaudeExecutab
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import {
+  CLAUDE_HOBOTNICA_MCP_TOOL_TIMEOUT_MS,
+  CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD,
+  claudeMcpQueryOverrides,
+} from "./ClaudeAdapterV2.mcp.ts";
 import { makeClaudeQueryOptions } from "./claudeQueryOptions.ts";
 import {
   type ClaudeAgentSdkQueryOptions,
@@ -89,7 +94,7 @@ describe("ClaudeAdapterV2 SDK warnings", () => {
     for (const options of [
       {
         permissionMode: "default",
-        allowedTools: [ClaudeAdapterV2.CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD],
+        allowedTools: [CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD],
       },
       { permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true },
     ] satisfies ReadonlyArray<ClaudeSdk.Options>) {
@@ -132,7 +137,7 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
       browserToolsAvailable: true,
     };
 
-    const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+    const overrides = claudeMcpQueryOverrides({
       mcpSession,
       readOnlySandbox: false,
       allowedTools: ["Read"],
@@ -146,7 +151,7 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
           headers: {
             Authorization: "Bearer secret-claude-token",
           },
-          timeout: ClaudeAdapterV2.CLAUDE_HOBOTNICA_MCP_TOOL_TIMEOUT_MS,
+          timeout: CLAUDE_HOBOTNICA_MCP_TOOL_TIMEOUT_MS,
         },
       },
     });

@@ -50,6 +50,11 @@ import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapte
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import {
+  claudeAutoModeUnavailableNotice,
+  claudeQueryEnvironment,
+  claudeToolSearchOverride,
+} from "./ClaudeAdapterV2.launch.ts";
 import { claudeSdkUserInputAnswers, claudeUserInputQuestions } from "./claudeToolProjection.ts";
 import { makeClaudeQueryOptions } from "./claudeQueryOptions.ts";
 import {
@@ -227,16 +232,12 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     });
     const env = { PATH: "/bin" };
     const ttl = (environment: NodeJS.ProcessEnv, ...args: Parameters<typeof lineage>) =>
-      ClaudeAdapterV2.claudeQueryEnvironment(environment, lineage(...args), "5m")
-        .CLAUDE_CODE_PROMPT_CACHE_TTL;
+      claudeQueryEnvironment(environment, lineage(...args), "5m").CLAUDE_CODE_PROMPT_CACHE_TTL;
     assert.equal(ttl(env, "subagent"), "5m");
     assert.isUndefined(ttl(env, null));
     assert.isUndefined(ttl(env, "fork"));
     assert.equal(ttl({ ...env, CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" }, "subagent"), "1h");
-    assert.strictEqual(
-      ClaudeAdapterV2.claudeQueryEnvironment(env, lineage("subagent"), undefined),
-      env,
-    );
+    assert.strictEqual(claudeQueryEnvironment(env, lineage("subagent"), undefined), env);
   });
 
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {
@@ -248,15 +249,14 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       },
     };
     const nonblocking = (environment: NodeJS.ProcessEnv, resume: boolean) =>
-      ClaudeAdapterV2.claudeQueryEnvironment(environment, appThread, undefined, resume)
-        .MCP_CONNECTION_NONBLOCKING;
+      claudeQueryEnvironment(environment, appThread, undefined, resume).MCP_CONNECTION_NONBLOCKING;
     assert.equal(nonblocking({}, true), "0");
     assert.isUndefined(nonblocking({}, false));
     assert.equal(nonblocking({ MCP_CONNECTION_NONBLOCKING: "1" }, true), "1");
   });
 
   it("pins Claude's auto tool search on through flag settings", () => {
-    const override = ClaudeAdapterV2.claudeToolSearchOverride;
+    const override = claudeToolSearchOverride;
     for (const value of ["auto", "auto:10", "auto:99.5", "auto:x", "auto:Infinity"]) {
       assert.equal(override(value), "true", value);
     }
@@ -1647,7 +1647,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       yield* Queue.take(harness.terminalReceipts);
       assert.deepEqual(autoModeNotices(harness.events), [
-        ClaudeAdapterV2.claudeAutoModeUnavailableNotice(undefined),
+        claudeAutoModeUnavailableNotice(undefined),
       ]);
     }).pipe(
       Effect.scoped,

@@ -4462,12 +4462,6 @@ export const OrchestrationV2SubscribeShellInput = Schema.Struct({
 });
 export type OrchestrationV2SubscribeShellInput = typeof OrchestrationV2SubscribeShellInput.Type;
 
-export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
-  title: Schema.String,
-  projectId: Schema.NullOr(ProjectId),
-});
-export type OrchestrationV2ThreadLinkMetadata = typeof OrchestrationV2ThreadLinkMetadata.Type;
-
 /**
  * The client's thread search. With `olderSettledBefore`, the result also carries the rows of the
  * best matching threads settled before it, which shells that omit older settled threads leave out:
@@ -4707,35 +4701,6 @@ export class OrchestrationV2ThreadLaunchError extends Schema.TaggedError<Orchest
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}
-
-export const OrchestrationV2StopWorkflowInput = Schema.Struct({
-  threadId: ThreadId,
-  subagentId: NodeId,
-});
-export type OrchestrationV2StopWorkflowInput = typeof OrchestrationV2StopWorkflowInput.Type;
-
-export class OrchestrationV2StopWorkflowError extends Schema.TaggedError<OrchestrationV2StopWorkflowError>()(
-  "OrchestrationV2StopWorkflowError",
-  {
-    threadId: ThreadId,
-    subagentId: NodeId,
-    reason: Schema.Literals(["not-running", "unsupported", "unavailable", "stop-failed"]),
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
-  override get message(): string {
-    switch (this.reason) {
-      case "not-running":
-        return "This workflow is no longer running.";
-      case "unsupported":
-        return "This provider cannot stop a workflow.";
-      case "unavailable":
-        return "This workflow has no live provider task.";
-      case "stop-failed":
-        return "Failed to stop the workflow.";
-    }
-  }
-}
 
 export const OrchestrationV2ForceStopThreadInput = Schema.Struct({
   threadId: ThreadId,

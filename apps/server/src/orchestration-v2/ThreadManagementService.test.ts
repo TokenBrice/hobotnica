@@ -35,6 +35,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { OrchestratorCommandPreviouslyRejectedError } from "./orchestrator/errors.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -1044,7 +1045,7 @@ it.effect.each([
               }
               if (followUp === "replayed-notification" && command.commandId === rejectedCommandId) {
                 yield* Deferred.succeed(replayRejected, undefined);
-                return yield* new Orchestrator.OrchestratorCommandPreviouslyRejectedError({
+                return yield* new OrchestratorCommandPreviouslyRejectedError({
                   commandId: command.commandId,
                   commandType: command.type,
                   detail: "Thread is still running",
