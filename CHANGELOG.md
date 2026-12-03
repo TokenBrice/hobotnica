@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+> Upgrading from `v0.2.9`: zero SQLite migrations (`001` to `015` unchanged). Every historical delegated-task row decodes losslessly with no database schema changes.
+
+### Added
+
+- **Explicit delegated-task lifecycle state machine:** Replaces implicit flag combinations across orchestration, MCP, and recovery with a zero-Effect lossless decoder (`@hobotnica/shared/delegatedTaskLifecycle`) and a server-only transition reducer (`delegatedTaskReducer.ts`), backed by an 11,008-state canonical BFS model checker, a real-store transition oracle, SQL-twin parity tests, and deterministic `TestClock` crash-replay interleaving suites.
+- **Canonical Cockpit wire `lifecycle` phase:** Adds optional `lifecycle: { phase, outcome?, atMs }` (pinned to `subagent.updatedAt`, never persisted on `OrchestrationV2Subagent`) to `SubagentTelemetryEntry` and `OrchestrationV2SubagentSummary`, unifying Fleet Rail, Live Child Inspector, `SubagentActivityHub`, `subagentsSlice`, and `ClaudeVilleBridge` around task-identity-first reconciliation and exact terminal outcomes (`cancelled`, `interrupted`, `rolled_back`).
+- **Disjoint parallel server Vitest lanes and bounded `check:changed` batching:** Splits server tests into four disjoint inline Vitest projects (`parallel`, `serial`, `browser`, `transfer`), adds dynamic worker-scaled shard cost and seeded shuffle support to `WeightedShardSequencer`, calibrates 1-worker shard-weight collection, batches `check:changed` across four disjoint time-capped lanes to eliminate 900-second pre-push step timeouts, unifies `check:changed` and `--exact-base` pass-cache keys on `base^{tree}`, and adds dotted-stem and directory-prefix test discovery.
+
+### Changed
+
+- **Orchestration, MCP, adapter, VCS, and Settings monolith decomposition:** Splits ten large monoliths into acyclic domain modules with verified span, transaction, LIFO finalizer, and `--no-static-parse` test parity while eliminating pre-existing server runtime import cycles:
+  - Orchestration and MCP: `ProjectionReads`, `OrchestratorMcpService`, `messageDispatch`, `ProviderSessionManager`, `ProviderTurnStartService`, and domain test splits for `DelegatedCompletionDelivery` and `OrchestratorMcpService`.
+  - Providers, VCS, and Cockpit: incremental `ctx/state/cell/ops` closure splits for `ClaudeAdapterV2`, `packages/provider-acp/src/server/adapter.ts` (plus `acpProcessTree`/`acpProcessSpawn`, startup-drain, and flavor-hook pinning tests), `CodexAdapterV2` (plus a 28-handler registration pinning test), `GitVcsDriverCore` and `GitManager` (splitting the 112 s and 79 s VCS test monoliths into 15 files all under 30 s), `SettingsModal.tsx` (six tab modules), and minimal four-item helper deduplication in `@hobotnica/provider-core`.
+- **Dependency security hygiene:** Updates transitive `cross-spawn` to `7.1.2` and prunes unused optional peer `terser` from `pnpm-lock.yaml` (retaining `glib 0.18.5` until upstream GTK/WebKitGTK bumps and keeping the Linux ARM64 Node SEA workaround while `nodejs/node#67048` remains open).
+
+### Fixed
+
+- **Parent Stop precedence over child timeout during shutdown:** When an explicit parent Stop is durably stopping a timed-out child, the task settles as plain `interrupted` (clearing both `cancellationReason` and `cancelledRunId` so `RestartBackgroundNote` still reports it), keeps its run-scoped timeout claim until terminal settlement, and verifies derived child-Stop receipts so `run.interrupt`, `stopDelegatedTasks: false`, and independent child interrupts still settle as `cancelled` with `execution_timeout`.
+- **Unattended recovery resend fencing and legacy paused-row restart guards:** Blocks unattended `provider-turn.start` resends when an earlier owned attempt holds a timeout claim, and preserves raw-row restart blocking for legacy cancelled rows that retained `workState: "paused"`.
+- **MCP undelivered continuation hold and live observation:** Keeps undelivered turn-limit continuations without `executionTimeoutMs` provisional so `task_status` cannot prematurely acknowledge them and suppress the final completion wake, while preserving live parent observation IDs without duplicate wakes.
+- **Cockpit follow-up task inspection, resume-frame consistency, and `'idle'` window reads:** Matches follow-up tasks on a shared child thread by task identity first in `LiveChildInspector` and `boardFeedbackRouting`, suppresses stale paused urgent bridge flushes during resume transitions, and includes `'idle'` active delegated tasks in `ProjectionReads` window queries (replacing nonexistent `'starting'`).
+
 ## [0.2.9] - 2026-12-03
 
 > Upgrading from `v0.2.8`: SQLite migration `015_RetireTurnCheckpoints` settles any turn checkpoint capture or rewind left in progress (and resets a thread's provider session if a rewind was interrupted after changing provider state). Back up `userdata/statev2.sqlite*` before upgrading.
@@ -345,7 +369,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.2.9...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/TokenBrice/hobotnica/compare/v0.2.9...v0.3.0
 [0.2.9]: https://github.com/TokenBrice/hobotnica/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/TokenBrice/hobotnica/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/TokenBrice/hobotnica/compare/v0.2.6...v0.2.7
