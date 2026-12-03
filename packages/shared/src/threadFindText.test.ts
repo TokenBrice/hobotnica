@@ -1,6 +1,6 @@
 import { EnvironmentId, MessageId, ThreadId } from "@hobotnica/contracts";
 import { expect, it, describe } from "vite-plus/test";
-import { serializeAssistantCitation } from "./assistantCitations.ts";
+import { serializeAssistantCitation } from "./testing/assistantCitations.ts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "./composerContextReferences.ts";
 import {
   searchableMessageSegments,

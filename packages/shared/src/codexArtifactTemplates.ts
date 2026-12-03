@@ -11,12 +11,11 @@ const CODEX_ARTIFACT_TEMPLATE_KINDS = [
   "slack",
 ] as const;
 
-export type CodexArtifactTemplateKind = (typeof CODEX_ARTIFACT_TEMPLATE_KINDS)[number];
+type CodexArtifactTemplateKind = (typeof CODEX_ARTIFACT_TEMPLATE_KINDS)[number];
 
 const CODEX_ARTIFACT_TEMPLATE_GALLERY_KINDS = ["imagegen", "product-design"] as const;
 
-export type CodexArtifactTemplateGalleryKind =
-  (typeof CODEX_ARTIFACT_TEMPLATE_GALLERY_KINDS)[number];
+type CodexArtifactTemplateGalleryKind = (typeof CODEX_ARTIFACT_TEMPLATE_GALLERY_KINDS)[number];
 
 export interface CodexArtifactTemplate {
   readonly artifactKind: CodexArtifactTemplateKind;
@@ -39,7 +38,7 @@ const CODEX_ARTIFACT_TEMPLATE_LABEL_BY_KIND = {
   slack: "Slack template",
 } satisfies Record<CodexArtifactTemplateKind, string>;
 
-export type CodexArtifactTemplateAttributes = Readonly<Record<string, string | null | undefined>>;
+type CodexArtifactTemplateAttributes = Readonly<Record<string, string | null | undefined>>;
 
 const WINDOWS_DRIVE_PATH_REGEX = /^[A-Za-z]:[\\/]/;
 const WINDOWS_UNC_PATH_REGEX = /^(?:\\\\[^\\]+\\[^\\]+|\/\/[^/]+\/[^/]+)/;
@@ -93,45 +92,8 @@ export function resolveCodexArtifactTemplate(
   };
 }
 
-const USE_PROMPT_BY_KIND: Record<CodexArtifactTemplateKind, (skill: string) => string> = {
-  document: (skill) => `Create a document using this ${skill} about…`,
-  presentation: (skill) => `Create a presentation using the ${skill} template about…`,
-  spreadsheet: (skill) => `Create a spreadsheet using this ${skill} about…`,
-  site: (skill) => `Create a Site using this ${skill} about…`,
-  "google-docs": (skill) => `Create a Google Doc using this ${skill} about…`,
-  "google-slides": (skill) => `Create a Google Slides presentation using this ${skill} about…`,
-  "google-sheets": (skill) => `Create a Google Sheet using this ${skill} about…`,
-  image: (skill) => `Create an image using this ${skill} of…`,
-  email: (skill) => `Draft an email using this ${skill} about…`,
-  slack: (skill) => `Draft a Slack message using this ${skill} about…`,
-};
-
-function codexArtifactTemplateUsePrompt(template: CodexArtifactTemplate): string {
-  return USE_PROMPT_BY_KIND[template.artifactKind](`$${template.skillName}`);
-}
-
 export function codexArtifactTemplatePresentationLabel(kind: CodexArtifactTemplateKind): string {
   return CODEX_ARTIFACT_TEMPLATE_LABEL_BY_KIND[kind];
-}
-
-export function appendCodexArtifactTemplateUsePrompt(
-  draft: string,
-  template: CodexArtifactTemplate,
-): string {
-  const prompt = codexArtifactTemplateUsePrompt(template);
-  const trimmedDraft = draft.trimEnd();
-  const promptStart = trimmedDraft.length - prompt.length;
-  const alreadyEndsWithPrompt =
-    promptStart >= 0 &&
-    trimmedDraft.slice(promptStart) === prompt &&
-    (promptStart === 0 || /\s/.test(trimmedDraft[promptStart - 1] ?? ""));
-
-  if (alreadyEndsWithPrompt) {
-    return draft;
-  }
-
-  const needsLeadingSpace = draft.length > 0 && !/\s$/.test(draft);
-  return `${draft}${needsLeadingSpace ? " " : ""}${prompt}`;
 }
 
 export function artifactTemplateFromHastProperties(

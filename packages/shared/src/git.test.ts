@@ -3,19 +3,16 @@ import type { VcsStatusRemoteResult, VcsStatusResult } from "@hobotnica/contract
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  applyGitStatusStreamEvent,
   formatGeneratedBranchName,
   formatUnifiedDiffHeaderPath,
   buildTemporaryWorktreeBranchName,
   flattenTemporaryWorktreeBranchName,
-  isBareGitConfig,
   isTemporaryWorktreeBranch,
   normalizeGitRemoteUrl,
-  parseOriginUrlFromGitConfig,
-  resolveAutoFeatureBranchName,
   sanitizeFeatureBranchName,
   WORKTREE_BRANCH_PREFIX,
 } from "./git.ts";
+import { applyGitStatusStreamEvent } from "./testing/git.ts";
 
 it("preserves whitespace at the edges of a unified diff header path", () => {
   expect(formatUnifiedDiffHeaderPath(" src/日本語.ts ")).toBe('" src/日本語.ts "');
@@ -111,147 +108,6 @@ describe("normalizeGitRemoteUrl", () => {
       "https://git.example.com/repo",
     );
     expect(normalizeGitRemoteUrl("/srv/git/Repo.git")).toBe("/srv/git/repo");
-  });
-});
-
-describe("isBareGitConfig", () => {
-  it("reads Git's numeric booleans without accepting invalid or overflowing values", () => {
-    for (const value of [
-      "true",
-      "yes",
-      "on",
-      "1",
-      "2",
-      "-1",
-      "+1",
-      "01",
-      "0x10",
-      "1k",
-      "1m",
-      "1g",
-      "2147483647",
-      "-2147483648",
-    ]) {
-      expect(isBareGitConfig(`[core]\nbare = ${value}\n`), value).toBe(true);
-    }
-    for (const value of [
-      "false",
-      "no",
-      "off",
-      "0",
-      "-0",
-      "00",
-      "0x0",
-      "0k",
-      "08",
-      "1.5",
-      "2no",
-      "2g",
-      "2147483648",
-      "-2147483649",
-    ]) {
-      expect(isBareGitConfig(`[core]\nbare = ${value}\n`), value).toBe(false);
-    }
-    expect(isBareGitConfig("[core]\nbare = 2\nbare = 0\n")).toBe(false);
-    expect(isBareGitConfig("[core]\nbare = false\nbare = -2\n")).toBe(true);
-  });
-
-  it("reads continued bare values after comments and at end of input", () => {
-    const config = ["[core] bare = false # ignored backslash \\", 'bare = "tr\\', 'ue"'].join("\n");
-
-    expect(isBareGitConfig(config)).toBe(true);
-    expect(isBareGitConfig("[core]\nbare = tr\\\nue\\")).toBe(true);
-    expect(isBareGitConfig('[core]\nbare = "true\\')).toBe(false);
-    expect(isBareGitConfig('[core]\nbare = "true\\\n')).toBe(false);
-  });
-});
-
-describe("parseOriginUrlFromGitConfig", () => {
-  it("reads the origin url and ignores other remotes", () => {
-    const config = [
-      "[core]",
-      "\trepositoryformatversion = 0",
-      '[remote "upstream"]',
-      "\turl = https://github.com/other/repo.git",
-      '[remote "origin"]',
-      "\turl = git@github.com:pingdotgg/t3code.git",
-      "\tfetch = +refs/heads/*:refs/remotes/origin/*",
-      '[branch "main"]',
-      "\tremote = origin",
-    ].join("\n");
-    expect(parseOriginUrlFromGitConfig(config)).toBe("git@github.com:pingdotgg/t3code.git");
-  });
-
-  it("strips inline comments and quotes from the url value", () => {
-    expect(
-      parseOriginUrlFromGitConfig(
-        '[remote "origin"]\n\turl = https://github.com/acme/repo.git # mirror\n',
-      ),
-    ).toBe("https://github.com/acme/repo.git");
-    expect(
-      parseOriginUrlFromGitConfig('[remote "origin"]\n\turl = "git@github.com:acme/repo.git"\n'),
-    ).toBe("git@github.com:acme/repo.git");
-    for (const newline of ["\n", "\r\n"]) {
-      for (const comment of ["#", ";"]) {
-        const config = [
-          '[remote "upstream"]',
-          `url = https://github.com/other/repo.git ${comment} ignored backslash \\`,
-          '[remote "origin"]',
-          `url = https://github.com/acme/repo.git ${comment} ignored backslash \\`,
-          `${comment} ignored backslash \\`,
-          '[remote "fork"]',
-          "url = https://github.com/me/repo.git",
-        ].join(newline);
-        expect(parseOriginUrlFromGitConfig(config)).toBe("https://github.com/acme/repo.git");
-      }
-    }
-  });
-
-  it("accepts legacy dotted headers, header comments, and line continuations", () => {
-    expect(parseOriginUrlFromGitConfig("[remote.origin]\n\turl = git@github.com:a/b.git\n")).toBe(
-      "git@github.com:a/b.git",
-    );
-    expect(parseOriginUrlFromGitConfig("[remote.Origin]\n\turl = git@github.com:a/b.git\n")).toBe(
-      "git@github.com:a/b.git",
-    );
-    expect(
-      parseOriginUrlFromGitConfig(
-        '[remote "Origin"]\n\turl = git@github.com:x/y.git\n[remote "origin"]\n\turl = git@github.com:a/b.git\n',
-      ),
-    ).toBe("git@github.com:a/b.git");
-    expect(
-      parseOriginUrlFromGitConfig('[remote "origin"] # primary\n\turl = git@github.com:a/b.git\n'),
-    ).toBe("git@github.com:a/b.git");
-    expect(
-      parseOriginUrlFromGitConfig(
-        '[remote "origin"]\n\turl = https://github.com/acme/\\\n\t\trepo.git\n',
-      ),
-    ).toBe("https://github.com/acme/\t\trepo.git");
-  });
-
-  it("reads settings on the remote header line", () => {
-    const upstream = '\n[remote "upstream"]\n\turl = https://github.com/other/source.git\n';
-    expect(
-      parseOriginUrlFromGitConfig(`[remote "origin"] url = git@github.com:a/b.git${upstream}`),
-    ).toBe("git@github.com:a/b.git");
-    expect(parseOriginUrlFromGitConfig("[remote.Origin]url=git@github.com:a/b.git\n")).toBe(
-      "git@github.com:a/b.git",
-    );
-    expect(
-      parseOriginUrlFromGitConfig(
-        `[remote "origin"] fetch = +refs/heads/*:refs/remotes/origin/*\n\turl = git@github.com:a/b.git${upstream}`,
-      ),
-    ).toBe("git@github.com:a/b.git");
-  });
-
-  it("falls back to the first remote when there is no origin", () => {
-    const config = [
-      '[remote "upstream"]',
-      "\turl = https://github.com/acme/repo.git",
-      '[remote "fork"]',
-      "\turl = https://github.com/me/repo.git",
-    ].join("\n");
-    expect(parseOriginUrlFromGitConfig(config)).toBe("https://github.com/acme/repo.git");
   });
 });
 
@@ -399,26 +255,6 @@ describe("sanitizeFeatureBranchName", () => {
     expect(sanitizeFeatureBranchName("Napraw błąd w żółtym przycisku")).toBe(
       "feature/napraw-blad-w-zoltym-przycisku",
     );
-  });
-});
-
-describe("resolveAutoFeatureBranchName", () => {
-  it("resolves case-insensitive collisions within the generated namespace", () => {
-    expect(
-      resolveAutoFeatureBranchName(
-        ["FIX/refine-toolbar", "fix/refine-toolbar-2"],
-        "fix/refine-toolbar",
-      ),
-    ).toBe("fix/refine-toolbar-3");
-  });
-
-  // regression: #15615 generated branch namespaces are preserved
-  it.each([
-    ["fix/name", ["fix"], "fix-2/name"],
-    ["fix/name", ["fix/name/child"], "fix/name-2"],
-    ["fix/name", ["fixes", "fix/name-extra/child"], "fix/name"],
-  ])("resolves %s against namespace blockers %j", (preferredBranch, existingNames, expected) => {
-    expect(resolveAutoFeatureBranchName(existingNames, preferredBranch)).toBe(expected);
   });
 });
 

@@ -9,10 +9,8 @@ import {
 } from "@hobotnica/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  boundedSnapshotProjection,
-  omitLocalVisibleTurnItems,
-} from "./orchestrationV2BoundedSnapshot.ts";
+import { omitLocalVisibleTurnItems } from "./orchestrationV2BoundedSnapshot.ts";
+import { boundedSnapshotProjection } from "./testing/orchestrationV2BoundedSnapshot.ts";
 import {
   dedupeSnapshotBodies,
   restoreSnapshotBodies,

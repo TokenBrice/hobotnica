@@ -4599,8 +4599,8 @@ export const OrchestrationV2ThreadBoundedSnapshot = withRecordIdTable(
     latestLocalTurnOrdinal: Schema.NullOr(NonNegativeInt),
     /**
      * Set only for clients that opted in: `projection.turnItems` omits the items
-     * of local visible rows, which lead the full list. Clients must restore them
-     * with `boundedSnapshotProjection` before using the projection.
+     * of local visible rows, which lead the full list. Clients must prepend those
+     * items from `projection.visibleTurnItems` before using the projection.
      */
     turnItemsOmitLocalVisible: Schema.optionalKey(Schema.Literal(true)),
     idTable: IdTableMarker,

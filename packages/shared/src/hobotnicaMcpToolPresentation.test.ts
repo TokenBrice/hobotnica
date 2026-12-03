@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  HOBOTNICA_MCP_TOOL_NAMES,
-  resolveHobotnicaMcpSummaryAction,
   resolveHobotnicaMcpToolDefinition,
   resolveHobotnicaMcpToolId,
-  resolveHobotnicaMcpToolPresentation,
 } from "./hobotnicaMcpToolPresentation.ts";
 import { KNOWN_HOBOTNICA_TOOLS } from "./mcpIdentity.ts";
 
@@ -65,14 +62,12 @@ describe("hobotnicaMcpToolPresentation", () => {
 
   it("has a presentation definition for every tool in KNOWN_HOBOTNICA_TOOLS", () => {
     for (const tool of KNOWN_HOBOTNICA_TOOLS) {
-      expect(HOBOTNICA_MCP_TOOL_NAMES.has(tool), `missing presentation for ${tool}`).toBe(true);
       expect(resolveHobotnicaMcpToolId(tool), `bare ${tool}`).toBe(tool);
       expect(resolveHobotnicaMcpToolId(`mcp__hobotnica__${tool}`), `claude ${tool}`).toBe(tool);
       expect(resolveHobotnicaMcpToolId(`mcp_hobotnica_${tool}`), `antigravity ${tool}`).toBe(tool);
       expect(resolveHobotnicaMcpToolId(`hobotnica.${tool}`), `codex ${tool}`).toBe(tool);
-      expect(resolveHobotnicaMcpToolPresentation(tool), tool).toMatchObject({
+      expect(resolveHobotnicaMcpToolDefinition(tool), tool).toMatchObject({
         displayName: expect.stringMatching(/\S/),
-        logo: "hobotnica",
       });
     }
   });
@@ -87,25 +82,12 @@ describe("hobotnicaMcpToolPresentation", () => {
     expect(resolveHobotnicaMcpToolId(undefined)).toBeNull();
   });
 
-  it("resolves action-scoped definitions and summary actions", () => {
-    expect(
-      resolveHobotnicaMcpToolDefinition("hobotnica_queue", { action: "reorder" })?.summaryAction,
-    ).toBe("queue-reorder");
-    expect(
-      resolveHobotnicaMcpToolDefinition("hobotnica_pending_request", { action: "respond" })
-        ?.summaryAction,
-    ).toBe("question-respond");
-    expect(
-      resolveHobotnicaMcpToolDefinition("hobotnica_thread_transfer", { action: "fork" })
-        ?.summaryAction,
-    ).toBe("thread-fork");
-    expect(resolveHobotnicaMcpSummaryAction("hobotnica_thread_configure", {})).toBe(
-      "thread-configuration",
+  it("resolves action-scoped definitions", () => {
+    expect(resolveHobotnicaMcpToolDefinition("hobotnica_queue", { action: "reorder" })).toEqual(
+      resolveHobotnicaMcpToolDefinition("hobotnica_queue_reorder"),
     );
     expect(
-      resolveHobotnicaMcpSummaryAction("hobotnica_thread_configure", {
-        modelSelection: { instanceId: "codex", model: "gpt-5" },
-      }),
-    ).toBe("thread-configure");
+      resolveHobotnicaMcpToolDefinition("hobotnica_thread_transfer", { action: "fork" }),
+    ).toEqual(resolveHobotnicaMcpToolDefinition("hobotnica_thread_fork"));
   });
 });

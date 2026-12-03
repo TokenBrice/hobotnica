@@ -4,7 +4,6 @@ import type {
   VcsStatusLocalResult,
   VcsStatusRemoteResult,
   VcsStatusResult,
-  VcsStatusStreamEvent,
 } from "@hobotnica/contracts";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
@@ -74,39 +73,6 @@ export function formatGeneratedBranchName(raw: string, naming?: BranchNamingOpti
 export function sanitizeFeatureBranchName(raw: string): string {
   const sanitized = sanitizeBranchFragment(raw);
   return sanitized.includes("/") ? sanitized : `feature/${sanitized}`;
-}
-
-const AUTO_FEATURE_BRANCH_FALLBACK = "feature/update";
-
-export function resolveAutoFeatureBranchName(
-  existingBranchNames: readonly string[],
-  preferredBranch?: string,
-): string {
-  const preferred = preferredBranch?.trim();
-  const resolvedBase = sanitizeFeatureBranchName(
-    preferred && preferred.length > 0 ? preferred : AUTO_FEATURE_BRANCH_FALLBACK,
-  );
-  const existingNames = existingBranchNames.map((refName) => refName.toLowerCase());
-  const existingRefs = new Set(existingNames);
-  const parts = resolvedBase.split("/");
-  let resolved = "";
-
-  for (const [index, part] of parts.entries()) {
-    const base = resolved ? `${resolved}/${part}` : part;
-    let candidate = base;
-    let suffix = 2;
-    while (
-      existingRefs.has(candidate) ||
-      (index === parts.length - 1 &&
-        existingNames.some((refName) => refName.startsWith(`${candidate}/`)))
-    ) {
-      candidate = `${base}-${suffix}`;
-      suffix += 1;
-    }
-    resolved = candidate;
-  }
-
-  return resolved;
 }
 
 // A remote name can itself contain slashes; the known remote name beats guessing at the first one.
@@ -229,115 +195,6 @@ export function normalizeGitRemoteUrl(value: string): string {
   return lowerCaseRemote(`${scheme}://${scheme === "ssh" && user ? `${user}@` : ""}${rest}`);
 }
 
-function* gitConfigLines(configText: string) {
-  let pending = "";
-  let quoted = false;
-  for (const line of configText.split(/\r?\n/)) {
-    let continued = false;
-    if (line.endsWith("\\") || pending.length > 0) {
-      for (const [token] of line.matchAll(/\\[\s\S]?|["#;]/g)) {
-        if (token === '"') quoted = !quoted;
-        else if (!quoted && (token === "#" || token === ";")) break;
-        else if (token === "\\") continued = true;
-      }
-    }
-    if (continued) {
-      pending += line.slice(0, -1);
-      continue;
-    }
-    if (!quoted) yield pending + line;
-    pending = "";
-    quoted = false;
-  }
-  if (pending.length > 0 && !quoted) yield pending;
-}
-
-function parseGitConfigValue(raw: string): string {
-  let out = "";
-  let quoted = false;
-  for (let index = 0; index < raw.length; index += 1) {
-    const char = raw[index]!;
-    if (char === "\\" && index + 1 < raw.length) {
-      out += raw[index + 1];
-      index += 1;
-      continue;
-    }
-    if (char === '"') {
-      quoted = !quoted;
-      continue;
-    }
-    if (!quoted && (char === "#" || char === ";")) break;
-    out += char;
-  }
-  return out.trim();
-}
-
-function isTrueGitConfigValue(value: string): boolean {
-  if (value === "true" || value === "yes" || value === "on") return true;
-  const numeric = /^([+-]?)(0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)([kmg]?)$/.exec(value);
-  if (numeric === null) return false;
-  const digits = numeric[2]!;
-  const magnitude = digits.startsWith("0x")
-    ? Number.parseInt(digits.slice(2), 16)
-    : Number.parseInt(digits, digits.startsWith("0") ? 8 : 10);
-  const scale =
-    numeric[3] === "k" ? 1024 : numeric[3] === "m" ? 1024 ** 2 : numeric[3] === "g" ? 1024 ** 3 : 1;
-  const number = magnitude * scale * (numeric[1] === "-" ? -1 : 1);
-  // Git's boolean parser accepts integers only within its signed 32-bit range.
-  return number !== 0 && number >= -2147483648 && number <= 2147483647;
-}
-
-export function isBareGitConfig(configText: string): boolean {
-  let inCore = false;
-  let bare = false;
-  for (const rawLine of gitConfigLines(configText)) {
-    let line = rawLine.trim();
-    // Git accepts the first setting on the section header's own line.
-    const header = /^\[\s*([^\]]*?)\s*\](.*)$/.exec(line);
-    if (header !== null) {
-      inCore = header[1]!.toLowerCase() === "core";
-      line = header[2]!.trim();
-    }
-    if (!inCore) continue;
-    const match = /^bare\s*(?:=(.*)|[#;].*)?$/i.exec(line);
-    if (match === null) continue;
-    const value = match[1] === undefined ? "true" : parseGitConfigValue(match[1]).toLowerCase();
-    bare = isTrueGitConfigValue(value);
-  }
-  return bare;
-}
-
-export function parseOriginUrlFromGitConfig(configText: string): string | null {
-  let section: string | null = null;
-  let originUrl: string | null = null;
-  let firstRemoteUrl: string | null = null;
-  for (const rawLine of gitConfigLines(configText)) {
-    let line = rawLine.trim();
-    if (line.length === 0 || line.startsWith("#") || line.startsWith(";")) continue;
-    // Git preserves case in quoted remote subsections but lowercases legacy dotted ones,
-    // and accepts the first setting on the section header's own line.
-    const header = /^\[\s*remote(?:\s+"([^"]+)"|\.([^\]\s]+))\s*\](.*)$/i.exec(line);
-    if (header) {
-      section = header[1] ?? header[2]?.toLowerCase() ?? null;
-      line = header[3]!.trim();
-    } else if (line.startsWith("[")) {
-      section = null;
-      continue;
-    }
-    if (section === null) continue;
-    const match = /^url\s*=\s*(.*)$/i.exec(line);
-    if (!match) continue;
-    const url = parseGitConfigValue(match[1] ?? "");
-    if (url.length === 0) continue;
-    if (section === "origin") {
-      originUrl ??= url;
-    } else {
-      firstRemoteUrl ??= url;
-    }
-  }
-  return originUrl ?? firstRemoteUrl;
-}
-
 export function dedupeRemoteBranchesWithLocalMatches(
   refs: ReadonlyArray<VcsRef>,
 ): ReadonlyArray<VcsRef> {
@@ -373,58 +230,4 @@ export function mergeGitStatusParts(
     ...local,
     ...(remote ?? EMPTY_GIT_STATUS_REMOTE),
   };
-}
-
-function toRemoteStatusPart(status: VcsStatusResult): VcsStatusRemoteResult {
-  return {
-    hasUpstream: status.hasUpstream,
-    aheadCount: status.aheadCount,
-    behindCount: status.behindCount,
-    ...(status.aheadOfDefaultCount === undefined
-      ? {}
-      : { aheadOfDefaultCount: status.aheadOfDefaultCount }),
-    pr: status.pr,
-  };
-}
-
-function toLocalStatusPart(status: VcsStatusResult): VcsStatusLocalResult {
-  return {
-    isRepo: status.isRepo,
-    ...(status.sourceControlProvider
-      ? { sourceControlProvider: status.sourceControlProvider }
-      : {}),
-    hasPrimaryRemote: status.hasPrimaryRemote,
-    isDefaultRef: status.isDefaultRef,
-    refName: status.refName,
-    hasWorkingTreeChanges: status.hasWorkingTreeChanges,
-    workingTree: status.workingTree,
-    ...(status.branchChanges ? { branchChanges: status.branchChanges } : {}),
-  };
-}
-
-export function applyGitStatusStreamEvent(
-  current: VcsStatusResult | null,
-  event: VcsStatusStreamEvent,
-): VcsStatusResult {
-  switch (event._tag) {
-    case "snapshot":
-      return mergeGitStatusParts(event.local, event.remote);
-    case "localUpdated":
-      return mergeGitStatusParts(event.local, current ? toRemoteStatusPart(current) : null);
-    case "remoteUpdated":
-      if (current === null) {
-        return mergeGitStatusParts(
-          {
-            isRepo: true,
-            hasPrimaryRemote: false,
-            isDefaultRef: false,
-            refName: null,
-            hasWorkingTreeChanges: false,
-            workingTree: { files: [], insertions: 0, deletions: 0 },
-          },
-          event.remote,
-        );
-      }
-      return mergeGitStatusParts(toLocalStatusPart(current), event.remote);
-  }
 }

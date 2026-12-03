@@ -4,16 +4,12 @@ import {
   type ComposerContextKind,
   type ComposerContextRecord,
   type ElementContextDetails,
-  type EnvironmentId,
   type KnownComposerContextRecord,
-  type ScopedThreadRef,
-  type ThreadContextRecord,
 } from "@hobotnica/contracts";
 
 import { markdownCodeBlocks } from "./markdownText.ts";
 
 import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
-import { replaceThreadLinks, threadLinkCandidates } from "./threadLinks.ts";
 
 const CONTEXT_PROTOCOL = "t3-context:";
 const COMPOSER_CONTEXT_HREF_PREFIX = `${CONTEXT_PROTOCOL}//v1/`;
@@ -25,37 +21,7 @@ const CONTEXT_LINK = new RegExp(
   "g",
 );
 
-// The digest alone distinguishes producer ids sharing the truncated 48-character slug.
-function fnv1a64(value: string): string {
-  let forward = 0x811c9dc5;
-  let reverse = 0x9dc5811c;
-  for (let index = 0; index < value.length; index += 1) {
-    forward ^= value.charCodeAt(index);
-    forward = Math.imul(forward, 0x01000193) >>> 0;
-    reverse ^= value.charCodeAt(value.length - 1 - index);
-    reverse = Math.imul(reverse, 0x01000193) >>> 0;
-  }
-  return `${forward.toString(16).padStart(8, "0")}${reverse.toString(16).padStart(8, "0")}`;
-}
-
-export function toComposerContextId(producerId: string): ComposerContextId {
-  if (CONTEXT_ID_PATTERN.test(producerId)) return producerId as ComposerContextId;
-  const slug = producerId
-    .replace(/[^a-z0-9_-]+/gi, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-  return `${slug || "ctx"}-${fnv1a64(producerId)}` as ComposerContextId;
-}
-
-export function toKindScopedComposerContextId(
-  kind: ComposerContextKind,
-  producerId: string,
-): ComposerContextId {
-  const prefix = `${kind}_`;
-  return toComposerContextId(`${prefix}${producerId}`);
-}
-
-export function formatComposerContextHref(kind: ComposerContextKind, contextId: ComposerContextId) {
+function formatComposerContextHref(kind: ComposerContextKind, contextId: ComposerContextId) {
   return `${COMPOSER_CONTEXT_HREF_PREFIX}${kind}/${contextId}`;
 }
 
@@ -84,59 +50,6 @@ function sanitizeComposerContextLabel(label: string, kind: ComposerContextKind):
   return cleaned.length > 0 ? cleaned : kind;
 }
 
-/** One record per thread, so re-attaching a renamed thread reuses its chip. */
-export function threadContextRecord(ref: ScopedThreadRef, title: string): ThreadContextRecord {
-  const label = sanitizeComposerContextLabel(title, "thread");
-  return {
-    version: 1,
-    kind: "thread",
-    contextId: toKindScopedComposerContextId("thread", ref.threadId),
-    label,
-    environmentId: ref.environmentId,
-    threadId: ref.threadId,
-    title: label,
-  };
-}
-
-/**
- * Turns pasted thread links into thread chip references. A record the copy carried names its
- * chip, else the thread's title here, read by key, or the link's own label. `accept` gives the
- * chip's id, or none to keep the link as written. A v1 link names no machine, so it stays a link.
- */
-export function threadLinkContextReferences(
-  text: string,
-  copied: ReadonlyArray<ComposerContextRecord>,
-  title: (ref: ScopedThreadRef) => string | undefined,
-  accept: (record: ThreadContextRecord) => ComposerContextId | undefined = (record) =>
-    record.contextId,
-): { readonly text: string; readonly records: ReadonlyArray<ThreadContextRecord> } {
-  const records = new Map<ComposerContextId, ThreadContextRecord>();
-  const rewritten = replaceThreadLinks(text, (link, label) => {
-    if (link.environmentId === null) return undefined;
-    const candidates = threadLinkCandidates(link, link.environmentId);
-    const record =
-      copied.find(
-        (candidate): candidate is ThreadContextRecord =>
-          candidate.kind === "thread" &&
-          "threadId" in candidate &&
-          candidates.some(
-            (ref) =>
-              ref.environmentId === candidate.environmentId && ref.threadId === candidate.threadId,
-          ),
-      ) ??
-      candidates.flatMap((ref) => {
-        const known = title(ref);
-        return known === undefined ? [] : [threadContextRecord(ref, known)];
-      })[0] ??
-      threadContextRecord(candidates[0]!, label?.trim() || "Thread");
-    const contextId = accept(record);
-    if (contextId === undefined) return undefined;
-    records.set(record.contextId, record);
-    return formatComposerContextReference({ ...record, contextId });
-  });
-  return { text: rewritten, records: [...records.values()] };
-}
-
 export function formatComposerContextReference(reference: {
   kind: ComposerContextKind;
   contextId: ComposerContextId;
@@ -147,7 +60,7 @@ export function formatComposerContextReference(reference: {
   return `${reference.kind === "image" ? "!" : ""}[${label}](${href})`;
 }
 
-export interface ComposerContextReferenceOccurrence {
+interface ComposerContextReferenceOccurrence {
   kind: ComposerContextKind;
   contextId: ComposerContextId;
   label: string;
@@ -197,33 +110,6 @@ export const ATTACHMENT_ONLY_BOOTSTRAP_PROMPT =
 /** Claude's ultrathink effort sends the prompt as `Ultrathink:\n<prompt>`. */
 export function isAttachmentOnlyBootstrapPrompt(text: string): boolean {
   return text.replace(/^Ultrathink:\s*/i, "") === ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
-}
-
-export function stripAttachmentOnlyBootstrapPrompt(text: string): string {
-  return isAttachmentOnlyBootstrapPrompt(text)
-    ? text.slice(0, -ATTACHMENT_ONLY_BOOTSTRAP_PROMPT.length).trimEnd()
-    : text;
-}
-
-export function restoreAttachmentOnlyBootstrapPrompt(
-  text: string,
-  hasAttachments: boolean,
-): string {
-  if (!hasAttachments) return text;
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
-  return /^Ultrathink:\s*$/i.test(trimmed)
-    ? `Ultrathink:\n${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`
-    : text;
-}
-
-export function isImageReferencesOnly(text: string): boolean {
-  const references = collectComposerContextReferences(text);
-  return (
-    references.length > 0 &&
-    references.every((reference) => reference.kind === "image") &&
-    replaceComposerContextReferences(text, () => "").trim() === ""
-  );
 }
 
 function replaceComposerContextReferences(
@@ -441,27 +327,6 @@ export function projectComposerContextForProvider(input: {
   }
   if (entries.length === 0) return body;
   return `${body}\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n${entries.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;
-}
-
-// An agent reads threads on its own machine and on those it links to, even when a draft
-// moves between machines.
-export function threadContextsOutsideEnvironment(input: {
-  text: string;
-  records: ReadonlyArray<ComposerContextRecord>;
-  environmentId: EnvironmentId;
-  linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
-}): ThreadContextRecord[] {
-  const referenced = new Set(
-    collectComposerContextReferences(input.text).map((occurrence) => occurrence.contextId),
-  );
-  return input.records.filter(
-    (record): record is ThreadContextRecord =>
-      record.kind === "thread" &&
-      "threadId" in record &&
-      referenced.has(record.contextId) &&
-      record.environmentId !== input.environmentId &&
-      !input.linkedEnvironments.has(record.environmentId),
-  );
 }
 
 export function remapComposerContextAttachments(

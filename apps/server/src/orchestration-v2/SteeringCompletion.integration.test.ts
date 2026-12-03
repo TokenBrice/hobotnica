@@ -22,10 +22,8 @@ import {
   type ModelSelection,
   type OrchestrationV2DomainEvent,
 } from "@hobotnica/contracts";
-import {
-  expandAssistantCitationsForProvider,
-  serializeAssistantCitation,
-} from "@hobotnica/shared/assistantCitations";
+import { expandAssistantCitationsForProvider } from "@hobotnica/shared/assistantCitations";
+import { serializeAssistantCitation } from "@hobotnica/shared/testing/assistantCitations";
 import { projectComposerContextForProvider } from "@hobotnica/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

@@ -9,10 +9,10 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  boundedSnapshotProjection,
   omitLocalVisibleTurnItems,
   restoreLocalVisibleTurnItems,
 } from "./orchestrationV2BoundedSnapshot.ts";
+import { boundedSnapshotProjection } from "./testing/orchestrationV2BoundedSnapshot.ts";
 
 const PARENT = ThreadId.make("thread:compact-parent");
 const CHILD = ThreadId.make("thread:compact-child");

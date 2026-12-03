@@ -25,7 +25,7 @@ import type {
   VcsStatusStreamEvent,
 } from "@hobotnica/contracts";
 import { GitCommandError, GitManagerError } from "@hobotnica/contracts";
-import { applyGitStatusStreamEvent } from "@hobotnica/shared/git";
+import { applyGitStatusStreamEvent } from "@hobotnica/shared/testing/git";
 
 import * as VcsAutomaticFetchInterval from "./VcsAutomaticFetchInterval.ts";
 import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";

@@ -16,8 +16,6 @@ import { resolveProjectScripts } from "./projectScripts.ts";
 import {
   applyServerSettingsPatch,
   fallbackTextGenerationModelSelection,
-  modelPreferencesMigrationPatch,
-  resolveModelPreferences,
   isModelSelectionProviderEnabled,
   parsePersistedServerObservabilitySettings,
   resolveSourceControlWriterModelSelection,
@@ -914,37 +912,22 @@ describe("synchronized model preferences", () => {
     ).toEqual({ hiddenModels: ["luna", "sol"], modelOrder: [] });
   });
 
-  it("migrates saved lists independently without claiming empty legacy lists", () => {
-    expect(modelPreferencesMigrationPatch(DEFAULT_SERVER_SETTINGS, {})).toBeNull();
-    const patch = modelPreferencesMigrationPatch(DEFAULT_SERVER_SETTINGS, legacy)!;
-    const migrated = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, patch);
-    expect(resolveModelPreferences(migrated)).toEqual(legacy);
-    expect(modelPreferencesMigrationPatch(migrated, legacy)).toBeNull();
-    const favoritesOnly = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { favorites: [] });
-    expect(modelPreferencesMigrationPatch(favoritesOnly, legacy)).toEqual({
-      migrateModelPreferences: { providerModelPreferences: legacy.providerModelPreferences },
-    });
-  });
-
   it("keeps explicit clears when a delayed migration arrives from another device", () => {
-    const staleMigration = modelPreferencesMigrationPatch(DEFAULT_SERVER_SETTINGS, legacy)!;
     const cleared = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       favorites: [],
       providerModelPreferences: {},
     });
-    expect(
-      resolveModelPreferences(applyServerSettingsPatch(cleared, staleMigration), legacy),
-    ).toEqual({
+    const updated = applyServerSettingsPatch(cleared, { migrateModelPreferences: legacy });
+    expect(updated).toMatchObject({
       favorites: [],
       providerModelPreferences: {},
     });
   });
 
   it("replaces visibility records so showing every model clears removed entries", () => {
-    const migrated = applyServerSettingsPatch(
-      DEFAULT_SERVER_SETTINGS,
-      modelPreferencesMigrationPatch(DEFAULT_SERVER_SETTINGS, legacy)!,
-    );
+    const migrated = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      migrateModelPreferences: legacy,
+    });
     const cleared = applyServerSettingsPatch(migrated, { providerModelPreferences: {} });
     expect(cleared.providerModelPreferences).toEqual({});
     expect(cleared.favorites).toEqual(legacy.favorites);

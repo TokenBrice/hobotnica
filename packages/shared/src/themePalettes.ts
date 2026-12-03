@@ -1,11 +1,3 @@
-const BUILT_IN_THEME_IDS = ["t3-chat", "grove", "ocean", "ember", "iris"] as const;
-
-const MOBILE_DEFAULT_THEME_ID = "hobotnica";
-
-const MOBILE_THEME_IDS = [MOBILE_DEFAULT_THEME_ID, ...BUILT_IN_THEME_IDS] as const;
-
-export type BuiltInThemeId = (typeof BUILT_IN_THEME_IDS)[number];
-export type MobileThemeId = (typeof MOBILE_THEME_IDS)[number];
 export type ThemeAppearance = "light" | "dark";
 
 const THEME_COLOR_ROLES = [
@@ -72,22 +64,8 @@ const THEME_COLOR_ROLES = [
   "terminalScrollbarHover",
 ] as const;
 
-export type ThemeColorRole = (typeof THEME_COLOR_ROLES)[number];
+type ThemeColorRole = (typeof THEME_COLOR_ROLES)[number];
 export type ThemeColors = Readonly<Record<ThemeColorRole, string>>;
-export type ThemeVariants = Readonly<Partial<Record<ThemeAppearance, ThemeColors>>>;
-export type ThemeDefinition = Readonly<{
-  id: string;
-  label: string;
-  appearance: ThemeAppearance;
-  colors: ThemeColors;
-  variants?: ThemeVariants;
-  collection?: Readonly<{ id: string; label: string }>;
-  sidebarArtwork?: boolean;
-  managed?: boolean;
-  /** Custom styles for web and desktop. */
-  css?: string;
-}>;
-
 export const HOBOTNICA_LIGHT_THEME_COLORS: ThemeColors = {
   searchMatchBackground: "#ffde8b",
   searchMatchForeground: "#21180a",

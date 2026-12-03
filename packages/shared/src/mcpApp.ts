@@ -5,7 +5,7 @@ export const MCP_APP_RESOURCE_SCHEME = "ui://";
 export const MCP_TOOL_EXPOSURE_HEADER = "hobotnica-tool-exposure";
 export const MCP_APP_OUTPUT_KEY = "t3McpApp";
 /** Frame URL query parameter carrying the host's color scheme before `ui/initialize`. */
-export const MCP_APP_COLOR_SCHEME_PARAM = "t3-color-scheme";
+const MCP_APP_COLOR_SCHEME_PARAM = "t3-color-scheme";
 export const MCP_APP_MAX_HTML_BYTES = 5 * 1024 * 1024;
 const MAX_DOMAINS = 32;
 const MAX_DOMAIN_LENGTH = 256;
@@ -52,7 +52,7 @@ function readDomains(value: unknown): ReadonlyArray<string> | undefined {
   return domains.length === 0 ? undefined : domains;
 }
 
-export function readMcpAppCsp(value: unknown): McpAppCsp | undefined {
+function readMcpAppCsp(value: unknown): McpAppCsp | undefined {
   if (!Predicate.isObject(value)) return undefined;
   const csp: {
     connectDomains?: ReadonlyArray<string>;
@@ -119,18 +119,6 @@ export function readMcpAppReference(value: unknown): McpAppReference | undefined
   };
 }
 
-/** Reads a tool's `_meta.ui.resourceUri`, or the deprecated flat `ui/resourceUri`. */
-export function mcpAppToolResourceUri(meta: unknown): string | undefined {
-  if (!Predicate.isObject(meta)) return undefined;
-  const uri =
-    (Predicate.isObject(meta.ui) ? meta.ui.resourceUri : undefined) ?? meta["ui/resourceUri"];
-  return typeof uri === "string" &&
-    uri.length <= MAX_RESOURCE_URI_LENGTH &&
-    uri.startsWith(MCP_APP_RESOURCE_SCHEME)
-    ? uri
-    : undefined;
-}
-
 const claudeMcpToolNamePart = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
 
 /** Claude Code's `mcp__<server>__` prefix; it also collapses and trims `_` in `claude.ai ` connector names. */
@@ -142,50 +130,6 @@ export function claudeMcpToolPrefix(server: string): string {
 /** Claude Code names MCP tools `mcp__<server>__<tool>`, replacing characters outside `[a-zA-Z0-9_-]`. */
 export function claudeMcpToolName(server: string, tool: string): string {
   return `${claudeMcpToolPrefix(server)}${claudeMcpToolNamePart(tool)}`;
-}
-
-export function mcpAppToolCallableByApp(meta: unknown): boolean {
-  const visibility =
-    Predicate.isObject(meta) && Predicate.isObject(meta.ui) ? meta.ui.visibility : undefined;
-  return !Array.isArray(visibility) || visibility.includes("app");
-}
-
-/** Block undeclared origins, including self, which would expose T3's API. */
-export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string {
-  const resources = csp?.resourceDomains?.join(" ") ?? "";
-  const list = (domains: ReadonlyArray<string> | undefined, fallback: string) =>
-    domains === undefined || domains.length === 0 ? fallback : domains.join(" ");
-  return [
-    "default-src 'none'",
-    `script-src 'unsafe-inline' ${resources}`.trim(),
-    `style-src 'unsafe-inline' ${resources}`.trim(),
-    `img-src data: blob: ${resources}`.trim(),
-    `font-src data: ${resources}`.trim(),
-    `media-src data: blob: ${resources}`.trim(),
-    `connect-src ${list(csp?.connectDomains, "'none'")}`,
-    // A blob: frame holds HTML the app already has and inherits its opaque
-    // origin, sandbox and policy. Apps whose own embed can't load from an
-    // opaque origin fall back to one.
-    `frame-src blob: ${csp?.frameDomains?.join(" ") ?? ""}`.trim(),
-    "object-src 'none'",
-    `base-uri ${list(csp?.baseUriDomains, "'none'")}`,
-    "form-action 'none'",
-  ].join("; ");
-}
-
-const escapeAttribute = (value: string) =>
-  value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-
-/** The route's sandbox header keeps origins opaque; the document CSP can only tighten it. */
-export function injectMcpAppCsp(html: string, csp: McpAppCsp | undefined): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(
-    mcpAppContentSecurityPolicy(csp),
-  )}">`;
-  // Insert after the doctype to preserve standards mode; the parser moves it into the head.
-  const doctype = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(html);
-  return doctype
-    ? `${doctype[0]}${meta}${html.slice(doctype[0].length)}`
-    : `<!doctype html>${meta}${html}`;
 }
 
 /** Opaque origins require authenticating bridge messages by parent window. */

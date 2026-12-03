@@ -2,17 +2,12 @@ import * as NodeVM from "node:vm";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
-  injectMcpAppCsp,
   injectMcpAppDocumentBootstrap,
   injectMcpAppThemeBootstrap,
   injectMcpAppCookieBootstrap,
-  MCP_APP_COLOR_SCHEME_PARAM,
-  mcpAppContentSecurityPolicy,
-  mcpAppToolCallableByApp,
-  mcpAppToolResourceUri,
-  readMcpAppCsp,
   readMcpAppReference,
 } from "./mcpApp.ts";
+import { injectMcpAppCsp, mcpAppContentSecurityPolicy } from "./testing/mcpApp.ts";
 
 describe("mcpAppContentSecurityPolicy", () => {
   it("blocks the network and T3's own origin when the app declares nothing", () => {
@@ -178,59 +173,45 @@ describe("injectMcpAppThemeBootstrap", () => {
       });
       return head.find((element) => element.name === "color-scheme")?.content ?? "normal";
     };
-    expect(initialScheme(`?a=1&${MCP_APP_COLOR_SCHEME_PARAM}=dark`)).toBe("dark");
-    expect(initialScheme(`?${MCP_APP_COLOR_SCHEME_PARAM}=light`)).toBe("light");
-    expect(initialScheme(`?${MCP_APP_COLOR_SCHEME_PARAM}=normal`)).toBe("normal");
+    expect(initialScheme("?a=1&t3-color-scheme=dark")).toBe("dark");
+    expect(initialScheme("?t3-color-scheme=light")).toBe("light");
+    expect(initialScheme("?t3-color-scheme=normal")).toBe("normal");
     expect(initialScheme("")).toBe("normal");
   });
 });
 
-describe("readMcpAppCsp", () => {
-  it("drops entries that could widen or break the policy", () => {
-    expect(
-      readMcpAppCsp({
-        connectDomains: [
-          "https://ok.test",
-          "*",
-          "'self'",
-          "https://evil.test; script-src *",
-          "http://localhost:3000",
-          "javascript:alert(1)",
-        ],
-        resourceDomains: "https://not-an-array.test",
-      }),
-    ).toEqual({ connectDomains: ["https://ok.test", "http://localhost:3000"] });
-    expect(readMcpAppCsp({ connectDomains: ["*"] })).toBeUndefined();
-  });
-});
-
 describe("readMcpAppReference", () => {
+  const reference = {
+    attachmentId: "thread-1-abc-html",
+    server: "weather",
+    tool: "get_weather",
+    resourceUri: "ui://weather/dashboard",
+  };
+
   it("requires a ui:// resource and the owning server and tool", () => {
-    const reference = {
-      attachmentId: "thread-1-abc-html",
-      server: "weather",
-      tool: "get_weather",
-      resourceUri: "ui://weather/dashboard",
-    };
     expect(readMcpAppReference(reference)).toEqual(reference);
     expect(readMcpAppReference({ ...reference, resourceUri: "https://x.test" })).toBeUndefined();
     expect(readMcpAppReference({ ...reference, server: "" })).toBeUndefined();
   });
-});
 
-describe("tool metadata", () => {
-  it("reads the resource URI from either spelling and honors app visibility", () => {
-    const uri = "ui://weather/card.html";
-    expect(mcpAppToolResourceUri({ ui: { resourceUri: uri } })).toBe(uri);
+  it("drops CSP entries that could widen or break a policy", () => {
+    const csp = {
+      connectDomains: [
+        "https://ok.test",
+        "*",
+        "'self'",
+        "https://evil.test; script-src *",
+        "http://localhost:3000",
+        "javascript:alert(1)",
+      ],
+      resourceDomains: "https://not-an-array.test",
+    };
+    expect(readMcpAppReference({ ...reference, csp })?.csp).toEqual({
+      connectDomains: ["https://ok.test", "http://localhost:3000"],
+    });
     expect(
-      mcpAppToolResourceUri({ ui: { visibility: ["model", "app"] }, "ui/resourceUri": uri }),
-    ).toBe(uri);
-    expect(
-      mcpAppToolResourceUri({ ui: { resourceUri: "https://weather/card.html" } }),
+      readMcpAppReference({ ...reference, csp: { connectDomains: ["*"] } })?.csp,
     ).toBeUndefined();
-    expect(mcpAppToolCallableByApp(undefined)).toBe(true);
-    expect(mcpAppToolCallableByApp({ ui: { visibility: ["model"] } })).toBe(false);
-    expect(mcpAppToolCallableByApp({ ui: { visibility: ["model", "app"] } })).toBe(true);
   });
 });
 

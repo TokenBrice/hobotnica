@@ -1,4 +1,3 @@
-import type { ModelPreferences } from "@hobotnica/contracts/settings";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
@@ -145,7 +144,7 @@ export function resolveSourceControlWriterModelSelection(
     : settings.textGenerationModelSelection;
 }
 
-export interface PersistedServerObservabilitySettings {
+interface PersistedServerObservabilitySettings {
   readonly otlpTracesUrl: string | undefined;
   readonly otlpMetricsUrl: string | undefined;
   readonly otlpLogsUrl: string | undefined;
@@ -637,39 +636,4 @@ export function applyServerSettingsPatch(
     ...nextWithReplacements,
     textGenerationModelSelection: createModelSelection(instanceId, model, options),
   };
-}
-
-export function resolveModelPreferences(
-  settings: Pick<ServerSettings, "favorites" | "providerModelPreferences">,
-  legacy: Partial<ModelPreferences> = {},
-): ModelPreferences {
-  return {
-    favorites: settings.favorites ?? legacy.favorites ?? [],
-    providerModelPreferences:
-      settings.providerModelPreferences ?? legacy.providerModelPreferences ?? {},
-  };
-}
-
-/** Empty legacy values do not claim ownership before another client can migrate its saved list. */
-export function modelPreferencesMigrationPatch(
-  settings: Pick<ServerSettings, "favorites" | "providerModelPreferences">,
-  legacy: Partial<ModelPreferences>,
-): ServerSettingsPatch | null {
-  const favorites =
-    settings.favorites === null && (legacy.favorites?.length ?? 0) > 0
-      ? legacy.favorites
-      : undefined;
-  const providerModelPreferences =
-    settings.providerModelPreferences === null &&
-    Object.keys(legacy.providerModelPreferences ?? {}).length > 0
-      ? legacy.providerModelPreferences
-      : undefined;
-  return favorites === undefined && providerModelPreferences === undefined
-    ? null
-    : {
-        migrateModelPreferences: {
-          ...(favorites === undefined ? {} : { favorites }),
-          ...(providerModelPreferences === undefined ? {} : { providerModelPreferences }),
-        },
-      };
 }

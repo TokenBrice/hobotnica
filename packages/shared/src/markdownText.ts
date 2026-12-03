@@ -10,7 +10,7 @@ import {
   UNFINISHED_DRIVE_PATH,
 } from "./markdownLinks.ts";
 import { isWindowsAbsolutePath } from "./path.ts";
-import { THREAD_LINK_PROTOCOL } from "./threadLinks.ts";
+import { THREAD_LINK_PROTOCOL } from "./mcpIdentity.ts";
 
 /**
  * A lean CommonMark + GFM reader for the server's chat-markdown consumers: thread find text, the

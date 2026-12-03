@@ -1,14 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@hobotnica/contracts";
+import { EnvironmentId, ThreadId } from "@hobotnica/contracts";
 
 import {
-  formatHostedThreadLink,
   formatThreadLink,
-  guessThreadLinkRef,
   hostedThreadLink,
   parseThreadLinkHref,
-  relabelThreadLinks,
-  replaceThreadLinks,
   threadLinkCandidates,
   threadLinkRefs,
 } from "./threadLinks.ts";
@@ -19,11 +15,6 @@ const ref = (environmentId: string, threadId = "chat-1") => ({
 });
 const v1 = (threadId: string) => ({ environmentId: null, threadId: ThreadId.make(threadId) });
 const local = EnvironmentId.make("local");
-const titlesIn =
-  (titles: Record<string, Record<string, string>>) =>
-  ({ environmentId, threadId }: ScopedThreadRef) =>
-    titles[environmentId]?.[threadId];
-
 describe("thread link destinations", () => {
   it("names a v1 link's thread in the message's environment, as written and then decoded", () => {
     expect(threadLinkCandidates(v1("provider%3A1"), local)).toEqual([
@@ -32,30 +23,9 @@ describe("thread link destinations", () => {
     ]);
   });
 
-  it("opens the unique matching chat in another environment for a v1 link", () => {
-    const destination = ref("remote");
-    expect(guessThreadLinkRef(v1("chat-1"), [ref("local", "other-chat"), destination])).toEqual(
-      destination,
-    );
-  });
-
   it("opens a v2 link only in its own environment", () => {
     const there = ref("there", "a%3A1");
     expect(threadLinkCandidates(there, local)).toEqual([there, ref("there", "a:1")]);
-    expect(guessThreadLinkRef(there, [ref("elsewhere", "a%3A1"), ref("elsewhere", "a:1")])).toBe(
-      null,
-    );
-  });
-
-  it("leaves ambiguous or missing destinations unresolved", () => {
-    const link = v1("provider%3A1");
-    const literal = ref("remote", "provider%3A1");
-    const decoded = ref("remote", "provider:1");
-    expect(
-      guessThreadLinkRef(link, [literal, ref("other-remote", literal.threadId), decoded]),
-    ).toBeNull();
-    expect(guessThreadLinkRef(link, [decoded, ref("other-remote", decoded.threadId)])).toBeNull();
-    expect(guessThreadLinkRef(link, [ref("remote", "other-chat")])).toBeNull();
   });
 });
 
@@ -79,46 +49,7 @@ describe("thread links", () => {
     expect(parseThreadLinkHref("hobotnica-thread://v2//chat-1")).toBeNull();
   });
 
-  it("resolves a percent-encoded id when the id as written names no thread", () => {
-    const title = titlesIn({ local: { "thread:project:1": "Decoded", "provider%3A1": "Literal" } });
-    expect(
-      relabelThreadLinks(
-        "[a](hobotnica-thread://v1/thread%3Aproject%3A1) [b](hobotnica-thread://v1/provider%3A1)",
-        local,
-        title,
-      ),
-    ).toBe(
-      "[Decoded](hobotnica-thread://v1/thread:project:1) [Literal](hobotnica-thread://v1/provider%3A1)",
-    );
-    const untitled = titlesIn({ local: { "a%3A1": "", "a:1": "Other" } });
-    expect(relabelThreadLinks("[Kept](hobotnica-thread://v1/a%3A1)", local, untitled)).toBe(
-      "[Kept](hobotnica-thread://v1/a%3A1)",
-    );
-  });
-
-  it("titles a v2 link from its own environment and writes it with that title", () => {
-    const title = titlesIn({ local: { t1: "Here" }, there: { t1: "There" } });
-    expect(
-      relabelThreadLinks(
-        "<hobotnica-thread://v2/there/t1> and [old](hobotnica-thread://v2/local/t1)",
-        local,
-        title,
-      ),
-    ).toBe("[There](hobotnica-thread://v2/there/t1) and [Here](hobotnica-thread://v2/local/t1)");
-  });
-
-  it("reads an angle-bracketed destination as the labeled link, not an autolink", () => {
-    const title = titlesIn({ local: { t1: "Here" }, there: { t1: "There" } });
-    expect(
-      relabelThreadLinks(
-        "[old](<hobotnica-thread://v2/there/t1>) and [older](<hobotnica-thread://v2/local/t1>)",
-        local,
-        title,
-      ),
-    ).toBe("[There](hobotnica-thread://v2/there/t1) and [Here](hobotnica-thread://v2/local/t1)");
-    expect(
-      relabelThreadLinks("[Kept label](<hobotnica-thread://v2/local/t1>)", local, () => undefined),
-    ).toBe("Kept label");
+  it("reads angle-bracketed destinations", () => {
     expect(threadLinkRefs("[a](<hobotnica-thread://v2/there/t2>)", local)).toEqual([
       ref("there", "t2"),
     ]);
@@ -127,58 +58,28 @@ describe("thread links", () => {
       const link = formatThreadLink(thread, "Original");
       expect(link).toBe(`[Original](<hobotnica-thread://v2/there/${threadId}>)`);
       expect(threadLinkRefs(link, local)).toEqual([thread]);
-      expect(relabelThreadLinks(link, local, () => "Renamed")).toBe(
-        `[Renamed](<hobotnica-thread://v2/there/${threadId}>)`,
-      );
-      expect(relabelThreadLinks(link, local, () => undefined)).toBe("Original");
     }
-  });
-
-  it("turns a v2 link it cannot resolve into plain text, never the raw link", () => {
-    expect(
-      relabelThreadLinks(
-        "<hobotnica-thread://v2/there/t1>, <hobotnica-thread://v2/local/t1>, [Old title](hobotnica-thread://v2/there/t1)",
-        local,
-        () => undefined,
-      ),
-    ).toBe("Thread on another machine, Thread no longer available, Old title");
-    expect(relabelThreadLinks("[Old](hobotnica-thread://v1/t1)", local, () => undefined)).toBe(
-      "[Old](hobotnica-thread://v1/t1)",
-    );
   });
 
   it("leaves links inside code spans and fences as written", () => {
     const markdown = [
-      "Live [old](hobotnica-thread://v1/t1), literal `[old](hobotnica-thread://v1/t1)`.",
+      "Live [old](hobotnica-thread://v1/t1), literal `[old](hobotnica-thread://v1/in-code)`.",
       "```md",
-      "<hobotnica-thread://v2/local/t1>",
+      "<hobotnica-thread://v2/local/in-fence>",
       "```",
-      "After <hobotnica-thread://v2/local/t1>",
+      "After <hobotnica-thread://v2/other/t2>",
     ].join("\n");
-    expect(relabelThreadLinks(markdown, local, () => "New")).toBe(
-      [
-        "Live [New](hobotnica-thread://v1/t1), literal `[old](hobotnica-thread://v1/t1)`.",
-        "```md",
-        "<hobotnica-thread://v2/local/t1>",
-        "```",
-        "After [New](hobotnica-thread://v2/local/t1)",
-      ].join("\n"),
-    );
+    expect(threadLinkRefs(markdown, local)).toEqual([ref("local", "t1"), ref("other", "t2")]);
     const nested = [
       "> > ```md",
-      ">> <hobotnica-thread://v2/local/t1>",
+      ">> <hobotnica-thread://v2/local/in-fence>",
       ">>```",
       "> > <hobotnica-thread://v2/local/t1>",
     ];
-    expect(relabelThreadLinks(nested.join("\n"), local, () => "New")).toBe(
-      [...nested.slice(0, 3), "> > [New](hobotnica-thread://v2/local/t1)"].join("\n"),
-    );
-    const labels: Array<string | undefined> = [];
-    const separated = "[Label\u2028> > example](hobotnica-thread://v1/t1)";
-    expect(replaceThreadLinks(separated, (_link, label) => void labels.push(label))).toBe(
-      separated,
-    );
-    expect(labels).toEqual(["Label\u2028> > example"]);
+    expect(threadLinkRefs(nested.join("\n"), local)).toEqual([ref("local", "t1")]);
+    expect(threadLinkRefs("[Label\u2028> > example](hobotnica-thread://v1/t1)", local)).toEqual([
+      ref("local", "t1"),
+    ]);
     for (const escaped of [
       "\\``<hobotnica-thread://v2/env-1/t1>`",
       "\\```<hobotnica-thread://v2/env-1/t1>``",
@@ -230,9 +131,6 @@ describe("thread links", () => {
     ]) {
       const joined = markdown.join("\n");
       expect(threadLinkRefs(joined, local)).toEqual([ref("env-1", "t1")]);
-      expect(relabelThreadLinks(joined, local, () => "New")).toBe(
-        joined.replace("<hobotnica-thread://v2/env-1/t1>", "[New](hobotnica-thread://v2/env-1/t1)"),
-      );
     }
   });
 
@@ -244,7 +142,6 @@ describe("thread links", () => {
     ]) {
       const source = [...markdown, "<hobotnica-thread://v2/local/t1> end`"].join("\n");
       expect(threadLinkRefs(source, local)).toEqual([]);
-      expect(relabelThreadLinks(source, local, () => "New")).toBe(source);
     }
   });
 
@@ -317,68 +214,44 @@ describe("hosted thread links", () => {
     expect(parseThreadLinkHref("https://evil.test/threads/env-1/thread-1")).toBeNull();
   });
 
-  it("writes a copied link a reader can follow, labeled when it has a title", () => {
-    expect(formatHostedThreadLink(ref("e", "t1"), "Fix [ci]")).toBe(
-      "[Fix ci](https://app.hobotnica.local/threads/e/t1)",
-    );
-    expect(formatHostedThreadLink(ref("e", "t1"), " ")).toBe(
-      "https://app.hobotnica.local/threads/e/t1",
-    );
-  });
-
-  it("titles hosted links in every Markdown form and writes them as v2 links", () => {
-    const title = titlesIn({ there: { t1: "There" } });
-    expect(
-      relabelThreadLinks(
-        [
-          "See https://app.hobotnica.local/threads/there/t1.",
-          "[old](https://app.hobotnica.local/threads/there/t1)",
-          "<https://app.hobotnica.local/threads/there/t1>",
-          "`https://app.hobotnica.local/threads/there/t1`",
-          "https://app.hobotnica.local/threads/there/t1?prompt=go",
-        ].join("\n"),
-        local,
-        title,
-      ),
-    ).toBe(
-      [
-        "See [There](hobotnica-thread://v2/there/t1).",
-        "[There](hobotnica-thread://v2/there/t1)",
-        "[There](hobotnica-thread://v2/there/t1)",
-        "`https://app.hobotnica.local/threads/there/t1`",
-        "https://app.hobotnica.local/threads/there/t1?prompt=go",
-      ].join("\n"),
-    );
-    expect(
-      relabelThreadLinks("https://app.hobotnica.local/threads/there/t1", local, () => undefined),
-    ).toBe("Thread on another machine");
-    expect(threadLinkRefs("Open https://app.hobotnica.local/threads/there/t%3A1", local)).toEqual([
-      ref("there", "t:1"),
+  it("reads hosted links in every Markdown form outside code", () => {
+    const base = "https://app.hobotnica.local/threads/there";
+    const markdown = [
+      `See ${base}/t1.`,
+      `[old](${base}/t2)`,
+      `<${base}/t3>`,
+      `\`${base}/literal\``,
+      `${base}/with-query?prompt=go`,
+    ].join("\n");
+    expect(threadLinkRefs(markdown, local)).toEqual([
+      ref("there", "t1"),
+      ref("there", "t2"),
+      ref("there", "t3"),
     ]);
+    expect(threadLinkRefs(`Open ${base}/t%3A1`, local)).toEqual([ref("there", "t:1")]);
   });
 
   it("leaves a hosted link that is part of another link as written", () => {
     const hosted = "https://app.hobotnica.local/threads/there/t1";
-    const relabeled = "[There](hobotnica-thread://v2/there/t1)";
-    const title = titlesIn({ there: { t1: "There" } });
-    for (const [markdown, expected] of [
-      [`https://example.com/?next=${hosted}`],
-      [`[Example](https://example.com/?next=${hosted})`],
-      [`[ ${hosted} ](https://example.com)`],
-      [`[${hosted}](<https://example.com/a b> "Title")`],
-      [`[a](https://example.com/x_(y)) ${hosted}`, `[a](https://example.com/x_(y)) ${relabeled}`],
-      [`(${hosted}) **${hosted}**`, `(${relabeled}) **${relabeled}**`],
-      [`[[[ [old](${hosted})`, `[[[ ${relabeled}`],
-      [`\\\\[old](${hosted})`, `\\\\${relabeled}`],
-      [`\\\\\\\\[old](${hosted})`, `\\\\\\\\${relabeled}`],
-      [`\\[old](${hosted})`, `\\[old](${relabeled})`],
-      [`\\[ ${hosted} ](https://example.com)`, `\\[ ${relabeled} ](https://example.com)`],
-      ["\\[old](hobotnica-thread://v2/there/t1) \\<hobotnica-thread://v2/there/t1>"],
-    ] as const) {
-      expect(relabelThreadLinks(markdown, local, title)).toBe(expected ?? markdown);
-      expect(threadLinkRefs(markdown, local)).toEqual(
-        expected === undefined ? [] : [ref("there", "t1")],
-      );
+    for (const text of [
+      `https://example.com/?next=${hosted}`,
+      `[Example](https://example.com/?next=${hosted})`,
+      `[ ${hosted} ](https://example.com)`,
+      `[${hosted}](<https://example.com/a b> "Title")`,
+      "\\[old](hobotnica-thread://v2/there/t1) \\<hobotnica-thread://v2/there/t1>",
+    ]) {
+      expect(threadLinkRefs(text, local), text).toEqual([]);
+    }
+    for (const text of [
+      `[a](https://example.com/x_(y)) ${hosted}`,
+      `(${hosted}) **${hosted}**`,
+      `[[[ [old](${hosted})`,
+      `\\\\[old](${hosted})`,
+      `\\\\\\\\[old](${hosted})`,
+      `\\[old](${hosted})`,
+      `\\[ ${hosted} ](https://example.com)`,
+    ]) {
+      expect(threadLinkRefs(text, local), text).toEqual([ref("there", "t1")]);
     }
   });
 });

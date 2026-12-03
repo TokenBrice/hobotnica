@@ -4,14 +4,7 @@ import {
   MCP_SERVER_ALIASES,
 } from "./mcpIdentity.ts";
 
-export type HobotnicaMcpToolLogo = "hobotnica";
-
-export interface HobotnicaMcpToolPresentation {
-  readonly displayName: string;
-  readonly logo: HobotnicaMcpToolLogo;
-}
-
-export type HobotnicaMcpToolSummaryAction =
+type HobotnicaMcpToolSummaryAction =
   | "capabilities"
   | "delegate"
   | "task-status"
@@ -86,7 +79,7 @@ export type HobotnicaMcpToolSummaryAction =
   | "send-to-user"
   | "tool-search";
 
-export interface HobotnicaMcpToolDefinition {
+interface HobotnicaMcpToolDefinition {
   readonly displayName: string;
   readonly labels: readonly [action: string, running: string, completed: string, detail: string];
   readonly icon: "hobotnica" | "browser" | "pull-request";
@@ -443,10 +436,6 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
   tool_search: tool(["Search", "Searching", "Searched", "Hobotnica tools"], "tool-search"),
 };
 
-export const HOBOTNICA_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(
-  Object.keys(HOBOTNICA_MCP_TOOLS),
-);
-
 function isKnownPresentationTool(candidate: string): boolean {
   return (
     KNOWN_HOBOTNICA_TOOLS.has(candidate) ||
@@ -553,31 +542,4 @@ export function resolveHobotnicaMcpToolDefinition(
   return actionTool !== undefined && Object.hasOwn(HOBOTNICA_MCP_TOOLS, actionTool)
     ? HOBOTNICA_MCP_TOOLS[actionTool]!
     : HOBOTNICA_MCP_TOOLS[name]!;
-}
-
-/** Tools whose summary depends on which fields a call sets. */
-const ACTION_SUMMARIES: Readonly<
-  Record<string, (input: SummaryInput) => HobotnicaMcpToolSummaryAction | undefined>
-> = {
-  hobotnica_thread_configure: ({ modelSelection }) =>
-    modelSelection === undefined ? "thread-configuration" : "thread-configure",
-};
-
-export function resolveHobotnicaMcpSummaryAction(
-  toolName: string | null | undefined,
-  input: unknown,
-): HobotnicaMcpToolSummaryAction | null {
-  const definition = resolveHobotnicaMcpToolDefinition(toolName, input);
-  if (definition === null) return null;
-  const summarize = ACTION_SUMMARIES[resolveHobotnicaMcpToolName(toolName!) ?? ""];
-  const fields = asSummaryInput(input);
-  return (fields && summarize?.(fields)) ?? definition.summaryAction;
-}
-
-export function resolveHobotnicaMcpToolPresentation(
-  toolName: string | null | undefined,
-  input?: unknown,
-): HobotnicaMcpToolPresentation | null {
-  const definition = resolveHobotnicaMcpToolDefinition(toolName, input);
-  return definition === null ? null : { displayName: definition.displayName, logo: "hobotnica" };
 }

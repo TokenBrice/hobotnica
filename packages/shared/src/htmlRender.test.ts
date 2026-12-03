@@ -7,25 +7,16 @@ import * as Path from "effect/Path";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
-  BOARD_READY_METHOD,
-  BOARD_SELECTION_CHANGED_METHOD,
-  BOARD_SET_SELECTION_METHOD,
   FILE_PREVIEW_SCROLL_SCRIPT,
-  HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
-  filePreviewRestoreScrollMessage,
-  htmlRenderFileName,
-  htmlRenderShortcutsMessage,
   htmlRenderThemeFragment,
-  htmlRenderThemeMessage,
   injectHtmlRenderBootstrap,
-  isFilePreviewScrollRestored,
-  readFilePreviewScroll,
-  readHtmlRenderImageRequest,
-  readHtmlRenderKeyDown,
-  readHtmlRenderLinkRequest,
 } from "./htmlRender.ts";
 import { MCP_APP_DOCUMENT_MESSAGE } from "./mcpApp.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
+
+const BOARD_READY_METHOD = "hobotnica/notifications/board-ready";
+const BOARD_SELECTION_CHANGED_METHOD = "hobotnica/notifications/board-selection-changed";
+const BOARD_SET_SELECTION_METHOD = "hobotnica/notifications/board-set-selection";
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
 
@@ -90,15 +81,6 @@ function runBoard(choices: ReturnType<typeof makeChoice>[] = []) {
   };
 }
 
-describe("htmlRenderFileName", () => {
-  it("never ends on half of an emoji at the length limit", () => {
-    const fits = "a".repeat(118);
-    const crosses = "a".repeat(119);
-    expect(htmlRenderFileName(`${fits}🚀 report`)).toBe(`${fits}🚀.html`);
-    expect(htmlRenderFileName(`${crosses}🚀 report`)).toBe(`${crosses}.html`);
-  });
-});
-
 describe("injectHtmlRenderBootstrap", () => {
   it("puts the theme ahead of the page's own head content", () => {
     const html =
@@ -136,7 +118,7 @@ describe("injectHtmlRenderBootstrap", () => {
     { styleId: "hobotnica-theme", fragment: "hobotnica", shortcuts: "t3" },
   ])("applies the $fragment theme and accepts $shortcuts shortcut settings", (input) => {
     const theme = { appearance: "light" as const, variables: { "--background": "#fff" } };
-    const canonicalHash = htmlRenderThemeFragment(theme) + HTML_RENDER_CONTAIN_SCROLL_FRAGMENT;
+    const canonicalHash = htmlRenderThemeFragment(theme) + "&hobotnica-contain-scroll";
     expect(canonicalHash).toMatch(/^#hobotnica-theme=.+&hobotnica-contain-scroll$/);
     const hash =
       input.fragment === "t3" ? canonicalHash.replaceAll("hobotnica-", "t3-") : canonicalHash;
@@ -168,37 +150,37 @@ describe("injectHtmlRenderBootstrap", () => {
     expect(Element.prototype.scrollIntoView).not.toBe(scrollIntoView);
 
     const shortcut = { key: "k", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false };
-    const message = htmlRenderShortcutsMessage([shortcut], []);
-    expect(message.method).toBe("hobotnica/notifications/shortcuts");
     const receive = (data: unknown, source = parent) => {
       for (const [type, listener] of addEventListener.mock.calls) {
         if (type === "message") listener({ data, source });
       }
     };
     const fonts = '"Hobotnica Sans", system-ui, sans-serif';
-    const themeChanged = htmlRenderThemeMessage({
-      appearance: "dark",
-      variables: {
-        "--font-sans": fonts,
-        "--font-mono": "'SF Mono', monospace",
-        "--background": "#a0b1c2",
-        "--foreground": "rgb(1, 2, 3)",
-        "--accent": "rgba(1, 2, 3, 0.5)",
-        "--info": "hsl(240deg 30% 50%)",
-        "--radius": "0.5rem",
-        "--border-width": "1px",
-        "--url": "url(https://invalid.test/a)",
-        "--escaped-url": String.raw`u\72l(https://invalid.test/a)`,
-        "--comment-url": "u/**/rl(https://invalid.test/a)",
-        "--spaced-url": "URL \t(https://invalid.test/a)",
-        "--image-set-url": 'image-set("https://invalid.test/a")',
-      },
-    });
+    const variables = {
+      "--font-sans": fonts,
+      "--font-mono": "'SF Mono', monospace",
+      "--background": "#a0b1c2",
+      "--foreground": "rgb(1, 2, 3)",
+      "--accent": "rgba(1, 2, 3, 0.5)",
+      "--info": "hsl(240deg 30% 50%)",
+      "--radius": "0.5rem",
+      "--border-width": "1px",
+      "--url": "url(https://invalid.test/a)",
+      "--escaped-url": String.raw`u\72l(https://invalid.test/a)`,
+      "--comment-url": "u/**/rl(https://invalid.test/a)",
+      "--spaced-url": "URL \t(https://invalid.test/a)",
+      "--image-set-url": 'image-set("https://invalid.test/a")',
+    };
+    const themeChanged = {
+      jsonrpc: "2.0",
+      method: "ui/notifications/host-context-changed",
+      params: { theme: "dark", styles: { variables } },
+    };
     const initialStyle = style.textContent;
     receive(themeChanged, { postMessage: vi.fn() });
     expect(style.textContent).toBe(initialStyle);
     receive(themeChanged);
-    for (const [name, value] of Object.entries(themeChanged.params.styles.variables)) {
+    for (const [name, value] of Object.entries(variables)) {
       if (name.endsWith("url")) expect(style.textContent).not.toContain(name + ":");
       else expect(style.textContent).toContain(name + ":" + value + ";");
     }
@@ -206,6 +188,7 @@ describe("injectHtmlRenderBootstrap", () => {
       ...shortcut,
       isTrusted: true,
       code: "KeyK",
+      repeat: false,
       composedPath: () => [],
       getModifierState: () => false,
       preventDefault: vi.fn(),
@@ -215,7 +198,11 @@ describe("injectHtmlRenderBootstrap", () => {
         if (type === "keydown") listener(event);
       }
     };
-    const shortcutSettings = { ...message, method: `${input.shortcuts}/notifications/shortcuts` };
+    const shortcutSettings = {
+      jsonrpc: "2.0",
+      method: `${input.shortcuts}/notifications/shortcuts`,
+      params: { shortcuts: [shortcut], blocked: [] },
+    };
     receive(shortcutSettings, { postMessage: vi.fn() });
     press();
     expect(parent.postMessage).not.toHaveBeenCalled();
@@ -223,11 +210,12 @@ describe("injectHtmlRenderBootstrap", () => {
     press();
     expect(parent.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
+        jsonrpc: "2.0",
         method: `${input.fragment}/notifications/keydown`,
+        params: { ...shortcut, code: "KeyK", repeat: false },
       }),
       "*",
     );
-    expect(readHtmlRenderKeyDown(parent.postMessage.mock.calls[0]?.[0])).toMatchObject(shortcut);
   });
 
   it.each([
@@ -311,9 +299,6 @@ describe("injectHtmlRenderBootstrap", () => {
 
 describe("HTML render boards", () => {
   it("uses only the canonical JSON-RPC methods and activates lazily for custom boards", () => {
-    expect(BOARD_READY_METHOD).toBe("hobotnica/notifications/board-ready");
-    expect(BOARD_SELECTION_CHANGED_METHOD).toBe("hobotnica/notifications/board-selection-changed");
-    expect(BOARD_SET_SELECTION_METHOD).toBe("hobotnica/notifications/board-set-selection");
     const { board, emit, frames, mutated, postMessage } = runBoard();
     mutated();
     emit("DOMContentLoaded", {});
@@ -425,85 +410,6 @@ describe("HTML render boards", () => {
   });
 });
 
-describe("readHtmlRenderLinkRequest", () => {
-  it("accepts only http(s) URLs in an MCP Apps ui/open-link request", () => {
-    const link = (url: unknown, modifiers = {}) => ({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "ui/open-link",
-      params: { url, ...modifiers },
-    });
-    expect(readHtmlRenderLinkRequest(link("https://example.com/a"))).toEqual({
-      id: 1,
-      url: "https://example.com/a",
-      metaKey: false,
-      ctrlKey: false,
-    });
-    expect(
-      readHtmlRenderLinkRequest(link("https://example.com/a", { metaKey: true, ctrlKey: "yes" })),
-    ).toEqual({ id: 1, url: "https://example.com/a", metaKey: true, ctrlKey: false });
-    expect(readHtmlRenderLinkRequest(link("javascript:alert(1)"))).toBeUndefined();
-    expect(readHtmlRenderLinkRequest(link("file:///etc/passwd"))).toBeUndefined();
-    expect(
-      readHtmlRenderLinkRequest({
-        jsonrpc: "2.0",
-        method: "ui/open-link",
-        params: { url: "https://example.com" },
-      }),
-    ).toBeUndefined();
-    expect(
-      readHtmlRenderLinkRequest({ type: "t3-html-render-link", url: "https://example.com" }),
-    ).toBeUndefined();
-  });
-});
-
-describe("readHtmlRenderImageRequest", () => {
-  it.each(["hobotnica", "t3"])("accepts image URLs in a %s open-image notification", (prefix) => {
-    const image = (params: unknown) => ({
-      jsonrpc: "2.0",
-      method: `${prefix}/notifications/open-image`,
-      params,
-    });
-    expect(
-      readHtmlRenderImageRequest(image({ src: "data:image/png;base64,AA", name: " Chart " })),
-    ).toEqual({ images: [{ src: "data:image/png;base64,AA", name: "Chart" }], index: 0 });
-    expect(readHtmlRenderImageRequest(image({ src: "https://example.com/a.png" }))).toEqual({
-      images: [{ src: "https://example.com/a.png", name: "Image" }],
-      index: 0,
-    });
-    const boundaryImage = readHtmlRenderImageRequest(
-      image({ src: "https://example.com/a.png", name: "a".repeat(199) + "😀" }),
-    );
-    expect(boundaryImage?.images[0]?.name.isWellFormed()).toBe(true);
-    expect(boundaryImage?.images[0]?.name).toBe("a".repeat(199));
-    expect(readHtmlRenderImageRequest(image({ src: "javascript:alert(1)" }))).toBeUndefined();
-    expect(readHtmlRenderImageRequest(image({ src: "data:text/html,<p>" }))).toBeUndefined();
-    expect(readHtmlRenderImageRequest(image({ src: "blob:null/1" }))).toBeUndefined();
-  });
-
-  it("keeps the page's other images, dropping unsafe ones, around the clicked image", () => {
-    const b = { src: "https://example.com/b.png", name: "B" };
-    const params = {
-      ...b,
-      images: [{ src: "https://example.com/a.png", name: "A" }, { src: "blob:null/1" }, b, null],
-      index: 2,
-    };
-    const request = (overrides: object) =>
-      readHtmlRenderImageRequest({
-        jsonrpc: "2.0",
-        method: "hobotnica/notifications/open-image",
-        params: { ...params, ...overrides },
-      });
-    expect(request({})).toEqual({
-      images: [{ src: "https://example.com/a.png", name: "A" }, b],
-      index: 1,
-    });
-    // An index that does not point at the clicked image falls back to that image alone.
-    expect(request({ index: 0 })).toEqual({ images: [b], index: 0 });
-    expect(request({ index: -1 })).toEqual({ images: [b], index: 0 });
-  });
-});
-
 describe("file preview scroll bridge", () => {
   it.each(["hobotnica", "t3"])("reads %s scroll and restore messages", (prefix) => {
     const parent = { postMessage: vi.fn() };
@@ -538,14 +444,15 @@ describe("file preview scroll bridge", () => {
     );
 
     const scroll = { x: 10, y: 20 };
-    const restore = filePreviewRestoreScrollMessage(scroll);
-    expect(restore.method).toBe("hobotnica/file-preview/restore-scroll");
     addEventListener.mock.calls.find(([event]) => event === "message")?.[1]({
       source: parent,
-      data: { ...restore, method: `${prefix}/file-preview/restore-scroll` },
+      data: { jsonrpc: "2.0", method: `${prefix}/file-preview/restore-scroll`, params: scroll },
     });
     expect(scrollTo).toHaveBeenCalledWith({ left: 10, top: 20, behavior: "instant" });
-    expect(isFilePreviewScrollRestored(parent.postMessage.mock.calls[1]?.[0])).toBe(true);
+    expect(parent.postMessage).toHaveBeenLastCalledWith(
+      { jsonrpc: "2.0", method: `${prefix}/notifications/file-preview-scroll-restored` },
+      "*",
+    );
 
     // After restore, subsequent scroll notifications match the host's protocol prefix.
     triggerScroll();
@@ -556,13 +463,6 @@ describe("file preview scroll bridge", () => {
       }),
       "*",
     );
-    expect(
-      readFilePreviewScroll({
-        jsonrpc: "2.0",
-        method: `${prefix}/notifications/file-preview-scroll`,
-        params: scroll,
-      }),
-    ).toEqual(scroll);
   });
 });
 

@@ -173,10 +173,6 @@
       "types": "./src/composerContextReferences.ts",
       "import": "./src/composerContextReferences.ts"
     },
-    "./composerContextLegacy": {
-      "types": "./src/composerContextLegacy.ts",
-      "import": "./src/composerContextLegacy.ts"
-    },
     "./preview": {
       "types": "./src/preview.ts",
       "import": "./src/preview.ts"
@@ -228,6 +224,30 @@
     "./testing/symlinks": {
       "types": "./src/testing/symlinks.ts",
       "import": "./src/testing/symlinks.ts"
+    },
+    "./testing/assistantCitations": {
+      "types": "./src/testing/assistantCitations.ts",
+      "import": "./src/testing/assistantCitations.ts"
+    },
+    "./testing/git": {
+      "types": "./src/testing/git.ts",
+      "import": "./src/testing/git.ts"
+    },
+    "./testing/htmlRender": {
+      "types": "./src/testing/htmlRender.ts",
+      "import": "./src/testing/htmlRender.ts"
+    },
+    "./testing/mcpApp": {
+      "types": "./src/testing/mcpApp.ts",
+      "import": "./src/testing/mcpApp.ts"
+    },
+    "./testing/model": {
+      "types": "./src/testing/model.ts",
+      "import": "./src/testing/model.ts"
+    },
+    "./testing/orchestrationV2BoundedSnapshot": {
+      "types": "./src/testing/orchestrationV2BoundedSnapshot.ts",
+      "import": "./src/testing/orchestrationV2BoundedSnapshot.ts"
     },
     "./testing/vitestDefaults": {
       "types": "./src/testing/vitestDefaults.ts",
@@ -293,18 +313,6 @@
       "types": "./src/oauthCallback.ts",
       "import": "./src/oauthCallback.ts"
     },
-    "./codexArtifactTemplates": {
-      "types": "./src/codexArtifactTemplates.ts",
-      "import": "./src/codexArtifactTemplates.ts"
-    },
-    "./codexFileCitations": {
-      "types": "./src/codexFileCitations.ts",
-      "import": "./src/codexFileCitations.ts"
-    },
-    "./proposedPlanText": {
-      "types": "./src/proposedPlanText.ts",
-      "import": "./src/proposedPlanText.ts"
-    },
     "./generatedImageMarkdown": {
       "types": "./src/generatedImageMarkdown.ts",
       "import": "./src/generatedImageMarkdown.ts"
@@ -324,10 +332,6 @@
     "./markdownLinks": {
       "types": "./src/markdownLinks.ts",
       "import": "./src/markdownLinks.ts"
-    },
-    "./fileLinks": {
-      "types": "./src/fileLinks.ts",
-      "import": "./src/fileLinks.ts"
     },
     "./mcpApp": {
       "types": "./src/mcpApp.ts",

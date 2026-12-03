@@ -1,7 +1,5 @@
-import {
-  serializeAssistantCitation,
-  expandAssistantCitationsForProvider,
-} from "@hobotnica/shared/assistantCitations";
+import { expandAssistantCitationsForProvider } from "@hobotnica/shared/assistantCitations";
+import { serializeAssistantCitation } from "@hobotnica/shared/testing/assistantCitations";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";

@@ -17,16 +17,13 @@ import {
   type WorktreeCleanupRules,
 } from "@hobotnica/contracts";
 import { readCustomModelEntries } from "./model.ts";
-import { normalizeProjectPathForComparison } from "./path.ts";
 import { fallbackTextGenerationModelSelection } from "./serverSettings.ts";
 
-export type ProjectSettingSource = "environment" | "project" | ProjectFileName;
+type ProjectSettingSource = "environment" | "project" | ProjectFileName;
 
-export type ProjectSettingSources = Readonly<
-  Record<ProjectScopedServerSettingKey, ProjectSettingSource>
->;
+type ProjectSettingSources = Readonly<Record<ProjectScopedServerSettingKey, ProjectSettingSource>>;
 
-export interface ResolvedProjectSettings<Settings extends ServerSettings = ServerSettings> {
+interface ResolvedProjectSettings<Settings extends ServerSettings = ServerSettings> {
   readonly settings: Settings;
   readonly sources: ProjectSettingSources;
   readonly overrides: ProjectSettingsOverrides;
@@ -49,7 +46,7 @@ export function hasProjectSettingsOverrides(
 }
 
 /** Legacy aggregate fields apply only until folded into overrides, so stale values cannot undo later resets. */
-export interface LegacyProjectSettingsFields {
+interface LegacyProjectSettingsFields {
   readonly defaultModelSelection?: ModelSelection | null | undefined;
   readonly defaultThreadEnvMode?: ThreadEnvMode | null | undefined;
 }
@@ -183,43 +180,6 @@ function resolveProjectOverrides(
     if (fallback !== null) effective.textGenerationModelSelection = fallback;
   }
   return { settings: effective as ServerSettings, sources, overrides };
-}
-
-/** New name-only projects use their checkout until the first thread, even when the default is worktree. */
-export function resolveNewThreadEnvMode(input: {
-  readonly projectSettings: ResolvedProjectSettings<ResolvedServerSettings>;
-  readonly workspaceRoot: string | null;
-  readonly newProjectsRoot: string | null | undefined;
-  readonly projectHasThreads: boolean;
-}): ThreadEnvMode {
-  const configured = input.projectSettings.settings.defaultThreadEnvMode;
-  if (
-    configured === "local" ||
-    input.projectHasThreads ||
-    input.projectSettings.sources.defaultThreadEnvMode !== "environment" ||
-    input.workspaceRoot === null ||
-    input.newProjectsRoot == null
-  ) {
-    return configured;
-  }
-  const root = normalizeProjectPathForComparison(input.newProjectsRoot);
-  const folder = normalizeProjectPathForComparison(input.workspaceRoot);
-  const separator = root.includes("\\") ? "\\" : "/";
-  const prefix = root.endsWith(separator) ? root : `${root}${separator}`;
-  const isNewProjectFolder =
-    folder.startsWith(prefix) &&
-    folder.length > prefix.length &&
-    !folder.slice(prefix.length).includes(separator);
-  return isNewProjectFolder ? "local" : configured;
-}
-
-/** Worktree mode needs a repository: the project folder, or a folder the project tracks. */
-export function resolveSendEnvMode(input: {
-  readonly requestedEnvMode: ThreadEnvMode;
-  readonly isGitRepo: boolean;
-  readonly tracksGitRepositories?: boolean;
-}): ThreadEnvMode {
-  return input.isGitRepo || input.tracksGitRepositories === true ? input.requestedEnvMode : "local";
 }
 
 export function clearProjectSettingsOverrides(

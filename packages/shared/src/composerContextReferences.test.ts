@@ -7,29 +7,20 @@ import {
 } from "@hobotnica/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { serializeAssistantCitation } from "./assistantCitations.ts";
+import { serializeAssistantCitation } from "./testing/assistantCitations.ts";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+  isAttachmentOnlyBootstrapPrompt,
   collectComposerContextReferences,
-  formatComposerContextHref,
-  isImageReferencesOnly,
   parseComposerContextHref,
   projectComposerContextForProvider,
-  restoreAttachmentOnlyBootstrapPrompt,
-  stripAttachmentOnlyBootstrapPrompt,
-  threadContextRecord,
-  threadContextsOutsideEnvironment,
-  threadLinkContextReferences,
-  toComposerContextId,
-  toKindScopedComposerContextId,
 } from "./composerContextReferences.ts";
 
 const ctx = (value: string) => value as ComposerContextId;
 
 describe("href codec", () => {
-  it("round-trips kind and id", () => {
-    const href = formatComposerContextHref("review-comment", ctx("ctx_1"));
-    expect(href).toBe("t3-context://v1/review-comment/ctx_1");
+  it("parses a kind and id", () => {
+    const href = "t3-context://v1/review-comment/ctx_1";
     expect(parseComposerContextHref(href)).toEqual({ kind: "review-comment", contextId: "ctx_1" });
   });
 
@@ -109,48 +100,16 @@ describe("labels and reference links", () => {
       collectComposerContextReferences(`\`\`\`md\nfoo() ${live}`).map((o) => o.contextId),
     ).toEqual(["live"]);
   });
-
-  it("recognizes a prompt made only of image references", () => {
-    const image = "![a.png](t3-context://v1/image/ctx_1)";
-    const file = "[notes.md](t3-context://v1/file/ctx_3)";
-    expect(isImageReferencesOnly(image)).toBe(true);
-    expect(isImageReferencesOnly(` ${image}\n![b.png](t3-context://v1/image/ctx_2) `)).toBe(true);
-    expect(isImageReferencesOnly(`${image} what is this?`)).toBe(false);
-    expect(isImageReferencesOnly(file)).toBe(false);
-    expect(isImageReferencesOnly(`${image} ${file}`)).toBe(false);
-    expect(isImageReferencesOnly("  ")).toBe(false);
-  });
 });
 
-describe("attachment-only bootstrap prompts", () => {
-  it.each(["", "Ultrathink:\n", "ultrathink: \n"])(
-    "removes only the placeholder while keeping effort (%j)",
-    (prefix) => {
-      expect(stripAttachmentOnlyBootstrapPrompt(prefix + ATTACHMENT_ONLY_BOOTSTRAP_PROMPT)).toBe(
-        prefix.trimEnd(),
-      );
-      const text = `${prefix}Explain ${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`;
-      expect(stripAttachmentOnlyBootstrapPrompt(text)).toBe(text);
-    },
-  );
-
-  it.each(["", " \n", "Ultrathink:", "Ultrathink: \n", "ultrathink:\n"])(
-    "restores the placeholder and canonical effort prefix for sending (%j)",
-    (text) => {
-      expect(restoreAttachmentOnlyBootstrapPrompt(text, false)).toBe(text);
-      expect(restoreAttachmentOnlyBootstrapPrompt(text, true)).toBe(
-        (text.trim() ? "Ultrathink:\n" : "") + ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-      );
-    },
-  );
-
-  it.each([
-    "Describe the file",
-    " Ultrathink:\nDescribe the file ",
-    ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-    `Ultrathink:\n${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`,
-  ])("keeps other text unchanged (%j)", (text) => {
-    expect(restoreAttachmentOnlyBootstrapPrompt(text, true)).toBe(text);
+describe("isAttachmentOnlyBootstrapPrompt", () => {
+  it("recognizes the placeholder with and without the effort prefix", () => {
+    for (const prefix of ["", "Ultrathink:\n", "ultrathink: \n"]) {
+      expect(isAttachmentOnlyBootstrapPrompt(prefix + ATTACHMENT_ONLY_BOOTSTRAP_PROMPT)).toBe(true);
+      expect(
+        isAttachmentOnlyBootstrapPrompt(`${prefix}Explain ${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`),
+      ).toBe(false);
+    }
   });
 });
 
@@ -486,208 +445,5 @@ describe("provider projection", () => {
         `${before}\n\n[File: example; ref=demo]\n\n<hobotnica_context version="1">\n<context kind="file" id="demo" unavailable="true"/>\n</hobotnica_context>`,
       );
     }
-  });
-});
-
-describe("threadContextsOutsideEnvironment", () => {
-  it("returns only referenced foreign threads, ignoring local and removed references", () => {
-    const local = {
-      version: 1 as const,
-      kind: "thread" as const,
-      contextId: ctx("thread_local"),
-      label: "Local thread",
-      environmentId: EnvironmentId.make("env-local"),
-      threadId: ThreadId.make("local"),
-      title: "Local thread",
-    };
-    const foreign = {
-      ...local,
-      contextId: ctx("thread_foreign"),
-      environmentId: EnvironmentId.make("env-foreign"),
-      threadId: ThreadId.make("foreign"),
-    };
-    const removed = {
-      ...foreign,
-      contextId: ctx("thread_removed"),
-      threadId: ThreadId.make("removed"),
-    };
-    const records = [local, foreign, removed];
-    const localReference = "[Local](t3-context://v1/thread/thread_local)";
-
-    expect(
-      threadContextsOutsideEnvironment({
-        text: `${localReference} [Foreign](t3-context://v1/thread/thread_foreign)`,
-        records,
-        environmentId: local.environmentId,
-        linkedEnvironments: new Map(),
-      }),
-    ).toEqual([foreign]);
-    expect(
-      threadContextsOutsideEnvironment({
-        text: localReference,
-        records,
-        environmentId: local.environmentId,
-        linkedEnvironments: new Map(),
-      }),
-    ).toEqual([]);
-  });
-
-  it("lets a thread on a linked machine through, since the agent reads it there", () => {
-    const thread = {
-      version: 1 as const,
-      kind: "thread" as const,
-      label: "Thread",
-      threadId: ThreadId.make("thread"),
-      title: "Thread",
-    };
-    const linked = {
-      ...thread,
-      contextId: ctx("thread_linked"),
-      environmentId: EnvironmentId.make("env-linked"),
-    };
-    const unlinked = {
-      ...thread,
-      contextId: ctx("thread_unlinked"),
-      environmentId: EnvironmentId.make("env-unlinked"),
-    };
-
-    expect(
-      threadContextsOutsideEnvironment({
-        text: "[A](t3-context://v1/thread/thread_linked) [B](t3-context://v1/thread/thread_unlinked)",
-        records: [linked, unlinked],
-        environmentId: EnvironmentId.make("env-local"),
-        linkedEnvironments: new Map([[linked.environmentId, "VPS"]]),
-      }),
-    ).toEqual([unlinked]);
-  });
-});
-
-describe("toComposerContextId", () => {
-  it("keeps same-kind raw IDs distinct when one contains the namespace prefix", () => {
-    expect(toKindScopedComposerContextId("image", "x")).toBe("image_x");
-    expect(toKindScopedComposerContextId("image", "image_x")).toBe("image_image_x");
-  });
-  it("keeps ids that already fit the grammar and folds the rest deterministically", () => {
-    expect(toComposerContextId("file-comment-1700-1")).toBe("file-comment-1700-1");
-    const folded = toComposerContextId("pull-request-selection:src/a.ts:4-9");
-    expect(folded).toMatch(/^pull-request-selection-src-a-ts-4-9-[0-9a-f]{16}$/);
-    expect(toComposerContextId("pull-request-selection:src/a.ts:4-9")).toBe(folded);
-    expect(toComposerContextId("pull-request-selection:src/b.ts:4-9")).not.toBe(folded);
-    expect(toComposerContextId("::")).toMatch(/^ctx-[0-9a-f]{16}$/);
-  });
-  it("tells apart producer ids that agree past the slug's truncation point", () => {
-    const shared = `pull-request-finding:${"a".repeat(60)}`;
-    const first = toComposerContextId(`${shared}:1`);
-    const second = toComposerContextId(`${shared}:2`);
-
-    expect(first).not.toBe(second);
-    expect(first.length).toBeLessThanOrEqual(128);
-  });
-});
-
-describe("threadContextRecord", () => {
-  it("mints a schema-valid id that survives a rename, for agent-spawned thread ids too", () => {
-    const environmentId = EnvironmentId.make("env-1");
-    const ref = {
-      environmentId,
-      threadId: ThreadId.make(`thread:mcp:${encodeURIComponent("3f2b:delegate")}:review:0`),
-    };
-    const record = threadContextRecord(ref, "Review [draft]\nnotes");
-
-    expect(() => ComposerContextId.make(record.contextId)).not.toThrow();
-    expect(threadContextRecord(ref, "Renamed").contextId).toBe(record.contextId);
-    expect(record).toMatchObject({
-      environmentId,
-      threadId: ref.threadId,
-      label: "Review draft notes",
-      title: "Review draft notes",
-    });
-    expect(
-      threadContextRecord({ environmentId, threadId: ThreadId.make("abc-123") }, "").contextId,
-    ).toBe("thread_abc-123");
-  });
-});
-
-describe("threadLinkContextReferences", () => {
-  const thread = (environmentId: string, threadId: string) => ({
-    environmentId: EnvironmentId.make(environmentId),
-    threadId: ThreadId.make(threadId),
-  });
-  const reference = (environmentId: string, threadId: string, label: string) =>
-    `[${label}](t3-context://v1/thread/${threadContextRecord(thread(environmentId, threadId), label).contextId})`;
-
-  it("makes a chip of a copied link, a v2 link, and a labeled link, titled here", () => {
-    const pasted = threadLinkContextReferences(
-      [
-        "https://app.hobotnica.local/threads/env-1/t1",
-        "<hobotnica-thread://v2/env-1/t2>",
-        "[Written](https://app.hobotnica.local/threads/env-2/t3)",
-      ].join(" "),
-      [],
-      ({ threadId }) => (threadId === "t3" ? undefined : `Title ${threadId}`),
-    );
-    expect(pasted.text).toBe(
-      [
-        reference("env-1", "t1", "Title t1"),
-        reference("env-1", "t2", "Title t2"),
-        reference("env-2", "t3", "Written"),
-      ].join(" "),
-    );
-    expect(pasted.records).toEqual([
-      threadContextRecord(thread("env-1", "t1"), "Title t1"),
-      threadContextRecord(thread("env-1", "t2"), "Title t2"),
-      threadContextRecord(thread("env-2", "t3"), "Written"),
-    ]);
-  });
-
-  it("prefers the record the copy carried, and names an unknown thread plainly", () => {
-    const copied = threadContextRecord(thread("env-1", "t1"), "Copied title");
-    const pasted = threadLinkContextReferences(
-      "https://app.hobotnica.local/threads/env-1/t1 https://app.hobotnica.local/threads/env-9/t9",
-      [copied],
-      () => "Here",
-    );
-    expect(pasted.records).toEqual([copied, threadContextRecord(thread("env-9", "t9"), "Here")]);
-    expect(
-      threadLinkContextReferences(
-        "https://app.hobotnica.local/threads/env-9/t9",
-        [],
-        () => undefined,
-      ).records,
-    ).toEqual([threadContextRecord(thread("env-9", "t9"), "Thread")]);
-  });
-
-  it.each(["\r", "\r\n", "\n"])("keeps fenced examples literal with %j line endings", (eol) => {
-    for (const fence of ["~~~", "```"]) {
-      const text = [fence, "<hobotnica-thread://v2/local/t>", fence].join(eol);
-      expect(threadLinkContextReferences(text, [], () => "Task")).toEqual({
-        text,
-        records: [],
-      });
-      const pasted = threadLinkContextReferences(
-        `${text}${eol}<hobotnica-thread://v2/local/after>`,
-        [],
-        () => "Task",
-      );
-      expect(pasted).toEqual({
-        text: `${text}${eol}${reference("local", "after", "Task")}`,
-        records: [threadContextRecord(thread("local", "after"), "Task")],
-      });
-    }
-  });
-
-  it("keeps links it may not chip, v1 links, and links in code as written", () => {
-    const text = [
-      "https://app.hobotnica.local/threads/elsewhere/t1",
-      "[Old](hobotnica-thread://v1/t2)",
-      "`https://app.hobotnica.local/threads/env-1/t3`",
-    ].join(" ");
-    const pasted = threadLinkContextReferences(
-      text,
-      [],
-      () => "Title",
-      () => undefined,
-    );
-    expect(pasted).toEqual({ text, records: [] });
   });
 });

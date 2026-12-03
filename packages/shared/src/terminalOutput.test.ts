@@ -1,3 +1,4 @@
+import * as NodeUtil from "node:util";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -5,10 +6,7 @@ import {
   EMPTY_TERMINAL_OUTPUT,
   normalizeTerminalOutput,
   TERMINAL_OUTPUT_TAIL_CHARS,
-  TERMINAL_PALETTES,
-  terminalOutputPlainText,
   terminalOutputResumeText,
-  terminalOutputSpans,
   terminalOutputTail,
   type TerminalOutputState,
 } from "./terminalOutput.ts";
@@ -36,17 +34,15 @@ describe("appendTerminalOutput", () => {
     ["e\u0301a\rZ", "Za"],
     ["界a\u001b[2G\u001b[K", " "],
     ["界a\u001b[1G\u001b[1K", "  a"],
-    ["\u001b[31m界\u001b[32ma\u001b[3GZ", "界Z"],
-    ["e\u001b[31m\u0301a\u001b[1GZ", "Za"],
+    ["\u001b[31m界\u001b[32ma\u001b[3GZ", "\u001b[0;31m界\u001b[0;32mZ\u001b[0m"],
+    ["e\u001b[31m\u0301a\u001b[1GZ", "\u001b[0;31mZa\u001b[0m"],
   ])("overwrites Unicode at terminal columns: %j", (input, expected) => {
-    expect(terminalOutputPlainText(feed([input]).text)).toBe(expected);
+    expect(feed([input]).text).toBe(expected);
     for (let cut = 1; cut < input.length; cut += 1) {
       const source = feed([input.slice(0, cut)]);
       const chunk = input.slice(cut);
-      expect(terminalOutputPlainText(appendTerminalOutput(source, chunk).text)).toBe(expected);
-      expect(terminalOutputPlainText(feed([terminalOutputResumeText(source), chunk]).text)).toBe(
-        expected,
-      );
+      expect(appendTerminalOutput(source, chunk).text).toBe(expected);
+      expect(feed([terminalOutputResumeText(source), chunk]).text).toBe(expected);
     }
   });
 
@@ -69,9 +65,7 @@ describe("appendTerminalOutput", () => {
     const first = appendTerminalOutput(EMPTY_TERMINAL_OUTPUT, "red: \u001b[3");
     expect(first.text).toBe("red: ");
     expect(feed(["red: \u001b[3", "1mR\u001b[0m"]).text).toBe("red: \u001b[0;31mR\u001b[0m");
-    expect(
-      terminalOutputSpans(feed(["\u001b[38:2::12:", "34:56mR"]).text, TERMINAL_PALETTES.dark),
-    ).toEqual([{ text: "R", style: { color: "rgb(12,34,56)" } }]);
+    expect(feed(["\u001b[38:2::12:", "34:56mR"]).text).toBe("\u001b[0;38;2;12;34;56mR\u001b[0m");
   });
 
   it.each(["\u001b[3", "\u001b]0;title"])(
@@ -123,10 +117,9 @@ describe("appendTerminalOutput", () => {
       for (let index = 0; index < 1_000; index += 1) {
         state = appendTerminalOutput(state, character.repeat(100), 4_096);
       }
-      expect(terminalOutputPlainText(state.text).length).toBeLessThanOrEqual(4_096);
-      expect(terminalOutputPlainText(state.text).endsWith(terminalOutputPlainText(character))).toBe(
-        true,
-      );
+      const plainText = NodeUtil.stripVTControlCharacters(state.text);
+      expect(plainText.length).toBeLessThanOrEqual(4_096);
+      expect(plainText.endsWith(NodeUtil.stripVTControlCharacters(character))).toBe(true);
     },
   );
 
@@ -152,45 +145,24 @@ describe("appendTerminalOutput", () => {
 });
 
 describe("appendTerminalOutput edge cases from review", () => {
-  const boldRed = { color: TERMINAL_PALETTES.dark[1], fontWeight: "600" } as const;
   it.each([
-    [
-      "a curly underline",
-      "\u001b[1;31m\u001b[4:3mX",
-      { ...boldRed, textDecorationLine: "underline" },
-    ],
-    ["underline off in colon form", "\u001b[1;31m\u001b[4:0mX", boldRed],
-    ["a true-colour underline colour", "\u001b[1;31m\u001b[58;2;255;0;0mX", boldRed],
-    ["a 256-colour underline colour", "\u001b[58;5;31mX", null],
-    [
-      "a colon-form underline colour",
-      "\u001b[4m\u001b[58:2::255:0:0mX",
-      { textDecorationLine: "underline" },
-    ],
-    ["extra fields in a colon-form indexed underline colour", "\u001b[58:5:0:32mX", null],
-    [
-      "extra fields in a colon-form indexed colour",
-      "\u001b[38:5:1:4mX",
-      { color: TERMINAL_PALETTES.dark[1] },
-    ],
-    [
-      "a true colour with its fields after colons",
-      "\u001b[38;2:255:0:0;1mX",
-      { color: "rgb(255,0,0)", fontWeight: "600" },
-    ],
-    [
-      "an indexed colour with its index after a colon",
-      "\u001b[38;5:1;4mX",
-      { color: TERMINAL_PALETTES.dark[1], textDecorationLine: "underline" },
-    ],
+    ["a curly underline", "\u001b[1;31m\u001b[4:3mX", "1;4;31"],
+    ["underline off in colon form", "\u001b[1;31m\u001b[4:0mX", "1;31"],
+    ["a true-colour underline colour", "\u001b[1;31m\u001b[58;2;255;0;0mX", "1;31"],
+    ["a 256-colour underline colour", "\u001b[58;5;31mX", ""],
+    ["a colon-form underline colour", "\u001b[4m\u001b[58:2::255:0:0mX", "4"],
+    ["extra fields in a colon-form indexed underline colour", "\u001b[58:5:0:32mX", ""],
+    ["extra fields in a colon-form indexed colour", "\u001b[38:5:1:4mX", "38;5;1"],
+    ["a true colour with its fields after colons", "\u001b[38;2:255:0:0;1mX", "1;38;2;255;0;0"],
+    ["an indexed colour with its index after a colon", "\u001b[38;5:1;4mX", "4;38;5;1"],
     [
       "a semicolon-form colour value that looks like a colour code",
       "\u001b[38;5;38;2:1:2:3mX",
-      { color: "rgb(0,175,215)", opacity: 0.65 },
+      "2;38;5;38",
     ],
-  ])("reads %s without disturbing the other attributes", (_, input, style) => {
-    const text = normalizeTerminalOutput(input).text;
-    expect(terminalOutputSpans(text, TERMINAL_PALETTES.dark)).toEqual([{ text: "X", style }]);
+  ])("reads %s without disturbing the other attributes", (_, input, params) => {
+    const text = params === "" ? "X" : `\u001b[0;${params}mX\u001b[0m`;
+    expect(normalizeTerminalOutput(input).text).toBe(text);
     for (let cut = 1; cut < input.length; cut += 1) {
       expect(feed([input.slice(0, cut), input.slice(cut)]).text).toBe(text);
     }
@@ -299,7 +271,7 @@ describe("terminalOutputResumeText", () => {
       chunks[3]!,
     );
     expect(viewer.text).toBe(feed(chunks).text);
-    expect(terminalOutputPlainText(viewer.text)).toBe("a: 50%\nb: 50%\n");
+    expect(viewer.text).toBe("\u001b[0;33ma: 50%\u001b[0m\nb: 50%\n");
   });
 });
 
@@ -370,21 +342,5 @@ describe("terminalOutputTail", () => {
     const text = `${"a".repeat(10)}😀${"b".repeat(4)}`;
     const tail = terminalOutputTail(text, 5);
     expect(tail.text).toBe("bbbb");
-  });
-});
-
-describe("terminalOutputSpans", () => {
-  it("collapses the rest into plain text past the span limit", () => {
-    const text = normalizeTerminalOutput("\u001b[31mx\u001b[32my".repeat(50)).text;
-    const spans = terminalOutputSpans(text, TERMINAL_PALETTES.light, 10);
-    expect(spans.length).toBe(11);
-    expect(spans.at(-1)?.style).toBeNull();
-    expect(spans.map((span) => span.text).join("")).toBe("xy".repeat(50));
-  });
-
-  it("gives badge text at least 3:1 on the dark palette's coloured backgrounds", () => {
-    const text = normalizeTerminalOutput("\u001b[42m PASS \u001b[1;37;41m FAIL ").text;
-    const spans = terminalOutputSpans(text, TERMINAL_PALETTES.dark);
-    expect(spans.map((span) => span.style?.color)).toEqual(["#1f2328", "#1f2328"]);
   });
 });

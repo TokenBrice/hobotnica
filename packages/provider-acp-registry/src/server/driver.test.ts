@@ -10,7 +10,7 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
-import { toCustomModelSetting } from "@hobotnica/shared/model";
+import { toCustomModelSetting } from "@hobotnica/shared/testing/model";
 import { AcpRegistrySettings } from "../settings.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";

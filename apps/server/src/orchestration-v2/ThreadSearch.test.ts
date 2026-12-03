@@ -25,7 +25,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
-import { serializeAssistantCitation } from "@hobotnica/shared/assistantCitations";
+import { serializeAssistantCitation } from "@hobotnica/shared/testing/assistantCitations";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@hobotnica/shared/composerContextReferences";
 import { EXACT_PHRASE_GAP } from "../lib/paletteSearch.ts";
 

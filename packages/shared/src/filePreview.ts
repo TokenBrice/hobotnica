@@ -4,95 +4,8 @@ import {
   mediaMimeTypeFromExtension,
   videoMimeType,
 } from "./mediaPreview.ts";
-export {
-  isWorkspaceAudioPreviewPath,
-  isWorkspaceImagePreviewPath,
-  mediaKindFromPath,
-} from "./mediaPreview.ts";
+export { isWorkspaceAudioPreviewPath, isWorkspaceImagePreviewPath } from "./mediaPreview.ts";
 import { GENERIC_MIME_TYPES } from "./image.ts";
-
-export type FilePreviewKind =
-  | "image"
-  | "video"
-  | "audio"
-  | "pdf"
-  | "html"
-  | "markdown"
-  | "mermaid"
-  | "font"
-  | "archive"
-  | "sqlite"
-  | "docx"
-  | "xlsx"
-  | "pptx"
-  | "odt"
-  | "ods"
-  | "odp"
-  | "rtf"
-  | "epub"
-  | "ipynb"
-  | "text"
-  | "unsupported";
-
-export function filePreviewKind(
-  file: { readonly name: string; readonly mimeType?: string },
-  options?: { readonly richDocuments?: boolean },
-): FilePreviewKind {
-  const mime = file.mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  const name = file.name.toLowerCase();
-  const extension = name.slice(name.lastIndexOf("."));
-  const generic = !mime || GENERIC_MIME_TYPES.has(mime) || mime === "text/plain";
-  const richDocuments = options?.richDocuments !== false;
-  const office = richDocuments ? officePreviewKind(file) : null;
-  if (office) return office;
-  const binary = binaryPreviewKind(file);
-  if (binary) return binary;
-  if (mime === "application/pdf") return "pdf";
-  if (mime === "text/html") return "html";
-  if (mime === "text/markdown" || mime === "text/x-markdown") return "markdown";
-  if (richDocuments && mime === "text/vnd.mermaid") return "mermaid";
-  if (richDocuments && mime.startsWith("font/")) return "font";
-  // Linux's MIME database also assigns .otf to OpenDocument formula templates.
-  // FontFace validates the actual bytes before a specimen is shown.
-  if (
-    richDocuments &&
-    extension === ".otf" &&
-    mime === "application/vnd.oasis.opendocument.formula-template"
-  )
-    return "font";
-  if (mime.startsWith("image/")) return "image";
-  if (mime.startsWith("video/") && !generic) return "video";
-  if (mime.startsWith("audio/")) return "audio";
-  if (generic) {
-    if (extension === ".pdf") return "pdf";
-    if (/^\.html?$/.test(extension)) return "html";
-    if (/^\.(md|markdown|mdown|mkd|mdx)$/.test(extension)) return "markdown";
-    if (richDocuments && /^\.(mmd|mermaid)$/.test(extension)) return "mermaid";
-    if (richDocuments && isWorkspaceFontPreviewPath(name)) return "font";
-    if (richDocuments && extension === ".rtf") return "text";
-    const media = mediaMimeTypeFromExtension(extension);
-    if (media?.startsWith("image/")) return "image";
-    if (media?.startsWith("video/")) return "video";
-    if (audioMimeTypeFromExtension(extension) !== null) return "audio";
-    if (
-      /^\.(txt|log|json|jsonc|jsonl|ndjson|yaml|yml|toml|ini|conf|config|env|csv|tsv|xml|css|scss|sass|less|js|jsx|mjs|cjs|ts|tsx|mts|cts|py|pyi|rb|go|rs|swift|kt|kts|java|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|fish|sql|graphql|gql|vue|svelte|r|lua|ex|exs|erl|hs|clj|dart|diff|patch|lock|properties|gradle)$/.test(
-        extension,
-      ) ||
-      /^(dockerfile|makefile|gemfile|rakefile|license|readme|\.gitignore|\.gitattributes|\.editorconfig|\.env)(\.|$)/i.test(
-        name.split(/[\\/]/).at(-1) ?? "",
-      )
-    )
-      return "text";
-  }
-  if (
-    mime.startsWith("text/") ||
-    /^(application\/(json|.*\+json|xml|.*\+xml|javascript|x-javascript|yaml|x-yaml|toml|sql))$/.test(
-      mime,
-    )
-  )
-    return "text";
-  return "unsupported";
-}
 
 const BINARY_MIME_TYPES = new Map([
   [".zip", "application/zip"],
@@ -131,8 +44,6 @@ function binaryPreviewKind(file: {
   return inferred === "application/vnd.sqlite3" ? "sqlite" : inferred ? "archive" : null;
 }
 
-export const FILE_TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
-
 const OFFICE_MIME_TYPES = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -165,31 +76,6 @@ export function officePreviewKind(file: {
       return kind;
   }
   return null;
-}
-
-// GB18030 (a superset of GBK) covers Chinese sources that are not UTF-8. Hermes lacks it, so mobile
-// installs a TextDecoder polyfill; any other runtime without it keeps the UTF-8-only error.
-const FILE_PREVIEW_ENCODINGS = ["utf-8", "gb18030"] as const;
-
-function decodeBoundedText(bounded: Uint8Array, truncated: boolean) {
-  for (const encoding of FILE_PREVIEW_ENCODINGS) {
-    try {
-      // `stream` drops a multi-byte character the byte cap cut in half instead of failing on it.
-      return new TextDecoder(encoding, { fatal: true }).decode(bounded, { stream: truncated });
-    } catch {}
-  }
-  return null;
-}
-
-export function decodeFilePreviewText(bytes: Uint8Array, truncated = false) {
-  const bounded = bytes.subarray(0, FILE_TEXT_PREVIEW_MAX_BYTES);
-  if (bounded.some((byte) => byte === 0))
-    throw new Error("This file contains binary data and cannot be shown as text.");
-  const isTruncated = truncated || bytes.length > bounded.length;
-  const text = decodeBoundedText(bounded, isTruncated);
-  if (text === null)
-    throw new Error("This file is not UTF-8 text. Open it in another app to view its contents.");
-  return { text, truncated: isTruncated };
 }
 
 export const WORKSPACE_BROWSER_PREVIEW_EXTENSIONS = [".htm", ".html", ".pdf"] as const;

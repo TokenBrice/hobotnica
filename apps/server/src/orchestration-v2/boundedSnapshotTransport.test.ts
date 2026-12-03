@@ -26,7 +26,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
-import { boundedSnapshotProjection } from "@hobotnica/shared/orchestrationV2BoundedSnapshot";
+import { boundedSnapshotProjection } from "@hobotnica/shared/testing/orchestrationV2BoundedSnapshot";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as DateTime from "effect/DateTime";

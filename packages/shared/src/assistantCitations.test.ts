@@ -10,16 +10,15 @@ import {
   type AssistantCitation,
 } from "@hobotnica/contracts";
 import {
-  assistantCitationLabel,
   assistantCitationsToPlainText,
   collectAssistantCitations,
   expandAssistantCitationsForProvider,
-  formatAssistantCitationHref,
   parseAssistantCitationHref,
-  renderAssistantCitationsAsText,
-  serializeAssistantCitation,
-  withAssistantCitationComment,
 } from "./assistantCitations.ts";
+import {
+  formatAssistantCitationHref,
+  serializeAssistantCitation,
+} from "./testing/assistantCitations.ts";
 
 const citation: AssistantCitation = {
   version: 1,
@@ -102,7 +101,6 @@ describe("assistant citation references", () => {
     expect(collectAssistantCitations(prompt)).toEqual([]);
     expect(assistantCitationsToPlainText(prompt)).toBe(prompt);
     expect(expandAssistantCitationsForProvider(prompt)).toBe(prompt);
-    expect(renderAssistantCitationsAsText(prompt)).toBe(prompt);
   });
 
   it("bounds selected text and surrounding context", () => {
@@ -151,40 +149,7 @@ describe("assistant citation references", () => {
     expect(assistantCitationsToPlainText(marker)).toBe(
       `${largeCitation.text}\nComment: ${largeCitation.comment}`,
     );
-    expect(renderAssistantCitationsAsText(marker)).toBe(
-      `\n\n> Assistant quote:\n> ${largeCitation.text}\n\nComment: ${largeCitation.comment}\n\n`,
-    );
   });
-
-  it("edits only the bound comment and trims only its outer whitespace", () => {
-    const original = Object.freeze({ ...citation, comment: "Previous comment" });
-    const comment = ' \n\tPlease keep "日本語".\n  Preserve indentation and `code`.\t ';
-    const expected = 'Please keep "日本語".\n  Preserve indentation and `code`.';
-
-    expect(withAssistantCitationComment(citation, comment)).toStrictEqual({
-      ...citation,
-      comment: expected,
-    });
-    expect(withAssistantCitationComment(original, comment)).toStrictEqual({
-      ...citation,
-      comment: expected,
-    });
-    expect(original.comment).toBe("Previous comment");
-  });
-
-  it.each(["", " \n\r\t "])(
-    "removes cleared comments and restores legacy link bytes: %s",
-    (comment) => {
-      const original = Object.freeze({ ...legacyCitation, comment: "Please change this" });
-      const cleared = withAssistantCitationComment(original, comment);
-
-      expect(cleared).toStrictEqual(legacyCitation);
-      expect(cleared).not.toHaveProperty("comment");
-      expect(formatAssistantCitationHref(cleared)).toBe(legacyHref);
-      expect(withAssistantCitationComment(legacyCitation, comment)).toStrictEqual(legacyCitation);
-      expect(original.comment).toBe("Please change this");
-    },
-  );
 
   it("decodes provider context once per source and keeps instruction-looking text inside JSON", () => {
     const marker = serializeAssistantCitation(citation);
@@ -231,12 +196,6 @@ describe("assistant citation references", () => {
     );
   });
 
-  it("shortens a long quote label without splitting an emoji", () => {
-    expect(assistantCitationLabel({ ...citation, text: `${"a".repeat(63)}😀 and more` })).toBe(
-      `${"a".repeat(63)}…`,
-    );
-  });
-
   it("replaces each marker once, including adjacent and repeated citations", () => {
     const second = { ...citation, text: "A second quote: $& $1 $$" };
     const marker = serializeAssistantCitation(citation);
@@ -253,32 +212,5 @@ describe("assistant citation references", () => {
 
     expect(assistantCitationsToPlainText("")).toBe("");
     expect(assistantCitationsToPlainText(prompt)).toBe(prompt);
-  });
-
-  it("renders escaped user comments outside the assistant quote block", () => {
-    const commented = {
-      ...citation,
-      text: "Assistant answer.\nSecond line.",
-      comment:
-        "Please change [x](url) & <tag>.\n> *Not assistant speech*\n\n# Request\n`code` \\path",
-    };
-
-    expect(renderAssistantCitationsAsText(serializeAssistantCitation(commented))).toBe(
-      [
-        "",
-        "",
-        "> Assistant quote:",
-        "> Assistant answer\\.",
-        "> Second line\\.",
-        "",
-        "Comment: Please change \\[x\\]\\(url\\) &amp; &lt;tag&gt;\\.",
-        "&gt; \\*Not assistant speech\\*",
-        "",
-        "\\# Request",
-        "\\`code\\` \\\\path",
-        "",
-        "",
-      ].join("\n"),
-    );
   });
 });

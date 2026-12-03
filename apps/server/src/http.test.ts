@@ -28,12 +28,12 @@ import {
 import { openMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
 
 import {
-  injectMcpAppCsp,
   injectMcpAppCookieBootstrap,
   injectMcpAppDocumentBootstrap,
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@hobotnica/shared/mcpApp";
+import { injectMcpAppCsp } from "@hobotnica/shared/testing/mcpApp";
 import { ORCHESTRATION_PROTOCOL_HEADER } from "@hobotnica/contracts";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@hobotnica/shared/htmlRender";
 

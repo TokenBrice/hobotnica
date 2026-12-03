@@ -65,53 +65,6 @@ export function readHtmlRenderReference(value: unknown): HtmlRenderReference | u
   };
 }
 
-// Use the taller neighboring measurement because breakpoints can select either height.
-function measuredHeight(heights: NonNullable<HtmlRenderReference["heights"]>, width: number) {
-  const above = heights.findIndex(([measuredWidth]) => measuredWidth >= width);
-  const high = above === -1 ? heights.length - 1 : above;
-  const low = heights[high]![0] === width ? high : Math.max(0, high - 1);
-  return Math.max(heights[low]![1], heights[high]![1]);
-}
-
-/**
- * A page even a few pixels taller than its frame scrolls inside it and takes
- * the reader's scroll, so the frame fits the page. A client that measured the
- * live page passes `contentHeight`, which wins over the agent's height: client
- * fonts often wrap the page taller than the server or agent measured it.
- */
-export function htmlRenderFrameHeight(
-  reference: HtmlRenderReference,
-  width: number,
-  contentHeight?: number,
-) {
-  if (contentHeight !== undefined) {
-    return Math.min(
-      HTML_RENDER_MAX_FIT_HEIGHT,
-      Math.max(HTML_RENDER_MIN_HEIGHT, Math.ceil(contentHeight)),
-    );
-  }
-  const heights = reference.heights;
-  if (heights === undefined || heights.length === 0) {
-    return clampHtmlRenderHeight(reference.height);
-  }
-  const cap =
-    measuredHeight(heights, HTML_RENDER_COLUMN_WIDTH) > reference.height
-      ? reference.height
-      : HTML_RENDER_MAX_HEIGHT;
-  return clampHtmlRenderHeight(Math.min(cap, measuredHeight(heights, width)));
-}
-
-export function htmlRenderFileName(title: string) {
-  const name = title
-    .replace(/[\\/:*?"<>|\p{Cc}]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 120)
-    .replace(/\p{Surrogate}$/u, "")
-    .trim();
-  return `${name || "Page"}.html`;
-}
-
 export function clampHtmlRenderHeight(height: number): number {
   return Math.min(HTML_RENDER_MAX_HEIGHT, Math.max(HTML_RENDER_MIN_HEIGHT, Math.round(height)));
 }
@@ -250,127 +203,8 @@ const EVENT_CODE_SHORTCUT_KEYS: Readonly<Record<string, string>> = {
 const KEY_DOWN_METHOD = "hobotnica/notifications/keydown";
 const OPEN_IMAGE_METHOD = "hobotnica/notifications/open-image";
 const BOARD_METHOD_PREFIX = "hobotnica/notifications/board-";
-export const BOARD_READY_METHOD = `${BOARD_METHOD_PREFIX}ready`;
-export const BOARD_SELECTION_CHANGED_METHOD = `${BOARD_METHOD_PREFIX}selection-changed`;
-export const BOARD_SET_SELECTION_METHOD = `${BOARD_METHOD_PREFIX}set-selection`;
 
 const legacyBridgeMethod = (method: string) => method.replace(/^hobotnica\//, "t3/");
-const isBridgeMethod = (method: unknown, canonical: string) =>
-  method === canonical || method === legacyBridgeMethod(canonical);
-
-export function readHtmlRenderLinkRequest(data: unknown):
-  | {
-      readonly id: string | number;
-      readonly url: string;
-      readonly metaKey: boolean;
-      readonly ctrlKey: boolean;
-    }
-  | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const { jsonrpc, id, method, params } = data as Record<string, unknown>;
-  if (jsonrpc !== "2.0" || method !== OPEN_LINK_METHOD) return undefined;
-  if (typeof id !== "string" && typeof id !== "number") return undefined;
-  if (typeof params !== "object" || params === null) return undefined;
-  const { url, metaKey, ctrlKey } = params as Record<string, unknown>;
-  return typeof url === "string" && /^https?:\/\//i.test(url)
-    ? { id, url, metaKey: metaKey === true, ctrlKey: ctrlKey === true }
-    : undefined;
-}
-
-interface HtmlRenderImage {
-  readonly src: string;
-  readonly name: string;
-}
-
-function readHtmlRenderImage(src: unknown, name: unknown): HtmlRenderImage | undefined {
-  if (typeof src !== "string" || !/^(?:https?:\/\/|data:image\/)/i.test(src)) return undefined;
-  const trimmed = typeof name === "string" ? name.trim() : "";
-  // The page sends any alt text; never end the label on half an emoji.
-  const last = trimmed.charCodeAt(HTML_RENDER_MAX_TITLE_LENGTH - 1);
-  const end = HTML_RENDER_MAX_TITLE_LENGTH - (last >= 0xd800 && last <= 0xdbff ? 1 : 0);
-  const label = trimmed.slice(0, end);
-  return { src, name: label || "Image" };
-}
-
-/**
- * Published local images arrive as `data:image/` URLs. `images` and `index` carry the
- * page's other images; a page bootstrapped by an older server sends only `src` and `name`.
- */
-export function readHtmlRenderImageRequest(
-  data: unknown,
-): { readonly images: ReadonlyArray<HtmlRenderImage>; readonly index: number } | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const { jsonrpc, method, params } = data as Record<string, unknown>;
-  if (jsonrpc !== "2.0" || !isBridgeMethod(method, OPEN_IMAGE_METHOD)) return undefined;
-  if (typeof params !== "object" || params === null) return undefined;
-  const { src, name, images, index } = params as Record<string, unknown>;
-  const clicked = readHtmlRenderImage(src, name);
-  if (clicked === undefined) return undefined;
-  const gallery: HtmlRenderImage[] = [];
-  let at = -1;
-  if (Array.isArray(images)) {
-    images.forEach((entry: unknown, position) => {
-      if (typeof entry !== "object" || entry === null) return;
-      const image = readHtmlRenderImage(
-        (entry as Record<string, unknown>).src,
-        (entry as Record<string, unknown>).name,
-      );
-      if (image === undefined) return;
-      if (position === index) at = gallery.length;
-      gallery.push(image);
-    });
-  }
-  return at >= 0 && gallery[at]?.src === clicked.src
-    ? { images: gallery, index: at }
-    : { images: [clicked], index: 0 };
-}
-
-export function readHtmlRenderKeyDown(data: unknown):
-  | {
-      readonly key: string;
-      readonly code: string;
-      readonly metaKey: boolean;
-      readonly ctrlKey: boolean;
-      readonly shiftKey: boolean;
-      readonly altKey: boolean;
-      readonly repeat: boolean;
-    }
-  | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const { jsonrpc, method, params } = data as Record<string, unknown>;
-  if (jsonrpc !== "2.0" || !isBridgeMethod(method, KEY_DOWN_METHOD)) return undefined;
-  if (typeof params !== "object" || params === null) return undefined;
-  const { key, code, metaKey, ctrlKey, shiftKey, altKey, repeat } = params as Record<
-    string,
-    unknown
-  >;
-  if (typeof key !== "string" || typeof code !== "string") return undefined;
-  return {
-    key,
-    code,
-    metaKey: metaKey === true,
-    ctrlKey: ctrlKey === true,
-    shiftKey: shiftKey === true,
-    altKey: altKey === true,
-    repeat: repeat === true,
-  };
-}
-
-export interface HtmlRenderShortcut {
-  readonly key: string;
-  readonly metaKey: boolean;
-  readonly ctrlKey: boolean;
-  readonly shiftKey: boolean;
-  readonly altKey: boolean;
-}
-
-export function htmlRenderShortcutsMessage(
-  shortcuts: ReadonlyArray<HtmlRenderShortcut>,
-  blocked: ReadonlyArray<HtmlRenderShortcut>,
-) {
-  return { jsonrpc: "2.0", method: SHORTCUTS_METHOD, params: { shortcuts, blocked } } as const;
-}
-
 const THEME_FRAGMENT_KEY = "hobotnica-theme";
 const LEGACY_THEME_FRAGMENT_KEY = "t3-theme";
 
@@ -379,17 +213,6 @@ export function htmlRenderThemeFragment(theme: HtmlRenderTheme): string {
 }
 
 const CONTAIN_SCROLL_FRAGMENT_KEY = "hobotnica-contain-scroll";
-
-/** Appended after the theme fragment for a frame whose page must not scroll the host. */
-export const HTML_RENDER_CONTAIN_SCROLL_FRAGMENT = `&${CONTAIN_SCROLL_FRAGMENT_KEY}`;
-
-export function htmlRenderThemeMessage(theme: HtmlRenderTheme) {
-  return {
-    jsonrpc: "2.0",
-    method: HOST_CONTEXT_CHANGED_METHOD,
-    params: { theme: theme.appearance, styles: { variables: theme.variables } },
-  } as const;
-}
 
 const BASE_CSS =
   "html{box-sizing:border-box;padding:8px;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;scrollbar-width:none}" +
@@ -528,42 +351,9 @@ const FILE_PREVIEW_SCROLL_METHOD = "hobotnica/notifications/file-preview-scroll"
 const FILE_PREVIEW_RESTORE_SCROLL_METHOD = "hobotnica/file-preview/restore-scroll";
 const FILE_PREVIEW_SCROLL_RESTORED_METHOD = "hobotnica/notifications/file-preview-scroll-restored";
 
-export interface FilePreviewScroll {
-  readonly x: number;
-  readonly y: number;
-}
-
 /**
  * Appended after a served workspace page so it lands at the end of the body without changing
  * the doctype. A preview frame is an opaque origin, so only the page can report and restore its
  * scroll position across the reload that follows each workspace change.
  */
 export const FILE_PREVIEW_SCROLL_SCRIPT = `<script>(function(){var p=window.parent,f=0,L=1;if(p===window)return;addEventListener("scroll",function(){if(!f)f=requestAnimationFrame(function(){f=0;p.postMessage({jsonrpc:"2.0",method:L?${JSON.stringify(legacyBridgeMethod(FILE_PREVIEW_SCROLL_METHOD))}:${JSON.stringify(FILE_PREVIEW_SCROLL_METHOD)},params:{x:scrollX,y:scrollY}},"*");});},{passive:true});addEventListener("message",function(e){var d=e.data,q=d&&d.params;if(e.source!==p||!d||d.jsonrpc!=="2.0"||(d.method!==${JSON.stringify(FILE_PREVIEW_RESTORE_SCROLL_METHOD)}&&d.method!==${JSON.stringify(legacyBridgeMethod(FILE_PREVIEW_RESTORE_SCROLL_METHOD))})||!q||typeof q.x!=="number"||typeof q.y!=="number")return;L=d.method!==${JSON.stringify(FILE_PREVIEW_RESTORE_SCROLL_METHOD)}?1:0;scrollTo({left:q.x,top:q.y,behavior:"instant"});p.postMessage({jsonrpc:"2.0",method:L?${JSON.stringify(legacyBridgeMethod(FILE_PREVIEW_SCROLL_RESTORED_METHOD))}:${JSON.stringify(FILE_PREVIEW_SCROLL_RESTORED_METHOD)}},"*");});})();</script>`;
-
-export function readFilePreviewScroll(data: unknown): FilePreviewScroll | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const { jsonrpc, method, params } = data as Record<string, unknown>;
-  if (jsonrpc !== "2.0" || !isBridgeMethod(method, FILE_PREVIEW_SCROLL_METHOD)) return undefined;
-  if (typeof params !== "object" || params === null) return undefined;
-  const { x, y } = params as Record<string, unknown>;
-  return typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y)
-    ? { x, y }
-    : undefined;
-}
-
-export function isFilePreviewScrollRestored(data: unknown): boolean {
-  return (
-    typeof data === "object" &&
-    data !== null &&
-    (data as Record<string, unknown>).jsonrpc === "2.0" &&
-    isBridgeMethod((data as Record<string, unknown>).method, FILE_PREVIEW_SCROLL_RESTORED_METHOD)
-  );
-}
-
-export function filePreviewRestoreScrollMessage(scroll: FilePreviewScroll) {
-  return {
-    jsonrpc: "2.0",
-    method: FILE_PREVIEW_RESTORE_SCROLL_METHOD,
-    params: { x: scroll.x, y: scroll.y },
-  } as const;
-}

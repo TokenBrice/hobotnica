@@ -4,7 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { ThreadId } from "@hobotnica/contracts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { htmlRenderFrameHeight } from "@hobotnica/shared/htmlRender";
+import { htmlRenderFrameHeight } from "@hobotnica/shared/testing/htmlRender";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

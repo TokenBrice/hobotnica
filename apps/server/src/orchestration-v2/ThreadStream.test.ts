@@ -15,7 +15,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { boundedSnapshotProjection } from "@hobotnica/shared/orchestrationV2BoundedSnapshot";
+import { boundedSnapshotProjection } from "@hobotnica/shared/testing/orchestrationV2BoundedSnapshot";
 
 import {
   buildBoundedThreadStreamSnapshot,

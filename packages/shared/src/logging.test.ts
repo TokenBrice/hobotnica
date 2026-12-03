@@ -2,13 +2,13 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, expect } from "vite-plus/test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { RotatingFileSink, makeAsyncRotatingFileSink } from "./logging.ts";
+import { makeAsyncRotatingFileSink } from "./logging.ts";
 import * as HostProcess from "./HostProcess.ts";
 import { symlinksSupported } from "./testing/symlinks.ts";
 
@@ -20,15 +20,6 @@ const makeTempDirectory = (): string => {
   return directory;
 };
 
-const captureError = (run: () => unknown): unknown => {
-  try {
-    run();
-  } catch (cause) {
-    return cause;
-  }
-  throw new Error("Expected operation to throw");
-};
-
 afterEach(() => {
   for (const directory of tempDirectories.splice(0)) {
     NodeFS.rmSync(directory, { recursive: true, force: true });
@@ -36,33 +27,27 @@ afterEach(() => {
 });
 
 effectIt.layer(NodeServices.layer)("rotating file sinks", (it) => {
-  it.effect.each(["synchronous", "asynchronous"] as const)(
-    "%s startup prunes only canonical rotation suffixes",
-    (mode) =>
-      Effect.gen(function* () {
-        const directory = makeTempDirectory();
-        const filePath = NodePath.join(directory, "debug.log");
-        const retained = ["1", "3", "04", "4.0", "4e0", "0x4", "+4", "notes"];
-        for (const suffix of [...retained, "4", "50"]) {
-          NodeFS.writeFileSync(`${filePath}.${suffix}`, suffix);
-        }
-        const options = { filePath, maxBytes: 100, maxFiles: 3 };
+  it.effect("prunes only canonical rotation suffixes at startup", () =>
+    Effect.gen(function* () {
+      const directory = makeTempDirectory();
+      const filePath = NodePath.join(directory, "debug.log");
+      const retained = ["1", "3", "04", "4.0", "4e0", "0x4", "+4", "notes"];
+      for (const suffix of [...retained, "4", "50"]) {
+        NodeFS.writeFileSync(`${filePath}.${suffix}`, suffix);
+      }
+      const options = { filePath, maxBytes: 100, maxFiles: 3 };
 
-        const sink =
-          mode === "synchronous"
-            ? new RotatingFileSink(options)
-            : yield* makeAsyncRotatingFileSink(options);
-        if (sink instanceof RotatingFileSink) sink.write("current");
-        else yield* sink.write("current");
+      const sink = yield* makeAsyncRotatingFileSink(options);
+      yield* sink.write("current");
 
-        expect(NodeFS.readdirSync(directory).sort()).toEqual(
-          ["debug.log", ...retained.map((suffix) => `debug.log.${suffix}`)].sort(),
-        );
-        expect(NodeFS.readFileSync(filePath, "utf8")).toBe("current");
-        for (const suffix of retained) {
-          expect(NodeFS.readFileSync(`${filePath}.${suffix}`, "utf8")).toBe(suffix);
-        }
-      }),
+      expect(NodeFS.readdirSync(directory).sort()).toEqual(
+        ["debug.log", ...retained.map((suffix) => `debug.log.${suffix}`)].sort(),
+      );
+      expect(NodeFS.readFileSync(filePath, "utf8")).toBe("current");
+      for (const suffix of retained) {
+        expect(NodeFS.readFileSync(`${filePath}.${suffix}`, "utf8")).toBe(suffix);
+      }
+    }),
   );
 
   it.effect("serializes concurrent appends across rotation and resumes an existing file", () =>
@@ -120,69 +105,51 @@ effectIt.layer(NodeServices.layer)("rotating file sinks", (it) => {
     }),
   );
 
-  it.effect.each(["synchronous", "asynchronous"] as const)(
-    "%s keeps custom logs private across rotation and refuses symlinks",
-    (mode) =>
-      Effect.gen(function* () {
-        const directory = makeTempDirectory();
-        NodeFS.chmodSync(directory, 0o755);
-        const filePath = NodePath.join(directory, "custom.trace.ndjson");
-        const sentinelPath = NodePath.join(directory, "sentinel");
-        const permissions = (file: string) => NodeFS.statSync(file).mode & 0o777;
-        NodeFS.writeFileSync(filePath, "old");
-        NodeFS.chmodSync(filePath, 0o644);
-        NodeFS.writeFileSync(sentinelPath, "sentinel");
-        NodeFS.chmodSync(sentinelPath, 0o644);
-        const options = { filePath, maxBytes: 3, maxFiles: 2, throwOnError: true };
-        const open = () =>
-          mode === "synchronous"
-            ? Effect.sync(() => new RotatingFileSink(options)).pipe(Effect.exit)
-            : makeAsyncRotatingFileSink(options).pipe(Effect.exit);
-        const opened = yield* open();
-        if (opened._tag === "Failure")
-          throw new Error("Expected a log sink", { cause: opened.cause });
-        const sink = opened.value;
-        const write = (contents: string) =>
-          sink instanceof RotatingFileSink
-            ? Effect.sync(() => sink.write(contents))
-            : sink.write(contents);
-        const checkPermissions = (yield* HostProcess.Platform) !== "win32";
-        if (checkPermissions) expect(permissions(filePath)).toBe(0o600);
-        yield* write("new");
-        if (checkPermissions) {
-          expect(permissions(filePath)).toBe(0o600);
-          expect(permissions(`${filePath}.1`)).toBe(0o600);
-        }
-        expect(NodeFS.readFileSync(`${filePath}.1`, "utf8")).toBe("old");
-        if (!symlinksSupported) return;
-        NodeFS.unlinkSync(filePath);
-        NodeFS.symlinkSync(sentinelPath, filePath);
-        expect((yield* Effect.exit(write("abc")))._tag).toBe("Failure");
-        expect((yield* open())._tag).toBe("Failure");
-        expect(NodeFS.lstatSync(filePath).isSymbolicLink()).toBe(true);
-        if (checkPermissions) expect(permissions(sentinelPath)).toBe(0o644);
-        expect(NodeFS.readFileSync(sentinelPath, "utf8")).toBe("sentinel");
-      }),
+  it.effect("keeps custom logs private across rotation and refuses symlinks", () =>
+    Effect.gen(function* () {
+      const directory = makeTempDirectory();
+      NodeFS.chmodSync(directory, 0o755);
+      const filePath = NodePath.join(directory, "custom.trace.ndjson");
+      const sentinelPath = NodePath.join(directory, "sentinel");
+      const permissions = (file: string) => NodeFS.statSync(file).mode & 0o777;
+      NodeFS.writeFileSync(filePath, "old");
+      NodeFS.chmodSync(filePath, 0o644);
+      NodeFS.writeFileSync(sentinelPath, "sentinel");
+      NodeFS.chmodSync(sentinelPath, 0o644);
+      const open = () => makeAsyncRotatingFileSink({ filePath, maxBytes: 3, maxFiles: 2 });
+      const sink = yield* open();
+      const checkPermissions = (yield* HostProcess.Platform) !== "win32";
+      if (checkPermissions) expect(permissions(filePath)).toBe(0o600);
+      yield* sink.write("new");
+      if (checkPermissions) {
+        expect(permissions(filePath)).toBe(0o600);
+        expect(permissions(`${filePath}.1`)).toBe(0o600);
+      }
+      expect(NodeFS.readFileSync(`${filePath}.1`, "utf8")).toBe("old");
+      if (!symlinksSupported) return;
+      NodeFS.unlinkSync(filePath);
+      NodeFS.symlinkSync(sentinelPath, filePath);
+      expect((yield* Effect.exit(sink.write("abc")))._tag).toBe("Failure");
+      expect((yield* Effect.exit(open()))._tag).toBe("Failure");
+      expect(NodeFS.lstatSync(filePath).isSymbolicLink()).toBe(true);
+      if (checkPermissions) expect(permissions(sentinelPath)).toBe(0o644);
+      expect(NodeFS.readFileSync(sentinelPath, "utf8")).toBe("sentinel");
+    }),
   );
-});
 
-describe("RotatingFileSink", () => {
-  it("never reports a rotation failure after successfully appending a chunk", () => {
-    const directory = makeTempDirectory();
-    const filePath = NodePath.join(directory, "log.ndjson");
-    NodeFS.mkdirSync(`${filePath}.1`);
-    const sink = new RotatingFileSink({
-      filePath,
-      maxBytes: 1,
-      maxFiles: 1,
-      throwOnError: true,
-    });
+  it.effect("never reports a rotation failure after successfully appending a chunk", () =>
+    Effect.gen(function* () {
+      const directory = makeTempDirectory();
+      const filePath = NodePath.join(directory, "log.ndjson");
+      NodeFS.mkdirSync(`${filePath}.1`);
+      const sink = yield* makeAsyncRotatingFileSink({ filePath, maxBytes: 1, maxFiles: 1 });
 
-    sink.write("oversized");
+      yield* sink.write("oversized");
 
-    expect(NodeFS.readFileSync(filePath, "utf8")).toBe("oversized");
-    const thrown = captureError(() => sink.write("next"));
-    expect(thrown).toMatchObject({ operation: "rotate", filePath });
-    expect(NodeFS.readFileSync(filePath, "utf8")).toBe("oversized");
-  });
+      expect(NodeFS.readFileSync(filePath, "utf8")).toBe("oversized");
+      const result = yield* sink.write("next").pipe(Effect.result);
+      expect(result).toMatchObject({ _tag: "Failure", failure: { operation: "rotate", filePath } });
+      expect(NodeFS.readFileSync(filePath, "utf8")).toBe("oversized");
+    }),
+  );
 });

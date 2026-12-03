@@ -4,7 +4,6 @@ import * as Schema from "effect/Schema";
 
 import { THREAD_LINK_PROTOCOL, THREAD_LINK_SCHEME } from "./mcpIdentity.ts";
 
-export { THREAD_LINK_PROTOCOL };
 const DEFAULT_HOSTED_APP_URL = "https://app.hobotnica.local";
 const V1_PREFIX = `${THREAD_LINK_SCHEME}v1/`;
 const V2_PREFIX = `${THREAD_LINK_SCHEME}v2/`;
@@ -146,7 +145,7 @@ const decodeThreadId = Schema.decodeUnknownOption(ThreadId);
 const decodeEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
 
 /** A v1 link names no environment; the message's own, or a unique match, stands in. */
-export interface ThreadLink {
+interface ThreadLink {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId;
 }
@@ -217,25 +216,6 @@ export function threadLinkCandidates(
   return decodedId === null ? [written] : [written, { environmentId, threadId: decodedId }];
 }
 
-/** A v1 link its message's environment lacks opens a unique match elsewhere; a v2 link never does. */
-export function guessThreadLinkRef(
-  link: ThreadLink,
-  refs: ReadonlyArray<ScopedThreadRef>,
-): ScopedThreadRef | null {
-  if (link.environmentId !== null) return null;
-  const decodedId = percentDecodedThreadLinkId(link.threadId);
-  for (const threadId of decodedId === null ? [link.threadId] : [link.threadId, decodedId]) {
-    let match: ScopedThreadRef | null = null;
-    for (const ref of refs) {
-      if (ref.threadId !== threadId) continue;
-      if (match !== null) return null;
-      match = ref;
-    }
-    if (match !== null) return match;
-  }
-  return null;
-}
-
 function threadLinkHref(link: ThreadLink): string {
   return link.environmentId === null
     ? `${V1_PREFIX}${link.threadId}`
@@ -254,17 +234,6 @@ export function formatThreadLink(ref: ThreadLink, label?: string): string {
   const href = threadLinkHref(ref);
   const destination = /[()]/.test(href) ? `<${href}>` : href;
   return cleaned ? `[${cleaned}](${destination})` : `<${href}>`;
-}
-
-/** What a person copies out of Hobotnica: a Markdown link that opens the thread anywhere. */
-export function formatHostedThreadLink(
-  ref: ScopedThreadRef,
-  label: string,
-  origin?: string,
-): string {
-  const href = hostedThreadLink(ref, origin);
-  const cleaned = linkLabel(label);
-  return cleaned ? `[${cleaned}](${href})` : href;
 }
 
 export function hasThreadLinks(markdown: string): boolean {
@@ -287,7 +256,7 @@ export function threadLinkRefs(
 }
 
 /** Rewrites each link outside code `replace` answers for. `label` is a Markdown link's own text. */
-export function replaceThreadLinks(
+function replaceThreadLinks(
   markdown: string,
   replace: (link: ThreadLink, label: string | undefined) => string | undefined,
 ): string {
@@ -322,29 +291,4 @@ export function replaceThreadLinks(
     cursor = match.index + match[0].length;
   }
   return cursor === 0 ? markdown : result + markdown.slice(cursor);
-}
-
-function unknownThreadLinkLabel(link: ThreadLink, messageEnvironmentId: EnvironmentId): string {
-  return link.environmentId === null || link.environmentId === messageEnvironmentId
-    ? "Thread no longer available"
-    : "Thread on another machine";
-}
-
-export function relabelThreadLinks(
-  markdown: string,
-  messageEnvironmentId: EnvironmentId,
-  title: (ref: ScopedThreadRef, label: string | undefined) => string | undefined,
-): string {
-  return replaceThreadLinks(markdown, (written, label) => {
-    for (const ref of threadLinkCandidates(written, messageEnvironmentId)) {
-      const current = title(ref, label);
-      if (current === undefined) continue;
-      return formatThreadLink(
-        { environmentId: written.environmentId, threadId: ref.threadId },
-        current.trim() || label || ref.threadId,
-      );
-    }
-    if (label !== undefined && written.environmentId === null) return undefined;
-    return label?.trim() || unknownThreadLinkLabel(written, messageEnvironmentId);
-  });
 }

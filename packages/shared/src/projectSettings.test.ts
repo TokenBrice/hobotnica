@@ -9,32 +9,13 @@ import { createModelSelection } from "./model.ts";
 import {
   clearProjectSettingsOverrides,
   hasProjectSettingsOverrides,
-  resolveNewThreadEnvMode,
   resolveProjectSettings,
-  resolveSendEnvMode,
   resolveWorktreeCleanup,
 } from "./projectSettings.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
 
 const projectId = ProjectId.make("project-a");
 const otherProjectId = ProjectId.make("project-b");
-
-describe("resolveSendEnvMode", () => {
-  // regression: #21404 non-git projects send from the current checkout, git repos keep their mode
-  it.each(["local", "worktree"] as const)(
-    "uses local for non-git projects requesting %s",
-    (mode) => {
-      expect(resolveSendEnvMode({ requestedEnvMode: mode, isGitRepo: false })).toBe("local");
-    },
-  );
-
-  it.each(["local", "worktree"] as const)("preserves %s for git repositories", (mode) => {
-    expect(resolveSendEnvMode({ requestedEnvMode: mode, isGitRepo: true })).toBe(mode);
-    expect(
-      resolveSendEnvMode({ requestedEnvMode: mode, isGitRepo: false, tracksGitRepositories: true }),
-    ).toBe(mode);
-  });
-});
 
 describe("resolveProjectSettings", () => {
   it("ignores an override left undefined by a forward-compatible decode", () => {
@@ -234,65 +215,6 @@ describe("resolveProjectSettings with a project file", () => {
       resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId, null, {}).sources
         .defaultThreadEnvMode,
     ).toBe("environment");
-  });
-});
-
-describe("resolveNewThreadEnvMode", () => {
-  const worktreeEnvironment = resolveProjectSettings(
-    { ...DEFAULT_SERVER_SETTINGS, defaultThreadEnvMode: "worktree" },
-    projectId,
-    null,
-    null,
-  );
-  const newProject = {
-    projectSettings: worktreeEnvironment,
-    workspaceRoot: "/data/projects/pinball-stats",
-    newProjectsRoot: "/data/projects/",
-    projectHasThreads: false,
-  };
-
-  it("starts a new project's first thread in its checkout", () => {
-    expect(resolveNewThreadEnvMode(newProject)).toBe("local");
-    expect(
-      resolveNewThreadEnvMode({
-        ...newProject,
-        workspaceRoot: "C:\\Data\\Projects\\Pinball-Stats",
-        newProjectsRoot: "c:/data/projects",
-      }),
-    ).toBe("local");
-  });
-
-  it("keeps the configured default once the project has a thread or is not a new project", () => {
-    expect(resolveNewThreadEnvMode({ ...newProject, projectHasThreads: true })).toBe("worktree");
-    expect(resolveNewThreadEnvMode({ ...newProject, workspaceRoot: "/data/projects" })).toBe(
-      "worktree",
-    );
-    expect(
-      resolveNewThreadEnvMode({ ...newProject, workspaceRoot: "/data/projects/a/nested" }),
-    ).toBe("worktree");
-    expect(resolveNewThreadEnvMode({ ...newProject, workspaceRoot: "/data/projects-old/a" })).toBe(
-      "worktree",
-    );
-    expect(resolveNewThreadEnvMode({ ...newProject, newProjectsRoot: undefined })).toBe("worktree");
-  });
-
-  it("lets a project override, or a project file the environment defers to, keep worktree mode", () => {
-    for (const projectSettings of [
-      resolveProjectSettings(
-        {
-          ...DEFAULT_SERVER_SETTINGS,
-          projectSettingsOverrides: { [projectId]: { defaultThreadEnvMode: "worktree" } },
-        },
-        projectId,
-        null,
-        null,
-      ),
-      resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId, null, {
-        defaultThreadEnvMode: "worktree",
-      }),
-    ]) {
-      expect(resolveNewThreadEnvMode({ ...newProject, projectSettings })).toBe("worktree");
-    }
   });
 });
 
