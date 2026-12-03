@@ -1,0 +1,140 @@
+import type { ThreadId } from "@hobotnica/contracts";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import type { LiveSessionEntry, ProviderSessionEventSignal } from "./sessionTypes.ts";
+
+export const makeSubscribers = Effect.gen(function* () {
+  const nextSubscriberId = yield* Ref.make(0);
+  const subscriberReleaseCleanup = new WeakMap<
+    Queue.Queue<ProviderSessionEventSignal, Cause.Done>,
+    Effect.Effect<void>
+  >();
+
+  const publishToSubscribers = (
+    subscribers: Ref.Ref<ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>>,
+    signal: ProviderSessionEventSignal,
+  ) =>
+    Ref.get(subscribers).pipe(
+      Effect.flatMap((current) =>
+        Effect.forEach(current.values(), (queue) => Queue.offer(queue, signal), {
+          discard: true,
+        }),
+      ),
+    );
+
+  const failSubscribers = Effect.fn("ProviderSessionManager.failSubscribers")(function* (
+    entry: LiveSessionEntry,
+    detail: string,
+    afterDrain: Effect.Effect<void>,
+    cause?: Cause.Cause<ProviderAdapter.ProviderAdapterV2Error>,
+    detachedThreadId?: ThreadId,
+  ) {
+    const error = new ProviderAdapter.ProviderAdapterEventStreamError({
+      driver: entry.runtime.driver,
+      providerSessionId: entry.runtime.providerSessionId,
+      raisedByT3: true,
+      ...(detachedThreadId === undefined ? {} : { detachedThreadId }),
+      cause: detail,
+    });
+    const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
+    yield* Effect.forEach(
+      subscribers.values(),
+      (queue) => {
+        subscriberReleaseCleanup.set(queue, afterDrain);
+        return Queue.offer(queue, {
+          type: "failure",
+          cause: cause ?? Cause.fail(error),
+        });
+      },
+      { discard: true },
+    );
+  });
+
+  // Server shutdown interrupts subscribers rather than ending them: a
+  // cleanly ended stream without a terminal fails its run, while an
+  // interrupted one leaves run settlement to restart recovery.
+  const interruptSubscribers = Effect.fn("ProviderSessionManager.interruptSubscribers")(function* (
+    entry: LiveSessionEntry,
+  ) {
+    const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
+    yield* Effect.forEach(
+      subscribers.values(),
+      (queue) => Queue.clear(queue).pipe(Effect.andThen(Queue.interrupt(queue))),
+      { discard: true },
+    );
+  });
+
+  // Server shutdown intentionally clears them; a provider-announced Stop
+  // must let consumers drain them before the stream completes.
+  const endSubscribers = Effect.fn("ProviderSessionManager.endSubscribers")(function* (
+    entry: LiveSessionEntry,
+    afterDrain: Effect.Effect<void>,
+  ) {
+    const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
+    yield* Effect.forEach(
+      subscribers.values(),
+      (queue) => {
+        subscriberReleaseCleanup.set(queue, afterDrain);
+        return Queue.end(queue);
+      },
+      { discard: true },
+    );
+  });
+
+  const makeEventSubscription = Effect.fn("ProviderSessionManager.makeEventSubscription")(
+    function* (
+      subscribers: Ref.Ref<
+        ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
+      >,
+    ): Effect.fn.Return<ProviderAdapter.ProviderAdapterV2EventSubscription> {
+      const queue = yield* Queue.unbounded<ProviderSessionEventSignal, Cause.Done>();
+      const subscriberId = yield* Ref.getAndUpdate(nextSubscriberId, (value) => value + 1);
+      yield* Ref.update(subscribers, (current) => {
+        const updated = new Map(current);
+        updated.set(subscriberId, queue);
+        return updated;
+      });
+      const close = Ref.modify(subscribers, (current) => {
+        if (!current.has(subscriberId)) {
+          return [false, current] as const;
+        }
+        const updated = new Map(current);
+        updated.delete(subscriberId);
+        return [true, updated] as const;
+      }).pipe(
+        Effect.flatMap((removed) =>
+          removed
+            ? Queue.clear(queue).pipe(Effect.andThen(Queue.end(queue)), Effect.asVoid)
+            : Effect.void,
+        ),
+        // Detached so the consumer's run failure is not ordered behind release cleanup.
+        Effect.andThen(
+          Effect.suspend(() => {
+            const cleanup = subscriberReleaseCleanup.get(queue);
+            subscriberReleaseCleanup.delete(queue);
+            return cleanup === undefined ? Effect.void : Effect.forkDetach(cleanup);
+          }),
+        ),
+      );
+      const events = Stream.fromQueue(queue).pipe(
+        Stream.mapEffect((signal) =>
+          signal.type === "event" ? Effect.succeed(signal.event) : Effect.failCause(signal.cause),
+        ),
+        Stream.ensuring(close),
+      );
+      return { events, close } satisfies ProviderAdapter.ProviderAdapterV2EventSubscription;
+    },
+  );
+
+  return {
+    publishToSubscribers,
+    failSubscribers,
+    interruptSubscribers,
+    endSubscribers,
+    makeEventSubscription,
+  };
+});
