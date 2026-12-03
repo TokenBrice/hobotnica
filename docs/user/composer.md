@@ -44,7 +44,7 @@ Type `/` at the start of the composer to filter built-in Cockpit commands and pr
 
 Provider-specific slash commands (such as `/compact` or Claude/Antigravity skills) also appear in the `/` menu when advertised by the active provider.
 
-> `/clear` resets provider conversation context and preserves repository files. Open a turn diff to rewind the conversation and workspace to before that turn, or fork at the checkpoint when the provider cannot rewind.
+> `/clear` resets provider conversation context and preserves repository files. Use `/fork` to continue from the latest stable run in a new thread.
 
 ## Goals
 

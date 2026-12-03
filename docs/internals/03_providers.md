@@ -68,8 +68,6 @@ the capability and permission claims match what the protocol can enforce.
   threads names the one it describes with `startupPhaseThreadId`.
   Nothing an adapter emits during `openSession` is visible, because the session is not attached yet.
   Turn start republishes `runtime.providerSession`, so a phase that spans it must be on that record.
-- **Reject conversation rollback before touching files** when the provider cannot roll back its
-  conversation (see [checkpoints](./01_architecture.md#turn-completion-and-checkpoints)).
 
 ## Process, setup, and security boundaries
 

@@ -2,11 +2,16 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@hobotnica/shared/nodeSqliteClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Ref from "effect/Ref";
-import type { DatabaseMigrationProgress as Progress } from "@hobotnica/contracts";
+import { ThreadId, type DatabaseMigrationProgress as Progress } from "@hobotnica/contracts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
 import { hasPendingMigrations, migrationManifest, runMigrations } from "./Migrations.ts";
@@ -163,6 +168,194 @@ describe("runMigrations", () => {
       );
       assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_turn_checkpoints`, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "unblocks turns held by turn checkpoint captures and rewinds recorded before the upgrade",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 14 });
+        const thread = (threadId: string) => sql`
+          INSERT INTO orchestration_v2_projection_threads
+            (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+              created_at, updated_at, payload_json)
+          VALUES (${threadId}, 'project', 'Thread', 'codex', 'full-access', 'default',
+            '2026-01-01', '2026-01-01', ${JSON.stringify({
+              checkpointOperation:
+                threadId === "rewind-thread"
+                  ? { requestId: "rewind", kind: "rewind", phase: "repair_required", targetId: "x" }
+                  : null,
+            })})
+        `;
+        const run = (
+          runId: string,
+          threadId: string,
+          ordinal: number,
+          status: string,
+          payload = {},
+        ) =>
+          sql`
+            INSERT INTO orchestration_v2_projection_runs
+              (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at,
+                payload_json)
+            VALUES (${runId}, ${threadId}, ${ordinal}, 'codex', 'codex', ${status}, '2026-01-01',
+              ${JSON.stringify(payload)})
+          `;
+        const effect = (
+          effectId: string,
+          threadId: string,
+          request: { readonly type: string; readonly [key: string]: string },
+        ) =>
+          sql`
+            INSERT INTO orchestration_v2_effect_outbox
+              (effect_id, command_id, thread_id, effect_type, payload_json, status, attempt_count,
+                available_at, created_at, updated_at)
+            VALUES (${effectId}, ${`command:${effectId}`}, ${threadId}, ${request.type},
+              ${JSON.stringify(request)}, 'pending', 0, '2026-01-01T00:00:00.000Z',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+          `;
+        const pending = { checkpoint: { state: "pending" } };
+
+        // A server stopped while capturing a finished turn's changes.
+        yield* thread("capture-thread");
+        yield* run("captured", "capture-thread", 1, "completed", pending);
+        yield* run("capture-queued", "capture-thread", 2, "queued");
+        yield* sql`
+          INSERT INTO orchestration_v2_turn_checkpoints
+            (thread_id, run_id, scope_id, checkpoint_id, state, manifest_json, capture_session)
+          VALUES ('capture-thread', 'captured', 'scope', 'checkpoint', 'after_capturing', '{}',
+            'previous-server')
+        `;
+        yield* effect("capture-start", "capture-thread", {
+          type: "provider-turn.start",
+          runId: "capture-next",
+        });
+        // A rewind that needed repair, with its retired apply effect still queued.
+        yield* thread("rewind-thread");
+        yield* run("rewound", "rewind-thread", 1, "completed");
+        yield* run("rewind-queued", "rewind-thread", 2, "queued");
+        yield* sql`
+          INSERT INTO orchestration_v2_checkpoint_operations
+            (request_id, thread_id, kind, phase, journal_json)
+          VALUES ('rewind', 'rewind-thread', 'rewind', 'repair_required', '{}')
+        `;
+        yield* effect("rewind-apply", "rewind-thread", {
+          type: "checkpoint.apply",
+          requestId: "rewind",
+        });
+        yield* effect("rewind-start", "rewind-thread", {
+          type: "provider-turn.start",
+          runId: "rewind-next",
+        });
+        // A finalizer still pending rechecks the queue itself once it settles.
+        yield* thread("finalizing-thread");
+        yield* run("finalizing", "finalizing-thread", 1, "completed", pending);
+        yield* effect("effect:run.finalize:finalizing", "finalizing-thread", {
+          type: "run.finalize",
+          runId: "finalizing",
+          scopeId: "scope",
+        });
+
+        assert.deepEqual(yield* runMigrations(), migrationManifest.slice(14));
+
+        assert.deepEqual(yield* sql`SELECT phase FROM orchestration_v2_checkpoint_operations`, [
+          { phase: "failed" },
+        ]);
+        assert.deepEqual(yield* sql`SELECT state FROM orchestration_v2_turn_checkpoints`, [
+          { state: "unavailable" },
+        ]);
+        assert.deepEqual(
+          yield* sql`
+            SELECT run_id, json_extract(payload_json, '$.checkpoint.state') AS state
+            FROM orchestration_v2_projection_runs
+            WHERE json_type(payload_json, '$.checkpoint') IS NOT NULL ORDER BY run_id
+          `,
+          [
+            { run_id: "captured", state: "unavailable" },
+            { run_id: "finalizing", state: "unavailable" },
+          ],
+        );
+        assert.deepEqual(
+          yield* sql`
+            SELECT json_extract(payload_json, '$.checkpointOperation.phase') AS phase
+            FROM orchestration_v2_projection_threads WHERE thread_id = 'rewind-thread'
+          `,
+          [{ phase: "failed" }],
+        );
+        assert.deepEqual(
+          yield* sql`
+            SELECT effect_id, thread_id, effect_type, status, payload_json
+            FROM orchestration_v2_effect_outbox
+            WHERE effect_type IN ('run.finalize.recheck', 'checkpoint.apply')
+            ORDER BY effect_id
+          `,
+          [
+            {
+              effect_id: "effect:run.finalize.recheck:captured:upgrade-015",
+              thread_id: "capture-thread",
+              effect_type: "run.finalize.recheck",
+              status: "pending",
+              payload_json: '{"type":"run.finalize.recheck","runId":"captured"}',
+            },
+            {
+              effect_id: "effect:run.finalize.recheck:rewound:upgrade-015",
+              thread_id: "rewind-thread",
+              effect_type: "run.finalize.recheck",
+              status: "pending",
+              payload_json: '{"type":"run.finalize.recheck","runId":"rewound"}',
+            },
+            {
+              effect_id: "rewind-apply",
+              thread_id: "rewind-thread",
+              effect_type: "checkpoint.apply",
+              status: "cancelled",
+              payload_json: '{"type":"checkpoint.apply","requestId":"rewind"}',
+            },
+          ],
+        );
+
+        // The migration stamps its rows with the wall clock.
+        yield* TestClock.setTime(Date.UTC(2200, 0, 1));
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        for (const threadId of ["capture-thread", "rewind-thread"]) {
+          assert.isTrue(
+            yield* projections.canStartQueuedRun(ThreadId.make(threadId)),
+            `${threadId} can start its queued run`,
+          );
+        }
+        const claimed: Array<string> = [];
+        for (;;) {
+          const next = yield* outbox.claimNext({ workerId: "upgrade" });
+          if (Option.isNone(next)) break;
+          claimed.push(next.value.id);
+          yield* outbox.succeed({ effectId: next.value.id, workerId: "upgrade" });
+        }
+        assert.sameMembers(claimed, [
+          "effect:run.finalize.recheck:captured:upgrade-015",
+          "effect:run.finalize.recheck:rewound:upgrade-015",
+          "effect:run.finalize:finalizing",
+          "effect:run.finalize.recheck:finalizing",
+          "capture-start",
+          "rewind-start",
+        ]);
+        // Each thread's queue recheck runs before the turn start held behind it.
+        assert.isBelow(
+          claimed.indexOf("effect:run.finalize.recheck:captured:upgrade-015"),
+          claimed.indexOf("capture-start"),
+        );
+        assert.isBelow(
+          claimed.indexOf("effect:run.finalize.recheck:rewound:upgrade-015"),
+          claimed.indexOf("rewind-start"),
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(ProjectionStore.layer, EffectOutbox.layer).pipe(
+            Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+          ),
+        ),
+      ),
   );
 
   it.effect("adds a single inactive drain row to a migration 005 database", () =>

@@ -1047,11 +1047,6 @@ const recordedWorktreeCleanup = (thread: OrchestrationV2AppThread) =>
     ? {}
     : { worktreeCleanupState: thread.worktreeCleanupState };
 
-const recordedCheckpointOperation = (thread: OrchestrationV2AppThread) =>
-  thread.checkpointOperation === undefined
-    ? {}
-    : { checkpointOperation: thread.checkpointOperation };
-
 // Historical rollback events stamped completedAt before the rollback timestamp had its own field.
 const normalizeLegacyRollback = (run: OrchestrationV2Run): OrchestrationV2Run =>
   run.status === "rolled_back" && run.rolledBackAt === undefined && run.completedAt !== null
@@ -1065,7 +1060,6 @@ function preserveRunRecordedFields(
   if (current === undefined) return next;
   return {
     ...next,
-    ...(current.checkpoint === undefined ? {} : { checkpoint: current.checkpoint }),
     ...(current.workspace === undefined ? {} : { workspace: current.workspace }),
     ...(current.rolledBackAt === undefined ? {} : { rolledBackAt: current.rolledBackAt }),
     ...(next.delegatedCompletion === undefined && current.delegatedCompletion !== undefined
@@ -1139,8 +1133,11 @@ export function applyToProjection(
     case "wave.stopping":
     case "wave.settled":
       return projection;
-    case "thread.worktree-cleanup.updated":
+    // Turn checkpoints and rewind were removed; their historical events replay as no-ops.
     case "thread.checkpoint-operation.updated":
+    case "run.checkpoint.updated":
+      return projection;
+    case "thread.worktree-cleanup.updated":
       return {
         ...projection,
         thread: { ...projection.thread, ...event.payload },
@@ -1152,13 +1149,6 @@ export function applyToProjection(
           run.id === event.payload.runId && run.workspace === undefined
             ? { ...run, workspace: event.payload.workspace }
             : run,
-        ),
-      };
-    case "run.checkpoint.updated":
-      return {
-        ...projection,
-        runs: projection.runs.map((run) =>
-          run.id === event.payload.runId ? { ...run, checkpoint: event.payload.checkpoint } : run,
         ),
       };
     case "thread.pull-request-link-updated":
@@ -1186,7 +1176,6 @@ export function applyToProjection(
         ...base,
         thread: {
           ...event.payload,
-          ...recordedCheckpointOperation(projection.thread),
           ...recordedWorktreeCleanup(projection.thread),
         },
       };
@@ -1199,7 +1188,6 @@ export function applyToProjection(
         ...base,
         thread: {
           ...event.payload,
-          ...recordedCheckpointOperation(projection.thread),
           ...recordedWorktreeCleanup(projection.thread),
         },
         updatedAt: event.payload.updatedAt,
@@ -1210,7 +1198,6 @@ export function applyToProjection(
         ...projection,
         thread: {
           ...event.payload,
-          ...recordedCheckpointOperation(projection.thread),
           ...recordedWorktreeCleanup(projection.thread),
         },
       };
@@ -1515,13 +1502,7 @@ const encodeWorktreeCleanupState = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema.fields.worktreeCleanupState.schema),
 );
 
-const encodeCheckpointOperation = Schema.encodeEffect(
-  Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema.fields.checkpointOperation),
-);
 const encodeWorkspaceArtifact = Schema.encodeEffect(Schema.fromJsonString(ChildWorkspaceArtifact));
-const encodeCheckpointSummary = Schema.encodeEffect(
-  Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.checkpoint),
-);
 const encodeRunPayload = Schema.encodeEffect(Schema.fromJsonString(OrchestrationV2RunJsonSchema));
 const encodeRestartCancelledBackgroundWork = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.restartCancelledBackgroundWork),
@@ -2337,7 +2318,6 @@ export function threadShellFromProjection(
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
-    ...recordedCheckpointOperation(projection.thread),
     ...recordedWorktreeCleanup(projection.thread),
     deletedAt: projection.thread.deletedAt,
   };
@@ -2655,7 +2635,6 @@ function shellFromState(input: {
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
-    ...recordedCheckpointOperation(input.state.thread),
     ...recordedWorktreeCleanup(input.state.thread),
     deletedAt: input.state.thread.deletedAt,
   };
@@ -2876,16 +2855,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               `;
               break;
             }
-            case "thread.checkpoint-operation.updated": {
-              const operation = yield* encodeCheckpointOperation(event.payload.checkpointOperation);
-              yield* sql`
-                UPDATE orchestration_v2_projection_threads
-                SET payload_json = json_set(payload_json, '$.checkpointOperation',
-                  json(${operation}))
-                WHERE thread_id = ${event.threadId}
-              `;
-              break;
-            }
             case "run.workspace-artifact.updated": {
               const workspace = yield* encodeWorkspaceArtifact(event.payload.workspace);
               yield* sql`
@@ -2894,16 +2863,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   json(${workspace}))
                 WHERE thread_id = ${event.threadId} AND run_id = ${event.payload.runId}
                   AND json_type(payload_json, '$.workspace') IS NULL
-              `;
-              break;
-            }
-            case "run.checkpoint.updated": {
-              const checkpoint = yield* encodeCheckpointSummary(event.payload.checkpoint);
-              yield* sql`
-                UPDATE orchestration_v2_projection_runs
-                SET payload_json = json_set(payload_json, '$.checkpoint',
-                  json(${checkpoint}))
-                WHERE thread_id = ${event.threadId} AND run_id = ${event.payload.runId}
               `;
               break;
             }
@@ -2995,12 +2954,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = json_patch(CASE
-                  WHEN json_type(orchestration_v2_projection_threads.payload_json, '$.checkpointOperation') IS NULL
-                  THEN json_remove(excluded.payload_json, '$.worktreeCleanupState')
-                  ELSE json_set(json_remove(excluded.payload_json, '$.worktreeCleanupState'), '$.checkpointOperation',
-                    orchestration_v2_projection_threads.payload_json -> '$.checkpointOperation')
-                END, CASE
+                payload_json = json_patch(json_remove(excluded.payload_json, '$.worktreeCleanupState'), CASE
                   WHEN json_type(orchestration_v2_projection_threads.payload_json, '$.worktreeCleanupState') IS NULL
                   THEN '{}'
                   ELSE json_object('worktreeCleanupState',
@@ -3081,20 +3035,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 payload_json = ${keepRecordedRunFieldAlways(
                   keepRecordedRunFieldAlways(
                     keepRecordedRunFieldAlways(
-                      keepRecordedRunFieldAlways(
+                      keepRecordedRunField(
                         keepRecordedRunField(
-                          keepRecordedRunField(
-                            keepRecordedRunField(
-                              sql`excluded.payload_json`,
-                              "$.delegatedCompletion",
-                            ),
-                            "$.restartCancelledBackgroundWork",
-                          ),
-                          "$.explicitQueue",
+                          keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                          "$.restartCancelledBackgroundWork",
                         ),
-                        "$.output",
+                        "$.explicitQueue",
                       ),
-                      "$.checkpoint",
+                      "$.output",
                     ),
                     "$.rolledBackAt",
                   ),
@@ -6985,16 +6933,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             const rows = yield* sql<{ readonly ready: number }>`
           SELECT 1 AS ready FROM orchestration_v2_projection_threads AS thread
           WHERE thread.thread_id = ${threadId} AND thread.archived_at IS NULL AND thread.deleted_at IS NULL
-            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_checkpoint_operations
-              WHERE thread_id = ${threadId} AND phase NOT IN ('completed', 'failed'))
             AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId} AND status = 'queued'
                 AND (json_extract(payload_json, '$.queueHeld') IS NOT 1
                   OR json_extract(payload_json, '$.drainHeld') IS 1))
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId}
-                AND (status IN ('preparing', 'starting', 'running', 'waiting')
-                  OR (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.checkpoint.state') END) = 'pending'))`;
+                AND status IN ('preparing', 'starting', 'running', 'waiting'))`;
             return rows.length > 0;
           }),
         )

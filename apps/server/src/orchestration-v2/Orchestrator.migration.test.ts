@@ -54,7 +54,7 @@ it("reissues imported context until a V2 run completes", () => {
   );
 });
 
-it("replays a turn checkpoint alongside a pre-migration run lifecycle payload", () => {
+it("replays historical turn checkpoint events as no-ops", () => {
   const threadId = ThreadId.make("thread");
   const runId = RunId.make("run");
   const providerInstanceId = ProviderInstanceId.make("codex");
@@ -76,15 +76,32 @@ it("replays a turn checkpoint alongside a pre-migration run lifecycle payload", 
     contextHandoffId: null,
   } satisfies OrchestrationV2Run;
   const base = { threadId, runId, occurredAt, id: EventId.make("event") };
-  const checkpoint = { state: "ready", repositoryCount: 1, changedRepositoryCount: 1 } as const;
   const codec = OrchestrationV2DomainEventJson;
-  const recorded = Schema.decodeSync(codec)(
-    Schema.encodeSync(codec)({
+  const decodeRecorded = Schema.decodeUnknownSync(codec);
+  const recorded = [
+    decodeRecorded({
       ...base,
+      occurredAt: "2026-01-01T00:00:00.000Z",
       type: "run.checkpoint.updated",
-      payload: { runId, checkpoint },
+      payload: {
+        runId,
+        checkpoint: { state: "pending", repositoryCount: 1, changedRepositoryCount: 0 },
+      },
     }),
-  );
+    decodeRecorded({
+      ...base,
+      occurredAt: "2026-01-01T00:00:00.000Z",
+      type: "thread.checkpoint-operation.updated",
+      payload: {
+        checkpointOperation: {
+          requestId: "request",
+          kind: "rewind",
+          phase: "repair_required",
+          targetId: runId,
+        },
+      },
+    }),
+  ];
   const projection = {
     thread: { id: threadId, updatedAt: occurredAt },
     updatedAt: occurredAt,
@@ -95,13 +112,7 @@ it("replays a turn checkpoint alongside a pre-migration run lifecycle payload", 
     nodes: [],
     subagents: [],
   } as unknown as OrchestrationV2ThreadProjection;
-  const migrated = applyToProjection(projection, recorded);
-  const historical = Schema.decodeSync(codec)(
-    Schema.encodeSync(codec)({
-      ...base,
-      type: "run.updated",
-      payload: run,
-    }),
-  );
-  assert.deepEqual(applyToProjection(migrated, historical).runs[0]?.checkpoint, checkpoint);
+  for (const event of recorded) {
+    assert.strictEqual(applyToProjection(projection, event), projection);
+  }
 });

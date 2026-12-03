@@ -23,7 +23,7 @@ Grok Build ACP sessions expose native X (Twitter) search tools when your account
 
 - Hobotnica discovers models and the reasoning effort levels (`reasoningEffort`) advertised by Grok Build.
 - Grok supports **Supervised**, **Auto**, and **Full access**. **Auto-accept edits** (`auto-accept-edits`) runs as **Supervised**. [Permission modes](./permission-modes.md)
-- The **Plan** toggle and conversation rewind are unavailable for Grok threads.
+- The **Plan** toggle is unavailable for Grok threads.
 - Background text generation, such as thread titles and commit messages, automatically falls back to another enabled provider. [Text generation models](./text-generation.md)
 - Hobotnica does not fetch Grok subscription quotas remotely or discover Grok skills for the composer's `$` menu.
 - Update the CLI manually with `grok update`. [Grok CLI reference](https://docs.x.ai/build/cli/reference)

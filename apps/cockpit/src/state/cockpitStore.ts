@@ -34,8 +34,6 @@ import type {
   WireProjectCloneStartInput,
   WireServerBuildInfo,
   WireServerDrainState,
-  WireTurnDiffInput,
-  WireTurnDiffResult,
   WireProjectCloneStartResult,
   WireProjectCreateNewInput,
   WireProjectCreateNewResult,
@@ -407,7 +405,6 @@ export interface CockpitStoreState {
   /** First buildInfo seen by this page load; a later mismatch means the loaded bundle is stale. */
   readonly bundleBuildInfo: WireServerBuildInfo | null;
   readonly chunkReloadRequired: ChunkReloadState | null;
-  readonly turnDiffTarget: Pick<WireTurnDiffInput, "threadId" | "runId"> | null;
 
   readonly markWindowPresence: () => void;
   readonly openThreadLink: (threadId: string) => void;
@@ -429,11 +426,6 @@ export interface CockpitStoreState {
   readonly getQuotaPools: () => Promise<
     WireWsUnaryRpcMap["orchestration.getQuotaPools"]["response"]
   >;
-  readonly applyCheckpoint: (
-    input: WireWsUnaryRpcMap["threads.applyCheckpoint"]["payload"],
-  ) => Promise<WireWsUnaryRpcMap["threads.applyCheckpoint"]["response"]>;
-  readonly fetchTurnDiff: (input: WireTurnDiffInput) => Promise<WireTurnDiffResult>;
-  readonly openTurnDiff: (target: Pick<WireTurnDiffInput, "threadId" | "runId"> | null) => void;
   readonly signInWithToken: (token: string) => Promise<void>;
   readonly signOut: () => Promise<void>;
   readonly selectThread: (threadId: string | null) => void;
@@ -2908,7 +2900,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       lastError: null,
       bundleBuildInfo: null,
       chunkReloadRequired: null,
-      turnDiffTarget: null,
 
       flushUnsavedWork: () => {
         flushPersistedDrafts();
@@ -2946,10 +2937,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       switchQuotaAndContinue: (input) =>
         requireConnectedClient().callUnaryWithRetry("orchestration.switchQuotaAndContinue", input),
       getQuotaPools: () => requireConnectedClient().callUnary("orchestration.getQuotaPools", {}),
-      applyCheckpoint: (input) =>
-        requireConnectedClient().callUnary("threads.applyCheckpoint", input),
-      fetchTurnDiff: (input) => requireConnectedClient().callUnary("threads.turnDiff", input),
-      openTurnDiff: (turnDiffTarget) => set({ turnDiffTarget }),
 
       markWindowPresence: () => {
         if (rpcClient?.connectionState !== "connected") return;
@@ -5178,7 +5165,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           pendingUploadsByDraftKey: {},
           scrollByThreadId: {},
           lastError: null,
-          turnDiffTarget: null,
         });
       },
     };

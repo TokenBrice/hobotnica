@@ -15,7 +15,6 @@ import type {
   ProjectId,
 } from "@hobotnica/contracts";
 import {
-  isActiveHistoryRun,
   latestExecutedRun,
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
@@ -101,7 +100,6 @@ import {
   MAX_WAVE_TOTAL_BRIEF_BYTES,
   waveBriefBytes,
 } from "@hobotnica/contracts";
-import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as KeyedLock from "@hobotnica/shared/KeyedLock";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import { expandAssistantCitationsForProvider } from "@hobotnica/shared/assistantCitations";
@@ -767,8 +765,6 @@ function commandThreadId(
   command: OrchestrationV2ServerCommand | DelegationReceiptCommand,
 ): ThreadId {
   switch (command.type) {
-    case "thread.checkpoint.request":
-    case "thread.checkpoint.advance":
     case "thread.create":
     case "thread.delete":
     case "thread.guest-share.open":
@@ -1833,9 +1829,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
-  const checkpoints = Option.getOrUndefined(
-    yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
-  );
   const messageIntake = yield* KeyedLock.make<ThreadId>();
   // Read once: the policy is fixed for the server's life, and dispatch takes it as an input.
   const { managedPolicy } = serverSettings;
@@ -6405,25 +6398,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
-    if (
-      command.workspaceOverride === undefined &&
-      sourceProjection.thread.worktreeCleanupState !== undefined
-    ) {
+    if (sourceProjection.thread.worktreeCleanupState !== undefined) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
         cause: "The source worktree is fenced for cleanup.",
-      });
-    }
-    if (
-      command.workspaceOverride === undefined &&
-      sourceProjection.thread.checkpointOperation != null &&
-      !["completed", "failed"].includes(sourceProjection.thread.checkpointOperation.phase)
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Wait for the checkpoint operation to finish before forking this thread.",
       });
     }
     const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
@@ -6473,9 +6452,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         transferId,
         targetThreadId: command.targetThreadId,
         ...(command.title === undefined ? {} : { title: command.title }),
-        ...(command.workspaceOverride === undefined
-          ? {}
-          : { workspaceOverride: command.workspaceOverride }),
         ...(command.sideChat ? { sideChat: true } : {}),
         createdBy: command.createdBy,
         creationSource: command.creationSource,
@@ -6488,13 +6464,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.targetThreadId,
       providerInstanceId: targetThread.providerInstanceId,
       occurredAt: now,
-      ...(command.workspaceOverride === undefined || sourceRun === null
-        ? {}
-        : {
-            forkSourceRunIds: sourceProjection.runs
-              .filter((run) => isActiveHistoryRun(run) && !runRanAfter(run, sourceRun))
-              .map(({ id }) => id),
-          }),
       payload: targetThread,
     });
     yield* emitEvent({
@@ -8817,10 +8786,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* effectOutbox.hasUnsettledSteer(command.threadId).pipe(mapDispatchError(command)))
         ? (latestRun ?? projection.runs.find((run) => run.status === "queued"))
         : undefined;
-    const checkpointBarrier = projection.runs.find((run) => run.checkpoint?.state === "pending");
     const queueBehindRun =
       activeRun ??
-      checkpointBarrier ??
       worktreeMissingRun ??
       steerFollowUpAnchorRun ??
       pendingQueuedRun ??
@@ -15480,16 +15447,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     const scopeId = rootNode.checkpointScopeId;
     if (scopeId !== null) {
-      const checkpoint = yield* (
-        checkpoints?.pending({ threadId: run.threadId, runId: run.id }) ?? Effect.undefined
-      );
-      if (checkpoint !== undefined) {
-        yield* emitEvent({
-          ...base,
-          type: "run.checkpoint.updated",
-          payload: { runId: run.id, checkpoint },
-        });
-      }
       yield* Ref.update(input.effects, (effects) => [
         ...effects,
         {
@@ -17635,7 +17592,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cappedOutputDigest: _digest,
         ...taskWithoutPause
       } = task;
-      if (task.wakeGroup !== undefined && childRun.checkpoint?.state === "pending") return;
       let workspace = childRun.workspace;
       if (
         workspace === undefined &&
@@ -18220,13 +18176,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
     switch (command.type) {
-      case "thread.checkpoint.request":
-      case "thread.checkpoint.advance":
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Checkpoint commands must use the checkpoint operation service.",
-        });
       case "thread.worktree-cleanup.record": {
         const invalid = (cause: string) =>
           new OrchestratorDispatchError({
@@ -18250,7 +18199,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           shell.delegatedFrom !== undefined
         )
           return yield* invalid("The child workspace changed.");
-        const { worktreeCleanupState: previous, checkpointOperation } = shell;
+        const { worktreeCleanupState: previous } = shell;
         if (
           (previous === undefined && command.state.status !== "pending") ||
           previous?.status === "completed" ||
@@ -18291,9 +18240,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (shell.pendingGuestMessageCount ?? 0) > 0 ||
           (shell.pendingBackgroundTasks?.length ?? 0) > 0 ||
           shell.pendingRuntimeRequest !== null ||
-          (checkpointOperation != null &&
-            checkpointOperation.phase !== "completed" &&
-            checkpointOperation.phase !== "failed") ||
           records.runs.some(
             ({ status }) =>
               status === "queued" ||
@@ -19048,29 +18994,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
-    if (
-      command.type === "thread.delete" ||
-      command.type === "message.dispatch" ||
-      command.type === "queued-run.start" ||
-      command.type === "queue.resume" ||
-      command.type === "provider.switch" ||
-      command.type === "thread.metadata.update" ||
-      command.type === "thread.quota.switch"
-    ) {
+    if (command.type === "thread.delete") {
       const thread = yield* findThread(command.threadId);
-      if (command.type === "thread.delete" && thread?.worktreeCleanupState?.status === "pending") {
+      if (thread?.worktreeCleanupState?.status === "pending") {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
           cause: "Finish worktree cleanup before deleting the thread.",
-        });
-      }
-      const checkpoint = thread?.checkpointOperation;
-      if (checkpoint != null && checkpoint.phase !== "completed" && checkpoint.phase !== "failed") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Wait for the checkpoint operation to finish before changing this thread.",
         });
       }
     }

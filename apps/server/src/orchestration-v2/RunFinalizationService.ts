@@ -20,7 +20,6 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
-import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as EventSink from "./EventSink.ts";
 import { truncateUtf8Head } from "./storageCaps.ts";
@@ -32,7 +31,7 @@ export class RunFinalizationError extends Schema.TaggedError<RunFinalizationErro
     threadId: ThreadId,
     runId: RunId,
     scopeId: CheckpointScopeId,
-    operation: Schema.Literals(["refresh-workspace", "capture-checkpoint", "capture-workspace"]),
+    operation: Schema.Literals(["refresh-workspace", "capture-workspace"]),
     cause: Schema.Defect(),
   },
 ) {}
@@ -69,9 +68,6 @@ export class RunFinalizationService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const checkpoints = Option.getOrUndefined(
-    yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
-  );
   const sink = Option.getOrUndefined(yield* Effect.serviceOption(EventSink.EventSinkV2));
   const git = Option.getOrUndefined(yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver));
   const observer = yield* RunFinalizationObserver;
@@ -231,16 +227,6 @@ const make = Effect.gen(function* () {
   const finalize: RunFinalizationService["Service"]["finalize"] = Effect.fn(
     "RunFinalizationService.finalize",
   )(function* (input) {
-    yield* (
-      checkpoints
-        ?.after(input)
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new RunFinalizationError({ ...input, operation: "capture-checkpoint", cause }),
-          ),
-        ) ?? Effect.void
-    );
     yield* captureWorkspace(input).pipe(
       Effect.mapError(
         (cause) => new RunFinalizationError({ ...input, operation: "capture-workspace", cause }),

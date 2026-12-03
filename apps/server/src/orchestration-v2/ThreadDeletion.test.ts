@@ -303,16 +303,8 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
         },
         { type: "preview.cleanup" },
         { type: "attachment.cleanup", attachmentIds: ["shared_file"] },
-        { type: "checkpoint.cleanup" },
-        { type: "checkpoint.cleanup" },
         { type: "thread-content.purge" },
       ],
-    );
-    assert.deepEqual(
-      plan.effects
-        .filter(({ request }) => request.type === "checkpoint.cleanup")
-        .map(({ threadId }) => threadId),
-      [threadId, sourceId],
     );
   }).pipe(Effect.provide(IdAllocator.layer)),
 );

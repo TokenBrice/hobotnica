@@ -1,7 +1,7 @@
 # Orchestration mechanics
 
 This doc owns the engineering invariants of `orchestration-v2`: how decisions stay pure, how SQLite
-connections avoid deadlocks, and how delegation, quota routing, checkpoints, and drains behave. The
+connections avoid deadlocks, and how delegation, quota routing, and drains behave. The
 high-level flow (commands, events, projections, outbox) is in
 [01_architecture.md](./01_architecture.md#durable-intent-and-side-effects), and terms are in
 [00_glossary.md](./00_glossary.md). Delegation trust rules live in [SECURITY.md](../../SECURITY.md).
@@ -76,20 +76,17 @@ global `quotaFailoverChain`, then (only for implicit launches with neither confi
 
 Enforced by [`QuotaRoutingService.test.ts`](../../apps/server/src/orchestration-v2/QuotaRoutingService.test.ts).
 
-## Checkpoints and rewind barriers
+## Retired turn checkpoints
 
-- **Turn checkpoints are a per-run state machine.** [`TurnCheckpointService.ts`](../../apps/server/src/orchestration-v2/TurnCheckpointService.ts)
-  captures before and after each run (up to 256 repositories) and, when finalization gives up,
-  cleans partial captures and publishes `finalization_failed` rather than leaving a half-captured
-  checkpoint usable.
-- **Rewind, fork, and restore share one fence.** [`CheckpointOperations.ts`](../../apps/server/src/orchestration-v2/CheckpointOperations.ts)
-  journals each operation durably. Installing the fence fails while a provider start or workspace
-  preparation effect is running, while another operation fences an overlapping checkout, or while
-  the worktree is fenced for cleanup. The schema allows one blocking operation per thread
-  ([`GoldenSchema.test.ts`](../../apps/server/src/persistence/GoldenSchema.test.ts)).
-- **Rewind is exact or refused.** If the provider cannot rewind the exact conversation boundary, the
-  operation fails and points to a fork instead. Interrupted operations resume from their journal or
-  stop at `repair_required` ([`OrchestratorReplayRecovery.integration.test.ts`](../../apps/server/src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts)).
+- **Nothing waits on a checkpoint.** Turn checkpoints and rewind were removed. Migration 015
+  ([`015_RetireTurnCheckpoints.ts`](../../apps/server/src/persistence/Migrations/015_RetireTurnCheckpoints.ts))
+  settles every capture and operation recorded before the upgrade, cancels their outbox effects, and
+  schedules a queue recheck for each thread they held back
+  ([`Migrations.test.ts`](../../apps/server/src/persistence/Migrations.test.ts)).
+- **Their history still decodes.** `run.checkpoint.updated` and
+  `thread.checkpoint-operation.updated` events in the retained log decode and replay as no-ops.
+  Any `checkpoint.apply` or `checkpoint.cleanup` effect left behind fails at claim because this
+  build no longer decodes it.
 
 ## Drains and idle compaction
 

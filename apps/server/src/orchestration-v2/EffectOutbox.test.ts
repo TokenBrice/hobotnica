@@ -119,17 +119,22 @@ it.effect("claims an answer past held starts and preserves their order when drai
   ),
 );
 
-it.effect("claims the checkpoint finalizer once ahead of a waiting continuation", () =>
+it.effect("never holds a thread's work behind a turn checkpoint recorded before the upgrade", () =>
   Effect.gen(function* () {
     const outbox = yield* EffectOutbox.EffectOutboxV2;
     const sql = yield* SqlClient.SqlClient;
-    const threadId = ThreadId.make("thread:checkpoint");
-    const runId = RunId.make("run:checkpoint");
+    const threadId = ThreadId.make("thread:legacy-checkpoint");
+    const runId = RunId.make("run:legacy-checkpoint");
     yield* sql`
       INSERT INTO orchestration_v2_projection_runs
         (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
       VALUES (${runId}, ${threadId}, 1, 'codex', 'codex', 'completed', '2026-01-01',
         '{"checkpoint":{"state":"pending"}}')
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_checkpoint_operations
+        (request_id, thread_id, kind, phase, journal_json)
+      VALUES ('legacy-rewind', ${threadId}, 'rewind', 'repair_required', '{}')
     `;
     yield* outbox.enqueue([
       {
@@ -145,18 +150,11 @@ it.effect("claims the checkpoint finalizer once ahead of a waiting continuation"
         request: { type: "run.finalize", runId, scopeId: CheckpointScopeId.make("scope") },
       },
     ]);
+    const continuation = Option.getOrThrow(yield* outbox.claimNext({ workerId: "first" }));
+    assert.equal(continuation.id, "continue");
+    yield* outbox.succeed({ effectId: continuation.id, workerId: "first" });
     const finalizer = Option.getOrThrow(yield* outbox.claimNext({ workerId: "first" }));
     assert.equal(finalizer.request.type, "run.finalize");
-    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "other" })));
-    yield* outbox.succeed({ effectId: finalizer.id, workerId: "first" });
-    const recheck = Option.getOrThrow(yield* outbox.claimNext({ workerId: "other" }));
-    assert.deepEqual(recheck.request, { type: "run.finalize.recheck", runId });
-    yield* outbox.succeed({ effectId: recheck.id, workerId: "other" });
-    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "other" })));
-    yield* sql`UPDATE orchestration_v2_projection_runs
-      SET payload_json = json_set(payload_json, '$.checkpoint.state', 'unavailable')
-      WHERE run_id = ${runId}`;
-    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId: "other" })).id, "continue");
   }).pipe(
     Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
   ),

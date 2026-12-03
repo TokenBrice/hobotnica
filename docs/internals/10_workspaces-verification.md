@@ -25,15 +25,13 @@ serializes work on a checkout:
 
 - **Leases** (`withWorkspaceLease`, `tryWorkspaceLeases`) are non-reentrant per-directory permits. A
   multi-root lease takes directories in sorted order to avoid lock-order inversions, and a busy root
-  fails fast with `WorkspaceCheckpointFenceError`.
-- **Reservations** (`restore`, `cleanup`, `layout`, `turn-start`) exclude each other
-  across overlapping roots, including symlink aliases, parents, and children
-  (`workspaceRootsOverlap`). They are kept apart from leases because restores call Git work that
-  itself leases the project root.
-- **Durable fences outlive the process.** Checkpoint operations and worktree cleanup record a pending
-  fence before touching disk, and send, provider startup, and launch preparation read it under their
-  reservation before recreating anything. Checkpoint fencing is described in
-  [06_orchestration.md](./06_orchestration.md#checkpoints-and-rewind-barriers).
+  fails fast with `WorkspaceBusyError`.
+- **Reservations** (`cleanup`, `layout`, `turn-start`) exclude each other across overlapping
+  roots, including symlink aliases, parents, and children (`workspaceRootsOverlap`). They are kept
+  apart from leases because cleanup calls Git work that itself leases the project root.
+- **Durable fences outlive the process.** Worktree cleanup records a pending fence before touching
+  disk, and send, provider startup, and launch preparation read it under their reservation before
+  recreating anything.
 
 ## Worktree tools fail closed
 
@@ -64,10 +62,9 @@ Verify gates were removed. Their stored data stays readable so upgrades never fa
 
 - **Events and journals replay.** Historical events that carry gate receipts or
   `verifyGateStatus` decode because struct decoding ignores the removed keys. The `restore_green`
-  checkpoint kind stays in [`orchestrationV2.ts`](../../packages/contracts/src/orchestrationV2.ts),
-  and a journaled green restore decodes in
-  [`CheckpointOperations.ts`](../../apps/server/src/orchestration-v2/CheckpointOperations.ts): one
-  whose targets were prepared finishes or rolls back, and one that was not fails as unavailable.
+  checkpoint kind stays in [`orchestrationV2.ts`](../../packages/contracts/src/orchestrationV2.ts)
+  so its historical events decode; Migration 015 fails any green restore still in flight
+  ([06_orchestration.md](./06_orchestration.md#retired-turn-checkpoints)).
   Migration `009_VerificationLogs` is unchanged.
 - **Settings keep approvals.** Stored project overrides keep unknown keys, so old `verifyGates`
   approvals in `settings.json` survive later writes untouched.

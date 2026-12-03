@@ -35,7 +35,6 @@ import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
-import * as TurnCheckpointService from "./orchestration-v2/TurnCheckpointService.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import { FencedWorkerInstances, WorkerFencing } from "./provider/worker/Fencing.ts";
@@ -413,9 +412,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const keybindings = yield* Keybindings.Keybindings;
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
-  const turnCheckpoints = Option.getOrUndefined(
-    yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
-  );
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const workerFencing = Option.getOrUndefined(yield* Effect.serviceOption(WorkerFencing));
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
@@ -505,25 +501,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ),
       recoverDelegatedTasks: runStartupPhase(
         "orchestration-v2.delegated-tasks.recover",
-        Effect.gen(function* () {
-          for (const { threadId, runId } of yield* turnCheckpoints?.repair ?? Effect.succeed([])) {
-            yield* orchestrator.recoverDelegatedTask(threadId, { completedRunId: runId }).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Could not re-offer work after checkpoint repair", {
-                  threadId,
-                  runId,
-                  cause,
-                }),
-              ),
-            );
-          }
-        }).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Could not repair pending turn checkpoints", { cause }),
-          ),
-          Effect.andThen(orchestrator.recoverDelegatedTasks),
-          Effect.andThen(orchestrator.startTaskTimeouts),
-        ),
+        orchestrator.recoverDelegatedTasks.pipe(Effect.andThen(orchestrator.startTaskTimeouts)),
       ),
       startEffectWorker: runStartupPhase(
         "orchestration-v2.effect-worker.start",

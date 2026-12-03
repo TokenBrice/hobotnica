@@ -225,22 +225,6 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     });
   }
   effects.push({
-    id: `effect:${command.commandId}:checkpoint.cleanup`,
-    commandId: command.commandId,
-    threadId: command.threadId,
-    request: { type: "checkpoint.cleanup" },
-  });
-  const source = projection.thread.forkedFrom;
-  if (source?.type === "run") {
-    effects.push({
-      id: `effect:${command.commandId}:checkpoint.cleanup:${source.threadId}`,
-      commandId: command.commandId,
-      threadId: source.threadId,
-      request: { type: "checkpoint.cleanup" },
-    });
-  }
-  // Pin cleanup reads retained receipt rows, including rows held by the deferred purge.
-  effects.push({
     id: `effect:${command.commandId}:thread-content.purge`,
     commandId: command.commandId,
     threadId: command.threadId,

@@ -20,7 +20,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 - **Bring your own subscription or API keys**: Hobotnica is free and does not resell tokens. You need at least **one installed, authenticated provider** on your machine before starting a thread (for example, `claude auth login`, `codex login`, or signing into Antigravity from Settings).
 - **Code stays on your machine**: Your code and prompts go directly from your machine to your chosen provider. Hobotnica binds strictly to loopback by default and has no cloud relay.
 - **Isolated runtime home**: Production state lives under `~/.local/share/hobotnica/userdata` (and development runs default to `<repo>/.hobotnica/dev`). Runtime isolation guards (`StockT3HomeForbiddenError`) refuse any path resolving into stock `~/.t3`.
-- **Git is optional but unlocks worktrees and PRs**: Branching, isolated worktrees, checkpoints, and GitHub pull request tracking require a Git repository (and `gh` or a GitHub token for PR features).
+- **Git is optional but unlocks worktrees and PRs**: Branching, isolated worktrees, and GitHub pull request tracking require a Git repository (and `gh` or a GitHub token for PR features).
 
 ## Quickstart
 

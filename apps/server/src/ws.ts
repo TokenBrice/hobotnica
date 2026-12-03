@@ -23,9 +23,6 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
-import { CheckpointOperations } from "./orchestration-v2/CheckpointOperations.ts";
-import * as TurnCheckpointService from "./orchestration-v2/TurnCheckpointService.ts";
-import { ApplyCheckpointError, TurnDiffError } from "@hobotnica/contracts";
 import * as DrainService from "./orchestration-v2/DrainService.ts";
 import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
@@ -1488,12 +1485,6 @@ export const layerWsRpc = (
         currentSession.subject === "local-owner" || currentSession.subject === "local-browser";
       const ownerConnection = localOwner ? Symbol() : undefined;
       const presenceConnection = ownerConnection ?? Symbol();
-      const checkpointOperations = Option.getOrUndefined(
-        yield* Effect.serviceOption(CheckpointOperations),
-      );
-      const turnCheckpoints = Option.getOrUndefined(
-        yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
-      );
 
       const localOwnerRequired = () =>
         new EnvironmentAuthorizationError({
@@ -1515,22 +1506,6 @@ export const layerWsRpc = (
             );
 
       return ServerWsRpcGroup.of({
-        [WS_METHODS.threadsApplyCheckpoint]: (input) =>
-          !localOwner
-            ? Effect.fail(new ApplyCheckpointError({ code: "owner_required" }))
-            : checkpointOperations === undefined
-              ? Effect.fail(new ApplyCheckpointError({ code: "unavailable" }))
-              : startup.enqueueCommand(checkpointOperations.request(input)).pipe(
-                  Effect.catchTags({
-                    ServerRuntimeStartupError: () =>
-                      new ApplyCheckpointError({ code: "unavailable" }),
-                  }),
-                ),
-        [WS_METHODS.threadsTurnDiff]: (input) =>
-          !localOwner
-            ? Effect.fail(new TurnDiffError({ code: "owner_required" }))
-            : (turnCheckpoints?.diff(input) ??
-              Effect.fail(new TurnDiffError({ code: "diff_unavailable" }))),
         [WS_METHODS.systemRequestDrainAndRestart]: (input) =>
           ownerDrain((service) => service.request(input)),
         [WS_METHODS.systemCancelDrain]: () => ownerDrain((service) => service.cancel),

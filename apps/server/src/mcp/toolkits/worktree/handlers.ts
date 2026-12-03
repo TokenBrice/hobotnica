@@ -1,13 +1,12 @@
 import { OrchestratorMcpFailure } from "@hobotnica/contracts";
 import * as Option from "effect/Option";
 import * as Project from "../../../project/ProjectService.ts";
-import { readCaller, readThread, unavailable } from "../../threadAccess.ts";
+import { readThread, unavailable } from "../../threadAccess.ts";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
-import { TurnCheckpointService } from "../../../orchestration-v2/TurnCheckpointService.ts";
 import { WorktreeToolkit } from "./tools.ts";
 
 const handlers = {
@@ -15,24 +14,6 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       return yield* (yield* WorktreeMcpService.WorktreeMcpService).cleanup(scope, input);
-    }),
-  ),
-  hobotnica_checkpoint_diff: McpToolAccess.readsAsCaller(({ target: _turn, ...input }) =>
-    Effect.gen(function* () {
-      const { caller } = yield* readCaller();
-      if (caller === undefined) return yield* unavailable();
-      if (
-        input.path !== undefined &&
-        (input.path.includes("\0") ||
-          input.path.includes("\\") ||
-          input.path.split("/").some((part) => part === "" || part === "." || part === ".."))
-      ) {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "Use a repository-relative file path.",
-        });
-      }
-      return yield* (yield* TurnCheckpointService).agentDiff({ ...input, threadId: caller.id });
     }),
   ),
   hobotnica_worktree_list: McpToolAccess.reads((input) =>

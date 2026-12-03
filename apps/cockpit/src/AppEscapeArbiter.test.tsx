@@ -550,66 +550,6 @@ describe("App topmost-layer Escape arbiter", () => {
     expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
   });
 
-  it("guards shortcuts and closes the turn diff after the attention inbox", async () => {
-    const firstTarget = { threadId: threadShell.id, runId: "run-1" };
-    const firstRequest =
-      Promise.withResolvers<Awaited<ReturnType<typeof originalStoreState.fetchTurnDiff>>>();
-    useCockpitStore.setState({
-      fetchTurnDiff: vi.fn<typeof originalStoreState.fetchTurnDiff>((input) =>
-        input.runId === "run-1"
-          ? firstRequest.promise
-          : Promise.resolve({
-              repositories: [{ id: "repository-1", name: "Current repository", state: "changed" }],
-              files: [],
-              patch: "",
-              truncated: false,
-            }),
-      ),
-    });
-    await act(async () => {
-      root.render(<App />);
-      await vi.dynamicImportSettled();
-      useCockpitStore.getState().openTurnDiff(firstTarget);
-    });
-    await act(async () => {
-      await vi.dynamicImportSettled();
-    });
-    const dialog = () => container.querySelector('[role="dialog"][aria-label="Turn changes"]');
-    expect(dialog()).not.toBeNull();
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close turn diff");
-
-    await act(async () => {
-      useCockpitStore.getState().openTurnDiff({ ...firstTarget, runId: "run-2" });
-    });
-    await act(async () => {
-      firstRequest.resolve({
-        repositories: [{ id: "old", name: "Stale repository", state: "changed" }],
-        files: [],
-        patch: "",
-        truncated: false,
-      });
-    });
-    expect(dialog()?.textContent).toContain("Current repository");
-    expect(dialog()?.textContent).not.toContain("Stale repository");
-
-    act(() =>
-      window.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "i", altKey: true, cancelable: true }),
-      ),
-    );
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
-    await act(async () => {
-      useCockpitStore.getState().setAttentionInboxOpen(true);
-      await vi.dynamicImportSettled();
-    });
-    pressEscape();
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
-    expect(dialog()).not.toBeNull();
-    pressEscape();
-    expect(useCockpitStore.getState().turnDiffTarget).toBeNull();
-    expect(dialog()).toBeNull();
-  });
-
   it("closes a context menu opened over the image lightbox before the lightbox", async () => {
     await Promise.all([
       import("./components/StreamColumn.tsx"),

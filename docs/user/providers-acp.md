@@ -36,7 +36,3 @@ ACP agents enforce their own sandbox and approval rules. When an agent requests 
 - **Auto** and **Full access**: Approves automatically.
 
 File reads and searches never wait for approval.
-
-## Checkpoints
-
-Open a turn's diff to reach its checkpoint. Generic ACP agents cannot rewind their own conversation, so instead of **Rewind to here** the Cockpit offers **Fork thread at checkpoint**, which starts a new thread from that turn's workspace snapshot.

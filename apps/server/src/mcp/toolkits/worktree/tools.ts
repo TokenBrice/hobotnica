@@ -10,8 +10,6 @@ import {
   WorktreeMcpHandoffResult,
   WorktreeMcpStatusResult,
   ThreadId,
-  RunId,
-  TurnDiffError,
 } from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -19,7 +17,6 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { TurnCheckpointService } from "../../../orchestration-v2/TurnCheckpointService.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 
 const dependencies = [
@@ -112,49 +109,7 @@ const WorktreeListTool = Tool.make("hobotnica_worktree_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
-const CheckpointDiffTool = Tool.make("hobotnica_checkpoint_diff", {
-  description: "Read this thread’s turn diff.",
-  parameters: Schema.Struct({
-    target: Schema.Literal("turn"),
-    runId: Schema.optionalKey(RunId),
-    repository: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
-    path: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
-  }),
-  success: Schema.Struct({
-    patch: Schema.String,
-    files: Schema.Array(
-      Schema.Struct({
-        path: Schema.String,
-        additions: Schema.NullOr(Schema.Int),
-        deletions: Schema.NullOr(Schema.Int),
-      }),
-    ),
-    truncated: Schema.Boolean,
-    repositories: Schema.optionalKey(
-      Schema.Array(
-        Schema.Struct({
-          id: Schema.String,
-          name: Schema.String,
-          state: Schema.Literals(["changed", "unchanged", "unavailable"]),
-        }),
-      ),
-    ),
-  }),
-  failure: Schema.Union([OrchestratorMcpFailure, TurnDiffError]),
-  failureMode: "return",
-  dependencies: [...dependencies, TurnCheckpointService],
-})
-  .annotate(Tool.Readonly, true)
-  .annotate(
-    McpSchema.EnabledWhen,
-    McpInvocationContext.allEnabled(
-      McpInvocationContext.hiddenFromOutsideClients,
-      McpInvocationContext.hiddenFromSubagents,
-    ),
-  );
-
 export const WorktreeToolkit = Toolkit.make(
-  CheckpointDiffTool,
   WorktreeHandoffTool,
   WorktreeCleanupTool,
   WorktreeStatusTool,

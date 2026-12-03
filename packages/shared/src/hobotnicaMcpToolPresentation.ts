@@ -17,7 +17,6 @@ export type HobotnicaMcpToolSummaryAction =
   | "task-status"
   | "task-cancel"
   | "task-resume"
-  | "checkpoint-diff"
   | "thread-create"
   | "thread-list"
   | "thread-read"
@@ -193,10 +192,6 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
     "task-cancel",
   ),
   task_resume: tool(["Resume", "Resuming", "Resumed", "a delegated task"], "task-resume"),
-  hobotnica_checkpoint_diff: tool(
-    ["Read", "Reading", "Read", "a checkpoint diff"],
-    "checkpoint-diff",
-  ),
   request_secret: tool(["Ask for", "Asking for", "Asked for", "a secret"], "secret-request"),
   create_threads: tool(["Create", "Creating", "Created", "Hobotnica threads"], "thread-create"),
   hobotnica_thread_list: tool(["List", "Listing", "Listed", "Hobotnica threads"], "thread-list"),

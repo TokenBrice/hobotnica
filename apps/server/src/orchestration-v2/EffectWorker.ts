@@ -22,8 +22,6 @@ import {
   orchestrationEffectClaimsTotal,
   orchestrationEffectQueueWait,
 } from "../observability/Metrics.ts";
-import { CheckpointOperations } from "./CheckpointOperations.ts";
-import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
@@ -144,12 +142,6 @@ export const layerExecutor: Layer.Layer<
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
-    const checkpointOperations = Option.getOrUndefined(
-      yield* Effect.serviceOption(CheckpointOperations),
-    );
-    const checkpoints = Option.getOrUndefined(
-      yield* Effect.serviceOption(TurnCheckpointService.TurnCheckpointService),
-    );
     const runFinalization = yield* RunFinalizationService.RunFinalizationService;
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -203,21 +195,6 @@ export const layerExecutor: Layer.Layer<
       );
     return OrchestrationEffectExecutorV2.of({
       onExhausted: Effect.fn("OrchestrationEffectExecutorV2.onExhausted")(function* (effect) {
-        if (effect.request.type === "run.finalize") {
-          yield* (
-            checkpoints?.giveUp({ threadId: effect.threadId, runId: effect.request.runId }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationEffectExecutionError({
-                    effectId: effect.id,
-                    effectType: effect.request.type,
-                    cause,
-                  }),
-              ),
-            ) ?? Effect.void
-          );
-          return;
-        }
         if (effect.request.type !== "wave.member.launch") return;
         const { waveId, seatIndex } = effect.request;
         yield* threads
@@ -243,26 +220,6 @@ export const layerExecutor: Layer.Layer<
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
         switch (effect.request.type) {
-          case "checkpoint.apply":
-          case "checkpoint.cleanup": {
-            const work =
-              effect.request.type === "checkpoint.apply"
-                ? checkpointOperations?.apply(effect.request.requestId, {
-                    providerSessions,
-                    dispatch: threads.dispatch,
-                  })
-                : checkpointOperations?.cleanup(effect.threadId);
-            return (work ?? Effect.void).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationEffectExecutionError({
-                    effectId: effect.id,
-                    effectType: effect.request.type,
-                    cause,
-                  }),
-              ),
-            );
-          }
           case "wave.member.launch": {
             const { waveId, seatIndex } = effect.request;
             return threads

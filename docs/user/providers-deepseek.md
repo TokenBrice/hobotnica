@@ -40,7 +40,6 @@ The plugin reports counters and identifiers only, never prompt or response text.
 - DeepSeek supports **Supervised** and **Full access**. Other modes run as **Supervised**. [Permission modes](./permission-modes.md)
 - Research and review delegates run read-only. On Linux, DSH's `bwrap` profile blocks file writes, and Hobotnica refuses write-capable MCP tools for those runs. Read-only delegates can still run shell commands and reach the network. [Subagents and Fleet Rail](./subagents.md)
 - A DeepSeek session uses a single working directory. Threads with extra workspace folders, such as several repositories in a task folder created by an older Hobotnica version, cannot start on DeepSeek.
-- Conversation rewind is unavailable for DeepSeek threads.
 - Background text generation, such as thread titles and commit messages, automatically falls back to another enabled provider. [Text generation models](./text-generation.md)
 - Hobotnica disables DSH's session log upload plugin. Local session history stays available so threads can resume.
 

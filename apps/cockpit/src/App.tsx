@@ -109,11 +109,6 @@ const loadAttentionInbox = () => import("./components/AttentionInboxModal.tsx");
 const AttentionInboxModal = retryableLazy(() =>
   loadAttentionInbox().then((mod) => ({ default: mod.AttentionInboxModal })),
 );
-const TurnCheckpointModal = retryableLazy(() =>
-  import("./components/TurnCheckpointModal.tsx").then((mod) => ({
-    default: mod.TurnCheckpointModal,
-  })),
-);
 import {
   BoardFeedbackRoutingContext,
   beginDraftSubmission,
@@ -254,7 +249,6 @@ function CockpitWorkspace() {
   const addProjectModalOpen = useCockpitStore((state) => state.addProjectModalOpen);
   const settingsModalOpen = useCockpitStore((state) => state.settingsModalOpen);
   const settingsModalTab = useCockpitStore((state) => state.settingsModalTab);
-  const turnDiffTarget = useCockpitStore((state) => state.turnDiffTarget);
   const lastError = useCockpitStore((state) => state.lastError);
   const setLastError = useCockpitStore((state) => state.setLastError);
   const selectThread = useCockpitStore((state) => state.selectThread);
@@ -363,11 +357,7 @@ function CockpitWorkspace() {
         hasPausedDelegatedTask(state, state.activeThreadId)),
   );
   const hasBlockingModalOpen =
-    settingsModalOpen ||
-    addProjectModalOpen ||
-    commandPaletteOpen ||
-    attentionInboxOpen ||
-    turnDiffTarget !== null;
+    settingsModalOpen || addProjectModalOpen || commandPaletteOpen || attentionInboxOpen;
   const hasPendingInUnloadedActiveThread = Boolean(
     activeThreadId &&
     projectedThread?.id !== activeThreadId &&
@@ -457,13 +447,11 @@ function CockpitWorkspace() {
       if (lightbox !== null) {
         return false;
       }
-      const turnDiffOpen = currentState.turnDiffTarget !== null;
       const modalOpen =
         currentState.settingsModalOpen ||
         currentState.addProjectModalOpen ||
         currentState.commandPaletteOpen ||
-        currentState.attentionInboxOpen ||
-        turnDiffOpen;
+        currentState.attentionInboxOpen;
 
       if (
         (shortcut.ctrlKey || shortcut.metaKey) &&
@@ -474,8 +462,7 @@ function CockpitWorkspace() {
         if (
           currentState.settingsModalOpen ||
           currentState.addProjectModalOpen ||
-          currentState.attentionInboxOpen ||
-          turnDiffOpen
+          currentState.attentionInboxOpen
         ) {
           return false;
         }
@@ -492,8 +479,7 @@ function CockpitWorkspace() {
         if (
           currentState.addProjectModalOpen ||
           currentState.commandPaletteOpen ||
-          currentState.attentionInboxOpen ||
-          turnDiffOpen
+          currentState.attentionInboxOpen
         ) {
           return false;
         }
@@ -759,10 +745,6 @@ function CockpitWorkspace() {
         }
         if (currentState.attentionInboxOpen) {
           currentState.setAttentionInboxOpen(false);
-          return true;
-        }
-        if (currentState.turnDiffTarget !== null) {
-          currentState.openTurnDiff(null);
           return true;
         }
         if (currentState.saveRosterTarget !== null) {
@@ -1478,18 +1460,6 @@ function CockpitWorkspace() {
               onTabChange={setSettingsModalTab}
               onClose={closeSettingsModal}
             />
-          </Suspense>
-        </PanelErrorBoundary>
-      ) : null}
-
-      {turnDiffTarget !== null ? (
-        <PanelErrorBoundary
-          panelName="Turn changes"
-          overlay={true}
-          onDismiss={() => useCockpitStore.getState().openTurnDiff(null)}
-        >
-          <Suspense fallback={null}>
-            <TurnCheckpointModal target={turnDiffTarget} />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}

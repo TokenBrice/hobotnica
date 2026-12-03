@@ -28,7 +28,6 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpClient, HttpRouter } from "effect/http";
-import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
@@ -285,7 +284,6 @@ it.live(
       const options = {
         databaseLayer: database,
         serverSettingsLayer: settings,
-        captureTurnCheckpoints: true,
       };
       const harness = (restarted: boolean) =>
         Layer.merge(
@@ -361,16 +359,8 @@ it.live(
           yield* assertReadOnlyMcpGate(children[0]!);
           yield* EffectWorker.runDaemon.pipe(Effect.forkScoped);
           const runs = yield* Effect.forEach(children, (threadId) => waitForRun(threadId, 1));
-          const sql = yield* SqlClient.SqlClient;
           for (const run of runs) {
             assert.equal(run.workspaceAccess, "read_only");
-            const checkpoint = yield* sql<{ manifest_json: string }>`SELECT manifest_json
-          FROM orchestration_v2_turn_checkpoints WHERE run_id = ${run.id}`;
-            assert.lengthOf(checkpoint, 1);
-            assert.deepInclude(JSON.parse(checkpoint[0]!.manifest_json), {
-              reason: "skipped_read_only",
-              repositories: [],
-            });
           }
           const child = children[0]!;
           const projection = yield* orchestrator.getThreadProjection(child);

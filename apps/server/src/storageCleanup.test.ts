@@ -25,15 +25,6 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-import * as EventSink from "./orchestration-v2/EventSink.ts";
-import * as CheckpointOperations from "./orchestration-v2/CheckpointOperations.ts";
-import * as CommandReceiptStore from "./orchestration-v2/CommandReceiptStore.ts";
-import * as RuntimePolicy from "./orchestration-v2/RuntimePolicy.ts";
-import * as TurnCheckpointService from "./orchestration-v2/TurnCheckpointService.ts";
-import * as SqlitePersistence from "./persistence/Sqlite.ts";
-import { VcsDriver, type VcsCheckpointOps, type VcsTurnCheckpointOps } from "./vcs/VcsDriver.ts";
-import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
-import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
@@ -4152,83 +4143,6 @@ describe("settled worktree rechecks", () => {
         }),
       ),
   );
-  it.effect(
-    "keeps the whole task folder when a sibling repository has a persisted repair fence",
-    () =>
-      runCleanupTest(
-        Effect.gen(function* () {
-          yield* TestClock.setTime(NOW_MS);
-          const {
-            fs,
-            service,
-            repo,
-            worktree: root,
-            setThreads,
-            setTaskFolders,
-          } = yield* cleanupFixture();
-          const projectPath = `${root}/project`;
-          const sibling = `${root}/sibling`;
-          yield* fs.makeDirectory(projectPath);
-          yield* fs.makeDirectory(sibling);
-          setThreads([shell({ branch: "feature", worktreePath: projectPath })]);
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`
-          INSERT INTO orchestration_v2_checkpoint_operations
-            (request_id, thread_id, kind, phase, journal_json)
-          VALUES ('repair-sibling', 'peer-thread', 'rewind', 'repair_required', ${JSON.stringify({
-            request: { type: "rewind", runId: "run", expectedLatestRunId: "run" },
-            roots: [sibling],
-            cwd: sibling,
-            checkpointId: "checkpoint",
-            repositories: [],
-            affectedRunIds: ["run"],
-            repairFrom: "restoring",
-          })})
-        `;
-          yield* Layer.build(
-            CheckpointOperations.layer.pipe(
-              Layer.provide(
-                Layer.mergeAll(
-                  Layer.mock(VcsDriver)({
-                    checkpoints: {} as VcsCheckpointOps,
-                    turnCheckpoints: {} as VcsTurnCheckpointOps,
-                  }),
-                  Layer.mock(EventSink.EventSinkV2)({}),
-                  Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
-                  Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({}),
-                  Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
-                  Layer.mock(TurnCheckpointService.TurnCheckpointService)({}),
-                  IdAllocator.layer,
-                  ThreadCommandExecutor.layer,
-                ),
-              ),
-            ),
-          );
-          setTaskFolders({
-            find: () =>
-              Effect.succeed({
-                root,
-                projectId: ProjectId.make("project-1"),
-                projectRoot: repo,
-                anchor: repo,
-                projectPath,
-                projectIsWorktree: true,
-                repositories: [],
-              }),
-            remove: () => Effect.die("Cleanup entered the fenced task folder"),
-          });
-          const report = yield* service.runNow;
-          expect(report.entries.find(({ path }) => path === projectPath)).toMatchObject({
-            outcome: "kept",
-            reason: "A checkpoint operation fences this workspace.",
-          });
-          expect(yield* fs.exists(sibling)).toBe(true);
-        }).pipe(
-          Effect.provide(Layer.provideMerge(SqlitePersistence.layerMemory, NodeCrypto.layer)),
-        ),
-      ),
-  );
-
   it.effect("keeps a task folder when settings change after its checks began", () =>
     runCleanupTest(
       Effect.gen(function* () {

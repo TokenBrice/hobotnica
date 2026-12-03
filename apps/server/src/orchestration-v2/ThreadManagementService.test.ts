@@ -221,10 +221,9 @@ it.effect(
 );
 
 it.effect.each([
-  { label: "fails a send that starts a turn", running: false, repair: false },
-  { label: "still steers a running turn", running: true, repair: false },
-  { label: "dispatches a fenced send without recreating", running: false, repair: true },
-])("sending with a missing worktree $label", ({ running, repair }) => {
+  { label: "fails a send that starts a turn", running: false },
+  { label: "still steers a running turn", running: true },
+])("sending with a missing worktree $label", ({ running }) => {
   const projectId = ProjectId.make("project:thread-management:worktree-gone");
   const threadId = ThreadId.make("thread:thread-management:worktree-gone");
   const dispatched: Array<string> = [];
@@ -254,7 +253,6 @@ it.effect.each([
               archivedAt: null,
               worktreePath: "/worktrees/gone",
               branch: "t3/gone",
-              ...(repair ? { checkpointOperation: { phase: "repair_required" } } : {}),
               modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
             },
             runs: running
@@ -305,11 +303,11 @@ it.effect.each([
     );
     // The mock records no message, so a dispatched send ends in the projection read.
     expect(error._tag).toBe(
-      running || repair
+      running
         ? "ThreadManagementDurableRunProjectionError"
         : "ThreadManagementWorktreeRestoreError",
     );
-    expect(dispatched).toEqual(running || repair ? ["message.dispatch"] : []);
+    expect(dispatched).toEqual(running ? ["message.dispatch"] : []);
   }).pipe(Effect.provide(layerTest));
 });
 

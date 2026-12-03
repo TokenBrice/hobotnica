@@ -31,9 +31,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -60,7 +58,6 @@ import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -6773,7 +6770,6 @@ describe("ad hoc wake groups and execution timeouts", () => {
             payload: {
               ...run,
               workspacePreparation: { type: "worktree", baseRef: "main" },
-              checkpoint: { state: "pending", repositoryCount: 1, changedRepositoryCount: 0 },
             },
           },
         ],
@@ -6804,23 +6800,6 @@ describe("ad hoc wake groups and execution timeouts", () => {
             payload: {
               runId,
               workspace: { status: "unavailable", reason: "Test finalization completed." },
-            },
-          },
-        ],
-      });
-      yield* settle(child, runId);
-      assert.equal((yield* group)?.state, "open");
-      yield* sink.write({
-        events: [
-          {
-            id: EventId.make("event:worktree-checkpoint-ready"),
-            type: "run.checkpoint.updated",
-            threadId: child,
-            runId,
-            occurredAt: now,
-            payload: {
-              runId,
-              checkpoint: { state: "ready", repositoryCount: 1, changedRepositoryCount: 1 },
             },
           },
         ],
@@ -6935,123 +6914,6 @@ describe("ad hoc wake groups and execution timeouts", () => {
         },
       );
     }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.effect("starts the full execution budget after the checkpoint baseline", () =>
-    Effect.gen(function* () {
-      const capturing = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      const providerEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-      const adapter = vi
-        .spyOn(orchestrationAdapter, "openSession")
-        .mockImplementation(({ providerSessionId, runtimePolicy }) =>
-          Effect.gen(function* () {
-            const now = yield* DateTime.now;
-            const unexpected = () => Effect.die("Unexpected provider operation");
-            return {
-              instanceId: modelSelection.instanceId,
-              driver,
-              providerSessionId,
-              providerSession: {
-                id: providerSessionId,
-                driver,
-                providerInstanceId: modelSelection.instanceId,
-                status: "ready",
-                cwd: runtimePolicy.cwd!,
-                model: modelSelection.model,
-                capabilities: CodexProviderCapabilitiesV2,
-                createdAt: now,
-                updatedAt: now,
-                lastError: null,
-              },
-              events: Stream.fromQueue(providerEvents),
-              ensureThread: ({ existingProviderThread }) =>
-                Effect.succeed({
-                  ...existingProviderThread!,
-                  nativeThreadRef: { driver, nativeId: "baseline-test", strength: "strong" },
-                }),
-              resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
-              startTurn: (input) =>
-                DateTime.now.pipe(
-                  Effect.flatMap((now) =>
-                    Queue.offer(providerEvents, {
-                      type: "provider_turn.updated",
-                      driver,
-                      threadId: input.threadId,
-                      providerTurn: {
-                        id: ProviderTurnId.make("provider-turn:baseline-test"),
-                        providerThreadId: input.providerThread.id,
-                        nodeId: input.rootNodeId,
-                        runAttemptId: input.attemptId,
-                        nativeTurnRef: null,
-                        ordinal: input.providerTurnOrdinal,
-                        status: "running",
-                        startedAt: now,
-                        completedAt: null,
-                      },
-                    }),
-                  ),
-                  Effect.asVoid,
-                ),
-              steerTurn: unexpected,
-              respondToRuntimeRequest: unexpected,
-              readThreadSnapshot: unexpected,
-              rollbackThread: unexpected,
-              forkThread: unexpected,
-              interruptTurn: () => Effect.void,
-            } satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
-          }),
-        );
-      yield* Effect.addFinalizer(() => Effect.sync(() => adapter.mockRestore()));
-      const checkpointLayer = Layer.mock(TurnCheckpointService.TurnCheckpointService)({
-        before: () =>
-          Deferred.succeed(capturing, undefined).pipe(Effect.andThen(Deferred.await(release))),
-        providerRequested: () => Effect.void,
-      });
-      yield* Effect.gen(function* () {
-        const workspaceRoot = yield* FileSystem.FileSystem.use((fs) =>
-          fs.makeTempDirectoryScoped({ prefix: "hobotnica-timeout-baseline-" }),
-        ).pipe(Effect.provide(NodeServices.layer));
-        const { orchestrator, sink, timeouts, parentThreadId, request, delegate } =
-          yield* setupWithWorkspace(workspaceRoot);
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const task = yield* delegate(request("baseline", "Batch", 1_000));
-        const child = task.childThreadId!;
-        yield* orchestrator.startTaskTimeouts;
-        const sequence = yield* sink.latestSequence();
-        const startup = yield* worker.runOnce().pipe(Effect.forkChild({ startImmediately: true }));
-        yield* Deferred.await(capturing).pipe(
-          Effect.raceFirst(
-            Fiber.join(startup).pipe(
-              Effect.andThen(Effect.die("Startup did not capture a checkpoint baseline")),
-            ),
-          ),
-        );
-        assert.equal(
-          (yield* orchestrator.getThreadRecords(child, ["runs"])).runs[0]?.status,
-          "running",
-        );
-        yield* TestClock.adjust(1_001);
-        assert.deepEqual(yield* timeouts.deadlines, []);
-        assert.deepEqual(yield* timeouts.claimed, []);
-        assert.isUndefined(
-          (yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"])).subagents.find(
-            (row) => row.id === task.id,
-          )?.cancellationReason,
-        );
-        yield* Deferred.succeed(release, undefined);
-        assert.isTrue(yield* Fiber.join(startup));
-        yield* sink
-          .stream({ afterSequence: sequence, threadId: child, eventType: "provider-turn.updated" })
-          .pipe(Stream.runHead);
-        const [deadline] = yield* timeouts.deadlines;
-        assert.equal(deadline?.timeout_at, DateTime.toEpochMillis(yield* DateTime.now) + 1_000);
-        yield* TestClock.adjust(999);
-        assert.deepEqual(yield* timeouts.claimed, []);
-        yield* TestClock.adjust(1);
-        assert.isTrue(yield* timeouts.isClaimed(task.id));
-      }).pipe(Effect.provide(layerTest.pipe(Layer.provide(checkpointLayer))));
-    }),
   );
 
   it.effect("retries a transient finish failure after a live SQLite timeout claim", () =>

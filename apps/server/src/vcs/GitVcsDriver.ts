@@ -51,7 +51,6 @@ import {
 } from "./GitVcsDriverCore.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
-import * as TurnCheckpointGit from "./turnCheckpointGit.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -2872,7 +2871,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   return {
     execute,
     checkpoints,
-    turnCheckpoints: yield* TurnCheckpointGit.make(execute),
     detectRepository,
     isInsideWorkTree,
     listWorkspaceFiles,

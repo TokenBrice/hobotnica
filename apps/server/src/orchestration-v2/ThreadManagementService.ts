@@ -856,14 +856,7 @@ const make = Effect.gen(function* () {
 
     // Turn start would fail on its own after the send reported success; a replay keeps its answer.
     // A live steer and a receipt replay without a target turn need no workspace.
-    const checkpointPhase = target.thread.checkpointOperation?.phase;
-    if (
-      !missingSteeringTarget &&
-      dispatchMode.type !== "steer_active" &&
-      (checkpointPhase === undefined ||
-        checkpointPhase === "completed" ||
-        checkpointPhase === "failed")
-    ) {
+    if (!missingSteeringTarget && dispatchMode.type !== "steer_active") {
       yield* worktreeRestore
         .restore(
           target.thread,

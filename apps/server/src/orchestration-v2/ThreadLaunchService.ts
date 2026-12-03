@@ -79,7 +79,7 @@ import { providerRuntimeMode } from "./RuntimePolicy.ts";
 import {
   taskFolderWorkspaceRoots,
   withFreshLayoutReservation,
-  WorkspaceCheckpointFenceError,
+  WorkspaceBusyError,
 } from "../workspace/workspaceLease.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 
@@ -170,7 +170,7 @@ export interface ThreadLaunchResult {
   readonly sequence?: number;
 }
 
-const isWorkspaceCheckpointFenceError = Schema.is(WorkspaceCheckpointFenceError);
+const isWorkspaceBusyError = Schema.is(WorkspaceBusyError);
 
 export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
   "ThreadLaunchError",
@@ -512,11 +512,7 @@ const make = Effect.gen(function* () {
         thread.worktreeCleanupState === undefined
           ? effect
           : Effect.fail(mapFailure("The thread's worktree is fenced for cleanup.")),
-    ).pipe(
-      Effect.mapError((cause) =>
-        isWorkspaceCheckpointFenceError(cause) ? mapFailure(cause) : cause,
-      ),
-    );
+    ).pipe(Effect.mapError((cause) => (isWorkspaceBusyError(cause) ? mapFailure(cause) : cause)));
   };
 
   const validateReusableThread = Effect.fn("ThreadLaunchService.validateReusableThread")(function* (

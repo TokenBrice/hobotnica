@@ -24,7 +24,7 @@ import {
   taskFolderWorkspaceRoots,
   withWorkspaceLease,
   withFreshCleanupReservation,
-  type WorkspaceCheckpointFenceError,
+  type WorkspaceBusyError,
 } from "./workspaceLease.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 
@@ -316,7 +316,7 @@ export class ThreadWorktreeRestore extends Context.Service<
       readLive?: Effect.Effect<WorktreeThread | null, WorktreeRecreateError>,
     ) => Effect.Effect<
       void,
-      WorktreeRecreateError | WorktreeRecreateNoBaseError | WorkspaceCheckpointFenceError
+      WorktreeRecreateError | WorktreeRecreateNoBaseError | WorkspaceBusyError
     >;
     /** A checkout this service recreated for the thread whose setup has not run yet. */
     readonly takeRecreated: (threadId: ThreadId) => Effect.Effect<RecreatedWorktree | undefined>;

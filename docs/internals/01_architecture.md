@@ -6,7 +6,7 @@ importing Effect or duplicating server domain logic.
 
 ## Ownership boundaries
 
-- **Server (`apps/server`).** Owns provider processes, Git worktrees, checkpoints, durable SQLite
+- **Server (`apps/server`).** Owns provider processes, Git worktrees, durable SQLite
   state (`statev2.sqlite`), MCP tools (`/mcp`), GitHub integration, and loopback authentication.
 - **Cockpit (`apps/cockpit`).** A zero-Effect React + Zustand single-page app served statically by
   `apps/server` (or via Vite proxy in dev). It maintains a lightweight client store fed by typed
@@ -104,12 +104,12 @@ subscribers.
 
 The [effect worker](../../apps/server/src/orchestration-v2/EffectWorker.ts) runs side effects after
 commit and feeds results back as commands. A command acknowledgement therefore means intent
-committed, not that provider, checkpoint, or follow-up work finished. Never put external I/O in
+committed, not that provider or follow-up work finished. Never put external I/O in
 command decisions or the database transaction. Effects tied to a lost provider process are retired
 on recovery rather than replayed.
 
 Delegated runs wait for admission from their target driver as pending outbox rows. Admission,
-waves, quota routing, drains, and rewind barriers are owned by
+waves, quota routing, and drains are owned by
 [orchestration mechanics](./06_orchestration.md).
 
 The event log retains only a bounded replay window, so projections cannot be rebuilt from scratch
@@ -123,15 +123,14 @@ inside projection writes and by a resumable backfill. Index maintenance is owned
 [persistence](./09_persistence-migrations.md#full-text-search-indexes); what may be indexed and who
 may search it by [SECURITY.md](../../SECURITY.md#full-history-mcp-search).
 
-## Turn completion and checkpoints
+## Turn completion
 
-A provider turn ending and follow-up work settling (checkpoints, diffs, PR sync) are separate
+A provider turn ending and follow-up work settling (workspace refresh, PR sync) are separate
 milestones. Late finalization must not keep the client showing provider work as active or extend
 recorded provider duration.
 
-A run records its terminal status when its provider turn ends. The same transaction marks its
-checkpoint pending and schedules finalization. Provider work for that thread waits for finalization
-to publish a checkpoint outcome. Display refresh can continue after that barrier clears.
+A run records its terminal status when its provider turn ends. The same transaction schedules
+finalization, which refreshes the run's workspace status and then rechecks the thread's queue.
 
 An isolated delegate records its checkout reservation on the preparing run before Git creates it.
 Its parent waits for the selected result run's workspace artifact while finalization is pending.
@@ -139,19 +138,9 @@ Finalization durably schedules a settlement recheck after success or exhaustion.
 was never scheduled or ends without an artifact, settlement records the artifact as unavailable
 and releases the parent.
 
-A turn diff compares two Git-visible workspace snapshots. Threads using the same checkout can
-contribute to each other's diffs. The checkpoint summary records observed overlap and whether the
-second snapshot was taken after server restart.
-
 A read-only delegated run (`workspaceAccess: "read_only"` on the run, set only where its target
-driver declares it) records an empty baseline and publishes `skipped_read_only` instead of capturing.
-A one-thread provider session opened read-only is replaced before a writable turn reuses it.
-With no repositories it never pairs as a shared-checkout writer; restore guards still see it by
-run status.
-
-Checkpoints use hidden Git refs so workspace snapshots never add commits to the user's branch.
-Reverting a checkpoint must coordinate workspace state with the provider conversation: if the
-provider cannot roll back its conversation, reject the revert before touching the filesystem.
+driver declares it) skips the workspace refresh. A one-thread provider session opened read-only is
+replaced before a writable turn reuses it.
 
 Thread settlement is server-owned. Clients render persisted settlement state rather than deriving it
 from local clocks or PR caches.

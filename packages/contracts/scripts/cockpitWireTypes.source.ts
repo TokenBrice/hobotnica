@@ -124,7 +124,6 @@ import type {
 import type { ModelSelection } from "../src/modelSelection.ts";
 import type { OrchestrationProjectShell } from "../src/orchestrationProject.ts";
 import type {
-  CheckpointOperation,
   OrchestrationV2CommandOutputFrame,
   ChildWorkspaceArtifact,
   DelegatedStructuredResult,
@@ -327,7 +326,7 @@ import type {
   PullRequestSummary,
   PullRequestUpdateMethod,
 } from "../src/pullRequest.ts";
-import type { TurnDiffInput, WsRpcGroup } from "../src/rpc.ts";
+import type { WsRpcGroup } from "../src/rpc.ts";
 import type { SecretReference } from "../src/secretReference.ts";
 import type { SecretRequestAnswerInput } from "../src/secretRequest.ts";
 import type {
@@ -771,8 +770,6 @@ export type WireProjectScriptIcon = JsonEmitted<typeof ProjectScriptIcon>;
 export type WireProjectScript = JsonEmitted<typeof ProjectScript>;
 export type WireProjectIconColor = JsonEmitted<typeof ProjectIconColor>;
 export type WireProjectIcon = NonNullable<WireProject["projectIcon"]>;
-export type WireTurnDiffInput = JsonEncoded<typeof TurnDiffInput>;
-export type WireTurnDiffResult = EncodedWsRpcMap["threads.turnDiff"]["response"];
 export type WireOrchestrationProjectShell = JsonEmitted<typeof OrchestrationProjectShell>;
 export type WireProject = JsonEmitted<typeof Project>;
 export type WireProjectSnapshot = JsonEmitted<typeof ProjectSnapshot>;
@@ -883,7 +880,6 @@ export type WireOrchestrationV2ProviderGoalStatus = JsonEmitted<
 export type WireOrchestrationV2ProviderGoal = JsonEmitted<typeof OrchestrationV2ProviderGoal>;
 export type WireWorktreeCleanupOutcome = JsonEmitted<typeof WorktreeCleanupOutcome>;
 export type WireWorktreeCleanupState = JsonEmitted<typeof WorktreeCleanupState>;
-export type WireCheckpointOperation = JsonEmitted<typeof CheckpointOperation>;
 export type WireOrchestrationV2ThreadShell = JsonEmitted<typeof OrchestrationV2ThreadShell>;
 export type WireOrchestrationV2OlderSettledCount = JsonEmitted<
   typeof OrchestrationV2OlderSettledCount

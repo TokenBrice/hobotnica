@@ -389,8 +389,11 @@ export function applyOrchestrationV2ProjectionEvent(
         },
       };
     }
-    case "thread.worktree-cleanup.updated":
+    // Turn checkpoints were removed; their historical events change nothing.
     case "thread.checkpoint-operation.updated":
+    case "run.checkpoint.updated":
+      return projection;
+    case "thread.worktree-cleanup.updated":
       return { ...projection, thread: { ...projection.thread, ...event.payload } };
     case "run.workspace-artifact.updated":
       return {
@@ -399,13 +402,6 @@ export function applyOrchestrationV2ProjectionEvent(
           run.id === event.payload.runId && run.workspace === undefined
             ? { ...run, workspace: event.payload.workspace }
             : run,
-        ),
-      };
-    case "run.checkpoint.updated":
-      return {
-        ...projection,
-        runs: projection.runs.map((run) =>
-          run.id === event.payload.runId ? { ...run, checkpoint: event.payload.checkpoint } : run,
         ),
       };
     case "thread.pull-request-link-updated":
@@ -434,10 +430,7 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.guest-share-updated":
       return {
         ...base,
-        thread:
-          projection.thread.checkpointOperation === undefined
-            ? event.payload
-            : { ...event.payload, checkpointOperation: projection.thread.checkpointOperation },
+        thread: event.payload,
       };
     // Visited tracking and tags are not activity: skip the updatedAt bump.
     case "thread.visited":
@@ -445,10 +438,7 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.marked-unread":
       return {
         ...projection,
-        thread:
-          projection.thread.checkpointOperation === undefined
-            ? event.payload
-            : { ...event.payload, checkpointOperation: projection.thread.checkpointOperation },
+        thread: event.payload,
       };
     case "thread.visit-recorded":
       return {
@@ -463,7 +453,6 @@ export function applyOrchestrationV2ProjectionEvent(
       const run = {
         ...event.payload,
         ...(known?.output === undefined ? {} : { output: known.output }),
-        ...(known?.checkpoint === undefined ? {} : { checkpoint: known.checkpoint }),
         ...(known?.workspace === undefined ? {} : { workspace: known.workspace }),
         ...(known?.rolledBackAt === undefined ? {} : { rolledBackAt: known.rolledBackAt }),
       };

@@ -49,7 +49,7 @@ import * as ServerConfig from "../config.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import {
-  withCheckpointRestoreReservation,
+  withWorkspaceCleanupReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -82,7 +82,6 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
-import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -529,7 +528,6 @@ it.each([
 });
 
 function makeLocalCommandHarness(input: {
-  readonly beforeCheckpoint?: TurnCheckpointService.TurnCheckpointService["Service"]["before"];
   readonly text: string;
   readonly teamRosters?: NonNullable<Parameters<typeof ServerSettings.layerTest>[0]>["teamRosters"];
   readonly manualContinuation?: boolean;
@@ -1510,12 +1508,6 @@ function makeLocalCommandHarness(input: {
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({
           startRootRun,
         }),
-        input.beforeCheckpoint === undefined
-          ? Layer.empty
-          : Layer.mock(TurnCheckpointService.TurnCheckpointService)({
-              before: input.beforeCheckpoint,
-              providerRequested: () => Effect.void,
-            }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({
           resolve: resolveRuntimePolicy,
         }),
@@ -2448,29 +2440,6 @@ it("finds abandoned turns in a long history reading each record a bounded number
   expect(reads).toBeLessThanOrEqual(4 * records);
 });
 
-effectIt.effect("captures the persisted workspace before delivering a prepared turn", () =>
-  Effect.gen(function* () {
-    const capturing = yield* Deferred.make<void>();
-    const release = yield* Deferred.make<void>();
-    const harness = makeLocalCommandHarness({
-      text: "Inspect the workspace",
-      sideChat: { contextRun: "current" },
-      beforeCheckpoint: (input) =>
-        Effect.gen(function* () {
-          expect(input.cwd).toBe("/tmp/native-account-command");
-          yield* Deferred.succeed(capturing, undefined);
-          yield* Deferred.await(release);
-        }),
-    });
-    const fiber = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
-    yield* Deferred.await(capturing);
-    expect(harness.startTurn).not.toHaveBeenCalled();
-    yield* Deferred.succeed(release, undefined);
-    yield* Fiber.join(fiber);
-    expect(harness.startTurn).toHaveBeenCalledOnce();
-  }),
-);
-
 effectIt.effect("sends new steering text when restarting a manual continuation", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({
@@ -3302,33 +3271,33 @@ effectIt.effect.each(["cleanup-first", "startup-first"])(
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-// regression: #12341 a turn start overlapping a checkpoint restore wrote into the checkout
+// regression: #12341 a turn start overlapping a workspace rewrite wrote into the checkout
 // The filesystem is synchronous so the turn start either reaches the provider or parks on the
-// lease before the restore is released; realPath models the symlink alias and missing worktrees.
+// lease before the cleanup is released; realPath models the symlink alias and missing worktrees.
 effectIt.effect.each([
   {
-    overlap: "a project-root thread during a restore of the project checkout",
+    overlap: "a project-root thread during a cleanup of the project checkout",
     restorePath: "/tmp/native-account-project",
     worktreePath: undefined,
     realPaths: {},
     missing: [],
   },
   {
-    overlap: "a symlink alias of the restoring checkout",
+    overlap: "a symlink alias of the checkout being cleaned",
     restorePath: "/tmp/restore-overlap/link",
     worktreePath: "/tmp/restore-overlap/checkout",
     realPaths: { "/tmp/restore-overlap/link": "/tmp/restore-overlap/checkout" },
     missing: [],
   },
   {
-    overlap: "a directory inside the restoring checkout",
+    overlap: "a directory inside the checkout being cleaned",
     restorePath: "/tmp/restore-overlap/checkout",
     worktreePath: "/tmp/restore-overlap/checkout/packages/app",
     realPaths: {},
     missing: [],
   },
   {
-    overlap: "a not-yet-recreated worktree under a symlink alias of the restoring one",
+    overlap: "a not-yet-recreated worktree under a symlink alias of the one being cleaned",
     restorePath: "/tmp/restore-overlap/link/missing-child",
     worktreePath: "/tmp/restore-overlap/checkout/missing-child",
     realPaths: { "/tmp/restore-overlap/link": "/tmp/restore-overlap/checkout" },
@@ -3338,7 +3307,7 @@ effectIt.effect.each([
     ],
   },
 ] as const)(
-  "does not start provider work in $overlap until the restore finishes",
+  "does not start provider work in $overlap until the cleanup finishes",
   ({ restorePath, worktreePath, realPaths, missing }) =>
     Effect.gen(function* () {
       const order: Array<string> = [];
@@ -3368,15 +3337,14 @@ effectIt.effect.each([
       harness.open.mockImplementation(() =>
         Effect.sync(() => order.push("provider session opened")).pipe(Effect.andThen(open())),
       );
-      // The reservation CheckpointRollbackServiceV2.execute holds around its
-      // isolation check, provider rollback, and git restore of `restorePath`.
-      const restore = yield* withCheckpointRestoreReservation(
+      // The reservation storage cleanup holds while it rewrites `restorePath`.
+      const restore = yield* withWorkspaceCleanupReservation(
         fileSystem,
         yield* Path.Path,
         restorePath,
         Deferred.succeed(restoreEntered, undefined).pipe(
           Effect.andThen(Deferred.await(releaseRestore)),
-          Effect.andThen(Effect.sync(() => order.push("checkpoint files restored"))),
+          Effect.andThen(Effect.sync(() => order.push("workspace cleaned"))),
         ),
       ).pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.await(restoreEntered);
@@ -3384,7 +3352,7 @@ effectIt.effect.each([
       yield* Deferred.succeed(releaseRestore, undefined);
       yield* Fiber.join(restore);
       yield* Fiber.join(startup);
-      expect(order).toEqual(["checkpoint files restored", "provider session opened"]);
+      expect(order).toEqual(["workspace cleaned", "provider session opened"]);
     }).pipe(Effect.provide(Path.layer)),
 );
 

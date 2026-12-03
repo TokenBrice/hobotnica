@@ -505,7 +505,8 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
   completedAt: Schema.DateTimeUtc,
 });
 
-export const TurnCheckpointSummary = Schema.Struct({
+// Turn checkpoints and rewind were removed; these shapes only decode historical events.
+const TurnCheckpointSummary = Schema.Struct({
   state: Schema.Literals(["pending", "ready", "partial", "unavailable"]),
   repositoryCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   changedRepositoryCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -522,9 +523,8 @@ export const TurnCheckpointSummary = Schema.Struct({
     ]),
   ),
 });
-export type TurnCheckpointSummary = typeof TurnCheckpointSummary.Type;
 
-export const CheckpointPhase = Schema.Literals([
+const CheckpointPhase = Schema.Literals([
   "requested",
   "prepared",
   "provider_in_flight",
@@ -534,15 +534,8 @@ export const CheckpointPhase = Schema.Literals([
   "failed",
   "repair_required",
 ]);
-export type CheckpointPhase = typeof CheckpointPhase.Type;
 
-export const CheckpointRequest = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("rewind"), runId: RunId, expectedLatestRunId: RunId }),
-  Schema.Struct({ type: Schema.Literal("fork"), runId: RunId, targetThreadId: ThreadId }),
-]);
-export type CheckpointRequest = typeof CheckpointRequest.Type;
-
-export const CheckpointOperation = Schema.Struct({
+const CheckpointOperation = Schema.Struct({
   requestId: Schema.String,
   // `restore_green` only appears in replayed events from removed verify gates.
   kind: Schema.Literals(["rollback", "restore", "rewind", "fork", "restore_green"]),
@@ -585,7 +578,7 @@ export type WorktreeCleanupState = typeof WorktreeCleanupState.Type;
 
 const WorktreeCleanupUpdated = Schema.Struct({ worktreeCleanupState: WorktreeCleanupState });
 
-/** A delegated run that only reads its workspace, so the server skips its Git checkpoints. */
+/** A delegated run that only reads its workspace, so workspace writes refuse it. */
 export const OrchestrationV2WorkspaceAccess = Schema.Literal("read_only");
 export type OrchestrationV2WorkspaceAccess = typeof OrchestrationV2WorkspaceAccess.Type;
 
@@ -594,7 +587,6 @@ export const OrchestrationV2AppThread = Schema.Struct({
   workspaceAccess: Schema.optionalKey(OrchestrationV2WorkspaceAccess),
   delegatedAdmissionLimit: Schema.optionalKey(PositiveInt),
   worktreeCleanupState: Schema.optionalKey(WorktreeCleanupState),
-  checkpointOperation: Schema.optional(Schema.NullOr(CheckpointOperation)),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -974,7 +966,6 @@ const QuotaRecoveryChain = Schema.Struct({
 });
 
 export const OrchestrationV2Run = Schema.Struct({
-  checkpoint: Schema.optional(TurnCheckpointSummary),
   rolledBackAt: Schema.optional(Schema.DateTimeUtc),
   id: RunId,
   threadId: ThreadId,
@@ -2735,7 +2726,6 @@ export type OrchestrationV2LatestVisibleMessageSummary =
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
   worktreeCleanupState: OrchestrationV2AppThread.fields.worktreeCleanupState,
-  checkpointOperation: OrchestrationV2AppThread.fields.checkpointOperation,
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -4119,17 +4109,8 @@ export function isPublicOrchestrationV2CommandType(
   return PUBLIC_ORCHESTRATION_V2_COMMAND_TYPE_SET.has(type);
 }
 
-export const CheckpointWorkspaceOverride = Schema.Struct({
-  worktreePath: TrimmedNonEmptyString,
-  branch: Schema.NullOr(GitRefName),
-});
-export type CheckpointWorkspaceOverride = typeof CheckpointWorkspaceOverride.Type;
-
 export const OrchestrationV2Command = Schema.Union([
-  ThreadForkCommand.mapFields((fields) => ({
-    ...fields,
-    workspaceOverride: Schema.optional(CheckpointWorkspaceOverride),
-  })),
+  ThreadForkCommand,
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
     commandId: CommandId,
@@ -4414,23 +4395,6 @@ export type QuotaSwitchInput = typeof QuotaSwitchInput.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("thread.checkpoint.request"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    operation: Schema.Union([
-      CheckpointRequest,
-      Schema.Struct({ type: Schema.Literal("resume"), requestId: CommandId }),
-    ]),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("thread.checkpoint.advance"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    requestId: CommandId,
-    expectedPhase: CheckpointPhase,
-    phase: CheckpointPhase,
-  }),
   InternalMessageDispatchCommand,
   Schema.Struct({
     type: Schema.Literal("thread.quota.switch"),

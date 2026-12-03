@@ -59,7 +59,7 @@ export function threadErrorSummary(
   };
 }
 
-export function isActiveHistoryRun(run: Pick<OrchestrationV2Run, "status">): boolean {
+function isActiveHistoryRun(run: Pick<OrchestrationV2Run, "status">): boolean {
   return run.status !== "rolled_back";
 }
 

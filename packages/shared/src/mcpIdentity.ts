@@ -152,7 +152,6 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "hobotnica_worktree_cleanup",
   "hobotnica_worktree_status",
   "hobotnica_worktree_list",
-  "hobotnica_checkpoint_diff",
 ]);
 
 /** Server names accepted across Claude, Codex, Codex Direct, and ACP adapters. */

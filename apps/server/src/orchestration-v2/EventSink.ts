@@ -478,7 +478,7 @@ const layerBase: Layer.Layer<
     const publishLane = yield* Semaphore.make(1);
     const delegatedHistoryFence = yield* Semaphore.make(1);
     const withDelegatedHistoryFence = delegatedHistoryFence.withPermits(1);
-    // Rewind takes the fence before opening its batch transaction.
+    // A provider batch caller takes the fence before opening its batch transaction.
     const protectHistoryBoundary = <A, E, R>(
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       effect: Effect.Effect<A, E, R>,

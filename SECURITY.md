@@ -53,25 +53,8 @@ PID of the connected peer before the parent sends the owner token over stdin.
 and checks loopback and the 8 KiB body limit. Owner focus targets go only to visible
 subscribers bound to an authenticated local owner WebSocket.
 
-Local owner WebSocket sessions can read recorded turn diffs through `threads.turnDiff`. The server
-resolves file selections against the recorded tree comparison and sends a bounded patch and
-repository-relative paths. The read-only `hobotnica_checkpoint_diff` MCP tool is available only to
-top-level thread credentials and reads checkpoints scoped to the calling thread. A supplied run ID
-must belong to that thread. The tool accepts recorded repository selectors and repository-relative
-paths, bounds patches to 256 KiB, and exposes no restore capability. Automatic turn checkpoint capture disables Git filters and transport
-protocols. Capture and ref cleanup disable both filesystem and configured Git hooks and check the
-checkout, private Git directory, and common Git directory against protected state paths before
-writing. Checkpoint inventory and Git object identifiers stay on the server. Only a local owner
-WebSocket session can request coordinated rewind, checkpoint fork, or repair. The durable operation
-fences the recorded checkouts across restarts.
-The server verifies the expected preimages and native rollback boundary before
-changing workspace files. Restore Green uses the same fence and repair journal.
-It requires an idle linked worktree and verifies the root and populated
-submodule pins against the selected verification receipt.
-
 Operator gate runs and checkout status reads require a local owner WebSocket
-session. An operator run reserves the checkout against provider startup and
-checkpoint restoration. A PR action may auto-run an approved gate from MCP
+session. An operator run reserves the checkout against provider startup. A PR action may auto-run an approved gate from MCP
 only with the same live local full-access authority as a direct gate run.
 Protected publishes bind verification to the candidate commit and populated
 submodules. Forge-generated reverts are refused when PR creation requires
@@ -310,7 +293,7 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
 - **Zero phone-home gate:** [`apps/server/src/security/noPhoneHome.test.ts`](apps/server/src/security/noPhoneHome.test.ts)
 - **MCP auth, scopes, exposure, elicitation & subagent policy:** [`apps/server/src/mcp/McpHttpServer.ts`](apps/server/src/mcp/McpHttpServer.ts), [`apps/server/src/mcp/McpSessionRegistry.ts`](apps/server/src/mcp/McpSessionRegistry.ts), [`apps/server/src/mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts), [`apps/server/src/mcp/McpInvocationContext.ts`](apps/server/src/mcp/McpInvocationContext.ts), [`apps/server/src/mcp/McpToolExposure.ts`](apps/server/src/mcp/McpToolExposure.ts), [`apps/server/src/mcp/McpClientInput.ts`](apps/server/src/mcp/McpClientInput.ts), [`apps/server/src/mcp/threadAccess.ts`](apps/server/src/mcp/threadAccess.ts), [`apps/server/src/mcp/linkOrigin.ts`](apps/server/src/mcp/linkOrigin.ts) ([authoring rules](docs/internals/08_mcp-tools.md))
 - **Lease-protected publishes:** [`apps/server/src/vcs/verifiedPush.ts`](apps/server/src/vcs/verifiedPush.ts), [`apps/server/src/vcs/GitVcsDriverCore.ts`](apps/server/src/vcs/GitVcsDriverCore.ts)
-- **Checkpoints, rewind & worktree mutations:** [`apps/server/src/orchestration-v2/CheckpointOperations.ts`](apps/server/src/orchestration-v2/CheckpointOperations.ts), [`apps/server/src/workspace/TaskFolders.ts`](apps/server/src/workspace/TaskFolders.ts), [`apps/server/src/mcp/toolkits/worktree/handlers.ts`](apps/server/src/mcp/toolkits/worktree/handlers.ts)
+- **Worktree mutations:** [`apps/server/src/workspace/TaskFolders.ts`](apps/server/src/workspace/TaskFolders.ts), [`apps/server/src/mcp/toolkits/worktree/handlers.ts`](apps/server/src/mcp/toolkits/worktree/handlers.ts)
 - **Secret requests:** [`apps/server/src/secrets/SecretRequests.ts`](apps/server/src/secrets/SecretRequests.ts)
 - **Full-history search index:** [`apps/server/src/orchestration-v2/extendedSearchIndex.ts`](apps/server/src/orchestration-v2/extendedSearchIndex.ts)
 - **Signed assets, Markdown media & workspace paths:** [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts), [`apps/server/src/assets/AssetSigner.ts`](apps/server/src/assets/AssetSigner.ts), [`apps/server/src/assets/MarkdownMedia.ts`](apps/server/src/assets/MarkdownMedia.ts), [`apps/server/src/workspace/WorkspacePaths.ts`](apps/server/src/workspace/WorkspacePaths.ts)

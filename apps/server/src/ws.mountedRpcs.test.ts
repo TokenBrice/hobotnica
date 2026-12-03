@@ -80,8 +80,6 @@ import * as LocalAuth from "./security/LocalAuth.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
-import { TurnCheckpointService } from "./orchestration-v2/TurnCheckpointService.ts";
-import { TurnDiffError } from "@hobotnica/contracts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
@@ -139,8 +137,6 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "subscribeServerConfig",
   "system.cancelDrain",
   "system.requestDrainAndRestart",
-  "threads.applyCheckpoint",
-  "threads.turnDiff",
   "vcs.listRefs",
   "vcs.removeWorktree",
 ] as const;
@@ -197,12 +193,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 59 WS RPC tags", () => {
+  it("mounts the exact set of 52 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(54);
+    expect(serverTags).toHaveLength(52);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
@@ -763,58 +759,6 @@ describe("server.refreshProviders", () => {
           expect(launches.at(-1)?.selectionSource).toBe(selectionSource);
         }
       }).pipe(Effect.scoped),
-  );
-
-  it.effect.each([
-    ["local-owner", "not_recorded"],
-    ["local-browser", "not_recorded"],
-    ["linked-client", "owner_required"],
-  ] as const)("requires a local owner session for checkpoint RPCs (%s)", ([subject, code]) =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("thread");
-      const requests = [{ tag: WS_METHODS.threadsTurnDiff, payload: { threadId, runId: "run" } }];
-      const rpcs = requests.map(({ tag }) => WsRpcGroup.requests.get(tag)!);
-      const services = Layer.merge(
-        makeUnusedWsServices({
-          providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-          providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
-        }),
-        Layer.mock(TurnCheckpointService)({
-          diff: () => Effect.fail(new TurnDiffError({ code: "not_recorded" })),
-        }),
-      );
-      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
-      const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(...rpcs), {
-        ...WS_RPC_SERVER_OPTIONS,
-        onFromServer: (response) =>
-          response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
-      }).pipe(
-        Effect.provide(
-          layerWsRpc(
-            {
-              sessionId: AuthSessionId.make("turn-diff"),
-              subject,
-              method: "browser-session-cookie",
-              scopes: [],
-            },
-            { secretReferences: true },
-          ).pipe(Layer.provide(services)),
-        ),
-      );
-      for (const request of requests) {
-        yield* server.write(0, {
-          ...request,
-          _tag: "Request",
-          id: RpcMessage.RequestId(request.tag),
-          headers: Headers.empty,
-        });
-        const exit = yield* Queue.take(exits);
-        expect(Exit.findErrorOption(exit)).toMatchObject({
-          _tag: "Some",
-          value: { _tag: "TurnDiffError", code },
-        });
-      }
-    }).pipe(Effect.scoped),
   );
 
   it.effect.each([

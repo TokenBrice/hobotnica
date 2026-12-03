@@ -34,7 +34,7 @@ const tryWorkspaceLease = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>)
   useLease(cwd, (lease) => lease.withPermitsIfAvailable(1)(effect)).pipe(
     Effect.flatMap(
       Option.match({
-        onNone: () => Effect.fail(new WorkspaceCheckpointFenceError()),
+        onNone: () => Effect.fail(new WorkspaceBusyError()),
         onSome: Effect.succeed,
       }),
     ),
@@ -46,23 +46,22 @@ export const tryWorkspaceLeases = <A, E, R>(
 ) =>
   [...new Set(directories)]
     .sort()
-    .reduceRight<Effect.Effect<A, E | WorkspaceCheckpointFenceError, R>>(
+    .reduceRight<Effect.Effect<A, E | WorkspaceBusyError, R>>(
       (inner, directory) => tryWorkspaceLease(directory, inner),
       effect,
     );
 
-// A restore rewrites files under its directory, so it must exclude provider
-// startup in any overlapping workspace: symlink aliases, parents, and children.
+// Cleanup and layout changes rewrite files under their directory, so they must exclude
+// provider startup in any overlapping workspace: symlink aliases, parents, and children.
 // Kept apart from withWorkspaceLease because that lease is non-reentrant and
-// restores call Git work that leases the project root.
+// these reservations call Git work that leases the project root.
 interface Reservation {
   readonly roots: ReadonlyArray<string>;
-  readonly kind: "restore" | "cleanup" | "layout" | "turn-start";
+  readonly kind: "cleanup" | "layout" | "turn-start";
   readonly nonblocking: boolean;
 }
 
 const reservations = new Set<Reservation>();
-const checkpointFences = new Map<string, ReadonlyArray<string>>();
 let reservationReleased = Deferred.makeUnsafe<void>();
 
 // path.relative folds win32 drive-letter case and treats a POSIX backslash as
@@ -93,35 +92,22 @@ const notifyReservationReleased = () => {
   Deferred.doneUnsafe(released, Effect.void);
 };
 
-export const setCheckpointFence = (id: string, roots: ReadonlyArray<string> | null) =>
-  Effect.sync(() => {
-    if (roots === null) checkpointFences.delete(id);
-    else checkpointFences.set(id, roots);
-    notifyReservationReleased();
-  });
-
 const conflicts = (path: Path.Path, a: Reservation, b: Reservation) =>
   (a.kind !== "turn-start" || b.kind !== "turn-start") &&
   workspaceRootsOverlap(path, a.roots, b.roots);
 
-export class WorkspaceCheckpointFenceError extends Schema.TaggedError<WorkspaceCheckpointFenceError>()(
-  "WorkspaceCheckpointFenceError",
+export class WorkspaceBusyError extends Schema.TaggedError<WorkspaceBusyError>()(
+  "WorkspaceBusyError",
   {},
 ) {
   override get message() {
-    return "A checkpoint operation fences this workspace.";
+    return "Another operation is using this workspace.";
   }
 }
 
 const reserve = (path: Path.Path, reservation: Reservation): Effect.Effect<boolean> =>
   Effect.suspend(() => {
-    const fenced =
-      reservation.kind !== "restore" &&
-      [...checkpointFences.values()].some((roots) =>
-        workspaceRootsOverlap(path, reservation.roots, roots),
-      );
-    if (fenced && reservation.kind === "cleanup") return Effect.succeed(false);
-    if (fenced || [...reservations].some((held) => conflicts(path, held, reservation))) {
+    if ([...reservations].some((held) => conflicts(path, held, reservation))) {
       if (reservation.nonblocking) return Effect.succeed(false);
       return Deferred.await(reservationReleased).pipe(Effect.andThen(reserve(path, reservation)));
     }
@@ -174,23 +160,20 @@ const withReservation =
       }),
     );
 
-/** Exclusive over every overlapping workspace while checkpoint files are restored. */
-export const withCheckpointRestoreReservation = withReservation("restore", Effect.never);
-
 export const withWorkspaceCleanupReservation = withReservation(
   "cleanup",
-  Effect.fail(new WorkspaceCheckpointFenceError()),
+  Effect.fail(new WorkspaceBusyError()),
 );
 
 export const tryWorkspaceCleanupReservation = withReservation(
   "cleanup",
-  Effect.fail(new WorkspaceCheckpointFenceError()),
+  Effect.fail(new WorkspaceBusyError()),
   true,
 );
 
 const withWorkspaceLayoutReservation = withReservation(
   "layout",
-  Effect.fail(new WorkspaceCheckpointFenceError()),
+  Effect.fail(new WorkspaceBusyError()),
 );
 
 const withFreshReservation =
@@ -226,12 +209,9 @@ const withFreshReservation =
 export const withTurnStartReservation = withReservation("turn-start", Effect.never);
 
 export const withFreshTurnStartReservation = withFreshReservation<never>(withTurnStartReservation);
-export const withFreshCheckpointReservation = withFreshReservation<never>(
-  withCheckpointRestoreReservation,
-);
-export const withFreshLayoutReservation = withFreshReservation<WorkspaceCheckpointFenceError>(
+export const withFreshLayoutReservation = withFreshReservation<WorkspaceBusyError>(
   withWorkspaceLayoutReservation,
 );
-export const withFreshCleanupReservation = withFreshReservation<WorkspaceCheckpointFenceError>(
+export const withFreshCleanupReservation = withFreshReservation<WorkspaceBusyError>(
   withWorkspaceCleanupReservation,
 );

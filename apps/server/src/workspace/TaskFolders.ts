@@ -675,7 +675,7 @@ const make = Effect.gen(function* () {
     }
     return taskFolder;
   });
-  // The same lease storage cleanup and file rewind take: the thread's worktree path.
+  // The same lease storage cleanup takes: the thread's worktree path.
   const locked = <A, E>(taskFolder: Pick<TaskFolder, "projectPath">, effect: Effect.Effect<A, E>) =>
     canonicalWorkspacePath(fileSystem, path, path.resolve(taskFolder.projectPath)).pipe(
       Effect.flatMap((cwd) => withWorkspaceLease(cwd, effect)),
@@ -1440,8 +1440,7 @@ const make = Effect.gen(function* () {
         ).pipe(Effect.flatMap((directories) => tryWorkspaceLeases(directories, operation))),
       ).pipe(
         Effect.catch((cause) => {
-          const reason =
-            cause._tag === "WorkspaceCheckpointFenceError" ? "busy" : failureDetail(cause);
+          const reason = cause._tag === "WorkspaceBusyError" ? "busy" : failureDetail(cause);
           return Effect.succeed(
             observed === undefined || observed.checkouts.length === 0
               ? kept(reason, checkoutPaths)

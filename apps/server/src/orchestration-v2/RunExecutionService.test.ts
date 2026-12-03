@@ -58,7 +58,6 @@ import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
-import * as TurnCheckpointService from "./TurnCheckpointService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -3707,8 +3706,6 @@ function captureRootRunTermination(input: {
   readonly onSubscriptionClose?: Effect.Effect<void>;
   readonly shouldStartProviderTurn?: RunExecutionService.RunExecutionServiceV2StartRootRunInput["shouldStartProviderTurn"];
   readonly ingestNormalized?: ProviderEventIngestor.ProviderEventIngestorV2["Service"]["ingestNormalized"];
-  readonly captureTurnBaseline?: Effect.Effect<void>;
-  readonly checkpointPending?: TurnCheckpointService.TurnCheckpointService["Service"]["pending"];
   readonly beforeTerminalWrite?: (
     request: Parameters<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>[0],
   ) => Effect.Effect<boolean, EventSink.EventSinkV2Error>;
@@ -3781,12 +3778,6 @@ function captureRootRunTermination(input: {
       Layer.provide(
         Layer.mergeAll(
           layerTurnItemPositionsTest,
-          input.checkpointPending === undefined
-            ? Layer.empty
-            : Layer.mock(TurnCheckpointService.TurnCheckpointService)({
-                pending: input.checkpointPending,
-                providerRequested: () => Effect.void,
-              }),
           mockEventSink({
             write: (payload) =>
               Effect.gen(function* () {
@@ -3925,9 +3916,6 @@ function captureRootRunTermination(input: {
         attemptId: ids.attemptId,
         providerTurnOrdinal: 1,
         shouldFinalizeRun: input.shouldFinalizeRun,
-        ...(input.captureTurnBaseline === undefined
-          ? {}
-          : { captureTurnBaseline: input.captureTurnBaseline }),
         loadUnsettledWork,
         ...(input.loadRunInterruptReason === undefined
           ? {}
@@ -3986,37 +3974,22 @@ function captureRootRunTermination(input: {
   });
 }
 
-it.effect("commits an immediately completed turn, pending checkpoint, and finalizer together", () =>
+it.effect("commits an immediately completed turn and its finalizer together", () =>
   Effect.gen(function* () {
     const sent = yield* Deferred.make<void>();
-    let captured = false;
-    const checkpoint = { state: "pending", repositoryCount: 1, changedRepositoryCount: 0 } as const;
     yield* captureRootRunTermination({
-      key: "immediate-checkpoint",
+      key: "immediate-finalizer",
       shouldFinalizeRun: () => Effect.succeed(true),
-      captureTurnBaseline: Effect.sync(() => {
-        captured = true;
-      }),
-      startTurn: () => {
-        assert.isTrue(captured);
-        return Deferred.succeed(sent, undefined).pipe(Effect.asVoid);
-      },
+      startTurn: () => Deferred.succeed(sent, undefined).pipe(Effect.asVoid),
       events: (ids) =>
         Stream.fromEffect(
           Deferred.await(sent).pipe(Effect.as(rootTerminalEvent(ids, "completed"))),
         ),
-      checkpointPending: () => Effect.succeed(checkpoint),
       beforeTerminalWrite: ({ events, effects }) =>
         Effect.sync(() => {
           assert.isTrue(
             events.some(
               (event) => event.type === "run.updated" && event.payload.status === "completed",
-            ),
-          );
-          assert.isTrue(
-            events.some(
-              (event) =>
-                event.type === "run.checkpoint.updated" && event.payload.checkpoint === checkpoint,
             ),
           );
           assert.deepEqual(

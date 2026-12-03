@@ -1969,7 +1969,7 @@ const make = Effect.gen(function* () {
       }).pipe(
         Effect.catch((error) =>
           Effect.gen(function* () {
-            if (error._tag === "WorkspaceCheckpointFenceError") return keep(error.message);
+            if (error._tag === "WorkspaceBusyError") return keep(error.message);
             entries.push({
               ...entry,
               outcome: "failed",

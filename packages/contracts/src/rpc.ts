@@ -16,13 +16,7 @@ import {
   AttachmentUploadSigningKeyError,
 } from "./assets.ts";
 import { EnvironmentAuthorizationError } from "./auth.ts";
-import {
-  CommandId,
-  NonNegativeInt,
-  RunId,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "./baseSchemas.ts";
+import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   ClaudeVilleFocusInput,
   ClaudeVilleFocusResult,
@@ -46,7 +40,6 @@ import { KeybindingsConfigError } from "./keybindings.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
-  CheckpointRequest,
   OrchestrationV2CommandOutputError,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2ForceStopThreadError,
@@ -115,8 +108,6 @@ import {
 } from "./worktreeSetup.ts";
 
 export const WS_METHODS = {
-  threadsTurnDiff: "threads.turnDiff",
-  threadsApplyCheckpoint: "threads.applyCheckpoint",
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
@@ -574,72 +565,7 @@ const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 
-export const TurnDiffInput = Schema.Struct({
-  threadId: ThreadId,
-  runId: RunId,
-  repositoryId: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
-  filePath: Schema.optional(Schema.String.check(Schema.isMaxLength(4096))),
-});
-export type TurnDiffInput = typeof TurnDiffInput.Type;
-
-export class TurnDiffError extends Schema.TaggedError<TurnDiffError>()("TurnDiffError", {
-  code: Schema.Literals([
-    "owner_required",
-    "not_recorded",
-    "invalid_selection",
-    "diff_unavailable",
-  ]),
-}) {}
-
-export const TURN_DIFF_PATCH_BYTES = 256 * 1024;
-export const TURN_DIFF_FILE_LIMIT = 1024;
-const TurnDiffResult = Schema.Struct({
-  repositories: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      name: Schema.String,
-      state: Schema.Literals(["changed", "unchanged", "unavailable"]),
-    }),
-  ),
-  files: Schema.Array(Schema.String).check(Schema.isMaxLength(TURN_DIFF_FILE_LIMIT)),
-  patch: Schema.String.check(Schema.isMaxLength(TURN_DIFF_PATCH_BYTES)),
-  truncated: Schema.Boolean,
-});
-export type TurnDiffResult = typeof TurnDiffResult.Type;
-
-export const ApplyCheckpointInput = Schema.Struct({
-  commandId: CommandId,
-  threadId: ThreadId,
-  operation: Schema.Union([
-    CheckpointRequest,
-    Schema.Struct({ type: Schema.Literal("resume"), requestId: CommandId }),
-  ]),
-});
-export type ApplyCheckpointInput = typeof ApplyCheckpointInput.Type;
-
-export class ApplyCheckpointError extends Schema.TaggedError<ApplyCheckpointError>()(
-  "ApplyCheckpointError",
-  {
-    code: Schema.Literals(["owner_required", "unavailable", "conflict", "fork_available"]),
-    detail: Schema.optional(Schema.String),
-  },
-) {}
-
-const WsApplyCheckpointRpc = Rpc.make(WS_METHODS.threadsApplyCheckpoint, {
-  payload: ApplyCheckpointInput,
-  success: Schema.Struct({ requestId: CommandId, sequence: NonNegativeInt }),
-  error: ApplyCheckpointError,
-});
-
-const WsThreadsTurnDiffRpc = Rpc.make(WS_METHODS.threadsTurnDiff, {
-  payload: TurnDiffInput,
-  success: TurnDiffResult,
-  error: TurnDiffError,
-});
-
 export const WsRpcGroup = RpcGroup.make(
-  WsThreadsTurnDiffRpc,
-  WsApplyCheckpointRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateSettingsRpc,
   WsSubscribeServerConfigRpc,
