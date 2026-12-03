@@ -4,7 +4,7 @@ import * as WakeGroups from "../WakeGroups.ts";
 import type { ProjectThreadAwarenessV2Input } from "@hobotnica/shared/agentAwareness";
 import { ChildWorkspaceArtifact } from "@hobotnica/contracts";
 import * as Stream from "effect/Stream";
-import { type ThreadFindInput } from "../ThreadFind.ts";
+import type { ThreadFindInput } from "../ThreadFind.ts";
 import type {
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2SearchThreadResult,

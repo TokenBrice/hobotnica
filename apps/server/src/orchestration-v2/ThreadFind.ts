@@ -30,7 +30,7 @@ import {
   ProjectionStoreReadError,
   ProjectionStoreThreadNotFoundError,
   type ProjectionStoreV2Error,
-} from "./ProjectionStore.ts";
+} from "./projection/errors.ts";
 
 export type ThreadFindInput = OrchestrationV2SearchThreadInput & {
   readonly includeMessageTools?: true;
