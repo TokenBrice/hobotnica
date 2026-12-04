@@ -6,8 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-> SQLite migration `016_DropRetiredStorage` is one-way. It removes retired tables and unused projection columns. Back up `userdata/statev2.sqlite*` before upgrading.
-> Retired `v1_import` runtime paths: historical `v1_import` threads still decode and replay, while forks, handoffs, title regeneration, and side-chat digests no longer carry run-less imported history.
+## [0.3.1] - 2026-12-04
+
+> Upgrading from `v0.3.0`: SQLite migration `016_DropRetiredStorage` is one-way and drops 7 retired tables and 13 unused projection columns while preserving `payload_json` (including `activeProviderThreadId`). `hobotnica update activate` backs up `userdata/statev2.sqlite*` automatically before migrating; back up manually if upgrading without staged releases. Historical `v1_import` rows and older payloads with removed capability or dormant settings keys still decode and replay cleanly; downgrading after writing new capability payloads requires a pre-upgrade backup.
+
+### Added
+
+- **Permanent Knip production-export and contract dead-schema ratchets:** Extends `knip:check:production` to ratchet unused production exports (including application entry exports in `apps/server` and `apps/cockpit`) and adds `knip:check:contracts` across the full monorepo production graph with schema filtering disabled so dead Effect schemas in `packages/contracts` are caught automatically in CI and `check:changed`.
+- **Shared zero-Effect runtime helpers:** Extracts `orchestrationV2RunMerge`, `orchestrationV2DedupedBodies`, and unified `hobotnicaMcpToolPresentation` (preserving exact Cockpit timeline labels and Antigravity prompt matching) into `@hobotnica/shared`.
+
+### Changed
+
+- **SQLite migration `016_DropRetiredStorage` and legacy cleanup:** Drops 7 retired tables (`issue_tracker_accounts`, `issue_tracker_bindings`, `layout_command_approvals`, `provider_session_runtime`, `orchestration_v2_turn_checkpoints`, `orchestration_v2_checkpoint_operations`, `orchestration_v2_verification_logs`) and 13 unused projection columns, shrinks `composerContextLegacy` to a validated text-only marker stripper for thread search, and retires `v1_import` runtime branches (historical `v1_import` threads still decode and replay, while forks, handoffs, title regeneration, and side-chat digests no longer carry run-less imported history).
+- **Server, provider, MCP, and Cockpit consolidation:** Consolidates `orchestration-v2` run-start/handoff/error-mapping/read facades, folds `ThreadMetadataMcpService` into `mcp/orchestrator/threads.ts`, merges `OrchestrationCommandReceipts` into `CommandReceiptStore`, migrates `AntigravityAuth` onto extended `ProviderAuthFlow.make` (preserving disconnect-safe callback forwarding, immediate `cancelled` status on sign-out, and a 90-second logout timeout covering session shutdown), replaces no-op `ModelManifest` refreshes with a static bundled manifest, simplifies `ServerLifecycleEvents` to a readiness `Deferred`, consolidates Cockpit feedback hooks and row components, and prunes unused leaf `Wire*` aliases in `cockpitWireTypes.gen.ts`.
+- **Test harness consolidation and CI wall-time speedup:** Bundles the mock ACP agent for `AcpJsonRpcConnection.test.ts` (15.3 s to 8.0 s), clones a suite-scoped template repository across the 12 `GitVcsDriver*` suites (95.5 s to 50.0 s), moves 15 isolated heavy suites into the parallel Vitest lane (172.7 s to 77.3 s combined), recalibrates all 392 measured shard weights, and removes 6,146 lines of test boilerplate across adapter, MCP/registry/PR, and Cockpit suites without dropping assertions.
+
+### Removed
+
+- **Dead endpoints, runtime hooks, preview viewer layer, dormant settings, and SEA packaging:** Retires uncalled WS/HTTP endpoints (`orchestration.getThreadFamily`, `vcs.removeWorktree`, `/api/projects*`, `/transcript`) and dead Cockpit `signOut` (preserving server `DELETE /api/auth/session`), strips the unreachable interactive viewer layer from `ServerBrowser.ts` (preserving the live Playwright MCP broker host), deletes unused `ProviderAdapter` runtime hooks (`rollbackThread`, `prepareRollback`, `readThreadSnapshot`, `uploadFeedback`, `mcpApps`, `mcpSignIn`), removes the prompt-suggestion pipeline, `provider-core` usage reader, `agentFeedback`, dormant settings (`promptSuggestionsEnabled`, `agentFeedback`, `usagePriceOverrides`, `usageModelAliases`, `enablePreviewTunnel`), 51 write-only capability fields, retired driver residue, Node SEA packaging (`postject`, `linux-arm64-sea.ts`), 3 unwired manual scripts, and dead/test-only shared utilities (net `-33,245` lines across 593 files).
+
+### Fixed
+
+- **Recorded run preservation and legacy rollback parity:** Preserves recorded run fields across projection updates and normalizes legacy `rolled_back` `run.updated` events identically across server projection, replay, and Cockpit.
+- **Effect patch hygiene:** Trims `patches/effect@4.1.5.patch` to the active `SqlClient` fix and documents all workspace patches.
 
 ## [0.3.0] - 2026-12-03
 
@@ -372,7 +393,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/TokenBrice/hobotnica/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/TokenBrice/hobotnica/compare/v0.2.9...v0.3.0
 [0.2.9]: https://github.com/TokenBrice/hobotnica/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/TokenBrice/hobotnica/compare/v0.2.7...v0.2.8
