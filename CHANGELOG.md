@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-04
+
+> Upgrading from `v0.3.1`: zero SQLite migrations (`001` to `016` unchanged). Existing `waylandPresence` setups keep publishing `$XDG_RUNTIME_DIR/hobotnica/status.json` for Waybar and desktop-shell badges, while desktop `notify-send` alerts now default to `off`. Choose `Needs you` or `All` under **Settings -> General -> Integrations -> Desktop notifications** if you want pop-up alerts.
+
+### Added
+
+- **Independent Desktop notifications setting (`desktopNotifications`):** Decouples Linux `notify-send` pop-up alerts from **Wayland / Hyprland presence** (`waylandPresence`) with three modes (`off` by default, `needs-you` for approvals/questions/secrets/paused tasks only, and `all` including non-delegated run and wave completions), configurable live under **Settings -> General -> Integrations** without recreating `$XDG_RUNTIME_DIR/hobotnica/status.json`.
+
 ## [0.3.1] - 2026-12-04
 
 > Upgrading from `v0.3.0`: SQLite migration `016_DropRetiredStorage` is one-way and drops 7 retired tables and 13 unused projection columns while preserving `payload_json` (including `activeProviderThreadId`). `hobotnica update activate` backs up `userdata/statev2.sqlite*` automatically before migrating; back up manually if upgrading without staged releases. Historical `v1_import` rows and older payloads with removed capability or dormant settings keys still decode and replay cleanly; downgrading after writing new capability payloads requires a pre-upgrade backup.
@@ -393,7 +401,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/TokenBrice/hobotnica/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/TokenBrice/hobotnica/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/TokenBrice/hobotnica/compare/v0.2.9...v0.3.0
 [0.2.9]: https://github.com/TokenBrice/hobotnica/compare/v0.2.8...v0.2.9
