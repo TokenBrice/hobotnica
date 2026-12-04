@@ -234,7 +234,9 @@ user messages, plans, and tool output in the ordinary sanitizer path.
   fails, Hobotnica closes the socket. Each table is read asynchronously with a 4 MiB cap.
   IPv4 verification also works on hosts without `/proc/net/tcp6`. POST acknowledgements are capped at 64 KiB
   on all platforms.
-- **Wayland presence** is opt-in. The active-window check is read-only.
+- **Wayland presence and desktop notifications** are independently opt-in
+  (`waylandPresence` for the status file; `desktopNotifications` defaults to `off`).
+  The active-window check is read-only.
   Desktop alerts use an argv-only `notify-send` call with a fixed Hobotnica app
   name and desktop-entry hint. The icon is selected from local installed or
   Cockpit assets after rejecting paths into stock `~/.t3`, with a fixed theme-name

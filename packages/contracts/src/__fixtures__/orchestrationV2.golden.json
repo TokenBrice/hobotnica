@@ -6309,6 +6309,7 @@
         },
         "settings": {
           "waylandPresence": false,
+          "desktopNotifications": "off",
           "themePreference": "obsidian",
           "teamRosters": [
             {
@@ -6481,6 +6482,7 @@
       "payload": {
         "settings": {
           "waylandPresence": false,
+          "desktopNotifications": "off",
           "themePreference": "obsidian",
           "teamRosters": [],
           "favorites": null,

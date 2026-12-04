@@ -3237,6 +3237,46 @@ describe("SettingsModal", () => {
     });
     expect(updateSettings).toHaveBeenLastCalledWith({ patch: { waylandPresence: true } });
 
+    const notificationsGroup = container.querySelector<HTMLElement>(
+      '[role="group"][aria-label="Desktop notifications"]',
+    )!;
+    expect(notificationsGroup).not.toBeNull();
+    const offBtn = findButtonByText(notificationsGroup, "Off")!;
+    const needsYouBtn = findButtonByText(notificationsGroup, "Needs you")!;
+    const allBtn = findButtonByText(notificationsGroup, "All")!;
+    expect(offBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(needsYouBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(allBtn.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => {
+      needsYouBtn.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: { desktopNotifications: "needs-you" },
+    });
+
+    await act(async () => {
+      allBtn.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: { desktopNotifications: "all" },
+    });
+
+    act(() => {
+      useCockpitStore.setState({
+        settings: { ...settings, desktopNotifications: "all" },
+      });
+    });
+    expect(allBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(offBtn.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => {
+      offBtn.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: { desktopNotifications: "off" },
+    });
+
     // Opening settings.json must pick vscode, never repo-only githobotnica.
     const openJsonBtn = findButtonByText(container, "Open settings.json in editor")!;
     act(() => {

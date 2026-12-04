@@ -1214,6 +1214,7 @@ export type WireServerSettings = PartialKeys<
   | "quotaFailoverChain"
   | "defaultInteractionMode"
   | "waylandPresence"
+  | "desktopNotifications"
   | "themePreference"
 >;
 // Patches write canonical values: forward-compatible fields take their decoded type, and nested

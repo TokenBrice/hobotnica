@@ -167,18 +167,27 @@ ls -la ~/.local/share/hobotnica/userdata/secrets/claudeville-bridge-token
 
 ### Waybar and local notifications
 
-Enable **Wayland presence** in Hobotnica's server settings, or set
-`HOBOTNICA_WAYLAND_PRESENCE=1` in a systemd user service override. The service
-inherits the graphical session's `HYPRLAND_INSTANCE_SIGNATURE` and D-Bus session
+Enable **Wayland / Hyprland presence** in Hobotnica's **Settings -> General -> Integrations**,
+or set `HOBOTNICA_WAYLAND_PRESENCE=1` in a systemd user service override, to publish the local
+Waybar and desktop-shell status file.
+
+Desktop pop-up alerts are controlled independently by **Desktop notifications**
+(`desktopNotifications` in `userdata/settings.json`, default `off`):
+
+- `off`: no desktop notifications (Waybar and desktop-shell status still update when presence is enabled).
+- `needs-you`: alerts only when a thread needs approval, user input, a secret, or has a paused task.
+- `all`: alerts on operator requests as well as non-delegated run completions and wave completions.
+
+The service inherits the graphical session's `HYPRLAND_INSTANCE_SIGNATURE` and D-Bus session
 environment. Install `notify-send` from your distribution's libnotify package and
 run a notification daemon to receive alerts. Alerts use the Hobotnica app name and
 desktop entry. The icon preference is installed PNG, cockpit PNG, installed SVG,
 cockpit SVG, then the `hobotnica` theme icon. Vite development uses the Cockpit
 public directory when no bundled asset directory is available. A focused
 Hobotnica window suppresses alerts.
-Delegated child run completions are quiet. Wave completions and child operator
-requests still generate alerts. When the daemon and `notify-send` support
-actions, Open Hobotnica jumps to the thread if its request is still pending.
+Delegated child run completions are always quiet; in `all` mode, wave completions and
+top-level runs generate alerts alongside operator requests. When the daemon and `notify-send`
+support actions, Open Hobotnica jumps to the thread if its request is still pending.
 Presence adds no global shortcut.
 
 Add `custom/hobotnica` to your Waybar modules. This example uses `jq` to translate

@@ -326,10 +326,21 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const drain = yield* DrainService.DrainService;
 
-  const present = Effect.fn("WaylandPresence.run")(function* () {
-    const icon = yield* resolveNotificationIcon(config);
+  type NotificationMode = Effect.Success<typeof settings.getSettings>["desktopNotifications"];
+
+  const present = Effect.fn("WaylandPresence.run")(function* (input: {
+    readonly statusEnabled: boolean;
+    readonly getNotificationMode: () => NotificationMode;
+    readonly modeListeners: Set<(mode: NotificationMode) => void>;
+  }) {
+    const { statusEnabled, getNotificationMode, modeListeners } = input;
+    let resolvedIcon: string | undefined;
+    const getNotificationIcon = Effect.fn("WaylandPresence.getNotificationIcon")(function* () {
+      resolvedIcon ??= yield* resolveNotificationIcon(config);
+      return resolvedIcon;
+    });
     const status =
-      env.XDG_RUNTIME_DIR && uid !== undefined
+      statusEnabled && env.XDG_RUNTIME_DIR && uid !== undefined
         ? yield* openPresenceFile({
             runtimeDir: env.XDG_RUNTIME_DIR,
             stateDir: config.stateDir,
@@ -337,7 +348,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
             serviceManaged: config.devUrl === undefined && env.HOBOTNICA_SERVICE_MANAGED === "1",
           })
         : null;
-    if (status === null)
+    if (statusEnabled && status === null)
       yield* Effect.logWarning("Wayland presence status requires a private XDG runtime directory.");
 
     const initialSequence = yield* events.latestSequence();
@@ -353,6 +364,21 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       pendingAttention = batch;
       return Queue.offer(notificationQueue, undefined);
     };
+    const completions = new Map<
+      string,
+      { readonly threadId: ThreadId; readonly kind: "run" | "wave"; readonly summary: string }
+    >();
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const listener = (mode: NotificationMode) => {
+          if (mode !== "all") completions.clear();
+          if (mode === "off") pendingAttention = undefined;
+        };
+        modeListeners.add(listener);
+        return listener;
+      }),
+      (listener) => Effect.sync(() => void modeListeners.delete(listener)),
+    );
     let capability: { readonly supported: boolean; readonly expires: number } | undefined;
     const supportsActions = Effect.fn("WaylandPresence.supportsActions")(function* () {
       const now = yield* Clock.currentTimeMillis;
@@ -393,10 +419,13 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
 
     const notify = Effect.fn("WaylandPresence.notifyOnce")(
       function* (summary: string, body: string, action?: PendingAction) {
+        if (getNotificationMode() === "off") return;
+        const icon = yield* getNotificationIcon();
         const launcher =
           action !== undefined && (yield* supportsActions())
             ? yield* findLocalCockpitLauncher().pipe(Effect.orElseSucceed(() => null))
             : null;
+        if (getNotificationMode() === "off") return;
         const result = yield* sendAttentionNotification(
           summary,
           body,
@@ -441,16 +470,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
     };
 
     const refreshStatus = Effect.fn("WaylandPresence.refreshStatus")(function* () {
-      const draining = (yield* drain.snapshot).draining;
-      let activeCount = 0;
-      for (const thread of threads.values()) {
-        if (
-          thread.activityRunStatus != null ||
-          thread.activeRunId !== null ||
-          (thread.activeSubagentCount ?? 0) > 0
-        )
-          activeCount++;
-      }
+      const notificationModeAtScan = getNotificationMode();
       const activeThreads = yield* projections.listActiveThreads();
       const actions = (yield* projections.listPendingOperatorActions(
         activeThreads.map(({ id }) => id),
@@ -473,31 +493,43 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
         return !pending.has(key);
       });
       pending = nextPending;
-      const needsYouCount = needsYou.size;
-      const pausedCount = paused.size;
-      const hasNonPausedAction = actions.some((action) => action.kind !== "paused_task");
-      const counts = {
-        activeCount,
-        needsYouCount,
-        needsYouThreadId,
-        pausedCount,
-        hasNonPausedAction,
-        draining,
-      };
-      if (
-        status !== null &&
-        (lastCounts === undefined ||
+      if (status !== null) {
+        const draining = (yield* drain.snapshot).draining;
+        let activeCount = 0;
+        for (const thread of threads.values()) {
+          if (
+            thread.activityRunStatus != null ||
+            thread.activeRunId !== null ||
+            (thread.activeSubagentCount ?? 0) > 0
+          )
+            activeCount++;
+        }
+        const needsYouCount = needsYou.size;
+        const pausedCount = paused.size;
+        const hasNonPausedAction = actions.some((action) => action.kind !== "paused_task");
+        const counts = {
+          activeCount,
+          needsYouCount,
+          needsYouThreadId,
+          pausedCount,
+          hasNonPausedAction,
+          draining,
+        };
+        if (
+          lastCounts === undefined ||
           activeCount !== lastCounts.activeCount ||
           needsYouCount !== lastCounts.needsYouCount ||
           needsYouThreadId !== lastCounts.needsYouThreadId ||
           pausedCount !== lastCounts.pausedCount ||
           hasNonPausedAction !== lastCounts.hasNonPausedAction ||
-          draining !== lastCounts.draining)
-      ) {
-        const result = yield* status.write(counts).pipe(Effect.result);
-        if (result._tag === "Success") lastCounts = counts;
-        else yield* Effect.logWarning("Wayland presence could not write its status file.");
+          draining !== lastCounts.draining
+        ) {
+          const result = yield* status.write(counts).pipe(Effect.result);
+          if (result._tag === "Success") lastCounts = counts;
+          else yield* Effect.logWarning("Wayland presence could not write its status file.");
+        }
       }
+      if (notificationModeAtScan === "off" || getNotificationMode() === "off") return;
       const [first] = alerts;
       if (first === undefined) return;
       if (alerts.length > 1) {
@@ -522,16 +554,14 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       }
     });
 
-    const initial = yield* projections.getShellSnapshot({
-      location: "active",
-      isolateUnreadable: true,
-    });
-    for (const thread of initial.threads) setThread(thread.id, thread);
+    if (status !== null) {
+      const initial = yield* projections.getShellSnapshot({
+        location: "active",
+        isolateUnreadable: true,
+      });
+      for (const thread of initial.threads) setThread(thread.id, thread);
+    }
 
-    const completions = new Map<
-      string,
-      { readonly threadId: ThreadId; readonly kind: "run" | "wave"; readonly summary: string }
-    >();
     const dirtyThreads = new Set<ThreadId>();
     const refreshQueue = yield* Queue.sliding<void>(1);
     const collectEvents = events.stream({ afterSequence: initialSequence }).pipe(
@@ -539,8 +569,9 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       Stream.filter(relevantEvent),
       Stream.runForEach((event) =>
         Effect.sync(() => {
-          dirtyThreads.add(event.threadId);
+          if (status !== null) dirtyThreads.add(event.threadId);
           Queue.offerUnsafe(refreshQueue, undefined);
+          if (getNotificationMode() !== "all") return;
           const completion =
             event.type === "wave.settled"
               ? {
@@ -567,11 +598,22 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
     const notificationWorker = Stream.fromQueue(notificationQueue).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
+          const mode = getNotificationMode();
+          if (mode === "off") {
+            pendingAttention = undefined;
+            completions.clear();
+            return;
+          }
           if (pendingAttention !== undefined) {
             const { summary, body, action } = pendingAttention;
             pendingAttention = undefined;
-            if (completions.size > 0) Queue.offerUnsafe(notificationQueue, undefined);
+            if (mode === "all" && completions.size > 0)
+              Queue.offerUnsafe(notificationQueue, undefined);
             if (pending.has(actionKey(action))) yield* notify(summary, body, action);
+            return;
+          }
+          if (mode !== "all") {
+            completions.clear();
             return;
           }
           const batch = [...completions];
@@ -622,12 +664,14 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
     ).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
-          const ids = [...dirtyThreads];
-          dirtyThreads.clear();
-          for (const id of ids) {
-            const result = yield* projections.getThreadShell(id).pipe(Effect.result);
-            if (result._tag === "Success") setThread(id, result.success);
-            else dirtyThreads.add(id);
+          if (status !== null) {
+            const ids = [...dirtyThreads];
+            dirtyThreads.clear();
+            for (const id of ids) {
+              const result = yield* projections.getThreadShell(id).pipe(Effect.result);
+              if (result._tag === "Success") setThread(id, result.success);
+              else dirtyThreads.add(id);
+            }
           }
           yield* refreshStatus();
         }).pipe(Effect.ignore({ log: true })),
@@ -645,11 +689,35 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       const enabledByEnv = env.HOBOTNICA_WAYLAND_PRESENCE === "1";
       const changes = yield* settings.subscribeChanges;
       const initial = yield* settings.getSettings;
+      let notificationMode: NotificationMode = initial.desktopNotifications;
+      const modeListeners = new Set<(mode: NotificationMode) => void>();
       yield* Stream.concat(Stream.succeed(initial), changes).pipe(
-        Stream.map((value) => enabledByEnv || value.waylandPresence),
+        Stream.tap((value) =>
+          Effect.sync(() => {
+            if (value.desktopNotifications !== notificationMode) {
+              notificationMode = value.desktopNotifications;
+              for (const listener of modeListeners) listener(notificationMode);
+            }
+          }),
+        ),
+        Stream.map((value) => {
+          const statusEnabled = enabledByEnv || value.waylandPresence;
+          if (statusEnabled) return "status" as const;
+          return value.desktopNotifications !== "off"
+            ? ("notify-only" as const)
+            : ("disabled" as const);
+        }),
         Stream.changes,
-        Stream.switchMap((enabled) =>
-          enabled ? Stream.fromEffect(present().pipe(Effect.ignore({ log: true }))) : Stream.empty,
+        Stream.switchMap((state) =>
+          state === "disabled"
+            ? Stream.empty
+            : Stream.fromEffect(
+                present({
+                  statusEnabled: state === "status",
+                  getNotificationMode: () => notificationMode,
+                  modeListeners,
+                }).pipe(Effect.ignore({ log: true })),
+              ),
         ),
         Stream.runDrain,
       );

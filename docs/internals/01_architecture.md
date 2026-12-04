@@ -76,8 +76,8 @@ their trust rules live in [SECURITY.md](../../SECURITY.md#personal-linux-worksta
 - [`HyprlandFocus.ts`](../../apps/server/src/bridge/HyprlandFocus.ts): `HOBOTNICA_HYPRLAND_FOCUS=1`
   window focus. It validates class names and uses Lua dispatch on Hyprland `>= 0.57`, falling back
   to `focuswindow` on older releases.
-- [`WaylandPresenceService.ts`](../../apps/server/src/bridge/WaylandPresenceService.ts): opt-in
-  Waybar status file and desktop alerts.
+- [`WaylandPresenceService.ts`](../../apps/server/src/bridge/WaylandPresenceService.ts): independently
+  opt-in Waybar status file (`waylandPresence`) and desktop alerts (`desktopNotifications`, default `off`).
 - [`ThemeSyncService.ts`](../../apps/server/src/bridge/ThemeSyncService.ts): Caelestia scheme sync
   and provider theme colors.
 - [`GitHobotnicaDraft.ts`](../../apps/server/src/bridge/GitHobotnicaDraft.ts): loopback-only draft

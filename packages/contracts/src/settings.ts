@@ -629,6 +629,7 @@ export const PersistedTeamRoster = TeamRosterFields.check(withinWaveSeats).pipe(
 );
 
 export const ThemePreference = Schema.Literals(["obsidian", "caelestia"]);
+const DesktopNotificationMode = Schema.Literals(["off", "needs-you", "all"]);
 
 const QuotaFailoverMode = Schema.Literals(["manual", "same-driver", "cross-provider"]);
 const QuotaFailoverChainEntry = Schema.Struct({
@@ -640,6 +641,9 @@ const QuotaFailoverChain = Schema.Array(QuotaFailoverChainEntry).check(Schema.is
 
 export const ServerSettings = Schema.Struct({
   waylandPresence: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  desktopNotifications: DesktopNotificationMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("off" as const)),
+  ),
   themePreference: ThemePreference.pipe(Schema.withDecodingDefault(Effect.succeed("obsidian"))),
   teamRosters: Schema.Array(TeamRoster).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
@@ -969,6 +973,7 @@ const ModelSelectionPatch = Schema.Struct({
 
 export const ServerSettingsPatch = Schema.Struct({
   waylandPresence: Schema.optionalKey(Schema.Boolean),
+  desktopNotifications: Schema.optionalKey(DesktopNotificationMode),
   themePreference: Schema.optionalKey(ThemePreference),
   teamRosters: Schema.optionalKey(Schema.Array(TeamRoster)),
   setModelFavorites: Schema.optionalKey(

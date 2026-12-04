@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  DEFAULT_SERVER_SETTINGS,
   EventId,
   MessageId,
   NodeId,
@@ -15,6 +16,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
+  type ServerSettings,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -289,26 +291,69 @@ const startPresence = Effect.fn("test.startPresence")(function* (
   options?: {
     readonly active?: () => readonly OrchestrationV2ThreadShell[];
     readonly launch?: typeof launchLocalCockpitThread;
+    readonly settings?: Partial<ServerSettings>;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly runHyprctl?: HyprlandExecFile;
   },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const runtimeDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-presence-" });
   const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+  const settingsChanges = yield* Queue.unbounded<ServerSettings>();
+  let currentSettings: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    waylandPresence: true,
+    desktopNotifications: "all",
+    ...options?.settings,
+  };
   const launcher = path.join(runtimeDir, "hobotnica-open");
   yield* fs.writeFileString(launcher, "", { mode: 0o700 });
   const icon = path.join(runtimeDir, "icons/hicolor/128x128/apps/hobotnica.png");
   yield* fs.makeDirectory(path.dirname(icon), { recursive: true });
   yield* fs.writeFileString(icon, "");
+  const statusPath = path.join(runtimeDir, "hobotnica", "status.json");
+  const statusLinked = yield* Queue.unbounded<void>();
+  const statusRemoved = yield* Queue.unbounded<void>();
+  let statusLinkCount = 0;
+  let statusRemoveCount = 0;
+  const trackedFs: FileSystem.FileSystem = {
+    ...fs,
+    rename: (oldPath, newPath) =>
+      fs.rename(oldPath, newPath).pipe(
+        Effect.tap(() =>
+          newPath === statusPath
+            ? Effect.sync(() => {
+                statusLinkCount++;
+                Queue.offerUnsafe(statusLinked, undefined);
+              })
+            : Effect.void,
+        ),
+      ),
+    remove: (targetPath, removeOptions) =>
+      fs.remove(targetPath, removeOptions).pipe(
+        Effect.tap(() =>
+          targetPath === statusPath
+            ? Effect.sync(() => {
+                statusRemoveCount++;
+                Queue.offerUnsafe(statusRemoved, undefined);
+              })
+            : Effect.void,
+        ),
+      ),
+  };
   yield* make(
     runNotify,
-    (_file, _args, _options, complete) => complete?.(null, "{}"),
+    options?.runHyprctl ?? ((_file, _args, _options, complete) => complete?.(null, "{}")),
     options?.launch,
   ).pipe(
     Effect.provide(
       Layer.mergeAll(
         ServerConfig.layerTest(runtimeDir, runtimeDir),
-        Settings.layerTest({ waylandPresence: true }),
+        Layer.mock(Settings.ServerSettingsService)({
+          getSettings: Effect.sync(() => currentSettings),
+          subscribeChanges: Effect.succeed(Stream.fromQueue(settingsChanges)),
+        }),
         Layer.mock(EventSink.EventSinkV2)({
           latestSequence: () => Effect.succeed(0),
           stream: () => Stream.fromQueue(events),
@@ -343,22 +388,33 @@ const startPresence = Effect.fn("test.startPresence")(function* (
         }),
       ),
     ),
+    Effect.provideService(FileSystem.FileSystem, trackedFs),
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Environment, {
       XDG_DATA_HOME: runtimeDir,
       XDG_RUNTIME_DIR: runtimeDir,
       HOBOTNICA_SERVICE_MANAGED: "1",
       HOBOTNICA_OPEN_BIN: launcher,
+      ...options?.env,
     }),
   );
   let sequence = 0;
   return {
     emit: (event: OrchestrationV2DomainEvent) =>
       Queue.offer(events, { sequence: ++sequence, commandId: null, event }),
+    setSettings: (patch: Partial<ServerSettings>) =>
+      Effect.suspend(() => {
+        currentSettings = { ...currentSettings, ...patch };
+        return Queue.offer(settingsChanges, currentSettings).pipe(Effect.asVoid);
+      }),
     launcher,
     icon,
     directory: path.join(runtimeDir, "hobotnica"),
-    status: fs.readFileString(path.join(runtimeDir, "hobotnica", "status.json")),
+    statusPath,
+    statusLinked,
+    statusRemoved,
+    getStatusCounts: () => ({ linked: statusLinkCount, removed: statusRemoveCount }),
+    status: fs.readFileString(statusPath),
   };
 });
 
@@ -649,4 +705,222 @@ it.effect(
       const onShutdown = yield* Effect.scoped(scoped);
       expect(yield* Queue.take(cancelled)).toEqual(onShutdown);
     }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const terminalRunEvent = (index: number, targetThreadId = threadId): OrchestrationV2DomainEvent => {
+  const runId = RunId.make(`mode-run-${index}`);
+  return {
+    id: EventId.make(`mode-event-run-${index}`),
+    type: "run.updated",
+    threadId: targetThreadId,
+    runId,
+    occurredAt: now,
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId,
+    payload: runFixture({
+      id: runId,
+      threadId: targetThreadId,
+      ordinal: index + 1,
+      providerInstanceId,
+      modelSelection,
+      userMessageId: MessageId.make(`mode-message-${index}`),
+      rootNodeId: NodeId.make(`mode-node-${index}`),
+      status: "completed",
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+    }),
+  };
+};
+
+const waveSettledEvent = (
+  index: number,
+  targetThreadId = threadId,
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(`mode-event-wave-${index}`),
+  type: "wave.settled",
+  threadId: targetThreadId,
+  occurredAt: now,
+  payload: { waveId: `mode-wave-${index}` },
+});
+
+it.effect(
+  "keeps desktop alerts silent by default while Wayland presence status remains active",
+  () =>
+    Effect.gen(function* () {
+      const notifyCalls: Array<{ readonly file: string; readonly args: ReadonlyArray<string> }> =
+        [];
+      let hyprctlCalls = 0;
+      const approval = {
+        threadId,
+        id: "approval-default-off",
+        kind: "approval" as const,
+        createdAt: DateTime.formatIso(now),
+      };
+      const presence = yield* startPresence(
+        () => shell,
+        () => Effect.succeed([approval]),
+        (file, args, _options, complete) => {
+          notifyCalls.push({ file, args });
+          complete?.(null, "");
+        },
+        {
+          settings: {
+            waylandPresence: false,
+            desktopNotifications: DEFAULT_SERVER_SETTINGS.desktopNotifications,
+          },
+          env: { HOBOTNICA_WAYLAND_PRESENCE: "1" },
+          runHyprctl: (_file, _args, _options, complete) => {
+            hyprctlCalls++;
+            complete?.(null, "{}");
+          },
+        },
+      );
+      expect(DEFAULT_SERVER_SETTINGS.desktopNotifications).toBe("off");
+      yield* Queue.take(presence.statusLinked);
+      yield* presence.emit(terminalRunEvent(1));
+      yield* presence.emit(waveSettledEvent(1));
+      yield* TestClock.adjust("2 seconds");
+      expect(JSON.parse(yield* presence.status)).toMatchObject({
+        statusClass: "needs-you",
+        needsYouCount: 1,
+        needsYouThreadId: threadId,
+      });
+      expect(notifyCalls).toEqual([]);
+      expect(hyprctlCalls).toBe(0);
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "supports needs-you notifications without Wayland presence status and skips run/wave toasts",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const notifications = yield* Queue.unbounded<ReadonlyArray<string>>();
+      const approval = {
+        threadId,
+        id: "approval-needs-you",
+        kind: "approval" as const,
+        createdAt: DateTime.formatIso(now),
+      };
+      const presence = yield* startPresence(
+        () => shell,
+        () => Effect.succeed([approval]),
+        (_file, args, _options, complete) => {
+          if (args[0] === "--help") return complete(null, "No options");
+          Queue.offerUnsafe(notifications, args);
+          complete?.(null, "");
+        },
+        {
+          settings: {
+            waylandPresence: false,
+            desktopNotifications: "needs-you",
+          },
+        },
+      );
+      expect((yield* Queue.take(notifications)).slice(3)).toEqual([
+        "--",
+        "Hobotnica needs approval",
+        "Test thread",
+      ]);
+      expect(yield* fs.exists(presence.statusPath)).toBe(false);
+
+      yield* presence.emit(terminalRunEvent(2));
+      yield* presence.emit(waveSettledEvent(2));
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* Queue.size(notifications)).toBe(0);
+      expect(yield* fs.exists(presence.statusPath)).toBe(false);
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("switches desktop notification modes live without recreating the status file", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const notifications = yield* Queue.unbounded<ReadonlyArray<string>>();
+    const makeApproval = (id: string) => ({
+      threadId,
+      id,
+      kind: "approval" as const,
+      createdAt: DateTime.formatIso(now),
+    });
+    let actions = [makeApproval("initial-approval")];
+    const presence = yield* startPresence(
+      () => shell,
+      () => Effect.sync(() => actions),
+      (_file, args, _options, complete) => {
+        if (args[0] === "--help") return complete(null, "No options");
+        Queue.offerUnsafe(notifications, args);
+        complete?.(null, "");
+      },
+      {
+        settings: {
+          waylandPresence: true,
+          desktopNotifications: "off",
+        },
+      },
+    );
+
+    yield* Queue.take(presence.statusLinked);
+    expect(JSON.parse(yield* presence.status)).toMatchObject({
+      statusClass: "needs-you",
+      needsYouCount: 1,
+    });
+    expect(yield* Queue.size(notifications)).toBe(0);
+
+    const writes = yield* Queue.unbounded<void>();
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        NodeFS.watch(presence.directory, (_event, name) => {
+          if (name && /^status-[a-f0-9]{24}\.json$/.test(name))
+            Queue.offerUnsafe(writes, undefined);
+        }),
+      ),
+      (watcher) => Effect.sync(() => watcher.close()),
+    );
+
+    // Switching off -> needs-you keeps status.json and only notifies for new operator actions.
+    yield* presence.setSettings({ desktopNotifications: "needs-you" });
+    yield* Effect.yieldNow;
+    yield* presence.emit(terminalRunEvent(10));
+    yield* TestClock.adjust("2 seconds");
+    expect(yield* Queue.size(notifications)).toBe(0);
+
+    actions = [...actions, makeApproval("new-approval")];
+    yield* TestClock.adjust("2 seconds");
+    expect((yield* Queue.take(notifications)).slice(3)).toEqual([
+      "--",
+      "Hobotnica needs approval",
+      "Test thread",
+    ]);
+
+    // Switching needs-you -> all enables run and wave completion alerts.
+    yield* presence.setSettings({ desktopNotifications: "all" });
+    yield* Effect.yieldNow;
+    yield* presence.emit(terminalRunEvent(11));
+    expect((yield* Queue.take(notifications)).slice(3)).toEqual([
+      "--",
+      "Hobotnica run completed",
+      "Test thread",
+    ]);
+
+    // Switching back to off silences both operator actions and completions while status keeps updating.
+    yield* presence.setSettings({ desktopNotifications: "off" });
+    yield* Effect.yieldNow;
+    actions = [];
+    yield* presence.emit(terminalRunEvent(12));
+    yield* TestClock.adjust("2 seconds");
+    yield* Queue.take(writes);
+    expect(yield* Queue.size(notifications)).toBe(0);
+    expect(JSON.parse(yield* presence.status)).toMatchObject({
+      statusClass: "idle",
+      needsYouCount: 0,
+    });
+    expect(presence.getStatusCounts()).toEqual({ linked: 1, removed: 0 });
+
+    // Disabling Wayland presence removes status.json.
+    yield* presence.setSettings({ waylandPresence: false });
+    yield* Queue.take(presence.statusRemoved);
+    expect(yield* fs.exists(presence.statusPath)).toBe(false);
+    expect(presence.getStatusCounts()).toEqual({ linked: 1, removed: 1 });
+  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );

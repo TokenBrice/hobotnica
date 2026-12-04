@@ -55,6 +55,7 @@ export function IntegrationsSection({
   }, []);
 
   const waylandPresence = settings?.waylandPresence === true;
+  const desktopNotifications = settings?.desktopNotifications ?? "off";
 
   const updateIntegrationSetting = async (
     fieldKey: string,
@@ -173,13 +174,61 @@ export function IntegrationsSection({
         <SettingsSwitchRow
           id="settings-wayland-presence"
           title="Wayland / Hyprland presence"
-          description="Publish local workspace status for Wayland and Hyprland desktop integrations."
+          description="Publish local workspace status for Waybar, tray badges, and Hyprland desktop integrations."
           checked={waylandPresence}
           disabled={savingSwitch === "waylandPresence"}
           onToggle={(nextChecked) => {
             void updateIntegrationSetting("waylandPresence", { waylandPresence: nextChecked });
           }}
         />
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">
+          <div className="min-w-0 flex-1">
+            <div className="font-medium text-[var(--ink-primary)]">Desktop notifications</div>
+            <div className="text-2xs text-[var(--ink-muted)]">
+              Send local notify-send alerts when Hobotnica is unfocused. Needs you notifies only on
+              approvals, questions, secrets, and paused tasks; All also notifies when runs or waves
+              finish.
+            </div>
+          </div>
+          <div
+            role="group"
+            aria-label="Desktop notifications"
+            className="inline-flex shrink-0 rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5"
+          >
+            {(
+              [
+                { id: "off", label: "Off" },
+                { id: "needs-you", label: "Needs you" },
+                { id: "all", label: "All" },
+              ] as const
+            ).map((option) => {
+              const selected = desktopNotifications === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={selected}
+                  disabled={savingSwitch === "desktopNotifications"}
+                  onClick={() => {
+                    if (!selected) {
+                      void updateIntegrationSetting("desktopNotifications", {
+                        desktopNotifications: option.id,
+                      });
+                    }
+                  }}
+                  className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-2xs font-medium transition-colors disabled:opacity-50 ${
+                    selected
+                      ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 border-t border-[var(--hairline-subtle)] pt-3 text-2xs">
           {bridgeFacts.map((fact) => (

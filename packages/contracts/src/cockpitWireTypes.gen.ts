@@ -5425,6 +5425,7 @@ export interface WireServerSettings {
   readonly previousWorktreesDirectories: ReadonlyArray<string>;
   readonly projectSettingsFolded: boolean;
   readonly waylandPresence?: boolean;
+  readonly desktopNotifications?: "all" | "needs-you" | "off";
   readonly themePreference?: "caelestia" | "obsidian";
   readonly teamRosters?: ReadonlyArray<WireTeamRoster>;
   readonly defaultInteractionMode?: WireProviderInteractionMode;
@@ -5434,6 +5435,7 @@ export interface WireServerSettings {
 export interface WireClientServerSettingsPatch {
   readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly waylandPresence?: boolean;
+  readonly desktopNotifications?: "all" | "needs-you" | "off";
   readonly themePreference?: "caelestia" | "obsidian";
   readonly teamRosters?: ReadonlyArray<{
     readonly id: string;
