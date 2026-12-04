@@ -778,7 +778,7 @@ describe("planChecks test selection", () => {
 
   it.each([
     "packages/contracts/README.md",
-    "knip-contracts.jsonc",
+    "scripts/knip-contracts.config.ts",
     "scripts/knip-contracts-baseline.json",
     "scripts/knip-production-baseline.json",
   ])("checks for unused contract exports when %s changes", async (file) => {

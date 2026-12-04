@@ -127,12 +127,15 @@ export function ratchetFailure(
   baselineFile = productionBaselineFile,
 ) {
   const { added, stale } = compareToBaseline(baseline, current);
+  const hint =
+    baselineFile === contractsBaselineFile
+      ? "Delete the dead contract export or import it from production code."
+      : "Delete it or import it from production code. Test and tooling paths belong in the " +
+        "`!`-suffixed `project` negations in knip.jsonc.";
   const problems = [
     ...(countFindings(added) > 0
       ? [
-          `knip --production found code no production entry reaches:\n${listFindings(added)}\n` +
-            "Delete it or import it from production code. Test and tooling paths belong in the " +
-            "`!`-suffixed `project` negations in knip.jsonc.",
+          `knip --production found code no production entry reaches:\n${listFindings(added)}\n${hint}`,
         ]
       : []),
     ...(countFindings(stale) > 0

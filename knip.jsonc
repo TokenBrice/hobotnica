@@ -24,9 +24,11 @@
       "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!test/**!"],
     },
     "apps/cockpit": {
+      "includeEntryExports": true,
       "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts,css}!", "!src/testUtils/**!"],
     },
     "apps/server": {
+      "includeEntryExports": true,
       "entry": [
         "src/bin.ts!",
         "src/claude-history-worker.ts!",

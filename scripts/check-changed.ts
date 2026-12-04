@@ -1036,7 +1036,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (plan.browserTestsSkipped) summary.push("  browser tests skipped: no local Chromium found");
   if (!plan.runPatchCheck)
     summary.push("  unused patch check skipped: no dependency files changed");
-  if (!plan.runKnip) summary.push("  knip skipped: no code or manifest changed");
+  if (!plan.commands.some((command) => command.name.startsWith("knip")))
+    summary.push("  knip skipped: no code or manifest changed");
   yield* Console.log(`\n${summary.join("\n")}`);
 
   // List afresh: a file created during the run is in no earlier listing.

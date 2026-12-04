@@ -206,5 +206,25 @@ effectIt.live("ratchets schemas against actual Knip results across production wo
     );
 
     yield* checkKnipProduction(root, true);
+
+    const repoRoot = path.join(import.meta.dirname, "..");
+    yield* fs.symlink(path.join(repoRoot, "knip.jsonc"), path.join(root, "knip.jsonc"));
+    yield* fs.symlink(
+      path.join(repoRoot, "scripts/knip-schemas.ts"),
+      path.join(root, "scripts/knip-schemas.ts"),
+    );
+    yield* fs.symlink(
+      path.dirname(
+        yield* path.fromFileUrl(new URL(import.meta.resolve("typescript-legacy/package.json"))),
+      ),
+      path.join(root, "node_modules/typescript-legacy"),
+    );
+    yield* write(
+      "scripts/knip-production-baseline.json",
+      JSON.stringify({ files: [], dependencies: [], binaries: [], exports: [] }),
+    );
+    const productionError = yield* Effect.flip(checkKnipProduction(root, false));
+    expect(productionError.message).toContain("apps/server/src/bin.ts:UnusedOutsideContracts");
+    expect(productionError.message).toContain("apps/cockpit/src/index.ts:UnusedOutsideContracts");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
