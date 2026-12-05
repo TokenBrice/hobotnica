@@ -356,3 +356,167 @@ it.effect("redacts literal instance secrets from a crashed agent's stderr", () =
     assert.notInclude(error.message, secret);
   }),
 );
+
+it.effect("logs each redacted stderr line once the line is complete", () =>
+  Effect.gen(function* () {
+    const secret = "1234567890abcdef.SecretPart9876";
+    const encoder = new TextEncoder();
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(125),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: Stream.empty,
+          stderr: Stream.make(
+            encoder.encode('streamChat request failed: status=429 {"key":"1234567890'),
+            encoder.encode(`abcdef.SecretPart9876"}\nprompt error: 429 Rate limit`),
+            encoder.encode(" reached for requests\n\nunterminated"),
+          ),
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
+    );
+    const lines = yield* Queue.unbounded<string>();
+    yield* AcpSessionRuntime.make({
+      spawn: { command: "glm-acp-agent", args: [] },
+      cwd: "/workspace",
+      clientInfo: { name: "test", version: "0.0.0" },
+      sensitiveValues: [secret],
+      stderrLogger: (line) => Queue.offer(lines, line).pipe(Effect.asVoid),
+    }).pipe(
+      Effect.flatMap((runtime) => runtime.start()),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(NodeCrypto.layer),
+      Effect.ignore,
+    );
+    const logged = [yield* Queue.take(lines), yield* Queue.take(lines), yield* Queue.take(lines)];
+    assert.deepEqual(logged, [
+      'streamChat request failed: status=429 {"key":"[redacted]"}',
+      "prompt error: 429 Rate limit reached for requests",
+      "unterminated",
+    ]);
+  }),
+);
+
+it.effect("persists no stderr lines for a runtime without literal secrets", () =>
+  Effect.gen(function* () {
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(126),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: Stream.empty,
+          stderr: Stream.make(new TextEncoder().encode("token leaked xai-raw\npartial")),
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
+    );
+    const lines = yield* Queue.unbounded<string>();
+    const error = yield* AcpSessionRuntime.make({
+      spawn: { command: "grok", args: [] },
+      cwd: "/workspace",
+      clientInfo: { name: "test", version: "0.0.0" },
+      stderrLogger: (line) => Queue.offer(lines, line).pipe(Effect.asVoid),
+    }).pipe(
+      Effect.flatMap((runtime) => runtime.start()),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(NodeCrypto.layer),
+      Effect.flip,
+    );
+    // The exit error waits for stderr to drain, so every line that would be logged has been.
+    assert.equal(error._tag, "AcpProcessExitedError");
+    assert.equal(yield* Queue.size(lines), 0);
+  }),
+);
+
+it.effect("drops an oversized stderr line through its newline and its unterminated rest", () =>
+  Effect.gen(function* () {
+    const secret = "1234567890abcdef.SecretPart9876";
+    const encoder = new TextEncoder();
+    const padding = "x".repeat(65_536 - 10);
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(127),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: Stream.empty,
+          stderr: Stream.make(
+            encoder.encode(`${padding}${secret.slice(0, 16)}`),
+            encoder.encode(`${secret.slice(16)} tail\nnext line\n${padding}x${secret}`),
+            encoder.encode(`${padding}unterminated ${secret.slice(16)}`),
+          ),
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
+    );
+    const lines: Array<string> = [];
+    yield* AcpSessionRuntime.make({
+      spawn: { command: "glm-acp-agent", args: [] },
+      cwd: "/workspace",
+      clientInfo: { name: "test", version: "0.0.0" },
+      sensitiveValues: [secret],
+      stderrLogger: (line) => Effect.sync(() => void lines.push(line)),
+    }).pipe(
+      Effect.flatMap((runtime) => runtime.start()),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(NodeCrypto.layer),
+      Effect.flip,
+    );
+    assert.deepEqual(lines, ["next line"]);
+  }),
+);
+
+it.effect("drains stderr for the exit error when the stderr logger dies", () =>
+  Effect.gen(function* () {
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(128),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: Stream.empty,
+          stderr: Stream.make(new TextEncoder().encode("fatal: bad config\npartial")),
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
+    );
+    const error = yield* AcpSessionRuntime.make({
+      spawn: { command: "glm-acp-agent", args: [] },
+      cwd: "/workspace",
+      clientInfo: { name: "test", version: "0.0.0" },
+      sensitiveValues: [],
+      stderrLogger: () => Effect.die("logger defect"),
+    }).pipe(
+      Effect.flatMap((runtime) => runtime.start()),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(NodeCrypto.layer),
+      Effect.flip,
+    );
+    // No TestClock advance: the 250 ms drain timeout never fires, so stderr must drain itself.
+    assert.equal(error._tag, "AcpProcessExitedError");
+    assert.include(error.message, "fatal: bad config");
+  }),
+);

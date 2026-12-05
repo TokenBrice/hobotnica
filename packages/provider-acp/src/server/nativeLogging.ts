@@ -34,9 +34,12 @@ export const makeAcpNativeLoggerFactory = Effect.fn("makeAcpNativeLoggerFactory"
   const random = yield* SecureRandom.SecureRandom;
   return (
     threadId: ThreadId,
-  ): Pick<AcpSessionRuntime.AcpSessionRuntimeOptions, "requestLogger" | "protocolLogging"> => {
+  ): Pick<
+    AcpSessionRuntime.AcpSessionRuntimeOptions,
+    "requestLogger" | "protocolLogging" | "stderrLogger"
+  > => {
     const writeNativeAcpLog = Effect.fn("AcpNativeLogging.writeNativeAcpLog")(
-      function* (logInput: { readonly kind: "request"; readonly payload: unknown }) {
+      function* (logInput: { readonly kind: "request" | "stderr"; readonly payload: unknown }) {
         if (!nativeEventLogger) return;
         const observedAt = DateTime.formatIso(yield* DateTime.now);
         yield* nativeEventLogger.write(
@@ -72,6 +75,13 @@ export const makeAcpNativeLoggerFactory = Effect.fn("makeAcpNativeLoggerFactory"
           kind: "request",
           payload: formatRequestLogPayload(event),
         }),
+      // The runtime redacts each line before it reaches the logger.
+      ...(nativeEventLogger === undefined
+        ? {}
+        : {
+            stderrLogger: (line: string) =>
+              writeNativeAcpLog({ kind: "stderr", payload: { line } }),
+          }),
     };
   };
 });

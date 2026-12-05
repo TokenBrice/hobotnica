@@ -136,7 +136,8 @@ export function makeAcpPromptFailureOps(ctx: AcpSessionContext) {
     const capped = turnLimitFailure(stopReason, error?.data, meta);
     if (capped !== undefined) return capped;
     if (stopReason === "error") return idleErrorFailure(error);
-    const message = acpUnfinishedStopMessage(stopReason);
+    const message =
+      flavor.unfinishedStopMessage?.(stopReason) ?? acpUnfinishedStopMessage(stopReason);
     return message === undefined
       ? undefined
       : makeProviderFailure({ message, code: stopReason, class: "provider_error" });
@@ -353,7 +354,9 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext, steersWithPrompt: 
                 hiddenFailure?.failure ??
                 (context.interrupted
                   ? undefined
-                  : ctx.ops.stopReasonFailure(result.stopReason, result.error, result._meta));
+                  : result.stopReason === "cancelled"
+                    ? flavor.unsolicitedCancelFailure?.(context.assistant.tail)
+                    : ctx.ops.stopReasonFailure(result.stopReason, result.error, result._meta));
               const status =
                 failure !== undefined
                   ? "failed"
@@ -636,9 +639,9 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext, steersWithPrompt: 
             : undefined,
         appContextCommittedSequence: new Map(),
         appContextSequence: 0,
-        user: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
-        assistant: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
-        reasoning: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
+        user: { current: null, nextSegment: 0, closedNamedSegments: new Map(), tail: "" },
+        assistant: { current: null, nextSegment: 0, closedNamedSegments: new Map(), tail: "" },
+        reasoning: { current: null, nextSegment: 0, closedNamedSegments: new Map(), tail: "" },
         contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
         nativeMetadata: initialNativeMetadata,
         tools: new Map(),
@@ -666,6 +669,8 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext, steersWithPrompt: 
         workAccepted: false,
         promptWireSettled,
         promptDispatched,
+        promptAdmissionAborted: yield* Deferred.make<void, never>(),
+        awaitingPromptAdmission: false,
         foregroundIdle: yield* Deferred.make<void>(),
         promptSequence: 0,
         outcomeResumed: false,
@@ -815,42 +820,71 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext, steersWithPrompt: 
         released: context.foregroundIdle,
         onUsage: (sample: AcpSidebandPromptUsage) => recordPromptUsage(context, sample),
       };
-      context.promptSentAt = yield* Clock.currentTimeMillis;
-      if (promptInactivityTimeoutMillis !== undefined) {
-        context.inactivityWatchdog = yield* ctx.ops
-          .watchPromptInactivity(
-            context,
-            promptGeneration,
-            promptInactivityTimeoutMillis,
+      // Builds and starts the prompt; it counts as sent, and its sequence is taken, only here.
+      const dispatchPrompt = Effect.gen(function* () {
+        context.promptSentAt = yield* Clock.currentTimeMillis;
+        const initialAppContext =
+          promptParts !== null && promptParts.appContextEntries.length > 0
+            ? {
+                entries: promptParts.appContextEntries,
+                offered: context.appContextOffered,
+                before: undefined,
+                compactionMarker: promptParts.compactionMarker,
+                sequence: ++context.appContextSequence,
+              }
+            : undefined;
+        const sendPrompt = followPrompt(
+          context,
+          (superseded) =>
+            sendPromptWhenIdle(
+              context,
+              () => ctx.cell.runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
+              superseded,
+            ),
+          {
+            generation: promptGeneration,
             checkPromptOutcome,
-          )
-          .pipe(Effect.forkIn(sessionScope));
+            promptParts,
+            appContext: initialAppContext,
+          },
+        );
+        if (promptInactivityTimeoutMillis !== undefined) {
+          context.inactivityWatchdog = yield* ctx.ops
+            .watchPromptInactivity(
+              context,
+              promptGeneration,
+              promptInactivityTimeoutMillis,
+              checkPromptOutcome,
+            )
+            .pipe(Effect.forkIn(sessionScope));
+        }
+        return sendPrompt;
+      });
+      const admission = flavor.awaitPromptAdmission;
+      if (admission === undefined) {
+        yield* (yield* dispatchPrompt).pipe(Effect.forkIn(sessionScope));
+        return;
       }
-      const initialAppContext =
-        promptParts !== null && promptParts.appContextEntries.length > 0
-          ? {
-              entries: promptParts.appContextEntries,
-              offered: context.appContextOffered,
-              before: undefined,
-              compactionMarker: promptParts.compactionMarker,
-              sequence: ++context.appContextSequence,
-            }
-          : undefined;
-      yield* followPrompt(
-        context,
-        (superseded) =>
-          sendPromptWhenIdle(
-            context,
-            () => ctx.cell.runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
-            superseded,
-          ),
-        {
-          generation: promptGeneration,
-          checkPromptOutcome,
-          promptParts,
-          appContext: initialAppContext,
-        },
-      ).pipe(Effect.forkIn(sessionScope));
+      context.awaitingPromptAdmission = true;
+      yield* Effect.raceFirst(
+        admission.pipe(Effect.as(true)),
+        Deferred.await(context.promptAdmissionAborted).pipe(Effect.as(false)),
+      ).pipe(
+        Effect.tap(() => Effect.sync(() => void (context.awaitingPromptAdmission = false))),
+        Effect.flatMap((admitted) =>
+          admitted && !context.interrupted && !context.finalized
+            ? dispatchPrompt.pipe(Effect.flatten)
+            : ctx.ops
+                .runRuntimeCallbackAtGeneration(
+                  promptGeneration,
+                  Effect.suspend(() =>
+                    context.finalized ? Effect.void : ctx.ops.finalizeTurn(context, "interrupted"),
+                  ),
+                )
+                .pipe(Effect.asVoid),
+        ),
+        Effect.forkIn(sessionScope),
+      );
     },
     (effect, turnInput) =>
       effect.pipe(

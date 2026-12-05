@@ -5,7 +5,14 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { AcpRegistrySettings } from "../settings.ts";
-import { isGlmAcpRegistrySettings, resolveAcpRegistryProcessEnvironment } from "./glmFlavor.ts";
+import {
+  acpErrorDataDetail,
+  classifyAcpProviderErrorText,
+  glmUnfinishedStopMessage,
+  glmUnsolicitedCancelFailure,
+  isGlmAcpRegistrySettings,
+  resolveAcpRegistryProcessEnvironment,
+} from "./glmFlavor.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
 const glmSettings = decodeSettings({ source: "registry", agentId: "glm-acp-agent" });
@@ -204,4 +211,246 @@ describe("glmFlavor", () => {
       ]);
     }),
   );
+
+  describe("provider error text", () => {
+    it("reads the error text an ACP SDK puts in JSON-RPC data", () => {
+      expect(acpErrorDataDetail({ details: "429 Rate limit reached for requests" })).toBe(
+        "429 Rate limit reached for requests",
+      );
+      expect(acpErrorDataDetail({ message: "503 Service Unavailable" })).toBe(
+        "503 Service Unavailable",
+      );
+      expect(acpErrorDataDetail("401 Unauthorized")).toBe("401 Unauthorized");
+      expect(acpErrorDataDetail({ details: "  " })).toBeUndefined();
+      expect(acpErrorDataDetail({ details: 42 })).toBeUndefined();
+      expect(acpErrorDataDetail(undefined)).toBeUndefined();
+    });
+
+    it("keeps concurrency 429s retryable and only an exhausted quota window a usage limit", () => {
+      expect(classifyAcpProviderErrorText("429 Rate limit reached for requests", true)).toEqual({
+        class: "provider_error",
+        code: "429",
+        retryable: true,
+      });
+      expect(
+        classifyAcpProviderErrorText(
+          '{"error":{"code":"1302","message":"High concurrency"}}',
+          true,
+        ),
+      ).toEqual({ class: "provider_error", code: "429", retryable: true });
+      expect(
+        classifyAcpProviderErrorText(
+          '429 {"code":"1308","message":"Usage limit reached for 5 hour. Your limit will reset at 2026-12-05 18:13:41"}',
+          true,
+        ),
+      ).toEqual({ class: "usage_limit", code: "1308", retryable: false });
+      expect(
+        classifyAcpProviderErrorText(
+          "429 Usage limit reached for 5 hour. Your limit will reset at 2026-12-05T18:13:41+08:00",
+          true,
+        ),
+      ).toEqual({
+        class: "usage_limit",
+        code: "429",
+        retryable: false,
+        resetAt: "2026-12-05T18:13:41+08:00",
+      });
+      expect(classifyAcpProviderErrorText("Weekly limit exhausted", true)?.class).toBe(
+        "usage_limit",
+      );
+    });
+
+    it("classifies auth, context overflow and upstream transient failures for GLM", () => {
+      expect(classifyAcpProviderErrorText("401 Invalid API key", true)).toEqual({
+        class: "permission_error",
+        code: "401",
+        retryable: false,
+      });
+      expect(
+        classifyAcpProviderErrorText(
+          "No API key found. Set the Z_AI_API_KEY environment variable.",
+          true,
+        ),
+      ).toEqual({ class: "permission_error", code: undefined, retryable: false });
+      expect(classifyAcpProviderErrorText('400 {"code":"1261"} Context too large', true)).toEqual({
+        class: "validation_error",
+        code: "1261",
+        retryable: false,
+      });
+      expect(classifyAcpProviderErrorText("503 Service Unavailable", true)).toEqual({
+        class: "transport_error",
+        code: "503",
+        retryable: true,
+      });
+      expect(
+        classifyAcpProviderErrorText(
+          "ModelStreamIdleTimeoutError: No provider stream data for 300000ms",
+          true,
+        ),
+      ).toEqual({ class: "transport_error", code: "stream_idle_timeout", retryable: true });
+    });
+
+    it("reads only a leading HTTP status for agents other than GLM", () => {
+      expect(classifyAcpProviderErrorText("429 Too Many Requests", false)?.code).toBe("429");
+      expect(classifyAcpProviderErrorText("Usage limit reached for 5 hour", false)).toBeUndefined();
+      expect(classifyAcpProviderErrorText("Context too large", false)).toBeUndefined();
+      expect(classifyAcpProviderErrorText("Rate limit exceeded for agent.", false)).toBeUndefined();
+    });
+
+    it("reads a reset time only when the text states its zone", () => {
+      const resetAt = (text: string) =>
+        classifyAcpProviderErrorText(`Usage limit reached. Resets at ${text}`, true)?.resetAt;
+      expect(resetAt("2026-12-05 18:13:41")).toBeUndefined();
+      expect(resetAt("2026-12-05T10:13:41Z")).toBe("2026-12-05T10:13:41Z");
+      expect(resetAt("2026-12-05 18:13:41 UTC+8")).toBe("2026-12-05T18:13:41+08:00");
+      expect(resetAt("2026-12-05 18:13 +0800")).toBe("2026-12-05T18:13+08:00");
+      expect(resetAt("2026-12-05 18:13:41 GMT")).toBe("2026-12-05T18:13:41Z");
+    });
+
+    it("reads only a time the text calls a reset", () => {
+      const classify = (text: string) => classifyAcpProviderErrorText(text, true)?.resetAt;
+      expect(
+        classify(
+          "Observed at 2026-12-05T09:00:00Z: usage limit reached. Your limit will reset at 2026-12-05T10:13:41Z",
+        ),
+      ).toBe("2026-12-05T10:13:41Z");
+      expect(classify("Usage limit reached at 2026-12-05T09:00:00Z")).toBeUndefined();
+      expect(classify('{"code":"1308","resetAt":"2026-12-05T10:13:41+08:00"}')).toBe(
+        "2026-12-05T10:13:41+08:00",
+      );
+    });
+
+    it("rejects a reset zone that is not attached, not on the line, or out of range", () => {
+      const resetAt = (text: string) =>
+        classifyAcpProviderErrorText(`Usage limit reached. Resets at ${text}`, true)?.resetAt;
+      // Z.AI's own name is not a Zulu suffix.
+      expect(resetAt("2026-12-05 18:13:41 Z.AI support")).toBeUndefined();
+      expect(resetAt("2026-12-05 18:13:41Z.AI")).toBeUndefined();
+      expect(resetAt("2026-12-05 18:13:41\nZ.AI")).toBeUndefined();
+      expect(resetAt("2026-12-05 18:13:41\nUTC+8")).toBeUndefined();
+      expect(resetAt("2026-12-05 18:13:41 UTC+12345")).toBeUndefined();
+      expect(resetAt("2026-12-05 18:13:41 UTC+15")).toBeUndefined();
+      expect(resetAt("2026-12-05 18:13:41 +08:60")).toBeUndefined();
+      expect(resetAt("2026-02-31 18:13:41 UTC")).toBeUndefined();
+      expect(resetAt("2028-02-29T18:13:41Z")).toBe("2028-02-29T18:13:41Z");
+      expect(resetAt("2026-12-05 18:13:41 UTC+14")).toBe("2026-12-05T18:13:41+14:00");
+    });
+
+    it("puts Z.AI business codes before quota wording", () => {
+      expect(
+        classifyAcpProviderErrorText(
+          '429 {"code":"1302","message":"High concurrency, retry within 5 hours usage limit"}',
+          true,
+        ),
+      ).toEqual({ class: "provider_error", code: "429", retryable: true });
+      expect(classifyAcpProviderErrorText("1308: Usage limit reached", true)).toEqual({
+        class: "usage_limit",
+        code: "1308",
+        retryable: false,
+      });
+      expect(classifyAcpProviderErrorText("code: 1310 weekly cap", true)?.code).toBe("1310");
+      expect(classifyAcpProviderErrorText('{"code":1261}', true)).toEqual({
+        class: "validation_error",
+        code: "1261",
+        retryable: false,
+      });
+    });
+
+    it("needs a delimited business code and a delimited HTTP status", () => {
+      expect(
+        classifyAcpProviderErrorText("tool failed at /build/code1308/output", true),
+      ).toBeUndefined();
+      expect(classifyAcpProviderErrorText("error_code=1308 in log", true)).toBeUndefined();
+      expect(classifyAcpProviderErrorText("503:17 syntax error", true)).toBeUndefined();
+      expect(classifyAcpProviderErrorText("503:17 syntax error", false)).toBeUndefined();
+      expect(classifyAcpProviderErrorText("HTTP 503", false)?.code).toBe("503");
+    });
+
+    it("needs quota context for a time window and keeps a status other than 429", () => {
+      expect(classifyAcpProviderErrorText("the build ran for 5 hours", true)).toBeUndefined();
+      expect(classifyAcpProviderErrorText("5 hours usage limit", true)?.class).toBe("usage_limit");
+      expect(classifyAcpProviderErrorText("five-hour quota", true)?.class).toBe("usage_limit");
+      expect(classifyAcpProviderErrorText("Monthly usage limit hit", true)?.class).toBe(
+        "usage_limit",
+      );
+      expect(classifyAcpProviderErrorText("Quota exhausted for today", true)?.class).toBe(
+        "usage_limit",
+      );
+      expect(classifyAcpProviderErrorText("503 backend down: 5 hours quota", true)).toEqual({
+        class: "transport_error",
+        code: "503",
+        retryable: true,
+      });
+      expect(classifyAcpProviderErrorText("400 tool ran for 5 hours", true)).toBeUndefined();
+    });
+
+    it("never treats an unpaid or expired plan as a transient 429", () => {
+      for (const text of [
+        "429 Insufficient balance or no resource package. Please recharge.",
+        "Your plan has expired",
+        '{"code":"1113","message":"Insufficient account balance"}',
+      ]) {
+        const classified = classifyAcpProviderErrorText(text, true);
+        expect(classified?.class).toBe("usage_limit");
+        expect(classified?.retryable).toBe(false);
+      }
+      expect(classifyAcpProviderErrorText('{"code":"1113"}', true)?.code).toBe("1113");
+    });
+
+    it("reads GLM codes from the error data when the message names only a status", () => {
+      expect(
+        classifyAcpProviderErrorText(
+          "429 Too Many Requests",
+          true,
+          '{"code":"1308","message":"Usage limit reached. Resets at 2026-12-05T10:13:41Z"}',
+        ),
+      ).toEqual({
+        class: "usage_limit",
+        code: "1308",
+        retryable: false,
+        resetAt: "2026-12-05T10:13:41Z",
+      });
+      // The data never supplies an HTTP status.
+      expect(classifyAcpProviderErrorText("Request failed", true, "503 upstream")).toBeUndefined();
+    });
+
+    it("redacts literal secrets before cutting oversized error data", () => {
+      const secret = "zai-key.0123456789abcdefTAIL";
+      const redact = (text: string) => text.split(secret).join("[redacted]");
+      // The secret straddles the 64 KiB cut.
+      const detail = `${"x".repeat(65_536 - 12)}${secret} more`;
+      const cut = acpErrorDataDetail({ details: detail }, redact);
+      expect(cut).toBeDefined();
+      expect(cut).not.toContain("zai-key");
+      expect(cut).not.toContain("0123456789ab");
+      expect(cut).not.toContain("TAIL");
+      expect(cut?.length).toBe(65_536);
+      expect(acpErrorDataDetail({ details: "y".repeat(524_289) }, redact)).toBeUndefined();
+    });
+  });
+
+  it("names the GLM settings that raise the output token limit", () => {
+    const message = glmUnfinishedStopMessage("max_tokens");
+    expect(message).toContain("ACP_GLM_MAX_TOKENS");
+    expect(message).toContain("thought_level");
+    expect(glmUnfinishedStopMessage("refusal")).toBeUndefined();
+  });
+
+  it("fails a cancelled stop only after a GLM connection-lost notice ends the reply", () => {
+    for (const notice of [
+      "Connection lost. Send a message to continue.",
+      "Connection lost before a reply was saved. Your message is still in the session. Send another message to continue.",
+    ]) {
+      expect(glmUnsolicitedCancelFailure(`Partial work\n\n${notice}\n`)).toEqual({
+        class: "transport_error",
+        code: "connection_lost",
+        retryable: true,
+        message: notice,
+      });
+    }
+    expect(glmUnsolicitedCancelFailure("")).toBeUndefined();
+    expect(
+      glmUnsolicitedCancelFailure("Connection lost. Send a message to continue. Then I resumed."),
+    ).toBeUndefined();
+  });
 });

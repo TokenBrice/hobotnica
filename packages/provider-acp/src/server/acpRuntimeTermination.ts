@@ -90,7 +90,10 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
         ? notePromptProgress()
         : Effect.void,
     );
-  const handleRuntimeTerminationAtGeneration = (runtimeGeneration: number) =>
+  const handleRuntimeTerminationAtGeneration = (
+    runtimeGeneration: number,
+    error?: EffectAcpErrors.AcpError,
+  ) =>
     ctx.ops
       .runRuntimeCallbackAtGeneration(
         runtimeGeneration,
@@ -103,6 +106,26 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
           // An open prompt fails with its transport. A turn held open for a running tool
           // has no prompt, so nothing else ends it.
           const held = yield* Ref.get(activeTurn);
+          // A prompt still waiting for admission was never sent, so it fails now instead of
+          // after the wait, and safely retries.
+          if (
+            held !== null &&
+            held.awaitingPromptAdmission &&
+            !held.finalized &&
+            !(yield* Deferred.isDone(held.promptDispatched))
+          ) {
+            yield* ctx.ops.finalizeTurn(
+              held,
+              "failed",
+              makeProviderFailure({
+                ...(error === undefined ? {} : { cause: error }),
+                class: "transport_error",
+                retryable: true,
+              }),
+            );
+            yield* Deferred.succeed(held.promptAdmissionAborted, undefined);
+            return;
+          }
           if (
             flavor.toolOutlivesPrompt === undefined ||
             held === null ||
@@ -145,8 +168,8 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
     mcpContext: AcpMcpContext,
     mcpBridge: AcpMcpOverAcpBridge | undefined,
     resumeSessionId?: string,
-    onTermination: AcpAdapterV2RuntimeInput["onTermination"] = () =>
-      handleRuntimeTerminationAtGeneration(runtimeGeneration),
+    onTermination: AcpAdapterV2RuntimeInput["onTermination"] = (error) =>
+      handleRuntimeTerminationAtGeneration(runtimeGeneration, error),
   ): AcpAdapterV2RuntimeInput => {
     return {
       cwd: input.runtimePolicy.cwd ?? process.cwd(),
@@ -251,6 +274,9 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
       ...(nativeLogging?.requestLogger === undefined
         ? {}
         : { requestLogger: nativeLogging.requestLogger }),
+      ...(nativeLogging?.stderrLogger === undefined || pooled
+        ? {}
+        : { stderrLogger: nativeLogging.stderrLogger }),
       protocolLogging: nativeLogging?.protocolLogging ?? {
         logIncoming: false,
         logOutgoing: false,
@@ -351,7 +377,7 @@ export function makeAcpPromptInactivityOps(ctx: AcpSessionContext) {
           recorded?.failure ??
             makeProviderFailure({
               class: "provider_error",
-              message: `${flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so Hobotnica stopped the turn and restarted the agent. Send a message to continue.`,
+              message: `${flavor.displayName ?? flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so Hobotnica stopped the turn and restarted the agent. Send a message to continue.`,
             }),
           recorded === undefined ? undefined : { threadDisposition: recorded.threadDisposition },
         );

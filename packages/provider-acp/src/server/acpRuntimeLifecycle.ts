@@ -205,7 +205,10 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
           candidateLifecycle,
           (current): readonly [Effect.Effect<void>, CandidateLifecycle] => {
             if (current._tag === "Committed") {
-              return [ctx.ops.handleRuntimeTerminationAtGeneration(replacementGeneration), current];
+              return [
+                ctx.ops.handleRuntimeTerminationAtGeneration(replacementGeneration, error),
+                current,
+              ];
             }
             return [
               Effect.void,
@@ -465,6 +468,7 @@ export function closeAcpSession(
     const openTurn = yield* Ref.get(activeTurn);
     if (openTurn !== null && !openTurn.finalized) {
       openTurn.interrupted = true;
+      yield* Deferred.succeed(openTurn.promptAdmissionAborted, undefined);
       yield* ctx.ops.finalizeTurn(openTurn, "interrupted");
     }
     const requests = yield* pendingRuntimeRequests.values;

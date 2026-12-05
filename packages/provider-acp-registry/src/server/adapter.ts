@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
+import type * as EffectAcpSchema from "effect-acp/compat";
 
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
@@ -26,12 +27,19 @@ import {
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import {
+  acpErrorDataDetail,
   acpRegistryLocalExecutableName,
+  classifyAcpProviderErrorText,
   GLM_NATIVE_PERMISSION_MODE,
   GLM_OWNED_OPTION_IDS,
+  glmUnfinishedStopMessage,
+  glmUnsolicitedCancelFailure,
+  isGenericAcpErrorMessage,
   isGlmAcpRegistrySettings,
+  isTransientRateLimitFailure,
   resolveAcpRegistryProcessEnvironment,
 } from "./glmFlavor.ts";
+import { sanitizeAcpStderrExcerpt } from "@hobotnica/provider-acp/server/stderr";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 import { makeAcpNativeLoggerFactory } from "@hobotnica/provider-acp/server/nativeLogging";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
@@ -74,16 +82,54 @@ export interface AcpRegistryAdapterV2Options {
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
 }
 
-export function acpRegistryPromptFailure(cause: unknown) {
+export interface AcpRegistryPromptFailureOptions {
+  readonly glm?: boolean;
+  /** Literal secrets redacted from the agent's error text. */
+  readonly sensitiveValues?: ReadonlyArray<string>;
+  readonly homeDirectory?: string;
+}
+
+/**
+ * An agent's SDK can answer a thrown error with JSON-RPC's generic "Internal error" and the real
+ * text in `data`; that text is surfaced, redacted, and classified. GLM text is also read for
+ * Z.AI codes and wording, from `data` too when the message itself is not generic; other agents
+ * classify only a leading HTTP status in that `data` text.
+ */
+export function acpRegistryPromptFailure(
+  cause: unknown,
+  options: AcpRegistryPromptFailureOptions = {},
+) {
+  if (!isAcpRequestError(cause)) {
+    return makeProviderFailure({ cause, class: "provider_error" });
+  }
+  const redact = (text: string) =>
+    sanitizeAcpStderrExcerpt(text, options.homeDirectory ?? "", {}, options.sensitiveValues);
+  const glm = options.glm === true;
+  const generic = isGenericAcpErrorMessage(cause.errorMessage);
+  const dataDetail = generic || glm ? acpErrorDataDetail(cause.data, redact) : undefined;
+  const detail = generic ? dataDetail : undefined;
+  const message = detail ?? redact(cause.errorMessage);
+  const classified =
+    glm || detail !== undefined
+      ? classifyAcpProviderErrorText(message, glm, generic ? undefined : dataDetail)
+      : undefined;
   return makeProviderFailure({
     cause,
-    ...(isAcpRequestError(cause)
-      ? {
-          message: cause.errorMessage,
-          code: String(cause.code),
-          class: "provider_error" as const,
-        }
-      : { class: "provider_error" as const }),
+    message: message.length > 0 ? message : cause.errorMessage,
+    code: classified?.code ?? String(cause.code),
+    class: classified?.class ?? "provider_error",
+    ...(classified === undefined
+      ? {}
+      : { retryable: classified.retryable, resetAt: classified.resetAt ?? null }),
+  });
+}
+
+/** A `stopReason: "error"` response's error, as the request error `promptFailure` reads. */
+function promptResponseError(error: EffectAcpSchema.PromptResponse["error"]) {
+  return new EffectAcpErrors.AcpRequestError({
+    code: error?.code ?? -32603,
+    errorMessage: error?.message ?? "Provider turn failed.",
+    ...(error?.data === undefined ? {} : { data: error.data }),
   });
 }
 
@@ -180,21 +226,74 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           modelState,
           normalizeOptions,
         );
+  const failureOptions: AcpRegistryPromptFailureOptions = {
+    glm: isGlm,
+    homeDirectory: yield* HostProcess.HomeDirectory,
+    ...(options.sensitiveValues === undefined ? {} : { sensitiveValues: options.sensitiveValues }),
+  };
+  const promptFailure = (cause: unknown) => acpRegistryPromptFailure(cause, failureOptions);
+  const makeRuntime = options.makeRuntime ?? makeAcpRegistryRuntime(options, catalog);
+  // An in-memory, per-instance pause after a GLM 429. glm-acp-agent already retries its HTTP
+  // calls and keeps a failed prompt's user message, so the prompt itself is never resent.
+  const rateLimitCooldown = isGlm ? runtimeCoordinator : undefined;
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
     capabilities: AcpProviderCapabilitiesV2,
     customModels: readCustomModelEntries(options.settings.customModels).map((entry) => entry.slug),
     compactViaAdvertisedCommand: true,
-    promptFailure: (cause) => acpRegistryPromptFailure(cause),
+    promptFailure,
     // glm-acp-agent is the one agent whose per-turn usage a live probe has verified.
     ...(isGlm
       ? {
           reportsPerTurnPromptUsage: true,
+          displayName: "GLM",
           ownedModelOptionIds: GLM_OWNED_OPTION_IDS,
           sessionModeForPolicy: () => GLM_NATIVE_PERMISSION_MODE,
+          unfinishedStopMessage: glmUnfinishedStopMessage,
+          unsolicitedCancelFailure: glmUnsolicitedCancelFailure,
+          // Longer than glm-acp-agent's own 300 second stream idle timeout.
+          promptInactivityTimeout: "15 minutes",
         }
       : {}),
-    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(options, catalog),
+    ...(rateLimitCooldown === undefined
+      ? { makeRuntime }
+      : {
+          awaitPromptAdmission: rateLimitCooldown.awaitRateLimitCooldown(options.instanceId),
+          makeRuntime: (input) =>
+            makeRuntime(input).pipe(
+              Effect.map((runtime) => ({
+                ...runtime,
+                prompt: (payload, promptOptions) =>
+                  rateLimitCooldown.rateLimitEpoch(options.instanceId).pipe(
+                    Effect.flatMap((admittedEpoch) => {
+                      const recordIfRateLimited = (cause: unknown) =>
+                        isTransientRateLimitFailure(promptFailure(cause))
+                          ? rateLimitCooldown.recordRateLimit(options.instanceId, admittedEpoch)
+                          : Effect.void;
+                      return runtime.prompt(payload, promptOptions).pipe(
+                        Effect.tap((result) => {
+                          switch (result.stopReason) {
+                            // ACP v2 reports a failed idle prompt as a response, not an error.
+                            case "error":
+                              return recordIfRateLimited(promptResponseError(result.error));
+                            case "end_turn":
+                            case "max_tokens":
+                            case "max_turn_requests":
+                              return rateLimitCooldown.clearRateLimit(
+                                options.instanceId,
+                                admittedEpoch,
+                              );
+                            default:
+                              return Effect.void;
+                          }
+                        }),
+                        Effect.tapError(recordIfRateLimited),
+                      );
+                    }),
+                  ),
+              })),
+            ),
+        }),
     ...(runtimeCoordinator === undefined
       ? {}
       : {

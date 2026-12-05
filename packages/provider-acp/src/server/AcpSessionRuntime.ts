@@ -29,7 +29,13 @@ import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import { ACP_MCP_TOOL_EXPOSURE_ENV, MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import type { AcpSharedPoolConnection, AcpSidebandPromptUsage } from "./AcpSharedProcessPool.ts";
-import { appendAcpStderrTail, sanitizeAcpStderrExcerpt } from "./stderr.ts";
+import {
+  appendAcpStderrTail,
+  INITIAL_ACP_STDERR_LINE_STATE,
+  sanitizeAcpStderrExcerpt,
+  sanitizeAcpStderrLogLine,
+  takeAcpStderrLines,
+} from "./stderr.ts";
 import {
   collectSessionConfigOptionValues,
   decideToolCallUpdateEmission,
@@ -174,6 +180,8 @@ interface AcpSessionOptions {
   ) => EffectAcpSchema.SessionNotification;
   /** Literal secrets from the spawn environment, redacted from stderr excerpts. */
   readonly sensitiveValues?: ReadonlyArray<string>;
+  /** Receives each non-empty stderr line after `sensitiveValues` and home paths are redacted. */
+  readonly stderrLogger?: (line: string) => Effect.Effect<void, never>;
   /** Redact secrets before logging. Failure closes the runtime. */
   readonly onStderr?: (text: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   /** Disable only for non-interactive discovery that must surface auth-required immediately. */
@@ -636,10 +644,33 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
             { ...options, spawn: options.spawn! },
             runtimeScope,
           );
+          // Only a runtime that names its literal secrets persists stderr lines.
+          const stderrLogger =
+            options.sensitiveValues === undefined ? undefined : options.stderrLogger;
+          let stderrLineState = INITIAL_ACP_STDERR_LINE_STATE;
+          const logStderrLines = (lines: ReadonlyArray<string>) =>
+            stderrLogger === undefined
+              ? Effect.void
+              : Effect.forEach(
+                  lines,
+                  (line) =>
+                    stderrLogger(
+                      sanitizeAcpStderrLogLine(line, homeDirectory, options.sensitiveValues),
+                    ).pipe(Effect.ignoreCause),
+                  { discard: true },
+                );
           yield* child.stderr.pipe(
             Stream.decodeText(),
             Stream.runForEach((chunk) =>
               Ref.update(stderrTailRef, (current) => appendAcpStderrTail(current, chunk)).pipe(
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    if (stderrLogger === undefined) return Effect.void;
+                    const taken = takeAcpStderrLines(stderrLineState, chunk);
+                    stderrLineState = taken.state;
+                    return logStderrLines(taken.lines);
+                  }),
+                ),
                 Effect.andThen(
                   options.onStderr
                     ? options.onStderr(chunk.slice(-maxStderrChunkLength))
@@ -654,7 +685,15 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
                 ),
               ),
             ),
-            Effect.ensuring(Deferred.succeed(stderrDrained, undefined)),
+            Effect.ensuring(
+              Effect.suspend(() =>
+                logStderrLines(
+                  !stderrLineState.discarding && stderrLineState.pending.trim().length > 0
+                    ? [stderrLineState.pending]
+                    : [],
+                ),
+              ).pipe(Effect.ensuring(Deferred.succeed(stderrDrained, undefined))),
+            ),
             Effect.ignore,
             Effect.forkIn(runtimeScope),
           );

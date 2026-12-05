@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import {
+  ACP_TEXT_TAIL_MAX_CHARS,
   acpItemPlacement,
   type AcpOps,
   type AcpSessionContext,
@@ -227,6 +228,7 @@ export function makeAcpTextStreamOps(ctx: AcpSessionContext) {
       segment.sourceMessageId = sourceMessageId;
     }
     segment.text += text;
+    stream.tail = `${stream.tail}${text}`.slice(-ACP_TEXT_TAIL_MAX_CHARS);
     yield* publishTextSegment(context, kind);
   });
 
@@ -239,12 +241,14 @@ export function makeAcpTextStreamOps(ctx: AcpSessionContext) {
     for (const other of ["user", "reasoning", "assistant"] as const) {
       if (other !== kind) yield* closeTextStream(context, other);
     }
-    let segment = textStreamFor(context, kind).current;
+    const stream = textStreamFor(context, kind);
+    let segment = stream.current;
     if (segment?.sourceMessageId !== messageId) {
       yield* closeTextStream(context, kind);
       segment = yield* openTextSegment(context, kind, messageId);
     }
     segment.text = text;
+    stream.tail = text.slice(-ACP_TEXT_TAIL_MAX_CHARS);
     yield* publishTextSegment(context, kind);
   });
   return { closeTextStream, closeTextStreams, appendText, replaceText } satisfies Pick<

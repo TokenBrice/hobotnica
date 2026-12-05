@@ -3,6 +3,7 @@ import {
   type AcpRegistryUrlAuthAction,
   type ProviderInstanceId,
 } from "@hobotnica/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -54,6 +55,30 @@ interface PendingUrlAuthAction {
   readonly action: AcpRegistryUrlAuthAction;
   readonly consent: Deferred.Deferred<boolean>;
   readonly expiresAt: DateTime.Utc;
+}
+
+/** Waits after consecutive transient 429s on one instance, the last one repeating. */
+const RATE_LIMIT_COOLDOWN_MILLIS = [3_000, 8_000, 18_000, 30_000] as const;
+/** Spacing between prompts released from one cooldown, so they do not all retry at once. */
+const RATE_LIMIT_RELEASE_STAGGER_MILLIS = 500;
+
+const rateLimitDelay = (consecutive: number) =>
+  RATE_LIMIT_COOLDOWN_MILLIS[
+    Math.min(Math.max(consecutive, 1), RATE_LIMIT_COOLDOWN_MILLIS.length) - 1
+  ] ?? RATE_LIMIT_COOLDOWN_MILLIS[0];
+
+interface RateLimitReleaseSlot {
+  readonly until: number;
+  readonly at: number;
+}
+
+interface RateLimitCooldown {
+  readonly consecutive: number;
+  /** Rises with each escalating 429; kept when the cooldown clears, so it never repeats. */
+  readonly epoch: number;
+  readonly cooldownUntilMs: number;
+  /** The release time the next waiter on this deadline claims. */
+  readonly nextReleaseAtMs: number;
 }
 
 export class AcpRegistryRuntimeCoordinator extends Context.Service<
@@ -119,6 +144,31 @@ export class AcpRegistryRuntimeCoordinator extends Context.Service<
       instanceId: ProviderInstanceId,
       onUpdate: (action: AcpRegistryUrlAuthAction | null) => Effect.Effect<void>,
     ) => Effect.Effect<void>;
+    /**
+     * Records a transient 429 and extends the instance's prompt cooldown. A 429 from a prompt
+     * dispatched before the running cooldown's epoch belongs to the burst that started it and
+     * does not raise the backoff.
+     */
+    readonly recordRateLimit: (
+      instanceId: ProviderInstanceId,
+      admittedEpoch?: number,
+    ) => Effect.Effect<void>;
+    /**
+     * Ends the instance's cooldown after a prompt that finished cleanly, unless a 429 newer than
+     * the prompt's dispatch started it.
+     */
+    readonly clearRateLimit: (
+      instanceId: ProviderInstanceId,
+      admittedEpoch: number,
+    ) => Effect.Effect<void>;
+    /** The instance's current cooldown epoch, read as a prompt is dispatched. */
+    readonly rateLimitEpoch: (instanceId: ProviderInstanceId) => Effect.Effect<number>;
+    /**
+     * Sleeps out the instance's cooldown, rechecking a deadline that moved while it slept.
+     * Waiters on one deadline are released in turn, `RATE_LIMIT_RELEASE_STAGGER_MILLIS` apart.
+     * Interruptible.
+     */
+    readonly awaitRateLimitCooldown: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
   }
 >()("@hobotnica/provider-acp-registry/server/AcpRegistryRuntimeCoordinator") {}
 
@@ -139,6 +189,7 @@ const make = Effect.gen(function* () {
     new Map<ProviderInstanceId, PendingUrlAuthAction>(),
   );
   const urlAuthActionPermit = yield* Semaphore.make(1);
+  const rateLimitCooldowns = yield* Ref.make(new Map<ProviderInstanceId, RateLimitCooldown>());
   const sessionMutationPermit = yield* Semaphore.make(1);
 
   const withForegroundStartup: AcpRegistryRuntimeCoordinator["Service"]["withForegroundStartup"] = (
@@ -399,6 +450,90 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const recordRateLimit: AcpRegistryRuntimeCoordinator["Service"]["recordRateLimit"] = Effect.fn(
+    "AcpRegistryRuntimeCoordinator.recordRateLimit",
+  )(function* (instanceId, admittedEpoch) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* Ref.update(rateLimitCooldowns, (cooldowns) => {
+      const current = cooldowns.get(instanceId);
+      const sameBurst =
+        current !== undefined &&
+        now < current.cooldownUntilMs &&
+        admittedEpoch !== undefined &&
+        admittedEpoch < current.epoch;
+      const consecutive = sameBurst ? current.consecutive : (current?.consecutive ?? 0) + 1;
+      const previousUntil = current?.cooldownUntilMs ?? 0;
+      const cooldownUntilMs = Math.max(previousUntil, now + rateLimitDelay(consecutive));
+      return new Map(cooldowns).set(instanceId, {
+        consecutive,
+        epoch: sameBurst ? current.epoch : (current?.epoch ?? 0) + 1,
+        cooldownUntilMs,
+        nextReleaseAtMs:
+          current !== undefined && cooldownUntilMs === previousUntil
+            ? current.nextReleaseAtMs
+            : cooldownUntilMs,
+      });
+    });
+  });
+
+  const clearRateLimit: AcpRegistryRuntimeCoordinator["Service"]["clearRateLimit"] = (
+    instanceId,
+    admittedEpoch,
+  ) =>
+    Ref.update(rateLimitCooldowns, (cooldowns) => {
+      const current = cooldowns.get(instanceId);
+      if (current === undefined || admittedEpoch < current.epoch || current.consecutive === 0) {
+        return cooldowns;
+      }
+      return new Map(cooldowns).set(instanceId, {
+        consecutive: 0,
+        epoch: current.epoch,
+        cooldownUntilMs: 0,
+        nextReleaseAtMs: 0,
+      });
+    });
+
+  const rateLimitEpoch: AcpRegistryRuntimeCoordinator["Service"]["rateLimitEpoch"] = (instanceId) =>
+    Ref.get(rateLimitCooldowns).pipe(
+      Effect.map((cooldowns) => cooldowns.get(instanceId)?.epoch ?? 0),
+    );
+
+  const awaitRateLimitCooldown: AcpRegistryRuntimeCoordinator["Service"]["awaitRateLimitCooldown"] =
+    Effect.fn("AcpRegistryRuntimeCoordinator.awaitRateLimitCooldown")(function* (instanceId) {
+      // The release this waiter claimed, and the deadline it was claimed for.
+      let slot: RateLimitReleaseSlot | undefined;
+      while (true) {
+        const now = yield* Clock.currentTimeMillis;
+        const claimed = slot;
+        slot = yield* Ref.modify(
+          rateLimitCooldowns,
+          (
+            cooldowns,
+          ): readonly [
+            RateLimitReleaseSlot | undefined,
+            Map<ProviderInstanceId, RateLimitCooldown>,
+          ] => {
+            const current = cooldowns.get(instanceId);
+            if (current === undefined) return [undefined, cooldowns];
+            if (claimed !== undefined && claimed.until === current.cooldownUntilMs) {
+              return [claimed, cooldowns];
+            }
+            if (now >= current.cooldownUntilMs) return [undefined, cooldowns];
+            const at = Math.max(current.cooldownUntilMs, current.nextReleaseAtMs);
+            return [
+              { until: current.cooldownUntilMs, at },
+              new Map(cooldowns).set(instanceId, {
+                ...current,
+                nextReleaseAtMs: at + RATE_LIMIT_RELEASE_STAGGER_MILLIS,
+              }),
+            ];
+          },
+        );
+        if (slot === undefined || now >= slot.at) return;
+        yield* Effect.sleep(Duration.millis(slot.at - now));
+      }
+    });
+
   return AcpRegistryRuntimeCoordinator.of({
     withForegroundStartup,
     runBackgroundProbe,
@@ -417,6 +552,10 @@ const make = Effect.gen(function* () {
     acceptUrlAuthentication,
     getUrlAuthAction,
     watchUrlAuthAction,
+    recordRateLimit,
+    clearRateLimit,
+    rateLimitEpoch,
+    awaitRateLimitCooldown,
   });
 });
 

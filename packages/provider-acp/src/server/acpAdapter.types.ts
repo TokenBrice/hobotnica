@@ -47,6 +47,7 @@ export interface AcpAdapterV2RuntimeInput {
   readonly clientCapabilities: EffectAcpSchema.InitializeRequest["clientCapabilities"];
   readonly clientInfo: AcpSessionRuntime.AcpSessionRuntimeOptions["clientInfo"];
   readonly requestLogger?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["requestLogger"]>;
+  readonly stderrLogger?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["stderrLogger"]>;
   readonly protocolLogging: NonNullable<
     AcpSessionRuntime.AcpSessionRuntimeOptions["protocolLogging"]
   >;
@@ -59,7 +60,7 @@ export interface AcpAdapterV2RuntimeInput {
 
 export type AcpAdapterV2NativeLogging = Pick<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
-  "requestLogger" | "protocolLogging"
+  "requestLogger" | "protocolLogging" | "stderrLogger"
 >;
 
 export interface AcpAdapterV2UserInputRequest {
@@ -119,6 +120,23 @@ export interface AcpAdapterV2Flavor {
     readonly promptCapabilities: EffectAcpSchema.AgentCapabilities["promptCapabilities"];
   }) => Effect.Effect<ReadonlyArray<EffectAcpSchema.ContentBlock>, EffectAcpErrors.AcpError>;
   readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure;
+  /** Overrides the failure message for an unfinished stop reason such as `max_tokens`. */
+  readonly unfinishedStopMessage?: (
+    stopReason: EffectAcpSchema.StopReason | null | undefined,
+  ) => string | undefined;
+  /**
+   * Fails a `cancelled` stop the user did not ask for, from the reply text the turn streamed.
+   * Returning undefined keeps it a plain cancellation.
+   */
+  readonly unsolicitedCancelFailure?: (
+    assistantText: string,
+  ) => OrchestrationV2ProviderFailure | undefined;
+  /**
+   * Waits before a turn's first `session/prompt`. A Stop or session close during the wait ends the
+   * turn as interrupted, and a runtime exit fails it, without sending the prompt. Not compatible
+   * with `steersWithPrompt`: a steer would be sent while the turn's own prompt is still held.
+   */
+  readonly awaitPromptAdmission?: Effect.Effect<void>;
   /** The flavor's runtime refuses a version the policy rates broken when it starts. */
   readonly checksVersionAtHandshake?: boolean;
   /**
@@ -294,6 +312,8 @@ export interface AcpAdapterV2Flavor {
     initializeResult: AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"],
   ) => boolean;
   readonly runtimeHarness?: string;
+  /** The agent's name in user-facing failure text; defaults to `runtimeHarness`, then the driver. */
+  readonly displayName?: string;
   readonly registerExtensions?: (
     context: AcpAdapterV2ExtensionContext,
   ) => Effect.Effect<void, EffectAcpErrors.AcpError>;

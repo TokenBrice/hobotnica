@@ -31,6 +31,8 @@ const failureCodes = new Set<unknown>([
   "max_turn_requests",
   "INVALID_THINKING_SIGNATURE",
   "VALIDATION_REQUIRED",
+  "429",
+  "connection_lost",
 ]);
 
 const record = (value: unknown): Readonly<Record<string, unknown>> =>

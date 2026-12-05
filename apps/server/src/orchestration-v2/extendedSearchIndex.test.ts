@@ -74,6 +74,22 @@ it("indexes only typed error and command metadata and denies other turn item kin
     extractActivitySearchText({
       type: "error",
       status: "failed",
+      failure: { class: "transport_error", code: "connection_lost", message: "private" },
+    }),
+    "transport_error connection_lost",
+  );
+  assert.equal(
+    extractActivitySearchText({
+      type: "error",
+      status: "failed",
+      failure: { class: "provider_error", code: "429", message: "private" },
+    }),
+    "provider_error 429",
+  );
+  assert.equal(
+    extractActivitySearchText({
+      type: "error",
+      status: "failed",
       failure: { class: "provider_error", code: "arbitrary secret", message: "private" },
     }),
     "provider_error",

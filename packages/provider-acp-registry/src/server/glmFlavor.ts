@@ -1,4 +1,6 @@
 import type {
+  OrchestrationV2ProviderFailure,
+  OrchestrationV2ProviderFailureClass,
   ProviderInstanceEnvironment,
   RuntimeMode,
   ServerProvider,
@@ -8,6 +10,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import { mergeProviderInstanceEnvironment } from "@hobotnica/provider-core/server/instanceEnvironment";
+import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 
 import type { AcpRegistrySettings } from "../settings.ts";
 import { resolveEffectiveSource } from "./AcpRegistrySupport.ts";
@@ -152,3 +155,178 @@ export const resolveAcpRegistryProcessEnvironment = Effect.fn(
     sensitiveValues: acpRegistrySensitiveValues(input.instanceEnvironment, environment, isGlm),
   };
 });
+
+const GLM_MAX_TOKENS_MESSAGE =
+  "The agent stopped because its reply reached the output token limit. Increase ACP_GLM_MAX_TOKENS in GLM settings or lower thought_level, then retry.";
+
+/** GLM's `max_tokens` stop names the settings that raise the limit. */
+export function glmUnfinishedStopMessage(
+  stopReason: string | null | undefined,
+): string | undefined {
+  return stopReason === "max_tokens" ? GLM_MAX_TOKENS_MESSAGE : undefined;
+}
+
+// glm-acp-agent ends a turn whose provider connection dropped as `cancelled` after streaming one
+// of these notices (`CONNECTION_LOST_NO_REPLY` and `CONNECTION_LOST_KEEP_WORK`), having saved the
+// session first.
+const GLM_CONNECTION_LOST_NOTICES = [
+  "Connection lost before a reply was saved. Your message is still in the session. Send another message to continue.",
+  "Connection lost. Send a message to continue.",
+];
+
+/** A GLM `cancelled` stop the user did not ask for, ended by a dropped provider connection. */
+export function glmUnsolicitedCancelFailure(
+  assistantText: string,
+): OrchestrationV2ProviderFailure | undefined {
+  const text = assistantText.trimEnd();
+  const notice = GLM_CONNECTION_LOST_NOTICES.find((candidate) => text.endsWith(candidate));
+  return notice === undefined
+    ? undefined
+    : makeProviderFailure({
+        class: "transport_error",
+        code: "connection_lost",
+        retryable: true,
+        message: notice,
+      });
+}
+
+const MAX_ACP_ERROR_DETAIL_CHARS = 65_536;
+// Detail past this size is dropped unread rather than redacted and cut.
+const MAX_ACP_ERROR_DATA_CHARS = 524_288;
+
+/** JSON-RPC's generic message, which an agent's SDK sends with the real error in `data`. */
+export function isGenericAcpErrorMessage(message: string): boolean {
+  return /^\s*(?:internal error\.?)?\s*$/iu.test(message);
+}
+
+/**
+ * The error text an ACP agent put in a JSON-RPC error's `data`, if any. `redact` runs before the
+ * text is cut to length, so a cut never splits a secret that redaction would have matched.
+ */
+export function acpErrorDataDetail(
+  data: unknown,
+  redact: (text: string) => string = (text) => text,
+): string | undefined {
+  const fields: { readonly details?: unknown; readonly message?: unknown } =
+    typeof data === "object" && data !== null ? data : {};
+  const detail = [data, fields.details, fields.message].find(nonBlank);
+  if (detail === undefined || detail.length > MAX_ACP_ERROR_DATA_CHARS) return undefined;
+  const redacted = redact(detail).slice(0, MAX_ACP_ERROR_DETAIL_CHARS);
+  return nonBlank(redacted) ? redacted : undefined;
+}
+
+export interface AcpProviderErrorClassification {
+  readonly class: OrchestrationV2ProviderFailureClass;
+  /** Absent when only the JSON-RPC code identifies the error. */
+  readonly code: string | undefined;
+  readonly retryable: boolean;
+  readonly resetAt?: string;
+}
+
+// The OpenAI SDK glm-acp-agent uses words errors as `<status> <message>`.
+const HTTP_STATUS = /^\s*(?:(?:API Error|Error|HTTP|status)\s*[:=]?\s*)?([45]\d{2})(?=\s|$)/iu;
+// `"code":"1308"`, `code: 1308`, `code=1308`, or a bare leading `1308:`; never `code1308`.
+const ZAI_BUSINESS_CODE =
+  /(?:"code"\s*:\s*"?|(?<![\w-])code(?:\s*[:=]\s*|\s+))(1\d{3})(?![\w-])|^\s*(1\d{3})\s*[:-]/iu;
+const GLM_QUOTA_WINDOW =
+  /\b(?:(?:5|five)[- ]hours?\s+(?:usage\s+)?(?:limit|quota)|(?:weekly|monthly)\b.{0,20}\blimit|usage limit (?:reached|exceeded)|quota (?:reached|exceeded|exhausted)|limit exhausted)\b/iu;
+// An unpaid or expired plan; waiting does not help, so it is never a transient 429.
+const GLM_BALANCE_EXHAUSTED =
+  /\b(?:insufficient (?:account )?balance|resource package|recharge|plan (?:has )?expired)\b/iu;
+const GLM_RATE_LIMIT = /\b(?:rate limit (?:reached|exceeded)|too many requests)\b/iu;
+const GLM_MISSING_KEY = /\bno api key found\b/iu;
+const GLM_CONTEXT_OVERFLOW = /\bcontext too large\b/iu;
+const GLM_STREAM_IDLE = /\bModelStreamIdleTimeoutError\b|\bNo provider stream data\b/u;
+// Only a time the text calls a reset, with a zone on the same line and a clean end.
+const RESET_TIMESTAMP =
+  /(?:\breset(?:s)?\s+(?:(?:at|on|time)\s*)?[:=]?\s*|"resetAt"\s*:\s*"?)(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(?:(Z)(?![A-Za-z0-9._:])|[ \t]*(?:(?:UTC|GMT)(?:[ \t]*([+-])(\d{1,2})(?::?(\d{2}))?)?|([+-])(\d{2}):?(\d{2}))(?![\w:+-]|\.\d))/iu;
+
+// `Date.parse` rolls 2026-02-31 over into March instead of rejecting it.
+function isCalendarDate(year: number, month: number, day: number): boolean {
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return days !== undefined && day >= 1 && day <= days;
+}
+
+/** An ISO-8601 reset time, only when the text states its zone; a zoneless time stays unknown. */
+function explicitResetAt(text: string): string | undefined {
+  const match = RESET_TIMESTAMP.exec(text);
+  if (match === null) return undefined;
+  const [, year = "", month = "", day = "", time = "", zulu, utcSign, utcHours, utcMinutes] = match;
+  const sign = utcSign ?? match[9];
+  const hours = Number(utcHours ?? match[10] ?? "0");
+  const minutes = Number(utcMinutes ?? match[11] ?? "0");
+  if (hours > 14 || minutes > 59) return undefined;
+  if (!isCalendarDate(Number(year), Number(month), Number(day))) return undefined;
+  const offset =
+    zulu !== undefined || sign === undefined
+      ? "Z"
+      : `${sign}${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+  const iso = `${year}-${month}-${day}T${time}${offset}`;
+  return Number.isFinite(Date.parse(iso)) ? iso : undefined;
+}
+
+/**
+ * Classifies a leading HTTP status for any agent, plus Z.AI codes and wording for GLM; codes win
+ * over wording, and quota wording never overrides a status other than 429. GLM `detail` (an ACP
+ * error's `data`) is read for codes, wording and reset times, never for the HTTP status.
+ */
+export function classifyAcpProviderErrorText(
+  text: string,
+  glm: boolean,
+  detail?: string,
+): AcpProviderErrorClassification | undefined {
+  const status = HTTP_STATUS.exec(text)?.[1];
+  const glmText = detail === undefined ? text : `${text}\n${detail}`;
+  const codeMatch = glm ? ZAI_BUSINESS_CODE.exec(glmText) : null;
+  const businessCode = codeMatch?.[1] ?? codeMatch?.[2];
+  const glmMatches = (pattern: RegExp) => glm && pattern.test(glmText);
+  const quotaStatus = status === undefined || status === "429";
+  const usageLimit = (code: string): AcpProviderErrorClassification => {
+    const resetAt = explicitResetAt(glmText);
+    return {
+      class: "usage_limit",
+      code,
+      retryable: false,
+      ...(resetAt === undefined ? {} : { resetAt }),
+    };
+  };
+  switch (businessCode) {
+    case "1308":
+    case "1310":
+    case "1113":
+      return usageLimit(businessCode);
+    case "1302":
+    case "1303":
+      return { class: "provider_error", code: "429", retryable: true };
+    case "1261":
+      return { class: "validation_error", code: "1261", retryable: false };
+  }
+  if (quotaStatus && (glmMatches(GLM_BALANCE_EXHAUSTED) || glmMatches(GLM_QUOTA_WINDOW))) {
+    return usageLimit("429");
+  }
+  if (status === "429" || (quotaStatus && glmMatches(GLM_RATE_LIMIT))) {
+    return { class: "provider_error", code: "429", retryable: true };
+  }
+  if (status === "401" || status === "403" || glmMatches(GLM_MISSING_KEY)) {
+    return { class: "permission_error", code: status, retryable: false };
+  }
+  if (glmMatches(GLM_CONTEXT_OVERFLOW)) {
+    return { class: "validation_error", code: "1261", retryable: false };
+  }
+  if (
+    status === "500" ||
+    status === "502" ||
+    status === "503" ||
+    status === "504" ||
+    glmMatches(GLM_STREAM_IDLE)
+  ) {
+    return { class: "transport_error", code: status ?? "stream_idle_timeout", retryable: true };
+  }
+  return undefined;
+}
+
+/** A transient 429 that should pause the instance's next prompts. */
+export function isTransientRateLimitFailure(failure: OrchestrationV2ProviderFailure): boolean {
+  return failure.code === "429" && failure.retryable === true;
+}

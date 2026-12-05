@@ -48,6 +48,30 @@ nodeServicesIt("ACP native logging", (it) => {
     }),
   );
 
+  it.effect("writes runtime stderr lines as native stderr records", () =>
+    Effect.gen(function* () {
+      const records: Array<unknown> = [];
+      const makeLogger = yield* makeAcpNativeLoggerFactory(ProviderDriverKind.make("acpRegistry"), {
+        filePath: "/tmp/provider-native.ndjson",
+        write: (event) => Effect.sync(() => void records.push(event)),
+        close: () => Effect.void,
+      });
+      const stderrLogger = makeLogger(ThreadId.make("thread-1")).stderrLogger;
+      assert.exists(stderrLogger);
+      if (!stderrLogger) return;
+      yield* stderrLogger("prompt error: 429 Rate limit reached for requests");
+      const serialized = encodeUnknownJson(records);
+      assert.include(serialized, '"kind":"stderr"');
+      assert.include(serialized, '"line":"prompt error: 429 Rate limit reached for requests"');
+
+      const withoutWriter = yield* makeAcpNativeLoggerFactory(
+        ProviderDriverKind.make("acpRegistry"),
+        undefined,
+      );
+      assert.notExists(withoutWriter(ThreadId.make("thread-1")).stderrLogger);
+    }),
+  );
+
   it.effect("preserves native writer interruption", () =>
     Effect.gen(function* () {
       const makeLogger = yield* makeAcpNativeLoggerFactory(ProviderDriverKind.make("cursor"), {

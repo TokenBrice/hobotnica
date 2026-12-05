@@ -1,3 +1,5 @@
+import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
+
 const ACP_STDERR_TAIL_MAX_CHARS = 4_096;
 
 const PAIRING_URL_PATTERN = /https?:\/\/[^\s]*\/pair#[^\s]*/gi;
@@ -15,6 +17,60 @@ export function appendAcpStderrTail(current: string, chunk: string): string {
   // A cut line could start mid-secret, and a secret's suffix no longer matches its literal.
   const lineStart = tail.indexOf("\n");
   return lineStart === -1 ? tail : tail.slice(lineStart + 1);
+}
+
+const ACP_STDERR_LOG_LINE_MAX_CHARS = 4_096;
+// A line this long without a newline is dropped rather than split mid-secret.
+const ACP_STDERR_PENDING_MAX_CHARS = 65_536;
+
+export interface AcpStderrLineState {
+  readonly pending: string;
+  /** Set while the rest of an oversized line is skipped up to its newline. */
+  readonly discarding: boolean;
+}
+
+export const INITIAL_ACP_STDERR_LINE_STATE: AcpStderrLineState = { pending: "", discarding: false };
+
+/** Splits stderr into complete lines, keeping an unterminated tail for the next chunk. */
+export function takeAcpStderrLines(
+  state: AcpStderrLineState,
+  chunk: string,
+): { readonly lines: ReadonlyArray<string>; readonly state: AcpStderrLineState } {
+  let text = chunk;
+  if (state.discarding) {
+    const newline = text.indexOf("\n");
+    if (newline === -1) return { lines: [], state };
+    text = text.slice(newline + 1);
+  }
+  const parts = `${state.discarding ? "" : state.pending}${text}`.split(/\r?\n/);
+  const rest = parts.pop() ?? "";
+  const overflow = rest.length > ACP_STDERR_PENDING_MAX_CHARS;
+  return {
+    lines: parts.filter((line) => line.trim().length > 0),
+    state: { pending: overflow ? "" : rest, discarding: overflow },
+  };
+}
+
+// Key shapes and query parameters outside a full URL, which the shared failure redaction misses.
+const PROVIDER_KEY_PATTERN = /\b(?:xai-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,})\b/g;
+const SECRET_QUERY_PATTERN =
+  /([?&](?:key|sig|signature|[\w-]*(?:token|api[_-]?key|secret|password)))=[^&#\s"']+/giu;
+
+/**
+ * One stderr line for the native log, sanitized before it is cut to length: literal secrets, home
+ * paths, credential URLs and query strings, secret JSON and `key=value` fields, and known token
+ * shapes.
+ */
+export function sanitizeAcpStderrLogLine(
+  line: string,
+  homeDirectory: string,
+  sensitiveValues: ReadonlyArray<string> = [],
+): string {
+  const literal = sanitizeAcpStderrExcerpt(line, homeDirectory, undefined, sensitiveValues);
+  return redactProviderFailureText(literal)
+    .replace(PROVIDER_KEY_PATTERN, "[REDACTED]")
+    .replace(SECRET_QUERY_PATTERN, "$1=[REDACTED]")
+    .slice(0, ACP_STDERR_LOG_LINE_MAX_CHARS);
 }
 
 // Shorter values would redact ordinary words; the token patterns below still cover them.

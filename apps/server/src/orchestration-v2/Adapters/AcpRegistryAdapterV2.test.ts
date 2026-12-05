@@ -16,7 +16,10 @@ import {
 } from "@hobotnica/contracts";
 import { resolveSelfInvocation } from "@hobotnica/shared/nodeRuntime";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -24,7 +27,10 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 
@@ -36,6 +42,8 @@ import type { AcpRegistryLiveConfiguration } from "@hobotnica/provider-acp-regis
 import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/AcpRegistrySupport";
 import * as AcpRegistryRuntimeCoordinator from "@hobotnica/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
+import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import type { AcpAdapterV2RuntimeInput } from "@hobotnica/provider-acp/server/adapter";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
   openAcpTestSession,
@@ -243,6 +251,144 @@ describe("AcpRegistryAdapterV2", () => {
     assert.notInclude(rejected.message, "token=secret");
   });
 
+  describe("JSON-RPC Internal error with the agent's error in data", () => {
+    const internalError = (data: unknown) =>
+      new EffectAcpErrors.AcpRequestError({ code: -32603, errorMessage: "Internal error", data });
+
+    it("surfaces a 429 as a retryable provider error for any agent", () => {
+      const expected = {
+        class: "provider_error" as const,
+        message: "429 Rate limit reached for requests",
+        code: "429",
+        retryable: true,
+      };
+      const cause = internalError({ details: "429 Rate limit reached for requests" });
+      assert.deepEqual(acpRegistryPromptFailure(cause), expected);
+      assert.deepEqual(acpRegistryPromptFailure(cause, { glm: true }), expected);
+    });
+
+    it("keeps the JSON-RPC code when the data carries no recognised status", () => {
+      assert.deepEqual(acpRegistryPromptFailure(internalError({ details: "socket hang up" })), {
+        class: "provider_error",
+        message: "socket hang up",
+        code: "-32603",
+        retryable: null,
+      });
+      assert.deepEqual(acpRegistryPromptFailure(internalError(undefined)), {
+        class: "provider_error",
+        message: "Internal error",
+        code: "-32603",
+        retryable: null,
+      });
+    });
+
+    it("marks an exhausted GLM quota window as a usage limit", () => {
+      const zoneless = acpRegistryPromptFailure(
+        internalError({
+          details:
+            "429 Usage limit reached for 5 hour. Your limit will reset at 2026-12-05 18:13:41",
+        }),
+        { glm: true },
+      );
+      assert.equal(zoneless.class, "usage_limit");
+      assert.equal(zoneless.code, "429");
+      assert.isFalse(zoneless.retryable);
+      assert.isUndefined(zoneless.resetAt);
+
+      const zoned = acpRegistryPromptFailure(
+        internalError({
+          details:
+            '429 {"code":"1308","message":"Usage limit reached. Resets at 2026-12-05T10:13:41Z"}',
+        }),
+        { glm: true },
+      );
+      assert.equal(zoned.class, "usage_limit");
+      assert.equal(zoned.code, "1308");
+      assert.isFalse(zoned.retryable);
+      assert.equal(zoned.resetAt, "2026-12-05T10:13:41.000Z");
+    });
+
+    it("classifies GLM auth, context overflow and upstream failures", () => {
+      const classify = (details: string) => {
+        const failure = acpRegistryPromptFailure(internalError({ details }), { glm: true });
+        return [failure.class, failure.code, failure.retryable];
+      };
+      assert.deepEqual(classify("401 Invalid API key"), ["permission_error", "401", false]);
+      assert.deepEqual(classify("No API key found. Set the Z_AI_API_KEY environment variable."), [
+        "permission_error",
+        "-32603",
+        false,
+      ]);
+      assert.deepEqual(classify("Context too large (1261)"), ["validation_error", "1261", false]);
+      assert.deepEqual(classify("503 Service Unavailable"), ["transport_error", "503", true]);
+      assert.deepEqual(
+        classify("ModelStreamIdleTimeoutError: No provider stream data for 300000ms"),
+        ["transport_error", "stream_idle_timeout", true],
+      );
+    });
+
+    it("classifies a status in data for any agent only behind the generic message", () => {
+      assert.deepEqual(acpRegistryPromptFailure(internalError("401 Unauthorized")), {
+        class: "permission_error",
+        message: "401 Unauthorized",
+        code: "401",
+        retryable: false,
+      });
+      const specific = new EffectAcpErrors.AcpRequestError({
+        code: -32603,
+        errorMessage: "Agent crashed",
+        data: { details: "401 Unauthorized" },
+      });
+      assert.deepEqual(acpRegistryPromptFailure(specific), {
+        class: "provider_error",
+        message: "Agent crashed",
+        code: "-32603",
+        retryable: null,
+      });
+    });
+
+    it("reads GLM's quota code from data behind a specific 429 message", () => {
+      const failure = acpRegistryPromptFailure(
+        new EffectAcpErrors.AcpRequestError({
+          code: -32603,
+          errorMessage: "429 Too Many Requests",
+          data: { details: '{"error":{"code":"1308","message":"Usage limit reached"}}' },
+        }),
+        { glm: true },
+      );
+      assert.deepEqual(failure, {
+        class: "usage_limit",
+        message: "429 Too Many Requests",
+        code: "1308",
+        retryable: false,
+      });
+    });
+
+    it("redacts a literal secret before cutting oversized error data", () => {
+      const secret = "glm-key.0123456789abcdefTAIL";
+      // Blank padding is trimmed after the cut, so a cut secret would lead the message.
+      const failure = acpRegistryPromptFailure(
+        internalError({ details: `${" ".repeat(65_536 - 12)}${secret} after` }),
+        { glm: true, sensitiveValues: [secret] },
+      );
+      assert.notInclude(failure.message, "glm-key");
+      assert.notInclude(failure.message, "0123456789");
+      assert.notInclude(failure.message, "TAIL");
+      assert.equal(failure.message, "[redacted] after");
+    });
+
+    it("scrubs a literal secret the agent echoed into the error data", () => {
+      const secret = "glm-key.0123456789abcdef";
+      const failure = acpRegistryPromptFailure(
+        internalError({ details: `401 Unauthorized for key ${secret}` }),
+        { glm: true, sensitiveValues: [secret] },
+      );
+      assert.equal(failure.class, "permission_error");
+      assert.include(failure.message, "[redacted]");
+      assert.notInclude(failure.message, secret);
+    });
+  });
+
   describe("the agent's own pickers", () => {
     type Frame = Record<string, unknown>;
     const outbound = (method: string, params: unknown = "<any>"): Frame => ({
@@ -357,6 +503,10 @@ describe("AcpRegistryAdapterV2", () => {
                 Effect.sync(() => {
                   published = configuration;
                 }),
+              awaitRateLimitCooldown: () => Effect.void,
+              recordRateLimit: () => Effect.void,
+              clearRateLimit: () => Effect.void,
+              rateLimitEpoch: () => Effect.succeed(0),
             }),
           ),
         ),
@@ -1241,4 +1391,632 @@ describe("AcpRegistryAdapterV2", () => {
       assert.deepEqual(warnings, []);
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
+
+  describe("GLM failures, pacing and watchdog", () => {
+    const GLM_SESSION = "glm-native";
+    const GLM_SETTINGS = { source: "local", commandPath: "/opt/glm/bin/glm" };
+    const OTHER_SETTINGS = { source: "local", commandPath: "/opt/bin/other-agent" };
+    const RATE_LIMITED = {
+      code: -32603,
+      message: "Internal error",
+      data: { details: "429 Rate limit reached for requests" },
+    };
+    const layerGlmTest = Layer.mergeAll(layerTest, AcpRegistryRuntimeCoordinator.layer);
+
+    interface AgentFrame {
+      readonly method?: string;
+      readonly id?: number;
+    }
+
+    interface GlmAgent {
+      readonly outgoing: Queue.Queue<AgentFrame>;
+      readonly send: (frame: object) => Effect.Effect<boolean>;
+      /** Every frame the client wrote, by method. */
+      readonly frames: Array<string>;
+      /** Ends the agent process with exit code 1. */
+      readonly exit: Effect.Effect<void>;
+    }
+
+    /** One in-memory agent process per runtime, so a test answers every prompt itself. */
+    const makeAgents = () => {
+      const agents: Array<GlmAgent> = [];
+      const makeRuntime = (input: AcpAdapterV2RuntimeInput) =>
+        Effect.gen(function* () {
+          const outgoing = yield* Queue.unbounded<AgentFrame>();
+          const incoming = yield* Queue.unbounded<Uint8Array>();
+          const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+          const frames: Array<string> = [];
+          const encoder = new TextEncoder();
+          const decoder = new TextDecoder();
+          const send = (frame: object) =>
+            Queue.offer(
+              incoming,
+              encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`),
+            );
+          agents.push({
+            outgoing,
+            send,
+            frames,
+            exit: Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1)).pipe(Effect.asVoid),
+          });
+          const spawner = ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(4_200 + agents.length),
+                exitCode: Deferred.await(exited),
+                isRunning: Effect.succeed(true),
+                kill: () => Effect.void,
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.forEach((bytes: Uint8Array) => {
+                  const frame = JSON.parse(decoder.decode(bytes)) as AgentFrame;
+                  frames.push(frame.method ?? "response");
+                  if (frame.id !== undefined && frame.method === "initialize") {
+                    return send({
+                      id: frame.id,
+                      result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+                    });
+                  }
+                  if (frame.id !== undefined && frame.method === "session/new") {
+                    // glm-acp-agent starts every session in its `default` mode.
+                    return send({
+                      id: frame.id,
+                      result: {
+                        sessionId: GLM_SESSION,
+                        modes: {
+                          currentModeId: "default",
+                          availableModes: [{ id: "default", name: "default" }],
+                        },
+                      },
+                    });
+                  }
+                  return Queue.offer(outgoing, frame);
+                }),
+                // The pipe closes with the process.
+                stdout: Stream.fromQueue(incoming).pipe(
+                  Stream.interruptWhen(Deferred.await(exited)),
+                ),
+                stderr: Stream.empty,
+                all: Stream.empty,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              }),
+            ),
+          );
+          return yield* AcpSessionRuntime.make({
+            ...input,
+            spawn: { command: "glm", args: [] },
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+        });
+      return { agents, makeRuntime };
+    };
+
+    const openGlmSession = Effect.fnUntraced(function* (input: {
+      readonly adapter: Effect.Success<ReturnType<typeof makeAcpRegistryAdapterV2>>;
+      readonly agent: () => GlmAgent;
+      readonly seat: string;
+      readonly sessionScope?: Scope.Scope;
+    }) {
+      const threadId = ThreadId.make(`thread-glm-${input.seat}`);
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(input.adapter, {
+        threadId,
+        providerSessionId: ProviderSessionId.make(`session-glm-${input.seat}`),
+        events,
+        ...(input.sessionScope === undefined ? {} : { sessionScope: input.sessionScope }),
+      });
+      const agent = input.agent();
+      let ordinal = 0;
+      const nextEvent = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+        Effect.gen(function* () {
+          while (true) {
+            const event = yield* Queue.take(events);
+            if (predicate(event)) return event;
+          }
+        });
+      return {
+        agent,
+        runtime,
+        providerThread,
+        /** Starts a turn and returns its provider turn id once it is running. */
+        startTurn: Effect.gen(function* () {
+          ordinal += 1;
+          yield* runtime.startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId: input.adapter.instanceId,
+              runtimePolicy,
+              now: yield* DateTime.now,
+              ordinal,
+            }),
+          );
+          const running = yield* nextEvent(
+            (event) =>
+              event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+          );
+          if (running.type !== "provider_turn.updated") throw new Error("Expected a turn");
+          return running.providerTurn.id;
+        }),
+        nextEvent,
+        /** Takes outgoing frames up to the next one for `method`. */
+        takeOutgoing: (method: string) =>
+          Effect.gen(function* () {
+            while (true) {
+              const frame = yield* Queue.take(agent.outgoing);
+              if (frame.method === method) return frame;
+            }
+          }),
+        takePromptId: Effect.gen(function* () {
+          while (true) {
+            const frame = yield* Queue.take(agent.outgoing);
+            if (frame.method === "session/prompt" && frame.id !== undefined) return frame.id;
+          }
+        }),
+        hasNoOutgoingPrompt: Queue.clear(agent.outgoing).pipe(
+          Effect.map((frames) => !frames.some((frame) => frame.method === "session/prompt")),
+        ),
+        terminal: nextEvent((event) => event.type === "turn.terminal").pipe(
+          Effect.map((event) => {
+            if (event.type !== "turn.terminal") throw new Error("Expected a turn terminal");
+            return event;
+          }),
+        ),
+        pendingTerminal: Queue.clear(events).pipe(
+          Effect.map((pending) => pending.some((event) => event.type === "turn.terminal")),
+        ),
+        reply: (id: number, result: unknown) => agent.send({ id, result }),
+        fail: (id: number, error: unknown) => agent.send({ id, error }),
+        say: (text: string) =>
+          agent.send({
+            method: "session/update",
+            params: {
+              sessionId: GLM_SESSION,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+            },
+          }),
+      };
+    });
+
+    // The fake agent speaks ACP v1, so a v2 idle `error` stop arrives as `_meta.v2Error`.
+    const V2_ERROR_META = "v2Error";
+    const withV2ErrorStops = (
+      runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+    ): AcpSessionRuntime.AcpSessionRuntime["Service"] => ({
+      ...runtime,
+      prompt: (payload, options) =>
+        runtime.prompt(payload, options).pipe(
+          Effect.map((result) => {
+            const error = (result._meta as Record<string, unknown> | null | undefined)?.[
+              V2_ERROR_META
+            ];
+            return error === undefined
+              ? result
+              : { stopReason: "error" as const, error: error as NonNullable<typeof result.error> };
+          }),
+        ),
+    });
+
+    const makeGlmAdapter = Effect.fnUntraced(function* (
+      instance: string,
+      settings: Record<string, unknown> = GLM_SETTINGS,
+    ) {
+      const { agents, makeRuntime } = makeAgents();
+      const adapter = yield* makeAcpRegistryAdapterV2({
+        selfInvocation: yield* resolveSelfInvocation(),
+        instanceId: ProviderInstanceId.make(instance),
+        settings: yield* decodeAcpRegistryAdapterSettings(settings),
+        environment: {},
+        makeRuntime: (input) => makeRuntime(input).pipe(Effect.map(withV2ErrorStops)),
+      }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
+      let opened = 0;
+      const open = (seat: string, sessionScope?: Scope.Scope) => {
+        const index = opened++;
+        return openGlmSession({
+          adapter,
+          agent: () => agents[index]!,
+          seat,
+          ...(sessionScope === undefined ? {} : { sessionScope }),
+        });
+      };
+      return { adapter, open, agents };
+    });
+
+    it.effect("shows GLM's 429 and holds the instance's next prompts through the backoff", () =>
+      Effect.gen(function* () {
+        const glm = yield* makeGlmAdapter("glm-a");
+        const seatA = yield* glm.open("a");
+        const seatB = yield* glm.open("b");
+
+        yield* seatA.startTurn;
+        yield* seatA.fail(yield* seatA.takePromptId, RATE_LIMITED);
+        const limited = yield* seatA.terminal;
+        assert.equal(limited.status, "failed");
+        assert.deepEqual(limited.failure, {
+          class: "provider_error",
+          message: "429 Rate limit reached for requests",
+          code: "429",
+          retryable: true,
+        });
+
+        yield* seatB.startTurn;
+        yield* TestClock.adjust("2999 millis");
+        assert.isTrue(yield* seatB.hasNoOutgoingPrompt);
+        yield* TestClock.adjust("1 millis");
+        yield* seatB.fail(yield* seatB.takePromptId, RATE_LIMITED);
+        assert.equal((yield* seatB.terminal).failure?.code, "429");
+
+        // A second consecutive 429 doubles down to the next backoff step.
+        yield* seatA.startTurn;
+        yield* TestClock.adjust("7999 millis");
+        assert.isTrue(yield* seatA.hasNoOutgoingPrompt);
+        yield* TestClock.adjust("1 millis");
+        yield* seatA.reply(yield* seatA.takePromptId, { stopReason: "end_turn" });
+        assert.equal((yield* seatA.terminal).status, "completed");
+
+        // The clean prompt cleared the cooldown, so the next one goes straight out.
+        yield* seatB.startTurn;
+        yield* seatB.reply(yield* seatB.takePromptId, { stopReason: "end_turn" });
+        assert.equal((yield* seatB.terminal).status, "completed");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("keeps each GLM instance's cooldown to itself", () =>
+      Effect.gen(function* () {
+        const first = yield* (yield* makeGlmAdapter("glm-a")).open("a");
+        const second = yield* (yield* makeGlmAdapter("glm-b")).open("b");
+        yield* first.startTurn;
+        yield* first.fail(yield* first.takePromptId, RATE_LIMITED);
+        assert.equal((yield* first.terminal).status, "failed");
+
+        yield* second.startTurn;
+        yield* second.reply(yield* second.takePromptId, { stopReason: "end_turn" });
+        assert.equal((yield* second.terminal).status, "completed");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("stops a turn waiting out a cooldown without sending its prompt", () =>
+      Effect.gen(function* () {
+        const glm = yield* makeGlmAdapter("glm-a");
+        const seatA = yield* glm.open("a");
+        const seatB = yield* glm.open("b");
+        yield* seatA.startTurn;
+        yield* seatA.fail(yield* seatA.takePromptId, RATE_LIMITED);
+        yield* seatA.terminal;
+
+        const providerTurnId = yield* seatB.startTurn;
+        yield* seatB.runtime.interruptTurn({
+          providerThread: seatB.providerThread,
+          providerTurnId,
+        });
+        assert.equal((yield* seatB.terminal).status, "interrupted");
+        yield* TestClock.adjust("1 minute");
+        assert.isTrue(yield* seatB.hasNoOutgoingPrompt);
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("pauses the instance after an ACP v2 error stop that reports a 429", () =>
+      Effect.gen(function* () {
+        const glm = yield* makeGlmAdapter("glm-a");
+        const seatA = yield* glm.open("a");
+        const seatB = yield* glm.open("b");
+        yield* seatA.startTurn;
+        yield* seatA.reply(yield* seatA.takePromptId, {
+          stopReason: "end_turn",
+          _meta: {
+            [V2_ERROR_META]: {
+              code: -32603,
+              message: "Internal error",
+              data: { details: "429 Too Many Requests" },
+            },
+          },
+        });
+        const limited = yield* seatA.terminal;
+        assert.equal(limited.status, "failed");
+        assert.equal(limited.failure?.code, "429");
+
+        yield* seatB.startTurn;
+        yield* TestClock.adjust("2999 millis");
+        assert.isTrue(yield* seatB.hasNoOutgoingPrompt);
+        yield* TestClock.adjust("1 millis");
+        yield* seatB.reply(yield* seatB.takePromptId, { stopReason: "end_turn" });
+        assert.equal((yield* seatB.terminal).status, "completed");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("keeps the backoff through cancelled and refused prompts", () =>
+      Effect.gen(function* () {
+        const glm = yield* makeGlmAdapter("glm-a");
+        const seatA = yield* glm.open("a");
+        const seatB = yield* glm.open("b");
+        const steps: ReadonlyArray<readonly [string, number]> = [
+          ["cancelled", 3_000],
+          ["refusal", 8_000],
+        ];
+        // Each 429 after a stop that neither cleared nor reset the backoff climbs one step.
+        for (const [stopReason, wait] of steps) {
+          yield* seatA.startTurn;
+          yield* seatA.fail(yield* seatA.takePromptId, RATE_LIMITED);
+          assert.equal((yield* seatA.terminal).failure?.code, "429");
+          yield* seatB.startTurn;
+          yield* TestClock.adjust(`${wait - 1} millis`);
+          assert.isTrue(yield* seatB.hasNoOutgoingPrompt);
+          yield* TestClock.adjust("1 millis");
+          yield* seatB.reply(yield* seatB.takePromptId, { stopReason });
+          yield* seatB.terminal;
+        }
+        yield* seatA.startTurn;
+        yield* seatA.fail(yield* seatA.takePromptId, RATE_LIMITED);
+        yield* seatA.terminal;
+        yield* seatB.startTurn;
+        yield* TestClock.adjust("17999 millis");
+        assert.isTrue(yield* seatB.hasNoOutgoingPrompt);
+        yield* TestClock.adjust("1 millis");
+        yield* seatB.reply(yield* seatB.takePromptId, { stopReason: "end_turn" });
+        assert.equal((yield* seatB.terminal).status, "completed");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("keeps a newer cooldown when a prompt sent before its 429 finishes cleanly", () =>
+      Effect.gen(function* () {
+        const glm = yield* makeGlmAdapter("glm-a");
+        const seatA = yield* glm.open("a");
+        const seatB = yield* glm.open("b");
+        yield* seatA.startTurn;
+        const earlier = yield* seatA.takePromptId;
+        yield* seatB.startTurn;
+        yield* seatB.fail(yield* seatB.takePromptId, RATE_LIMITED);
+        yield* seatB.terminal;
+        yield* seatA.reply(earlier, { stopReason: "end_turn" });
+        assert.equal((yield* seatA.terminal).status, "completed");
+
+        yield* seatB.startTurn;
+        yield* TestClock.adjust("2999 millis");
+        assert.isTrue(yield* seatB.hasNoOutgoingPrompt);
+        yield* TestClock.adjust("1 millis");
+        yield* seatB.reply(yield* seatB.takePromptId, { stopReason: "end_turn" });
+        assert.equal((yield* seatB.terminal).status, "completed");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("stops a turn waiting out a cooldown without any prompt or cancel frame", () =>
+      Effect.gen(function* () {
+        const glm = yield* makeGlmAdapter("glm-a");
+        const seatA = yield* glm.open("a");
+        const seatB = yield* glm.open("b");
+        yield* seatA.startTurn;
+        yield* seatA.fail(yield* seatA.takePromptId, RATE_LIMITED);
+        yield* seatA.terminal;
+
+        const providerTurnId = yield* seatB.startTurn;
+        const agentB = glm.agents[1]!;
+        const framesBeforeStop = agentB.frames.length;
+        // Production's Stop always asks for a runtime restart.
+        yield* seatB.runtime.interruptTurn({
+          providerThread: seatB.providerThread,
+          providerTurnId,
+          requestRuntimeRestart: true,
+        });
+        assert.equal((yield* seatB.terminal).status, "interrupted");
+        yield* TestClock.adjust("1 minute");
+        assert.deepEqual(agentB.frames.slice(framesBeforeStop), []);
+        assert.notInclude(agentB.frames, "session/prompt");
+
+        // The next turn reuses the same agent process.
+        yield* seatB.startTurn;
+        yield* seatB.reply(yield* seatB.takePromptId, { stopReason: "end_turn" });
+        assert.equal((yield* seatB.terminal).status, "completed");
+        assert.equal(glm.agents.length, 2);
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("closes a session whose turn waits out a cooldown", () =>
+      Effect.gen(function* () {
+        const glm = yield* makeGlmAdapter("glm-a");
+        const seatA = yield* glm.open("a");
+        const sessionScope = yield* Scope.make();
+        const seatB = yield* glm.open("b", sessionScope);
+        yield* seatA.startTurn;
+        yield* seatA.fail(yield* seatA.takePromptId, RATE_LIMITED);
+        yield* seatA.terminal;
+
+        yield* seatB.startTurn;
+        yield* Scope.close(sessionScope, Exit.void);
+        assert.equal((yield* seatB.terminal).status, "interrupted");
+        yield* TestClock.adjust("1 minute");
+        assert.notInclude(glm.agents[1]!.frames, "session/prompt");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("fails a turn waiting out a cooldown as soon as the agent process exits", () =>
+      Effect.gen(function* () {
+        const glm = yield* makeGlmAdapter("glm-a");
+        const seatA = yield* glm.open("a");
+        const seatB = yield* glm.open("b");
+        yield* seatA.startTurn;
+        yield* seatA.fail(yield* seatA.takePromptId, RATE_LIMITED);
+        yield* seatA.terminal;
+
+        yield* seatB.startTurn;
+        // No clock advance: the 3 second cooldown never runs out.
+        yield* glm.agents[1]!.exit;
+        const terminal = yield* seatB.terminal;
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.class, "transport_error");
+        assert.isTrue(terminal.failure?.retryable);
+        assert.notInclude(glm.agents[1]!.frames, "session/prompt");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("reads a connection-lost notice after its reply segment closed", () =>
+      Effect.gen(function* () {
+        const session = yield* (yield* makeGlmAdapter("glm-a")).open("a");
+        yield* session.startTurn;
+        const promptId = yield* session.takePromptId;
+        const update = (update: object) =>
+          session.agent.send({
+            method: "session/update",
+            params: { sessionId: GLM_SESSION, update },
+          });
+        yield* session.say("Working on it.");
+        yield* update({
+          sessionUpdate: "tool_call",
+          toolCallId: "read",
+          title: "Read",
+          status: "in_progress",
+        });
+        yield* session.say("\n\nConnection lost. Send a message to continue.\n");
+        yield* update({ sessionUpdate: "tool_call_update", toolCallId: "read", status: "failed" });
+        yield* update({
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "late thought" },
+        });
+        yield* session.reply(promptId, { stopReason: "cancelled" });
+        const terminal = yield* session.terminal;
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.class, "transport_error");
+        assert.equal(terminal.failure?.code, "connection_lost");
+        assert.isTrue(terminal.failure?.retryable);
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("reads a connection-lost notice split across reply chunks", () =>
+      Effect.gen(function* () {
+        const session = yield* (yield* makeGlmAdapter("glm-a")).open("a");
+        yield* session.startTurn;
+        const promptId = yield* session.takePromptId;
+        yield* session.say("Partial reply.\n\nConnection lost. Send a ");
+        yield* session.say("message to continue.\n");
+        yield* session.reply(promptId, { stopReason: "cancelled" });
+        const terminal = yield* session.terminal;
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.code, "connection_lost");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect.each([
+      "Connection lost. Send a message to continue.",
+      "Connection lost before a reply was saved. Your message is still in the session. Send another message to continue.",
+    ])("fails a GLM turn cancelled by a lost connection: %s", (notice) =>
+      Effect.gen(function* () {
+        const session = yield* (yield* makeGlmAdapter("glm-a")).open("a");
+        yield* session.startTurn;
+        const promptId = yield* session.takePromptId;
+        yield* session.say(`Partial reply.\n\n${notice}\n`);
+        yield* session.reply(promptId, { stopReason: "cancelled" });
+        const terminal = yield* session.terminal;
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.threadDisposition, "reusable");
+        assert.deepEqual(terminal.failure, {
+          class: "transport_error",
+          message: notice,
+          code: "connection_lost",
+          retryable: true,
+        });
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("keeps other cancelled stops as before", () =>
+      Effect.gen(function* () {
+        const notice = "\n\nConnection lost. Send a message to continue.\n";
+        const plain = yield* (yield* makeGlmAdapter("glm-a")).open("a");
+        yield* plain.startTurn;
+        const plainPrompt = yield* plain.takePromptId;
+        yield* plain.say("Still working");
+        yield* plain.reply(plainPrompt, { stopReason: "cancelled" });
+        const plainTerminal = yield* plain.terminal;
+        assert.equal(plainTerminal.status, "cancelled");
+        assert.isNull(plainTerminal.failure);
+
+        const other = yield* (yield* makeGlmAdapter("other", OTHER_SETTINGS)).open("other");
+        yield* other.startTurn;
+        const otherPrompt = yield* other.takePromptId;
+        yield* other.say(notice);
+        yield* other.reply(otherPrompt, { stopReason: "cancelled" });
+        assert.equal((yield* other.terminal).status, "cancelled");
+
+        const stopped = yield* (yield* makeGlmAdapter("glm-b")).open("b");
+        const providerTurnId = yield* stopped.startTurn;
+        const stoppedPrompt = yield* stopped.takePromptId;
+        const stop = yield* stopped.runtime
+          .interruptTurn({ providerThread: stopped.providerThread, providerTurnId })
+          .pipe(Effect.forkScoped);
+        yield* stopped.takeOutgoing("session/cancel");
+        yield* stopped.say(notice);
+        yield* stopped.reply(stoppedPrompt, { stopReason: "cancelled" });
+        yield* Fiber.join(stop);
+        assert.equal((yield* stopped.terminal).status, "interrupted");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("names GLM's token setting when a reply hits max_tokens", () =>
+      Effect.gen(function* () {
+        const glm = yield* (yield* makeGlmAdapter("glm-a")).open("a");
+        yield* glm.startTurn;
+        yield* glm.reply(yield* glm.takePromptId, { stopReason: "max_tokens" });
+        const glmFailure = (yield* glm.terminal).failure;
+        assert.equal(glmFailure?.class, "provider_error");
+        assert.equal(glmFailure?.code, "max_tokens");
+        assert.include(glmFailure?.message ?? "", "ACP_GLM_MAX_TOKENS");
+        assert.include(glmFailure?.message ?? "", "thought_level");
+
+        const other = yield* (yield* makeGlmAdapter("other", OTHER_SETTINGS)).open("other");
+        yield* other.startTurn;
+        yield* other.reply(yield* other.takePromptId, { stopReason: "max_tokens" });
+        assert.equal(
+          (yield* other.terminal).failure?.message,
+          "The agent stopped because its reply reached the output token limit.",
+        );
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("retires a silent GLM prompt after 15 minutes, paused while a tool runs", () =>
+      Effect.gen(function* () {
+        const glm = yield* (yield* makeGlmAdapter("glm-a")).open("a");
+        yield* glm.startTurn;
+        yield* glm.takePromptId;
+        const buildTool = (status: string) =>
+          glm.nextEvent(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              (event.turnItem.nativeItemRef?.nativeId?.endsWith("build") ?? false) &&
+              event.turnItem.status === status,
+          );
+        yield* glm.agent.send({
+          method: "session/update",
+          params: {
+            sessionId: GLM_SESSION,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "build",
+              title: "Build",
+              status: "in_progress",
+            },
+          },
+        });
+        yield* buildTool("running");
+        yield* TestClock.adjust("20 minutes");
+        assert.isFalse(yield* glm.pendingTerminal);
+        yield* glm.agent.send({
+          method: "session/update",
+          params: {
+            sessionId: GLM_SESSION,
+            update: { sessionUpdate: "tool_call_update", toolCallId: "build", status: "completed" },
+          },
+        });
+        yield* buildTool("completed");
+        yield* TestClock.adjust("14 minutes");
+        assert.isFalse(yield* glm.pendingTerminal);
+        yield* TestClock.adjust("1 minute");
+        const terminal = yield* glm.terminal;
+        assert.equal(terminal.status, "failed");
+        assert.include(terminal.failure?.message ?? "", "GLM sent nothing for 15 minutes");
+
+        const other = yield* (yield* makeGlmAdapter("other", OTHER_SETTINGS)).open("other");
+        yield* other.startTurn;
+        yield* other.takePromptId;
+        yield* TestClock.adjust("1 hour");
+        assert.isFalse(yield* other.pendingTerminal);
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+  });
 });

@@ -582,6 +582,7 @@ export function makeAcpSessionOperations(
               });
               const runTransition = Effect.gen(function* () {
                 context.interrupted = true;
+                yield* Deferred.succeed(context.promptAdmissionAborted, undefined);
                 if (hardRestart || turnInput.requestRuntimeRestart === true) {
                   yield* ctx.ops.quarantineStoppedRun();
                 }

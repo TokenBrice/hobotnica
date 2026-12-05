@@ -93,7 +93,11 @@ export interface ActiveTextStream {
   current: ActiveTextSegment | null;
   nextSegment: number;
   readonly closedNamedSegments: Map<string, ActiveTextSegment>;
+  /** The turn's latest text on this stream, across segments, cut to `ACP_TEXT_TAIL_MAX_CHARS`. */
+  tail: string;
 }
+
+export const ACP_TEXT_TAIL_MAX_CHARS = 1_024;
 
 export interface AcpNativeBuildConfiguration {
   readonly modeId?: string;
@@ -179,6 +183,13 @@ export interface ActiveAcpTurn {
   promptWireSettled: Deferred.Deferred<void, never>;
   /** Completed once `session/prompt` is the runtime's active prompt. */
   readonly promptDispatched: Deferred.Deferred<void, never>;
+  /**
+   * Completed when a Stop, a session close or the runtime's exit ends the turn, so a prompt still
+   * waiting for `awaitPromptAdmission` is never sent.
+   */
+  readonly promptAdmissionAborted: Deferred.Deferred<void, never>;
+  /** True while the turn's first prompt waits for `awaitPromptAdmission`. */
+  awaitingPromptAdmission: boolean;
   /** Frees the runtime for the next prompt while the agent still holds this one's response. */
   foregroundIdle: Deferred.Deferred<void>;
   /** Counts the turn's prompts; only the latest one settles the turn. */
@@ -408,7 +419,10 @@ export interface AcpOps {
   readonly notePromptProgress: (
     notification?: EffectAcpSchema.SessionNotification | undefined,
   ) => Effect.Effect<void>;
-  readonly handleRuntimeTerminationAtGeneration: (runtimeGeneration: number) => Effect.Effect<void>;
+  readonly handleRuntimeTerminationAtGeneration: (
+    runtimeGeneration: number,
+    error?: EffectAcpErrors.AcpError,
+  ) => Effect.Effect<void>;
   readonly makeRuntimeInput: (
     runtimeGeneration: number,
     agentRequests: Set<string>,

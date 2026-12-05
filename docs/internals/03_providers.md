@@ -63,6 +63,15 @@ policy the one enforcement point. GLM offers three runtime modes (`approval-requ
 `auto-accept-edits`, `full-access`): it has no reviewer for `auto`, so an `auto` thread runs as
 Supervised and an inherited `auto` delegate steps down to `auto-accept-edits`.
 
+GLM failures reuse the existing `OrchestrationV2ProviderFailureClass` literals: a new literal would
+break `hobotnica update rollback` to a release that cannot decode it. Hobotnica never resends a
+failed GLM prompt, because glm-acp-agent keeps the user message after an error and already retries
+its HTTP calls; a transient 429 instead pauses the instance's next prompts through an in-memory
+cooldown in `AcpRegistryRuntimeCoordinator`, never persisted state. A prompt the cooldown still
+holds counts as never sent: a Stop, session close, or agent exit ends its turn without a
+`session/prompt` or `session/cancel` frame. Only an ACP runtime that names its literal secrets
+(`sensitiveValues`) writes agent stderr lines to the native log, each redacted before it is cut.
+
 ## Honest capabilities and permissions
 
 - **Declare only what the provider actually supports.** Turn off fork, rollback, steering, or

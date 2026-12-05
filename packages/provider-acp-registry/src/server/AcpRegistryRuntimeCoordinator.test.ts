@@ -1,14 +1,158 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@hobotnica/contracts";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 
 import type { AcpRegistryAvailableCommands } from "./probe.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 
+/** The instance's next prompt waits exactly `millis`; the deadline is absolute, so fork order cannot shift it. */
+const cooldownLasts = Effect.fnUntraced(function* (instanceId: ProviderInstanceId, millis: number) {
+  const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
+  const wait = yield* coordinator.awaitRateLimitCooldown(instanceId).pipe(Effect.forkChild);
+  if (millis > 0) {
+    yield* TestClock.adjust(Duration.millis(millis - 1));
+    expect(wait.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust(Duration.millis(1));
+  }
+  yield* Fiber.join(wait);
+});
+
 describe("AcpRegistryRuntimeCoordinator", () => {
+  it.effect("backs off consecutive 429s on an instance and resets after a clean prompt", () =>
+    Effect.gen(function* () {
+      const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
+      const glm = ProviderInstanceId.make("glm-a");
+      yield* cooldownLasts(glm, 0);
+
+      yield* coordinator.recordRateLimit(glm);
+      yield* cooldownLasts(glm, 3_000);
+      yield* coordinator.recordRateLimit(glm);
+      yield* cooldownLasts(glm, 8_000);
+      yield* coordinator.recordRateLimit(glm);
+      yield* cooldownLasts(glm, 18_000);
+      yield* coordinator.recordRateLimit(glm);
+      yield* cooldownLasts(glm, 30_000);
+      yield* coordinator.recordRateLimit(glm);
+      yield* cooldownLasts(glm, 30_000);
+
+      yield* coordinator.recordRateLimit(glm);
+      // A prompt dispatched before that 429 cannot end the cooldown; one dispatched after can.
+      const staleEpoch = (yield* coordinator.rateLimitEpoch(glm)) - 1;
+      yield* coordinator.clearRateLimit(glm, staleEpoch);
+      yield* cooldownLasts(glm, 30_000);
+      yield* coordinator.recordRateLimit(glm);
+      yield* coordinator.clearRateLimit(glm, yield* coordinator.rateLimitEpoch(glm));
+      yield* cooldownLasts(glm, 0);
+      yield* coordinator.recordRateLimit(glm);
+      yield* cooldownLasts(glm, 3_000);
+    }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer)),
+  );
+
+  it.effect("never shortens a running cooldown and keeps instances apart", () =>
+    Effect.gen(function* () {
+      const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
+      const first = ProviderInstanceId.make("glm-a");
+      const second = ProviderInstanceId.make("glm-b");
+      yield* coordinator.recordRateLimit(first);
+      yield* coordinator.recordRateLimit(first);
+      yield* cooldownLasts(second, 0);
+      yield* cooldownLasts(first, 8_000);
+
+      yield* coordinator.recordRateLimit(second);
+      yield* cooldownLasts(first, 0);
+      yield* cooldownLasts(second, 3_000);
+    }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer)),
+  );
+
+  it.effect("keeps waiting when a newer 429 moves the deadline during the wait", () =>
+    Effect.gen(function* () {
+      const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
+      const glm = ProviderInstanceId.make("glm-a");
+      yield* coordinator.recordRateLimit(glm);
+      const wait = yield* coordinator.awaitRateLimitCooldown(glm).pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      yield* coordinator.recordRateLimit(glm, yield* coordinator.rateLimitEpoch(glm));
+      yield* TestClock.adjust("2 seconds");
+      expect(wait.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust(Duration.millis(5_999));
+      expect(wait.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust(Duration.millis(1));
+      yield* Fiber.join(wait);
+    }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer)),
+  );
+
+  it.effect("counts one burst of 429s from prompts dispatched together as one backoff step", () =>
+    Effect.gen(function* () {
+      const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
+      const glm = ProviderInstanceId.make("glm-a");
+      const burstEpoch = yield* coordinator.rateLimitEpoch(glm);
+      for (let seat = 0; seat < 4; seat += 1) {
+        yield* coordinator.recordRateLimit(glm, burstEpoch);
+      }
+      yield* cooldownLasts(glm, 3_000);
+
+      // A seat dispatched after that cooldown started and still hitting 429 escalates.
+      const laterEpoch = yield* coordinator.rateLimitEpoch(glm);
+      expect(laterEpoch).toBe(burstEpoch + 1);
+      yield* coordinator.recordRateLimit(glm, laterEpoch);
+      yield* cooldownLasts(glm, 8_000);
+    }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer)),
+  );
+
+  it.effect(
+    "releases waiters on one cooldown in turn and holds back the rest after a new 429",
+    () =>
+      Effect.gen(function* () {
+        const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
+        const glm = ProviderInstanceId.make("glm-a");
+        yield* coordinator.recordRateLimit(glm);
+        const waiters = [];
+        for (let index = 0; index < 3; index += 1) {
+          waiters.push(yield* coordinator.awaitRateLimitCooldown(glm).pipe(Effect.forkChild));
+          // Let each waiter claim its release before the next one starts.
+          yield* TestClock.adjust(Duration.zero);
+        }
+        const [first, second, third] = waiters;
+        if (first === undefined || second === undefined || third === undefined) return;
+        yield* TestClock.adjust(Duration.millis(3_000));
+        yield* Fiber.join(first);
+        expect(second.pollUnsafe()).toBeUndefined();
+
+        // The first released prompt hits 429 again before the second's turn.
+        yield* TestClock.adjust(Duration.millis(200));
+        yield* coordinator.recordRateLimit(glm, yield* coordinator.rateLimitEpoch(glm));
+        yield* TestClock.adjust(Duration.millis(300));
+        expect(second.pollUnsafe()).toBeUndefined();
+        expect(third.pollUnsafe()).toBeUndefined();
+
+        // New deadline: 3.2s + 8s. The second waiter goes first again, the third 500ms later.
+        yield* TestClock.adjust(Duration.millis(11_200 - 3_500));
+        yield* Fiber.join(second);
+        expect(third.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(Duration.millis(499));
+        expect(third.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(Duration.millis(1));
+        yield* Fiber.join(third);
+      }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer)),
+  );
+
+  it.effect("stops waiting on a cooldown as soon as the wait is interrupted", () =>
+    Effect.gen(function* () {
+      const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
+      const glm = ProviderInstanceId.make("glm-a");
+      yield* coordinator.recordRateLimit(glm);
+      const wait = yield* coordinator.awaitRateLimitCooldown(glm).pipe(Effect.forkChild);
+      const exit = yield* Fiber.interrupt(wait).pipe(Effect.andThen(Fiber.await(wait)));
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+    }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer)),
+  );
+
   it.effect("suppresses a background probe while foreground startup is active", () =>
     Effect.gen(function* () {
       const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
