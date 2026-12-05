@@ -440,6 +440,9 @@ function buildCockpitWireGoldenFixtures() {
       failedChecks: [],
       passed: true,
       passedChecks: ["typecheck", "unit-tests"],
+      passedCheckIds: { typecheck: "CR_kwDOExampleA1", "unit-tests": "CR_kwDOExampleA2" },
+      failedCheckIds: { lint: "CR_lint_1" },
+      completionOwed: true,
       remarksThrough: T1_ISO,
       remarkIds: ["remark-1"],
       conflicting: false,
@@ -2969,6 +2972,14 @@ function buildCockpitWireGoldenFixtures() {
             description: "All workspace packages typechecked",
             url: "https://github.com/TokenBrice/hobotnica/actions/runs/1",
             required: true,
+            observationId: "CR_kwDOExampleB1",
+          },
+          {
+            name: "Deploy preview",
+            status: "pending",
+            description: "This workflow run has not finished.",
+            url: "https://github.com/TokenBrice/hobotnica/actions/runs/2",
+            synthetic: true,
           },
         ],
       }),
@@ -3353,7 +3364,10 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
     );
     expect(decodeSearchThreads(committed.auxiliary.searchThreadsResult).matches).toHaveLength(1);
     expect(decodePrSummary(committed.auxiliary.pullRequestSummary).number).toBe(108);
-    expect(decodePrChecks(committed.auxiliary.pullRequestChecks).checks).toHaveLength(1);
+    const prChecks = decodePrChecks(committed.auxiliary.pullRequestChecks).checks;
+    expect(prChecks).toHaveLength(2);
+    expect(prChecks[1]?.synthetic).toBe(true);
+    expect(prChecks[0]).not.toHaveProperty("synthetic");
     expect(decodeAttachmentUpload(committed.auxiliary.attachmentUploadUrl).attachmentId).toBe(
       "att-upload-1",
     );

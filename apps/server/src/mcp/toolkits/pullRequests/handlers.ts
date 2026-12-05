@@ -623,6 +623,50 @@ const make = Effect.gen(function* () {
     url: target.url,
   });
 
+  /**
+   * Forgets the watch's finished-checks answer, as a rerun, a new run on the same head, or a
+   * reopened pull request makes it stale. The host action already happened, so a failed reopen
+   * only logs.
+   */
+  const reopenWatchedChecks = Effect.fn("PullRequestsToolkit.reopenWatchedChecks")(function* (
+    thread: OrchestrationV2ThreadShell,
+    target: ResolvedTarget,
+    tag: string,
+  ) {
+    // The shell from before the action can miss a watch its own run started since, or hold an
+    // answer that run cleared.
+    const live = yield* engine
+      .getThreadShell(thread.id)
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            "reading the thread before reopening its watch's checks failed",
+            cause,
+          ).pipe(Effect.as(null)),
+        ),
+      );
+    const pullRequest = normalizeThreadPullRequestKey(target);
+    const watched =
+      live !== null &&
+      threadPullRequestsOf(live).some(
+        (link) =>
+          threadPullRequestKeysEqual(link, pullRequest) && link.watch?.checksPending !== undefined,
+      );
+    if (!watched) return;
+    yield* engine
+      .dispatch({
+        type: "thread.pull-request-watch.checks-reopen",
+        commandId: yield* commandId(tag, thread.id),
+        threadId: thread.id,
+        pullRequest,
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("reopening a watch's checks after a host action failed", cause),
+        ),
+      );
+  });
+
   /** The thread's comments past its first page, when the host pages them. */
   const restOfThread = Effect.fn("PullRequestsToolkit.restOfThread")(function* (
     ref: PullRequestRef,
@@ -1385,14 +1429,18 @@ const make = Effect.gen(function* () {
             .requestReviewers({ ...ref, reviewers, requested: true })
             .pipe(Effect.mapError(forgeFailure));
         }
-        if (input.updateBranch === true)
+        if (input.updateBranch === true) {
           yield* pullRequests
             .runAction({ ...ref, action: "update-branch" })
             .pipe(Effect.mapError(forgeFailure));
+          yield* reopenWatchedChecks(thread, target, "mcp-pr-update-branch-checks");
+        }
         if (input.ready !== undefined) {
           yield* pullRequests
             .runAction({ ...ref, action: input.ready ? "ready" : "draft" })
             .pipe(Effect.mapError(forgeFailure));
+          // Marking ready for review starts a new workflow run on the same head.
+          if (input.ready) yield* reopenWatchedChecks(thread, target, "mcp-pr-ready-checks");
         }
         if (input.state !== undefined) {
           const change = pullRequests
@@ -1409,7 +1457,9 @@ const make = Effect.gen(function* () {
                     (exit.value === undefined || exit.value.state === "closed"),
                 ),
               )
-            : change;
+            : change.pipe(
+                Effect.andThen(reopenWatchedChecks(thread, target, "mcp-pr-reopen-checks")),
+              );
         }
         return identityOf(target);
       }),
@@ -1575,22 +1625,9 @@ const make = Effect.gen(function* () {
           .rerunChecks({ ...ref, ...(input.check === undefined ? {} : { check: input.check }) })
           .pipe(Effect.mapError(forgeFailure));
         // Like a push, a rerun makes a watch's finished checks stale, so the thread keeps working
-        // until a read sees them run. The rerun already happened, so a failed reopen only logs.
-        if (
-          checks.some((check) => check.rerun) &&
-          threadPullRequestsOf(thread).some((link) => link.watch?.checksPending !== undefined)
-        ) {
-          yield* engine
-            .dispatch({
-              type: "thread.pull-request-watch.checks-reopen",
-              commandId: yield* commandId("mcp-ci-rerun-checks", thread.id),
-              threadId: thread.id,
-            })
-            .pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("reopening a watch's checks after a rerun failed", cause),
-              ),
-            );
+        // until a read sees them run.
+        if (checks.some((check) => check.rerun)) {
+          yield* reopenWatchedChecks(thread, target, "mcp-ci-rerun-checks");
         }
         return { ...identityOf(target), checks };
       }),

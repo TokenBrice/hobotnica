@@ -1957,6 +1957,89 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  // regression: #2553 `gh pr ready` reran the workflow on the same head, and no push reopened
+  // the watch's finished-checks answer, so the next read was never due
+  it.effect("reopens a watch's checks when its thread's agent reruns them from a shell", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const watch = {
+        startedAt: NOW,
+        headSha: "aaaaaaaaaa",
+        failedChecks: [],
+        passed: true,
+        passedChecks: ["test"],
+        remarksThrough: NOW,
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+      };
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("agent", {
+            pullRequests: [
+              makeLink(7, { state: "open" }, { watch: { ...watch, checksPending: false } }),
+            ],
+          }),
+        ]),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+        const agent = ThreadId.make("agent");
+        yield* Queue.offerAll(fixture.domainEvents, [
+          commandRan(agent, "gh pr ready 2553", undefined, "ready"),
+          commandRan(agent, "gh pr update-branch 2553", undefined, "update-branch"),
+          commandRan(agent, "gh pr reopen 2553", undefined, "reopen"),
+          commandRan(agent, "gh run rerun 47461489662", undefined, "rerun"),
+          commandRan(agent, "gh pr ready 2553 && echo --undo", undefined, "ready-then-undo"),
+          commandRan(agent, "gh pr ready 2553 --undo && git push", undefined, "undo-then-push"),
+          commandRan(agent, '/bin/zsh -lc "gh pr ready 2553"', undefined, "wrapped"),
+          // Every false spelling of `--undo` marks ready, as the flag's absence does; the true
+          // ones return to draft.
+          commandRan(agent, "gh pr ready 2553 --undo=false", undefined, "undo-false"),
+          commandRan(agent, "gh pr ready 2553 --undo=0", undefined, "undo-zero"),
+          commandRan(agent, "gh pr ready 2553 --undo=f", undefined, "undo-f"),
+          commandRan(agent, "gh pr ready 2553 --undo=FALSE", undefined, "undo-false-upper"),
+          commandRan(agent, 'gh pr ready 2553 --undo="false"', undefined, "undo-false-quoted"),
+          commandRan(agent, "gh pr ready 2553 # --undo", undefined, "undo-in-comment"),
+          commandRan(agent, "gh pr ready 2553 --undo=True", undefined, "undo-true-upper"),
+          commandRan(agent, "gh pr ready 2553 --undo=true", undefined, "undo-true"),
+          commandRan(agent, "gh pr ready 2553 --undo=1", undefined, "undo-one"),
+          commandRan(agent, 'gh pr ready 2553 "--undo"', undefined, "undo-quoted"),
+          // Back to draft starts no checks, and quoted text and comments are no command.
+          commandRan(agent, "gh pr ready --undo 2553", undefined, "undo-first"),
+          commandRan(agent, "gh pr ready 2553 --undo", undefined, "undo-last"),
+          commandRan(agent, 'echo "gh pr ready 2553"', undefined, "quoted"),
+          commandRan(agent, "# gh pr ready 2553", undefined, "comment"),
+          // Reactions run in order, so this push follows every one above that dispatched nothing.
+          commandRan(agent, "git push", undefined, "sentinel"),
+        ]);
+        for (const item of [
+          "ready",
+          "update-branch",
+          "reopen",
+          "rerun",
+          "ready-then-undo",
+          "undo-then-push",
+          "wrapped",
+          "undo-false",
+          "undo-zero",
+          "undo-f",
+          "undo-false-upper",
+          "undo-false-quoted",
+          "undo-in-comment",
+          "sentinel",
+        ]) {
+          const command = yield* Queue.take(fixture.reopenCommands);
+          assert.deepStrictEqual(
+            [command.threadId, command.commandId, command.pullRequest],
+            [agent, `server:pr-push-checks:agent:item:agent:${item}`, undefined],
+          );
+        }
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("reads open links again when the run ends, after `merge --auto` left them open", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));

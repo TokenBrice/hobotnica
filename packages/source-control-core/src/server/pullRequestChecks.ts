@@ -57,21 +57,29 @@ function sortChecks(checks: ReadonlyArray<PullRequestCheck>): ReadonlyArray<Pull
   );
 }
 
+export interface CheckEntry {
+  readonly check: PullRequestCheck;
+  readonly workflowName: string | null;
+  readonly at: string | null;
+  // Hosts with one-second timestamps can date a final and an earlier status alike.
+  readonly sequence?: number;
+  /** Left out of `checks`, yet still counted when telling same-named checks of workflows apart. */
+  readonly hidden?: boolean;
+}
+
 /**
  * Rollups repeat checks during reruns or overlapping runs, and checks carry no ids.
  * Identify checks by workflow plus name because different workflows may share job names.
+ * A hidden entry never replaces a visible one, and still counts as its workflow's name, so
+ * hiding it cannot rename a check that stays.
  */
-export function dedupeChecks(
-  entries: ReadonlyArray<{
-    readonly check: PullRequestCheck;
-    readonly workflowName: string | null;
-    readonly at: string | null;
-    // Hosts with one-second timestamps can date a final and an earlier status alike.
-    readonly sequence?: number;
-  }>,
-): ReadonlyArray<PullRequestCheck> {
-  const newestByCheck = new Map<string, (typeof entries)[number]>();
+export function resolveCheckEntries(entries: ReadonlyArray<CheckEntry>): {
+  readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly displayNameFor: (workflowName: string | null, name: string) => string;
+} {
+  const newestByCheck = new Map<string, CheckEntry>();
   for (const entry of entries) {
+    if (entry.hidden === true) continue;
     const key = JSON.stringify([entry.workflowName ?? "", entry.check.name]);
     const kept = newestByCheck.get(key);
     if (kept !== undefined) {
@@ -87,16 +95,28 @@ export function dedupeChecks(
     newestByCheck.set(key, entry);
   }
   const survivors = [...newestByCheck.values()];
-  const countsByName = new Map<string, number>();
-  for (const entry of survivors) {
-    countsByName.set(entry.check.name, (countsByName.get(entry.check.name) ?? 0) + 1);
+  const workflowsByName = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    const workflows = workflowsByName.get(entry.check.name) ?? new Set<string>();
+    workflows.add(entry.workflowName ?? "");
+    workflowsByName.set(entry.check.name, workflows);
   }
-  return sortChecks(
-    survivors.map((entry) => {
-      const workflowName = entry.workflowName ?? "";
-      return workflowName.length > 0 && (countsByName.get(entry.check.name) ?? 0) > 1
-        ? { ...entry.check, name: `${workflowName} / ${entry.check.name}` }
-        : entry.check;
-    }),
-  );
+  const displayNameFor = (workflowName: string | null, name: string): string =>
+    (workflowName ?? "").length > 0 && (workflowsByName.get(name)?.size ?? 0) > 1
+      ? `${workflowName} / ${name}`
+      : name;
+  return {
+    checks: sortChecks(
+      survivors.map((entry) =>
+        displayNameFor(entry.workflowName, entry.check.name) === entry.check.name
+          ? entry.check
+          : { ...entry.check, name: displayNameFor(entry.workflowName, entry.check.name) },
+      ),
+    ),
+    displayNameFor,
+  };
+}
+
+export function dedupeChecks(entries: ReadonlyArray<CheckEntry>): ReadonlyArray<PullRequestCheck> {
+  return resolveCheckEntries(entries).checks;
 }

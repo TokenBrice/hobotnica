@@ -4136,11 +4136,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
   /**
    * After a push, the thread's watches forget whether their checks were running, since the push
    * can start new ones. Applied to the watches as they are then, so no earlier read overwrites them.
+   * With `pullRequest` only that watched pull request is reopened; without it, all on the thread.
    */
   Schema.Struct({
     type: Schema.Literal("thread.pull-request-watch.checks-reopen"),
     commandId: CommandId,
     threadId: ThreadId,
+    pullRequest: Schema.optional(ThreadPullRequestKey),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request-watch.sync"),

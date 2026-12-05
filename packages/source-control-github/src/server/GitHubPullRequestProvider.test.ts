@@ -482,6 +482,14 @@ const sameRepositoryChecks = [
   },
 ];
 
+const maskedGate = {
+  name: "PR gate",
+  status: "pending" as const,
+  description: "Waiting for a newer workflow run.",
+  url: null,
+  required: true,
+};
+
 it.effect("adds unstarted same-repository workflow runs as pending, not as approvals", () =>
   Effect.gen(function* () {
     const provider = yield* make;
@@ -500,6 +508,8 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
         status: "pending",
         description: "This workflow run has not finished.",
         url: "https://github.com/acme/web/actions/runs/202",
+        // A queued run stands for jobs that do not exist yet, so it is marked as no real job.
+        synthetic: true,
       },
     ]);
   }).pipe(
@@ -537,6 +547,53 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
       }),
     ),
   ),
+);
+
+it.effect(
+  "hands what the detail read says about checks still going to the change request alone",
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* make;
+      const input = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+      const detail = yield* provider.getChangeRequest(input);
+      expect(detail.checksInProgress).toBe(true);
+      expect(detail.checksTruncated).toBe(true);
+      expect(detail.supersededGateIds).toEqual({ "PR gate": "CR_2823" });
+
+      const readChecks = provider.getChangeRequestChecks;
+      if (readChecks === undefined) return yield* Effect.die("checks read missing");
+      expect(yield* readChecks(input)).toEqual({
+        state: "open",
+        checks: [maskedGate],
+        workflowApprovalsRequired: 0,
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          revalidateChecks: (_input, read) => read,
+          getPullRequestDetail: () =>
+            Effect.succeed({
+              ...openDetail,
+              checksState: "pending",
+              checks: [maskedGate],
+              checksInProgress: true,
+              checksTruncated: true,
+              supersededGateIds: { "PR gate": "CR_2823" },
+            }),
+          listUnfinishedWorkflowRuns: () => Effect.succeed([]),
+          listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+          getViewerAccess: () =>
+            Effect.succeed({
+              canWrite: true,
+              canTriage: true,
+              canUpdate: true,
+              didAuthor: false,
+              mergeCapabilities: { merge: true, squash: true, rebase: true },
+              autoMergeAllowed: true,
+            }),
+        }),
+      ),
+    ),
 );
 
 it.effect("discovers workflow approval for a same-repository bot pull request", () =>

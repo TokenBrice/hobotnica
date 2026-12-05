@@ -35,6 +35,7 @@ import {
   type PullRequestComment,
   PullRequestOperationError,
   type PullRequestWatchUntil,
+  type ThreadPullRequestWatch,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -3454,6 +3455,319 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* watch("pr-watch-until-off", "checks");
       assert.isUndefined((yield* watchOf)?.until);
       assert.equal((yield* watchOf)?.headSha, "abc123");
+    }),
+  );
+
+  // regression: #2553 a watch started again while the host ran checks owed no wake when they
+  // settled, and resetting it would have repeated or silenced what the last watch told
+  it.effect("a watch started again owes a completion only when its start saw checks running", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const maintenance = yield* ProjectionReplay.ProjectionReplay;
+      const threadId = ThreadId.make("runtime-pull-request-watch-rewatch");
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-rewatch-create"),
+          threadId,
+          projectId: ProjectId.make("pr-watch-rewatch-project"),
+          title: "Watch again",
+          modelSelection,
+        }),
+      );
+      const key = { host: "github.com", repository: "pingdotgg/t3code", number: 19 };
+      const url = "https://github.com/pingdotgg/t3code/pull/19";
+      const linkOf = Effect.map(
+        orchestrator.getThreadShell(threadId),
+        (thread) => thread?.pullRequests?.[0],
+      );
+      const watch = (id: string, checksPending?: boolean) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`pr-watch-rewatch-${id}`),
+          threadId,
+          ...key,
+          watching: true,
+          link: { url, source: "agent" },
+          ...(checksPending === undefined ? {} : { checksPending }),
+        });
+      const stop = (id: string) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`pr-watch-rewatch-${id}`),
+          threadId,
+          ...key,
+          watching: false,
+        });
+      // What the last watch told, which the next one must neither repeat nor forget.
+      const history = (watch: ThreadPullRequestWatch | undefined) =>
+        watch === undefined
+          ? undefined
+          : {
+              headSha: watch.headSha,
+              failedChecks: watch.failedChecks,
+              failedCheckIds: watch.failedCheckIds,
+              passed: watch.passed,
+              passedChecks: watch.passedChecks,
+              passedCheckIds: watch.passedCheckIds,
+              owedChecks: watch.owedChecks,
+              approvalAnnounced: watch.approvalAnnounced,
+              checksAwaitedSince: watch.checksAwaitedSince,
+            };
+
+      yield* watch("start");
+      const started = (yield* linkOf)?.watch;
+      assert.isDefined(started);
+      if (started === undefined) return;
+      const told: ThreadPullRequestWatch = {
+        ...started,
+        headSha: "abc1234def",
+        failedChecks: ["lint"],
+        failedCheckIds: { lint: "lint-1" },
+        passed: true,
+        passedChecks: ["PR gate"],
+        passedCheckIds: { "PR gate": "gate-1" },
+        owedChecks: [],
+        approvalAnnounced: true,
+        checksAwaitedSince: "2026-10-02T12:10:00.000Z",
+      };
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-watch.sync",
+        commandId: CommandId.make("pr-watch-rewatch-told"),
+        threadId,
+        ...key,
+        startedAt: started.startedAt,
+        watch: told,
+      });
+      yield* stop("end");
+      const ended = yield* linkOf;
+      assert.isUndefined(ended?.watch);
+      assert.deepEqual(ended?.endedWatch, told);
+
+      // The host ran checks when this watch started, so it owes one wake once they settle.
+      yield* watch("pending", true);
+      const owed = (yield* linkOf)?.watch;
+      assert.isTrue(owed?.completionOwed);
+      assert.isTrue(owed?.checksPending);
+      assert.deepEqual(history(owed), history(told));
+      assert.isTrue((yield* maintenance.rebuild).valid);
+
+      yield* stop("end-pending");
+      // A start that says nothing about checks keeps the owed completion and the last answer.
+      yield* watch("unknown");
+      const kept = (yield* linkOf)?.watch;
+      assert.isTrue(kept?.completionOwed);
+      assert.isTrue(kept?.checksPending);
+      assert.deepEqual(history(kept), history(told));
+
+      yield* stop("end-unknown");
+      // A quiet start owes nothing, whatever the last watch owed, and trusts no old answer.
+      yield* watch("quiet", false);
+      const quiet = (yield* linkOf)?.watch;
+      assert.isUndefined(quiet?.completionOwed);
+      assert.isUndefined(quiet?.checksPending);
+      assert.deepEqual(history(quiet), history(told));
+
+      // A start without its own answer takes the link's last sync, and still invents no wake.
+      yield* stop("end-quiet");
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-link.sync",
+        commandId: CommandId.make("pr-watch-rewatch-snapshot-sync"),
+        threadId,
+        ...key,
+        snapshot: {
+          state: "open",
+          title: "Watched pull request",
+          headBranch: "feature",
+          baseBranch: "main",
+          isDraft: false,
+          updatedAt: null,
+          syncedAt: "2026-10-02T12:30:00.000Z",
+          checksState: "pending",
+        },
+        stack: null,
+      });
+      yield* watch("snapshot");
+      const snapshot = (yield* linkOf)?.watch;
+      assert.isTrue(snapshot?.checksPending);
+      assert.isUndefined(snapshot?.completionOwed);
+      assert.deepEqual(history(snapshot), history(told));
+      yield* stop("end-snapshot");
+    }),
+  );
+
+  // regression: a first watch started while checks ran owed no wake once they settled, and a
+  // reopen before its first read left it with neither an answer nor a wake to wait for
+  it.effect("a first watch started while checks run owes a completion a reopen keeps", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const maintenance = yield* ProjectionReplay.ProjectionReplay;
+      const threadId = ThreadId.make("runtime-pull-request-watch-first-pending");
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-first-pending-create"),
+          threadId,
+          projectId: ProjectId.make("pr-watch-first-pending-project"),
+          title: "First pending watch",
+          modelSelection,
+        }),
+      );
+      const key = { host: "github.com", repository: "pingdotgg/t3code", number: 23 };
+      const url = "https://github.com/pingdotgg/t3code/pull/23";
+      const linkOf = Effect.map(
+        orchestrator.getThreadShell(threadId),
+        (thread) => thread?.pullRequests?.[0],
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-watch-first-pending-start"),
+        threadId,
+        ...key,
+        watching: true,
+        link: { url, source: "agent" },
+        checksPending: true,
+      });
+      const fresh = (yield* linkOf)?.watch;
+      assert.isUndefined((yield* linkOf)?.endedWatch);
+      assert.isTrue(fresh?.checksPending);
+      assert.isTrue(fresh?.completionOwed);
+      assert.equal(fresh?.awaitingBaseline, "all");
+      // Marked ready before the first read: the answer is forgotten, the wake it owes is not.
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-watch.checks-reopen",
+        commandId: CommandId.make("pr-watch-first-pending-reopen"),
+        threadId,
+      });
+      const reopened = (yield* linkOf)?.watch;
+      assert.isUndefined(reopened?.checksPending);
+      assert.isTrue(reopened?.completionOwed);
+      assert.isTrue((yield* maintenance.rebuild).valid);
+    }),
+  );
+
+  // regression: a first watch with no answer of its own took its link's pending sync as the
+  // answer, yet owed no wake once those checks settled
+  it.effect(
+    "a first watch seeded pending by its link's sync owes a completion a reopen keeps",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const maintenance = yield* ProjectionReplay.ProjectionReplay;
+        const threadId = ThreadId.make("runtime-pull-request-watch-synced-pending");
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("pr-watch-synced-pending-create"),
+            threadId,
+            projectId: ProjectId.make("pr-watch-synced-pending-project"),
+            title: "Synced pending watch",
+            modelSelection,
+          }),
+        );
+        const key = { host: "github.com", repository: "pingdotgg/t3code", number: 24 };
+        const url = "https://github.com/pingdotgg/t3code/pull/24";
+        const linkOf = Effect.map(
+          orchestrator.getThreadShell(threadId),
+          (thread) => thread?.pullRequests?.[0],
+        );
+        // The link was synced while checks ran, before any watch existed.
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make("pr-watch-synced-pending-link"),
+          threadId,
+          ...key,
+          url,
+          source: "agent",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-link.sync",
+          commandId: CommandId.make("pr-watch-synced-pending-snapshot"),
+          threadId,
+          ...key,
+          snapshot: {
+            state: "open",
+            title: "Watched pull request",
+            headBranch: "feature",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: null,
+            syncedAt: "2026-10-02T12:30:00.000Z",
+            checksState: "pending",
+          },
+          stack: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("pr-watch-synced-pending-start"),
+          threadId,
+          ...key,
+          watching: true,
+          link: { url, source: "agent" },
+        });
+        const fresh = (yield* linkOf)?.watch;
+        assert.isUndefined((yield* linkOf)?.endedWatch);
+        assert.isTrue(fresh?.checksPending);
+        assert.isTrue(fresh?.completionOwed);
+        assert.equal(fresh?.awaitingBaseline, "all");
+        // Marked ready before the first read: the answer is forgotten, the wake it owes is not.
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-watch.checks-reopen",
+          commandId: CommandId.make("pr-watch-synced-pending-reopen"),
+          threadId,
+        });
+        const reopened = (yield* linkOf)?.watch;
+        assert.isUndefined(reopened?.checksPending);
+        assert.isTrue(reopened?.completionOwed);
+        assert.isTrue((yield* maintenance.rebuild).valid);
+      }),
+  );
+
+  it.effect("forgets only the named pull request's checks answer when one is named", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-pull-request-checks-reopen");
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("pr-watch-reopen-create"),
+          threadId,
+          projectId: ProjectId.make("pr-watch-reopen-project"),
+          title: "Reopen checks",
+          modelSelection,
+        }),
+      );
+      const key = { host: "github.com", repository: "pingdotgg/t3code" };
+      const answers = Effect.map(orchestrator.getThreadShell(threadId), (thread) =>
+        Object.fromEntries(
+          (thread?.pullRequests ?? []).map((link) => [link.number, link.watch?.checksPending]),
+        ),
+      );
+      const reopen = (id: string, number?: number) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request-watch.checks-reopen",
+          commandId: CommandId.make(`pr-watch-reopen-${id}`),
+          threadId,
+          ...(number === undefined ? {} : { pullRequest: { ...key, number } }),
+        });
+      for (const number of [21, 22]) {
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`pr-watch-reopen-start-${number}`),
+          threadId,
+          ...key,
+          number,
+          watching: true,
+          link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" },
+          checksPending: true,
+        });
+      }
+      assert.deepEqual(yield* answers, { 21: true, 22: true });
+
+      // A pull request the thread does not watch clears nothing.
+      yield* reopen("other", 23);
+      assert.deepEqual(yield* answers, { 21: true, 22: true });
+      yield* reopen("one", 21);
+      assert.deepEqual(yield* answers, { 21: undefined, 22: true });
+      // As after a push, without a pull request every watch on the thread loses its answer.
+      yield* reopen("all");
+      assert.deepEqual(yield* answers, { 21: undefined, 22: undefined });
     }),
   );
 

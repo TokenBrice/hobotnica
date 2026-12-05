@@ -990,7 +990,8 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
     expect(fixture.auxiliary.turnItemResult.item?.type).toBe("command_execution");
     expect(fixture.auxiliary.searchThreadsResult.matches).toHaveLength(1);
     expect(fixture.auxiliary.pullRequestSummary.number).toBe(108);
-    expect(fixture.auxiliary.pullRequestChecks.checks).toHaveLength(1);
+    expect(fixture.auxiliary.pullRequestChecks.checks).toHaveLength(2);
+    expect(fixture.auxiliary.pullRequestChecks.checks[1]?.synthetic).toBe(true);
     expect(fixture.auxiliary.attachmentUploadUrl.attachmentId).toBe("att-upload-1");
     expect(fixture.auxiliary.assetCreateUrl.fileRevision).toBe("sha256:abc123");
   });

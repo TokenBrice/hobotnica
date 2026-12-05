@@ -18,6 +18,7 @@ import {
   type OrchestrationV2InternalCommand,
   type OrchestrationV2ServerCommand,
   type ThreadPullRequestLink,
+  type ThreadPullRequestWatch,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
@@ -1093,13 +1094,20 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         }
         case "thread.pull-request-watch.checks-reopen": {
           const linked = threadPullRequestsOf(thread);
-          if (!linked.some((link) => link.watch?.checksPending !== undefined)) return thread;
+          const target =
+            command.pullRequest === undefined
+              ? null
+              : normalizeThreadPullRequestKey(command.pullRequest);
+          const reopened = (
+            link: ThreadPullRequestLink,
+          ): link is ThreadPullRequestLink & { readonly watch: ThreadPullRequestWatch } =>
+            link.watch?.checksPending !== undefined &&
+            (target === null || threadPullRequestKeysEqual(link, target));
+          if (!linked.some(reopened)) return thread;
           return {
             ...thread,
             pullRequests: linked.map((link) =>
-              link.watch?.checksPending === undefined
-                ? link
-                : { ...link, watch: withoutChecksAnswer(link.watch) },
+              reopened(link) ? { ...link, watch: withoutChecksAnswer(link.watch) } : link,
             ),
           };
         }
@@ -1168,6 +1176,26 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
                         : "all",
                       ...(existing.endedWatch?.owedChecks !== undefined && {
                         owedChecks: existing.endedWatch.owedChecks,
+                      }),
+                      ...(existing.endedWatch?.passedCheckIds !== undefined && {
+                        passedCheckIds: existing.endedWatch.passedCheckIds,
+                      }),
+                      ...(existing.endedWatch?.failedCheckIds !== undefined && {
+                        failedCheckIds: existing.endedWatch.failedCheckIds,
+                      }),
+                      // A watch started while the host ran checks owes one wake when they settle,
+                      // whatever check names its reads show: said by the caller, or by the last
+                      // sync of a first watch's link. A quiet re-watch owes nothing, and a
+                      // re-watch without an answer keeps what the last one owed.
+                      ...(((command.type === "thread.pull-request.watch" &&
+                        (command.checksPending === true ||
+                          (command.checksPending === undefined &&
+                            existing.endedWatch === undefined &&
+                            existing.snapshot?.checksState === "pending"))) ||
+                        (command.type === "thread.pull-request.watch" &&
+                          command.checksPending === undefined &&
+                          existing.endedWatch?.completionOwed === true)) && {
+                        completionOwed: true,
                       }),
                       ...(existing.endedWatch?.awaitingApproval !== undefined && {
                         awaitingApproval: existing.endedWatch.awaitingApproval,

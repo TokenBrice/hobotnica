@@ -101,6 +101,28 @@ const remark = (
 
 const noRemarks: ReadonlyArray<PullRequestComment> = [];
 
+const HEAD = "439731ebde3dfc06c20877ab473f5af86e4158cd";
+
+const identified = (
+  name: string,
+  status: PullRequestCheck["status"],
+  id: string,
+  required = true,
+): PullRequestCheck => ({ ...check(name, status), observationId: id, required });
+
+// A required check the host hides while a newer workflow run on the same head has yet to
+// report it.
+const hiddenGate = (name: string): PullRequestCheck => ({
+  name,
+  status: "pending",
+  description: "Waiting for a newer workflow run.",
+  url: null,
+  required: true,
+});
+
+const jobs = (status: PullRequestCheck["status"], count = 17): ReadonlyArray<PullRequestCheck> =>
+  Array.from({ length: count }, (_, index) => check(`job ${index + 1}`, status));
+
 const codeRabbitReply = (status: string, action = "Action performed") =>
   `<!-- coderabbit-ai-generated:v1 -->
 
@@ -1345,6 +1367,1024 @@ Review triggered.
       ).next.checksPending;
     assert.isFalse(unanswered(null));
     assert.isTrue(unanswered(STARTED));
+  });
+
+  // regression: #2553 `gh pr ready` reran the workflow on the same head, and its two-second
+  // `PR gate` finished between sweeps, so a re-watch that began while CI ran never woke the thread
+  it("wakes once when a same-head rerun's gate finishes between sweeps after a re-watch", () => {
+    const draft = detail({
+      headSha: HEAD,
+      checks: [identified("PR gate", "success", "gate-1"), ...jobs("success")],
+    });
+    const told = evaluatePullRequestWatch(watch(), draft, noRemarks);
+    assert.deepEqual(told.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(told.next.passedCheckIds, { "PR gate": "gate-1" });
+    // The watch ended and started again while the host reported checks pending.
+    const rewatched = watch({ ...told.next, checksPending: true, completionOwed: true });
+    const running = detail({
+      headSha: HEAD,
+      checks: [hiddenGate("PR gate"), check("secrets", "pending"), check("prepare", "pending")],
+      checksInProgress: true,
+      supersededGateIds: { "PR gate": "gate-1" },
+    });
+    const first = evaluatePullRequestWatch(rewatched, running, noRemarks);
+    assert.deepEqual(first.changes, []);
+    assert.isFalse(first.next.passed);
+    assert.isTrue(first.next.checksPending);
+    assert.isTrue(first.next.completionOwed);
+    assert.deepEqual(first.next.passedCheckIds, { "PR gate": "gate-1" });
+    const fanout = detail({
+      headSha: HEAD,
+      checks: [hiddenGate("PR gate"), ...jobs("pending")],
+      checksInProgress: true,
+      supersededGateIds: { "PR gate": "gate-1" },
+    });
+    const rerunning = evaluatePullRequestWatch(first.next, fanout, noRemarks);
+    assert.deepEqual(rerunning.changes, []);
+    assert.isTrue(rerunning.next.checksPending);
+    // The gate ran for two seconds and finished before the next sweep read the head again.
+    const finished = detail({
+      headSha: HEAD,
+      checks: [identified("PR gate", "success", "gate-2"), ...jobs("success")],
+    });
+    const woke = evaluatePullRequestWatch(rerunning.next, finished, noRemarks);
+    assert.deepEqual(woke.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(woke.next.passedCheckIds, { "PR gate": "gate-2" });
+    assert.isUndefined(woke.next.completionOwed);
+    assert.isFalse(woke.next.checksPending);
+    assert.deepEqual(evaluatePullRequestWatch(woke.next, finished, noRemarks).changes, []);
+  });
+
+  it("wakes once when a continuous watch's same-head rerun finishes between sweeps", () => {
+    const gate = (id: string) => identified("PR gate", "success", id);
+    const green = detail({ checks: [gate("gate-1"), check("prepare", "success")] });
+    const watching = evaluatePullRequestWatch(watch(), green, noRemarks).next;
+    // Marking ready for review started a new run, read while its gate was still hidden.
+    const hidden = detail({
+      checks: [hiddenGate("PR gate"), check("prepare", "pending")],
+      checksInProgress: true,
+      supersededGateIds: { "PR gate": "gate-1" },
+    });
+    const rerun = evaluatePullRequestWatch(watching, hidden, noRemarks);
+    assert.deepEqual(rerun.changes, []);
+    assert.isFalse(rerun.next.passed);
+    assert.deepEqual(rerun.next.passedCheckIds, { "PR gate": "gate-1" });
+    const done = detail({ checks: [gate("gate-2"), check("prepare", "success")] });
+    const woke = evaluatePullRequestWatch(rerun.next, done, noRemarks);
+    assert.deepEqual(woke.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    // The whole rerun, gate included, can land between two sweeps.
+    const unseen = evaluatePullRequestWatch(watching, done, noRemarks);
+    assert.deepEqual(unseen.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(evaluatePullRequestWatch(unseen.next, done, noRemarks).changes, []);
+  });
+
+  // regression: in-place "Re-run all jobs" with two required checks woke on the first one passing
+  it.each([false, true])(
+    "waits for every rerun required check, then wakes once (optional e2e pending: %s)",
+    (e2ePending) => {
+      const unit = (id: string, status: PullRequestCheck["status"]) =>
+        identified("Unit Tests", status, id);
+      const gate = (id: string) => identified("PR gate", "success", id);
+      const e2e = (status: PullRequestCheck["status"]) => ({ ...check("e2e", status) });
+      const settled = detail({
+        checks: [unit("u1", "success"), gate("g1"), e2e("success")],
+      });
+      const watching = evaluatePullRequestWatch(watch(), settled, noRemarks).next;
+      assert.deepEqual(watching.passedCheckIds, { "Unit Tests": "u1", "PR gate": "g1" });
+      // Unit Tests#2 started while PR gate still shows the superseded run.
+      const pending = e2ePending ? [e2e("pending")] : [];
+      const started = detail({
+        checks: [unit("u2", "pending"), gate("g1"), ...pending],
+        checksInProgress: true,
+      });
+      const first = evaluatePullRequestWatch(watching, started, noRemarks);
+      assert.deepEqual(first.changes, []);
+      // Unit Tests#2 passed; PR gate's job has yet to be created, so the suite still runs.
+      const halfway = detail({
+        checks: [unit("u2", "success"), gate("g1"), ...pending],
+        checksInProgress: true,
+      });
+      const second = evaluatePullRequestWatch(first.next, halfway, noRemarks);
+      assert.deepEqual(second.changes, []);
+      assert.isFalse(second.next.passed);
+      assert.isTrue(second.next.checksPending);
+      assert.deepEqual(second.next.passedCheckIds, { "Unit Tests": "u1", "PR gate": "g1" });
+      const done = detail({
+        checks: [unit("u2", "success"), gate("g2"), e2e("success")],
+      });
+      const woke = evaluatePullRequestWatch(second.next, done, noRemarks);
+      assert.deepEqual(woke.changes, [{ kind: "checks-passed", count: 2, required: true }]);
+      assert.deepEqual(woke.next.passedCheckIds, { "Unit Tests": "u2", "PR gate": "g2" });
+      assert.deepEqual(evaluatePullRequestWatch(woke.next, done, noRemarks).changes, []);
+      // "Re-run failed jobs" ran Unit Tests alone: the suite completing is the news.
+      const completed = detail({
+        checks: [unit("u2", "success"), gate("g1"), e2e("success")],
+      });
+      const partial = evaluatePullRequestWatch(second.next, completed, noRemarks);
+      assert.deepEqual(partial.changes, [{ kind: "checks-passed", count: 2, required: true }]);
+      assert.deepEqual(evaluatePullRequestWatch(partial.next, completed, noRemarks).changes, []);
+    },
+  );
+
+  it("learns a watch saved before gate identities from a quiet read without waking", () => {
+    const legacy = watch({ headSha: "aaaaaaaaaa", passed: true, passedChecks: ["PR gate"] });
+    const green = detail({ checks: [identified("PR gate", "success", "g1")] });
+    const backfilled = evaluatePullRequestWatch(legacy, green, noRemarks);
+    assert.deepEqual(backfilled.changes, []);
+    assert.deepEqual(backfilled.next.passedCheckIds, { "PR gate": "g1" });
+    const reran = detail({ checks: [identified("PR gate", "success", "g2")] });
+    assert.deepEqual(evaluatePullRequestWatch(backfilled.next, reran, noRemarks).changes, [
+      { kind: "checks-passed", count: 1, required: true },
+    ]);
+  });
+
+  it.each(["failure", "success"] as const)(
+    "never re-announces a gate a watch without identities saw hidden, once the rerun's prepare ends %s",
+    (prepare) => {
+      const legacy = watch({ headSha: "aaaaaaaaaa", passed: true, passedChecks: ["PR gate"] });
+      const hidden = detail({
+        checks: [hiddenGate("PR gate"), check("prepare", "pending")],
+        checksInProgress: true,
+        supersededGateIds: { "PR gate": "g1" },
+      });
+      const first = evaluatePullRequestWatch(legacy, hidden, noRemarks);
+      assert.deepEqual(first.changes, []);
+      assert.deepEqual(first.next.passedCheckIds, { "PR gate": "g1" });
+      // The rerun stopped before its own gate, so the superseded one is back.
+      const restored = detail({
+        checks: [identified("PR gate", "success", "g1"), check("prepare", prepare)],
+      });
+      const second = evaluatePullRequestWatch(first.next, restored, noRemarks);
+      assert.deepEqual(
+        second.changes.map((change) => change.kind),
+        prepare === "failure" ? ["checks-failed"] : [],
+      );
+      assert.isTrue(second.next.passed);
+      assert.deepEqual(evaluatePullRequestWatch(second.next, restored, noRemarks).changes, []);
+    },
+  );
+
+  it("discharges a re-watch's owed completion wake once, whatever its reads show", () => {
+    const gate = (id: string) => identified("PR gate", "success", id);
+    const ended = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [gate("g1")] }),
+      noRemarks,
+    ).next;
+    const rewatched = { ...ended, checksPending: true, completionOwed: true };
+    // CI finished before the first read, having rerun the gate.
+    const reran = evaluatePullRequestWatch(rewatched, detail({ checks: [gate("g2")] }), noRemarks);
+    assert.deepEqual(reran.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.isUndefined(reran.next.completionOwed);
+    // Only a label job ran, so the gate is the one already told.
+    const labelled = detail({ checks: [gate("g1"), check("labeler", "success")] });
+    const settled = evaluatePullRequestWatch(rewatched, labelled, noRemarks);
+    assert.deepEqual(settled.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.isUndefined(settled.next.completionOwed);
+    assert.deepEqual(evaluatePullRequestWatch(settled.next, labelled, noRemarks).changes, []);
+    // The first read lands in a gap between jobs, so the wake waits for one that can be trusted.
+    const gap = detail({
+      checks: [gate("g1"), check("prepare", "success")],
+      checksInProgress: true,
+    });
+    const waiting = evaluatePullRequestWatch(rewatched, gap, noRemarks);
+    assert.deepEqual(waiting.changes, []);
+    assert.isTrue(waiting.next.completionOwed);
+    assert.isTrue(waiting.next.checksPending);
+    const finished = evaluatePullRequestWatch(
+      waiting.next,
+      detail({ checks: [gate("g2"), check("prepare", "success")] }),
+      noRemarks,
+    );
+    assert.deepEqual(finished.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    const unrerun = evaluatePullRequestWatch(
+      waiting.next,
+      detail({ checks: [gate("g1"), check("prepare", "success")] }),
+      noRemarks,
+    );
+    assert.deepEqual(unrerun.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    // A fork's workflow found to await approval is news, owed wake or not.
+    const approval = { ...check("CI", "action-required"), url: run(1) };
+    const forked = evaluatePullRequestWatch(
+      rewatched,
+      detail({ checks: [gate("g1"), approval] }),
+      noRemarks,
+    );
+    assert.deepEqual(forked.changes, [{ kind: "checks-awaiting-approval", checks: [approval] }]);
+    assert.isTrue(forked.next.completionOwed);
+  });
+
+  it("keeps a re-watch's known failures and its no-checks deadline", () => {
+    const known = watch({
+      headSha: "aaaaaaaaaa",
+      passed: true,
+      passedChecks: ["PR gate"],
+      passedCheckIds: { "PR gate": "g1" },
+      failedChecks: ["lint"],
+      checksPending: true,
+      completionOwed: true,
+      checksAwaitedSince: STARTED,
+    });
+    const failing = detail({
+      checks: [identified("PR gate", "success", "g1"), check("lint", "failure")],
+    });
+    const quiet = evaluatePullRequestWatch(known, failing, noRemarks);
+    assert.deepEqual(quiet.changes, []);
+    assert.deepEqual(quiet.next.failedChecks, ["lint"]);
+    assert.isTrue(quiet.next.completionOwed);
+    // The deadline the last watch started still passes, on a read that shows no checks.
+    const empty = evaluate(
+      known,
+      detail({ checks: [] }),
+      noRemarks,
+      Date.parse(STARTED) + 20 * 60_000,
+    );
+    assert.deepEqual(empty.changes, [{ kind: "no-checks", minutes: 20 }]);
+    assert.isNull(empty.next.checksAwaitedSince);
+    assert.isFalse(empty.next.checksPending);
+  });
+
+  it("keeps owed checks through a synthetic workflow row giving way to its jobs", () => {
+    const required = { ...check("PR gate", "success"), required: true };
+    const first = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [required, check("Pull Request Checks", "pending")] }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(first.next.owedChecks, ["Pull Request Checks"]);
+    const churn = detail({ checks: [required, check("tests (1/10)", "pending")] });
+    const waiting = evaluatePullRequestWatch(first.next, churn, noRemarks);
+    assert.deepEqual(waiting.changes, []);
+    assert.deepEqual(waiting.next.owedChecks, ["Pull Request Checks"]);
+    const done = detail({ checks: [required, check("tests (1/10)", "success")] });
+    const finished = evaluatePullRequestWatch(waiting.next, done, noRemarks);
+    assert.deepEqual(finished.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(evaluatePullRequestWatch(finished.next, done, noRemarks).changes, []);
+  });
+
+  it("does not say the checks finished while a failed gate's suite still runs", () => {
+    const lint = { ...check("lint", "failure"), required: true };
+    const test = { ...check("test", "pending"), required: true };
+    const failed = evaluatePullRequestWatch(watch(), detail({ checks: [lint, test] }), noRemarks);
+    assert.deepEqual(failed.changes, [{ kind: "checks-failed", failed: [lint] }]);
+    assert.deepEqual(failed.next.owedChecks, ["lint"]);
+    const green = { ...test, status: "success" as const };
+    const gap = detail({ checks: [lint, green], checksInProgress: true });
+    const waiting = evaluatePullRequestWatch(failed.next, gap, noRemarks);
+    assert.deepEqual(waiting.changes, []);
+    assert.deepEqual(waiting.next.owedChecks, ["lint"]);
+    const done = detail({ checks: [lint, green] });
+    const finished = evaluatePullRequestWatch(waiting.next, done, noRemarks);
+    assert.deepEqual(finished.changes, [{ kind: "checks-finished", passed: 1, failing: [lint] }]);
+    assert.deepEqual(evaluatePullRequestWatch(finished.next, done, noRemarks).changes, []);
+  });
+
+  it("stays quiet when a masked check returns and wakes when a status context reruns", () => {
+    const job = (id: string) => identified("ci/check", "success", id);
+    const context = (id: string) => identified("ci/status", "success", id);
+    const green = detail({ checks: [job("CR_1"), context("SC_1")] });
+    const watching = evaluatePullRequestWatch(watch(), green, noRemarks).next;
+    assert.deepEqual(watching.passedCheckIds, { "ci/check": "CR_1", "ci/status": "SC_1" });
+    const hidden = detail({
+      checks: [hiddenGate("ci/check"), context("SC_1")],
+      checksInProgress: true,
+      supersededGateIds: { "ci/check": "CR_1" },
+    });
+    const masked = evaluatePullRequestWatch(watching, hidden, noRemarks);
+    assert.deepEqual(masked.changes, []);
+    assert.isFalse(masked.next.passed);
+    // The rerun ended without running the job again, so the superseded check is back.
+    const restored = evaluatePullRequestWatch(masked.next, green, noRemarks);
+    assert.deepEqual(restored.changes, []);
+    assert.isTrue(restored.next.passed);
+    const reran = evaluatePullRequestWatch(
+      restored.next,
+      detail({ checks: [job("CR_1"), context("SC_2")] }),
+      noRemarks,
+    );
+    assert.deepEqual(reran.changes, [{ kind: "checks-passed", count: 2, required: true }]);
+  });
+
+  it("waits for a complete check list before announcing a rerun", () => {
+    const gate = (id: string) => identified("PR gate", "success", id);
+    const watching = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [gate("g1")] }),
+      noRemarks,
+    ).next;
+    const truncated = detail({ checks: [gate("g2")], checksTruncated: true });
+    const unread = evaluatePullRequestWatch(watching, truncated, noRemarks);
+    assert.deepEqual(unread.changes, []);
+    assert.isTrue(unread.next.passed);
+    assert.deepEqual(unread.next.passedCheckIds, { "PR gate": "g1" });
+    const complete = detail({ checks: [gate("g2")] });
+    assert.deepEqual(evaluatePullRequestWatch(unread.next, complete, noRemarks).changes, [
+      { kind: "checks-passed", count: 1, required: true },
+    ]);
+  });
+
+  it("waits out a gap before the first read of a head's checks, and while a suite has none yet", () => {
+    const pushed = detail({
+      headSha: "bbbbbbbbbb",
+      checks: [check("secrets", "success"), check("prepare", "success")],
+    });
+    const gap = evaluatePullRequestWatch(
+      watch({ awaitingBaseline: "all", checksPending: true }),
+      { ...pushed, checksInProgress: true },
+      noRemarks,
+    );
+    assert.deepEqual(gap.changes, []);
+    // The read still baselined failures and approvals, so only the gate's answer is left owed.
+    assert.isUndefined(gap.next.awaitingBaseline);
+    assert.isTrue(gap.next.checksPending);
+    assert.isFalse(gap.next.passed);
+    const done = evaluatePullRequestWatch(gap.next, pushed, noRemarks);
+    assert.deepEqual(done.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.isUndefined(done.next.awaitingBaseline);
+    // A suite that has created no check run yet is running, so the no-checks clock keeps waiting.
+    const fresh = watch({ awaitingBaseline: "all" });
+    const first = evaluate(fresh, detail({ checks: [] }), noRemarks, 0);
+    const running = evaluate(
+      first.next,
+      detail({ checks: [], checksInProgress: true }),
+      noRemarks,
+      20 * 60_000,
+    );
+    assert.deepEqual(running.changes, []);
+    assert.isTrue(running.next.checksPending);
+    assert.deepEqual(
+      evaluate(running.next, detail({ checks: [] }), noRemarks, 40 * 60_000).changes,
+      [{ kind: "no-checks", minutes: 40 }],
+    );
+  });
+
+  it.each(["pending", "failure"] as const)(
+    "wakes when an external check recovers from %s on the same identity",
+    (status) => {
+      const app = (current: PullRequestCheck["status"]) => identified("app", current, "A1");
+      const watching = evaluatePullRequestWatch(
+        watch(),
+        detail({ checks: [app("success")] }),
+        noRemarks,
+      ).next;
+      const down = evaluatePullRequestWatch(watching, detail({ checks: [app(status)] }), noRemarks);
+      assert.deepEqual(
+        down.changes,
+        status === "failure" ? [{ kind: "checks-failed", failed: [app("failure")] }] : [],
+      );
+      assert.isFalse(down.next.passed);
+      assert.isUndefined(down.next.passedCheckIds);
+      const recovered = evaluatePullRequestWatch(
+        down.next,
+        detail({ checks: [app("success")] }),
+        noRemarks,
+      );
+      assert.deepEqual(recovered.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    },
+  );
+
+  // regression: a rerun that hid the gate for one read erased the wake the optional check owed
+  it("keeps an owed completion through a masked gate, until every check settles", () => {
+    const gate = identified("PR gate", "success", "g1");
+    const e2e = (status: PullRequestCheck["status"]) => check("e2e", status);
+    const early = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [gate, e2e("pending")] }),
+      noRemarks,
+    );
+    assert.deepEqual(early.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(early.next.owedChecks, ["e2e"]);
+    assert.isUndefined(early.next.completionOwed);
+    const masked = evaluatePullRequestWatch(
+      early.next,
+      detail({
+        checks: [hiddenGate("PR gate"), e2e("pending")],
+        checksInProgress: true,
+        supersededGateIds: { "PR gate": "g1" },
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(masked.changes, []);
+    assert.isFalse(masked.next.passed);
+    assert.isTrue(masked.next.completionOwed);
+    const done = detail({ checks: [gate, e2e("success")] });
+    const restored = evaluatePullRequestWatch(masked.next, done, noRemarks);
+    assert.deepEqual(restored.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.isUndefined(restored.next.completionOwed);
+    assert.deepEqual(evaluatePullRequestWatch(restored.next, done, noRemarks).changes, []);
+    // The gate returns while the optional check still runs, which finishes on the next read.
+    const back = evaluatePullRequestWatch(
+      masked.next,
+      detail({ checks: [gate, e2e("pending")] }),
+      noRemarks,
+    );
+    assert.deepEqual(back.changes, []);
+    assert.isTrue(back.next.completionOwed);
+    const settled = evaluatePullRequestWatch(back.next, done, noRemarks);
+    assert.deepEqual(settled.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(evaluatePullRequestWatch(settled.next, done, noRemarks).changes, []);
+  });
+
+  // regression: "Re-run all jobs" after a failed run announced the one required check that
+  // passed before its skipped sibling's job existed, then again once that sibling ran
+  it("waits for a skipped required check's rerun after a failed run, and wakes once", () => {
+    const unit = (id: string, status: PullRequestCheck["status"]) =>
+      identified("Unit Tests", status, id);
+    const gate = (id: string, status: PullRequestCheck["status"] = "skipped") =>
+      identified("PR gate", status, id);
+    const e2e = (status: PullRequestCheck["status"]) => check("e2e", status);
+    // The baseline hides the failure but records the skipped sibling's identity.
+    const failed = evaluatePullRequestWatch(
+      watch({ awaitingBaseline: "all" }),
+      detail({ checks: [unit("u1", "failure"), gate("g1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(failed.changes, []);
+    assert.deepEqual(failed.next.failedChecks, ["Unit Tests"]);
+    assert.deepEqual(failed.next.passedCheckIds, { "PR gate": "g1" });
+    // "Re-run all jobs": Unit Tests#2 passed, the suite is on e2e, and PR gate still shows the
+    // skipped run it must rerun.
+    const rerunning = detail({
+      checks: [unit("u2", "success"), gate("g1"), e2e("pending")],
+      checksInProgress: true,
+    });
+    const first = evaluatePullRequestWatch(failed.next, rerunning, noRemarks);
+    const second = evaluatePullRequestWatch(first.next, rerunning, noRemarks);
+    assert.deepEqual(first.changes, []);
+    assert.deepEqual(second.changes, []);
+    assert.isFalse(second.next.passed);
+    assert.isTrue(second.next.checksPending);
+    const done = detail({
+      checks: [unit("u2", "success"), gate("g2", "success"), e2e("success")],
+    });
+    const woke = evaluatePullRequestWatch(second.next, done, noRemarks);
+    assert.deepEqual(woke.changes, [{ kind: "checks-passed", count: 2, required: true }]);
+    assert.deepEqual(woke.next.passedCheckIds, { "Unit Tests": "u2", "PR gate": "g2" });
+    assert.deepEqual(evaluatePullRequestWatch(woke.next, done, noRemarks).changes, []);
+    // A first run's required checks passing while an optional one still runs is news at once.
+    const firstRun = evaluatePullRequestWatch(
+      watch({ headSha: HEAD, checksPending: true }),
+      detail({
+        headSha: HEAD,
+        checks: [unit("u1", "success"), gate("g1", "success"), e2e("pending")],
+        checksInProgress: true,
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(firstRun.changes, [{ kind: "checks-passed", count: 2, required: true }]);
+    assert.deepEqual(firstRun.next.owedChecks, ["e2e"]);
+  });
+
+  // regression: a synthetic workflow row counted as a pending job, so the gap before the gate's
+  // job existed announced the one required check already green
+  it("waits out the gap a synthetic workflow row leaves before the gate registers", () => {
+    const unit = identified("Unit Tests", "success", "u1");
+    const workflow = { ...check("CI", "pending"), synthetic: true };
+    const first = evaluatePullRequestWatch(
+      watch({ headSha: "aaaaaaaaaa" }),
+      detail({ checks: [unit, workflow], checksInProgress: true }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, []);
+    assert.isFalse(first.next.passed);
+    assert.isTrue(first.next.checksPending);
+    const pending = evaluatePullRequestWatch(
+      first.next,
+      detail({ checks: [unit, identified("PR gate", "pending", "g1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(pending.changes, []);
+    const green = detail({ checks: [unit, identified("PR gate", "success", "g1")] });
+    const woke = evaluatePullRequestWatch(pending.next, green, noRemarks);
+    assert.deepEqual(woke.changes, [{ kind: "checks-passed", count: 2, required: true }]);
+    assert.deepEqual(evaluatePullRequestWatch(woke.next, green, noRemarks).changes, []);
+  });
+
+  // regression: a truncated read dropped the pending answer and the failure it could not show
+  it("keeps a known failure and the pending answer through a truncated read", () => {
+    const known = watch({ headSha: "aaaaaaaaaa", failedChecks: ["lint"], checksPending: true });
+    const unread = evaluatePullRequestWatch(
+      known,
+      detail({ checks: [check("test", "success")], checksTruncated: true }),
+      noRemarks,
+    );
+    assert.deepEqual(unread.changes, []);
+    assert.deepEqual(unread.next.failedChecks, ["lint"]);
+    assert.isTrue(unread.next.checksPending);
+    const complete = detail({ checks: [check("test", "success"), check("lint", "failure")] });
+    const read = evaluatePullRequestWatch(unread.next, complete, noRemarks);
+    assert.deepEqual(read.changes, []);
+    assert.deepEqual(read.next.failedChecks, ["lint"]);
+  });
+
+  // regression: a watch saved before gate identities learned only the check a read hid, so a
+  // rerun that masked one of two required checks took the other's return for news
+  it("learns every gate identity a watch saved before them was told, and still hears a new check", () => {
+    const legacy = watch({ headSha: "aaaaaaaaaa", passed: true, passedChecks: ["gate", "status"] });
+    const masked = detail({
+      checks: [hiddenGate("gate"), identified("status", "success", "s1")],
+      checksInProgress: true,
+      supersededGateIds: { gate: "g1" },
+    });
+    const first = evaluatePullRequestWatch(legacy, masked, noRemarks);
+    assert.deepEqual(first.changes, []);
+    assert.deepEqual(first.next.passedCheckIds, { gate: "g1", status: "s1" });
+    const restored = detail({
+      checks: [identified("gate", "success", "g1"), identified("status", "success", "s1")],
+    });
+    const second = evaluatePullRequestWatch(first.next, restored, noRemarks);
+    assert.deepEqual(second.changes, []);
+    assert.isTrue(second.next.passed);
+    // A required check the watch was never told is news, whatever it was told of the others.
+    const grown = detail({
+      checks: [
+        identified("gate", "success", "g1"),
+        identified("status", "success", "s1"),
+        identified("extra", "success", "e1"),
+      ],
+    });
+    const grew = evaluatePullRequestWatch(second.next, grown, noRemarks);
+    assert.deepEqual(grew.changes, [{ kind: "checks-passed", count: 3, required: true }]);
+    // It is news on the legacy watch's first read too, which knows only the names it was told.
+    const firstGrew = evaluatePullRequestWatch(legacy, grown, noRemarks);
+    assert.deepEqual(firstGrew.changes, [{ kind: "checks-passed", count: 3, required: true }]);
+    assert.deepEqual(evaluatePullRequestWatch(firstGrew.next, grown, noRemarks).changes, []);
+  });
+
+  // regression: a first watch started while checks ran owed no wake, and `checks-reopen`
+  // before its first read left it neither pending nor owed
+  it.each(["success", "failure"] as const)(
+    "a watch reopened before its first read wakes on a %s read",
+    (status) => {
+      const read = detail({ checks: [identified("PR gate", status, "g1")] });
+      const fresh = watch({ awaitingBaseline: "all", completionOwed: true });
+      const first = evaluatePullRequestWatch(fresh, read, noRemarks);
+      assert.deepEqual(
+        first.changes,
+        status === "success"
+          ? [{ kind: "checks-passed", count: 1, required: true }]
+          : [{ kind: "checks-failed", failed: [identified("PR gate", "failure", "g1")] }],
+      );
+      assert.isUndefined(first.next.completionOwed);
+      assert.isUndefined(first.next.awaitingBaseline);
+      assert.deepEqual(evaluatePullRequestWatch(first.next, read, noRemarks).changes, []);
+    },
+  );
+
+  // regression: with no required checks, a re-posted advisory identity woke a settled watch
+  it("with no required checks, a rerun wakes only a watch that expects one", () => {
+    const build = (id: string) => ({ ...check("build", "success"), observationId: id });
+    const told = evaluatePullRequestWatch(watch(), detail({ checks: [build("b1")] }), noRemarks);
+    assert.deepEqual(told.changes, [{ kind: "checks-passed", count: 1, required: false }]);
+    assert.deepEqual(told.next.passedCheckIds, { build: "b1" });
+    // A re-watch with no answer yet, as one started after the checks settled, expects a rerun.
+    const rewatched = { ...told.next, checksPending: undefined };
+    const reran = evaluatePullRequestWatch(rewatched, detail({ checks: [build("b2")] }), noRemarks);
+    assert.deepEqual(reran.changes, [{ kind: "checks-passed", count: 1, required: false }]);
+    assert.deepEqual(reran.next.passedCheckIds, { build: "b2" });
+    // A settled watch ignores advisory churn, a new name and a re-posted identity alike.
+    const quiet = { ...told.next, checksPending: false };
+    const churn = evaluatePullRequestWatch(
+      quiet,
+      detail({ checks: [build("b1"), check("advisory", "success")] }),
+      noRemarks,
+    );
+    assert.deepEqual(churn.changes, []);
+    const reposted = evaluatePullRequestWatch(quiet, detail({ checks: [build("b2")] }), noRemarks);
+    assert.deepEqual(reposted.changes, []);
+    assert.deepEqual(reposted.next.passedCheckIds, { build: "b2" });
+  });
+
+  // regression: a queued workflow's synthetic row counted as its job, which cleared the
+  // no-checks clock before any job existed
+  it("keeps the no-checks clock through a queued workflow's synthetic row", () => {
+    const started = Date.parse(STARTED);
+    const queued = detail({
+      checks: [{ ...check("CI", "pending"), synthetic: true }],
+      checksInProgress: true,
+    });
+    const first = evaluate(watch({ awaitingBaseline: "all" }), queued, noRemarks, started);
+    assert.deepEqual(first.changes, []);
+    assert.isTrue(first.next.checksPending);
+    assert.isNotNull(first.next.checksAwaitedSince);
+    // Cancelled before creating a job, the run leaves no check, and the clock runs out.
+    const cancelled = evaluate(
+      first.next,
+      detail({ checks: [] }),
+      noRemarks,
+      started + 16 * 60_000,
+    );
+    assert.deepEqual(cancelled.changes, [{ kind: "no-checks", minutes: 16 }]);
+    assert.isNull(cancelled.next.checksAwaitedSince);
+    assert.isFalse(cancelled.next.checksPending);
+  });
+
+  // regression: a baseline kept through a gap between jobs hid a check that came to await
+  // approval on the read after it
+  it("baselines approvals through a gap, so a later one is news", () => {
+    const unit = identified("Unit Tests", "success", "u1");
+    const gap = evaluatePullRequestWatch(
+      watch({ awaitingBaseline: "all" }),
+      detail({ checks: [unit], checksInProgress: true }),
+      noRemarks,
+    );
+    assert.deepEqual(gap.changes, []);
+    assert.isUndefined(gap.next.awaitingBaseline);
+    assert.isTrue(gap.next.checksPending);
+    const deploy = { ...check("deploy", "action-required"), url: run(1) };
+    const held = evaluatePullRequestWatch(gap.next, detail({ checks: [unit, deploy] }), noRemarks);
+    assert.deepEqual(held.changes, [{ kind: "checks-awaiting-approval", checks: [deploy] }]);
+    assert.deepEqual(
+      evaluatePullRequestWatch(held.next, detail({ checks: [unit, deploy] }), noRemarks).changes,
+      [],
+    );
+    const lint = { ...check("lint", "failure"), required: true };
+    const failed = evaluatePullRequestWatch(gap.next, detail({ checks: [unit, lint] }), noRemarks);
+    assert.deepEqual(failed.changes, [{ kind: "checks-failed", failed: [lint] }]);
+  });
+
+  // regression: a check named after an object property was never recorded, so it re-woke
+  it.each(["__proto__", "toString"])(
+    "records a required check named %s without re-waking",
+    (name) => {
+      const green = detail({ checks: [identified(name, "success", "id-1")] });
+      const first = evaluatePullRequestWatch(watch(), green, noRemarks);
+      assert.deepEqual(first.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+      assert.deepEqual(Object.entries(first.next.passedCheckIds ?? {}), [[name, "id-1"]]);
+      const second = evaluatePullRequestWatch(first.next, green, noRemarks);
+      assert.deepEqual(second.changes, []);
+      assert.deepEqual(Object.entries(second.next.passedCheckIds ?? {}), [[name, "id-1"]]);
+    },
+  );
+
+  // regression: a renamed required check was taken for a new one while it kept its identity
+  it("does not take a renamed required check for a new one while its identity is known", () => {
+    const first = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [identified("test", "success", "run-1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    const renamed = detail({ checks: [identified("CI / test", "success", "run-1")] });
+    const second = evaluatePullRequestWatch(first.next, renamed, noRemarks);
+    assert.deepEqual(second.changes, []);
+    assert.deepEqual(second.next.passedCheckIds, { test: "run-1", "CI / test": "run-1" });
+    const back = evaluatePullRequestWatch(
+      second.next,
+      detail({ checks: [identified("test", "success", "run-1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(back.changes, []);
+  });
+
+  // regression: a pending re-watch whose first read masked the gate, then saw the rerun finish a
+  // non-gating job only, never got the completion it owed
+  it("discharges a pending re-watch's completion once its masked gate returns", () => {
+    const rewatched = watch({
+      headSha: "aaaaaaaaaa",
+      passedCheckIds: { "PR gate": "g1" },
+      checksPending: true,
+      completionOwed: true,
+    });
+    const masked = detail({
+      checks: [hiddenGate("PR gate"), check("labeler", "pending")],
+      checksInProgress: true,
+      supersededGateIds: { "PR gate": "g1" },
+    });
+    const first = evaluatePullRequestWatch(rewatched, masked, noRemarks);
+    assert.deepEqual(first.changes, []);
+    assert.isFalse(first.next.passed);
+    assert.isTrue(first.next.completionOwed);
+    // The rerun only ran a non-gating job, so the gate is the one already told.
+    const settled = detail({
+      checks: [identified("PR gate", "success", "g1"), check("labeler", "success")],
+    });
+    const second = evaluatePullRequestWatch(first.next, settled, noRemarks);
+    assert.deepEqual(second.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.isUndefined(second.next.completionOwed);
+    assert.deepEqual(evaluatePullRequestWatch(second.next, settled, noRemarks).changes, []);
+  });
+
+  // regression: a failure GitHub's rollup reported past the 1,000-check read limit read as a
+  // cut-short list of passing checks, so the watch kept waiting and never woke
+  it("wakes on a failure the rollup reports beyond the read limit, then again once it clears", () => {
+    const running = detail({
+      headSha: HEAD,
+      checks: jobs("pending", 1_200),
+      checksTruncated: true,
+      checksInProgress: true,
+    });
+    const first = evaluatePullRequestWatch(watch(), running, noRemarks);
+    assert.deepEqual(first.changes, []);
+    assert.isTrue(first.next.checksPending);
+    const beyond = {
+      name: "Checks beyond read limit",
+      status: "failure" as const,
+      description: "GitHub reported a failing check beyond the first 1,000 check contexts.",
+      url: null,
+    };
+    const failing = detail({
+      headSha: HEAD,
+      checks: [...jobs("success", 1_000), beyond],
+      checksTruncated: true,
+    });
+    const failed = evaluatePullRequestWatch(first.next, failing, noRemarks);
+    assert.deepEqual(failed.changes, [{ kind: "checks-failed", failed: [beyond] }]);
+    assert.isFalse(failed.next.checksPending);
+    assert.deepEqual(failed.next.failedChecks, [beyond.name]);
+    assert.deepEqual(evaluatePullRequestWatch(failed.next, failing, noRemarks).changes, []);
+    const cleared = detail({ headSha: HEAD, checks: jobs("success", 1_200) });
+    const passed = evaluatePullRequestWatch(failed.next, cleared, noRemarks);
+    assert.deepEqual(passed.changes, [{ kind: "checks-passed", count: 1_200, required: false }]);
+    assert.deepEqual(evaluatePullRequestWatch(passed.next, cleared, noRemarks).changes, []);
+  });
+
+  // regression: a queued workflow's synthetic row with no suite of its own let the no-checks
+  // clock run out at minute 16, though the workflow had yet to create a job
+  it("keeps waiting on a queued workflow's synthetic row alone, until the run is cancelled", () => {
+    const started = Date.parse(STARTED);
+    const queued = detail({ checks: [{ ...check("CI", "pending"), synthetic: true }] });
+    const first = evaluate(watch({ awaitingBaseline: "all" }), queued, noRemarks, started);
+    assert.deepEqual(first.changes, []);
+    assert.isTrue(first.next.checksPending);
+    assert.isNotNull(first.next.checksAwaitedSince);
+    const waiting = evaluate(first.next, queued, noRemarks, started + 16 * 60_000);
+    assert.deepEqual(waiting.changes, []);
+    assert.isTrue(waiting.next.checksPending);
+    assert.isNotNull(waiting.next.checksAwaitedSince);
+    // Cancelled before creating a job, the run leaves no check, and the clock runs out.
+    const cancelled = evaluate(
+      waiting.next,
+      detail({ checks: [] }),
+      noRemarks,
+      started + 17 * 60_000,
+    );
+    assert.deepEqual(cancelled.changes, [{ kind: "no-checks", minutes: 17 }]);
+    assert.isNull(cancelled.next.checksAwaitedSince);
+    assert.isFalse(cancelled.next.checksPending);
+  });
+
+  // regression: a required gate's rerun announcement dropped the failed optional check the
+  // watch owed, so its recovery never woke the thread
+  it("keeps owing a failed optional check through its gate's rerun, until it recovers", () => {
+    const gate = (id: string) => identified("g", "success", id);
+    const e2e = (status: PullRequestCheck["status"]) => check("e2e", status);
+    const first = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [gate("g1"), e2e("pending")] }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(first.next.owedChecks, ["e2e"]);
+    const failed = evaluatePullRequestWatch(
+      first.next,
+      detail({ checks: [gate("g1"), e2e("failure")] }),
+      noRemarks,
+    );
+    assert.deepEqual(failed.changes, [{ kind: "checks-failed", failed: [e2e("failure")] }]);
+    assert.deepEqual(failed.next.owedChecks, ["e2e"]);
+    const reran = evaluatePullRequestWatch(
+      failed.next,
+      detail({ checks: [gate("g2"), e2e("failure")] }),
+      noRemarks,
+    );
+    assert.deepEqual(reran.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(reran.next.owedChecks, ["e2e"]);
+    const recovered = detail({ checks: [gate("g2"), e2e("success")] });
+    const settled = evaluatePullRequestWatch(reran.next, recovered, noRemarks);
+    assert.deepEqual(settled.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(settled.next.owedChecks, []);
+    assert.deepEqual(evaluatePullRequestWatch(settled.next, recovered, noRemarks).changes, []);
+  });
+
+  // regression: an unread read after a reopen answered that checks were not pending, so the
+  // complete read's rerun was advisory churn to a watch that expected none
+  it("keeps a reopened watch's answer open through an unread read, so the rerun still wakes", () => {
+    const build = (id: string) => ({ ...check("build", "success"), observationId: id });
+    const placeholder = { ...check("Workflow approval status", "pending"), placeholder: true };
+    const told = evaluatePullRequestWatch(
+      watch({ headSha: HEAD }),
+      detail({ headSha: HEAD, checks: [build("B1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(told.changes, [{ kind: "checks-passed", count: 1, required: false }]);
+    assert.isFalse(told.next.checksPending);
+    // Marked ready for review before the next read, so the answer is gone and a rerun is due.
+    const reopened = { ...told.next, checksPending: undefined };
+    const unread = evaluatePullRequestWatch(
+      reopened,
+      detail({ headSha: HEAD, checks: [build("B2"), placeholder] }),
+      noRemarks,
+    );
+    assert.deepEqual(unread.changes, []);
+    assert.isUndefined(unread.next.checksPending);
+    const complete = detail({ headSha: HEAD, checks: [build("B2")] });
+    assert.deepEqual(evaluatePullRequestWatch(unread.next, complete, noRemarks).changes, [
+      { kind: "checks-passed", count: 1, required: false },
+    ]);
+  });
+
+  // regression: a rerun's execution acknowledged under one display name was announced again
+  // once the check was renamed back, since that name still held the superseded identity
+  it("announces a rerun once, whatever display name its execution later takes", () => {
+    const build = (name: string, id: string) => identified(name, "success", id);
+    const first = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [build("build", "B1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    const renamed = evaluatePullRequestWatch(
+      first.next,
+      detail({ checks: [build("CI / build", "B1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(renamed.changes, []);
+    const reran = evaluatePullRequestWatch(
+      renamed.next,
+      detail({ checks: [build("CI / build", "B2")] }),
+      noRemarks,
+    );
+    assert.deepEqual(reran.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    const back = detail({ checks: [build("build", "B2")] });
+    assert.deepEqual(evaluatePullRequestWatch(reran.next, back, noRemarks).changes, []);
+    assert.deepEqual(evaluatePullRequestWatch(reran.next, back, noRemarks).next.passedCheckIds, {
+      build: "B2",
+      "CI / build": "B2",
+    });
+  });
+
+  // regression: a fast rerun that failed again under a new identity was taken for the failure
+  // the watch already knew, by name
+  it("wakes on a rerun that fails again under a new identity", () => {
+    const build = (id: string) => identified("build", "failure", id);
+    const first = evaluatePullRequestWatch(
+      watch({ headSha: HEAD, checksPending: true }),
+      detail({ headSha: HEAD, checks: [build("B1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [build("B1")] }]);
+    assert.deepEqual(first.next.failedCheckIds, { build: "B1" });
+    const again = evaluatePullRequestWatch(
+      first.next,
+      detail({ headSha: HEAD, checks: [build("B2")] }),
+      noRemarks,
+    );
+    assert.deepEqual(again.changes, [{ kind: "checks-failed", failed: [build("B2")] }]);
+    assert.deepEqual(again.next.failedCheckIds, { build: "B2" });
+    const same = detail({ headSha: HEAD, checks: [build("B2")] });
+    assert.deepEqual(evaluatePullRequestWatch(again.next, same, noRemarks).changes, []);
+  });
+
+  // regression: a failing check whose display name moved between workflows was woken twice,
+  // though the execution was the one the watch already knew
+  it("stays quiet when a known failure is renamed across workflows", () => {
+    const failing = (name: string) => identified(name, "failure", "B1");
+    const first = evaluatePullRequestWatch(
+      watch({ headSha: HEAD, checksPending: true }),
+      detail({ headSha: HEAD, checks: [failing("CI / build")] }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [failing("CI / build")] }]);
+    assert.deepEqual(first.next.failedCheckIds, { "CI / build": "B1" });
+    const renamed = evaluatePullRequestWatch(
+      first.next,
+      detail({ headSha: HEAD, checks: [failing("build")] }),
+      noRemarks,
+    );
+    assert.deepEqual(renamed.changes, []);
+    assert.deepEqual(renamed.next.failedCheckIds, { build: "B1" });
+    assert.deepEqual(renamed.next.failedChecks, ["build"]);
+  });
+
+  it("wakes on recovery after a fresh watch announces a truncated failure beyond the read limit", () => {
+    const pending = evaluatePullRequestWatch(
+      watch({ awaitingBaseline: "all" }),
+      detail({
+        headSha: HEAD,
+        checks: [check("job 1", "success")],
+        checksTruncated: true,
+        checksInProgress: true,
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(pending.changes, []);
+    assert.isTrue(pending.next.checksPending);
+    assert.equal(pending.next.awaitingBaseline, "checks");
+
+    const beyond = {
+      name: "Checks beyond read limit",
+      status: "failure" as const,
+      description: "GitHub reported a failing check beyond the first 1,000 check contexts.",
+      url: null,
+    };
+    const failed = evaluatePullRequestWatch(
+      pending.next,
+      detail({
+        headSha: HEAD,
+        checks: [beyond, check("job 1", "success")],
+        checksTruncated: true,
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(failed.changes, [{ kind: "checks-failed", failed: [beyond] }]);
+    assert.isFalse(failed.next.checksPending);
+    assert.isTrue(failed.next.completionOwed);
+
+    const recovered = evaluatePullRequestWatch(
+      failed.next,
+      detail({ headSha: HEAD, checks: [check("job 1", "success")] }),
+      noRemarks,
+    );
+    assert.deepEqual(recovered.changes, [{ kind: "checks-passed", count: 1, required: false }]);
+    assert.isUndefined(recovered.next.completionOwed);
+  });
+
+  it("keeps an owed optional failure across a display-name change during a required rerun", () => {
+    const gate = (id: string) => ({
+      ...check("PR gate", "success"),
+      required: true,
+      observationId: id,
+    });
+    const first = evaluatePullRequestWatch(
+      watch(),
+      detail({
+        headSha: HEAD,
+        checks: [gate("G1"), { ...check("e2e", "pending"), observationId: "E1" }],
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(first.next.owedChecks, ["e2e"]);
+
+    const e2eFailed = evaluatePullRequestWatch(
+      first.next,
+      detail({
+        headSha: HEAD,
+        checks: [gate("G1"), { ...check("e2e", "failure"), observationId: "E1" }],
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(e2eFailed.next.owedChecks, ["e2e"]);
+    assert.deepEqual(e2eFailed.next.failedCheckIds, { e2e: "E1" });
+
+    // Gate reruns while the owed failure shifts display name from `e2e` to `CI / e2e`.
+    const gateReran = evaluatePullRequestWatch(
+      e2eFailed.next,
+      detail({
+        headSha: HEAD,
+        checks: [gate("G2"), { ...check("CI / e2e", "failure"), observationId: "E1" }],
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(gateReran.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(gateReran.next.owedChecks, ["CI / e2e"]);
+
+    const recovered = evaluatePullRequestWatch(
+      gateReran.next,
+      detail({
+        headSha: HEAD,
+        checks: [gate("G2"), { ...check("CI / e2e", "success"), observationId: "E2" }],
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(recovered.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+  });
+
+  it("does not repeat checks-passed when a masked required check returns under a new display name", () => {
+    const first = evaluatePullRequestWatch(
+      watch(),
+      detail({
+        headSha: HEAD,
+        checks: [{ ...check("test", "success"), required: true, observationId: "T1" }],
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+
+    const masked = evaluatePullRequestWatch(
+      first.next,
+      detail({
+        headSha: HEAD,
+        checks: [{ ...check("test", "pending"), required: true, url: null }],
+        checksInProgress: true,
+        supersededGateIds: { test: "T1" },
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(masked.changes, []);
+    assert.isFalse(masked.next.passed);
+
+    const restoredRenamed = evaluatePullRequestWatch(
+      masked.next,
+      detail({
+        headSha: HEAD,
+        checks: [{ ...check("CI / test", "success"), required: true, observationId: "T1" }],
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(restoredRenamed.changes, []);
+    assert.isTrue(restoredRenamed.next.passed);
   });
 });
 

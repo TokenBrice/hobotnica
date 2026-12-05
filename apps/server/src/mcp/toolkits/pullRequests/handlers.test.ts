@@ -163,7 +163,10 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   options: HarnessOptions = {},
 ) {
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
-  const thread = options.thread === undefined ? makeThread([]) : options.thread;
+  // The thread as the engine reads it now, so a test can land a new snapshot mid-action.
+  const thread = yield* Ref.make<PullRequestTestThread | null>(
+    options.thread === undefined ? makeThread([]) : options.thread,
+  );
   const project = options.project === undefined ? makeProject() : options.project;
   const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) =>
     Effect.gen(function* () {
@@ -184,7 +187,11 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       getThreadShell: (id) =>
-        Effect.succeed(id === thread?.id ? v2PullRequestThread(thread) : null),
+        Ref.get(thread).pipe(
+          Effect.map((current) =>
+            current !== null && id === current.id ? v2PullRequestThread(current) : null,
+          ),
+        ),
       dispatch,
     }),
     Layer.mock(PullRequestService.PullRequestService)({
@@ -222,7 +229,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
       Effect.provide(layerDependencies),
     );
-  return { commands, call, layerDependencies };
+  return { commands, call, layerDependencies, thread };
 });
 
 describe("pull request toolkit handlers", () => {
@@ -1384,11 +1391,201 @@ describe("source control tools", () => {
           return yield* Ref.get(harness.commands);
         });
       expect(yield* rerun(false, true)).toMatchObject([
-        { type: "thread.pull-request-watch.checks-reopen", threadId: THREAD_ID },
+        {
+          type: "thread.pull-request-watch.checks-reopen",
+          threadId: THREAD_ID,
+          pullRequest: { host: "github.com", repository: "t3tools/t3code", number: 42 },
+        },
       ]);
       // Nothing re-ran, or the watch has no answer to clear.
       expect(yield* rerun(false, false)).toEqual([]);
       expect(yield* rerun(undefined, true)).toEqual([]);
+    }),
+  );
+
+  // regression: #2553 `gh pr ready` reran the workflow on the same head while the watch kept
+  // its finished-checks answer, so the next read was never due
+  it.effect.each([
+    [{ ready: true }, "ready"],
+    [{ updateBranch: true }, "update-branch"],
+    [{ state: "open" }, "reopen"],
+  ] as const)(
+    "reopens a watched pull request's checks after pull_request_update(%j)",
+    ([input, action]) =>
+      Effect.gen(function* () {
+        const watch = {
+          startedAt: "2026-08-20T00:00:00.000Z",
+          headSha: "abc123",
+          failedChecks: [],
+          passed: true,
+          passedChecks: ["test"],
+          remarksThrough: "2026-08-20T00:00:00.000Z",
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+          checksPending: false,
+        };
+        const actions: Array<string> = [];
+        const harness = yield* makeHarness({
+          thread: { ...branchThread, pullRequests: [makeLink(42, { watch })] },
+          pullRequests: {
+            runAction: (input) => Effect.sync(() => void actions.push(input.action)),
+            summary: () => Effect.succeed({ state: "open" } as never),
+          },
+        });
+        yield* harness.call("pull_request_update", input);
+        expect(actions).toEqual([action]);
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          {
+            type: "thread.pull-request-watch.checks-reopen",
+            threadId: THREAD_ID,
+            pullRequest: { host: "github.com", repository: "t3tools/t3code", number: 42 },
+          },
+        ]);
+      }),
+  );
+
+  it.effect.each([
+    [{ ready: false }, "draft"],
+    [{ state: "closed" }, "close"],
+  ] as const)(
+    "does not reopen checks after pull_request_update(%j), which starts none",
+    ([input, action]) =>
+      Effect.gen(function* () {
+        const watch = {
+          startedAt: "2026-08-20T00:00:00.000Z",
+          headSha: "abc123",
+          failedChecks: [],
+          passed: true,
+          passedChecks: ["test"],
+          remarksThrough: "2026-08-20T00:00:00.000Z",
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+          checksPending: false,
+        };
+        const actions: Array<string> = [];
+        const harness = yield* makeHarness({
+          thread: { ...branchThread, pullRequests: [makeLink(42, { watch })] },
+          pullRequests: {
+            runAction: (run) =>
+              Effect.sync(() => void actions.push(run.action)).pipe(
+                Effect.as({ state: "closed" } as never),
+              ),
+            summary: () => Effect.succeed({ state: "closed" } as never),
+          },
+        });
+        yield* harness.call("pull_request_update", input);
+        expect(actions).toEqual([action]);
+        expect(
+          (yield* Ref.get(harness.commands)).filter(
+            (command) => command.type === "thread.pull-request-watch.checks-reopen",
+          ),
+        ).toEqual([]);
+      }),
+  );
+
+  it.effect("does not reopen checks when the host action that would run them fails", () =>
+    Effect.gen(function* () {
+      const watch = {
+        startedAt: "2026-08-20T00:00:00.000Z",
+        headSha: "abc123",
+        failedChecks: [],
+        passed: true,
+        passedChecks: ["test"],
+        remarksThrough: "2026-08-20T00:00:00.000Z",
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+        checksPending: false,
+      };
+      const actions: Array<string> = [];
+      const harness = yield* makeHarness({
+        thread: { ...branchThread, pullRequests: [makeLink(42, { watch })] },
+        pullRequests: {
+          runAction: (run) =>
+            Effect.gen(function* () {
+              yield* Effect.sync(() => void actions.push(run.action));
+              if (run.action === "ready") {
+                return yield* new PullRequestOperationError({
+                  operation: "runAction",
+                  detail: "Refused",
+                });
+              }
+              return undefined;
+            }),
+        },
+      });
+      yield* harness
+        .call("pull_request_update", { updateBranch: true, ready: true })
+        .pipe(Effect.flip);
+      // The branch update ran before the refused action, so its checks are still reopened.
+      expect(actions).toEqual(["update-branch", "ready"]);
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request-watch.checks-reopen", pullRequest: { number: 42 } },
+      ]);
+      yield* Ref.set(harness.commands, []);
+      yield* harness.call("pull_request_update", { ready: true }).pipe(Effect.flip);
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
+  // regression: the shell read before the action decided whether to reopen, so an answer a read
+  // recorded while the action ran was never cleared, and the key was sent unnormalized
+  it.effect("reopens checks from the thread as it reads after the action, not from before it", () =>
+    Effect.gen(function* () {
+      const watch = {
+        startedAt: "2026-08-20T00:00:00.000Z",
+        headSha: "abc123",
+        failedChecks: [],
+        passed: true,
+        passedChecks: ["test"],
+        remarksThrough: "2026-08-20T00:00:00.000Z",
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+        checksPending: undefined as boolean | undefined,
+      };
+      const actions: Array<string> = [];
+      let settleAnswer: Effect.Effect<void> = Effect.void;
+      const harness = yield* makeHarness({
+        thread: { ...branchThread, pullRequests: [makeLink(42, { watch })] },
+        pullRequests: {
+          runAction: (run) =>
+            Effect.gen(function* () {
+              actions.push(run.action);
+              yield* settleAnswer;
+              return undefined;
+            }),
+          summary: () => Effect.succeed({ state: "open" } as never),
+        },
+      });
+      // A read of the watch lands during the action: the engine now serves a new snapshot with
+      // the answer settled, while the shell read before the action keeps the watch it saw.
+      settleAnswer = Ref.update(harness.thread, (current) =>
+        current === null
+          ? null
+          : {
+              ...current,
+              pullRequests: current.pullRequests.map((link) =>
+                link.watch === undefined
+                  ? link
+                  : { ...link, watch: { ...link.watch, checksPending: false } },
+              ),
+            },
+      );
+      yield* harness.call("pull_request_update", {
+        ready: true,
+        url: "https://GitHub.com/T3Tools/T3Code/pull/42",
+      });
+      expect(actions).toEqual(["ready"]);
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        {
+          type: "thread.pull-request-watch.checks-reopen",
+          threadId: THREAD_ID,
+          pullRequest: { host: "github.com", repository: "t3tools/t3code", number: 42 },
+        },
+      ]);
     }),
   );
 

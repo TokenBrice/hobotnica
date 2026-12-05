@@ -131,6 +131,14 @@
                       "failedChecks": [],
                       "passed": true,
                       "passedChecks": ["typecheck", "unit-tests"],
+                      "passedCheckIds": {
+                        "typecheck": "CR_kwDOExampleA1",
+                        "unit-tests": "CR_kwDOExampleA2"
+                      },
+                      "failedCheckIds": {
+                        "lint": "CR_lint_1"
+                      },
+                      "completionOwed": true,
                       "remarksThrough": "2026-06-20T12:01:00.000Z",
                       "remarkIds": ["remark-1"],
                       "conflicting": false,
@@ -238,6 +246,14 @@
                     "failedChecks": [],
                     "passed": true,
                     "passedChecks": ["typecheck", "unit-tests"],
+                    "passedCheckIds": {
+                      "typecheck": "CR_kwDOExampleA1",
+                      "unit-tests": "CR_kwDOExampleA2"
+                    },
+                    "failedCheckIds": {
+                      "lint": "CR_lint_1"
+                    },
+                    "completionOwed": true,
                     "remarksThrough": "2026-06-20T12:01:00.000Z",
                     "remarkIds": ["remark-1"],
                     "conflicting": false,
@@ -438,6 +454,14 @@
                   "failedChecks": [],
                   "passed": true,
                   "passedChecks": ["typecheck", "unit-tests"],
+                  "passedCheckIds": {
+                    "typecheck": "CR_kwDOExampleA1",
+                    "unit-tests": "CR_kwDOExampleA2"
+                  },
+                  "failedCheckIds": {
+                    "lint": "CR_lint_1"
+                  },
+                  "completionOwed": true,
                   "remarksThrough": "2026-06-20T12:01:00.000Z",
                   "remarkIds": ["remark-1"],
                   "conflicting": false,
@@ -864,6 +888,14 @@
               "failedChecks": [],
               "passed": true,
               "passedChecks": ["typecheck", "unit-tests"],
+              "passedCheckIds": {
+                "typecheck": "CR_kwDOExampleA1",
+                "unit-tests": "CR_kwDOExampleA2"
+              },
+              "failedCheckIds": {
+                "lint": "CR_lint_1"
+              },
+              "completionOwed": true,
               "remarksThrough": "2026-06-20T12:01:00.000Z",
               "remarkIds": ["remark-1"],
               "conflicting": false,
@@ -1048,6 +1080,14 @@
                 "failedChecks": [],
                 "passed": true,
                 "passedChecks": ["typecheck", "unit-tests"],
+                "passedCheckIds": {
+                  "typecheck": "CR_kwDOExampleA1",
+                  "unit-tests": "CR_kwDOExampleA2"
+                },
+                "failedCheckIds": {
+                  "lint": "CR_lint_1"
+                },
+                "completionOwed": true,
                 "remarksThrough": "2026-06-20T12:01:00.000Z",
                 "remarkIds": ["remark-1"],
                 "conflicting": false,
@@ -1427,6 +1467,14 @@
                 "failedChecks": [],
                 "passed": true,
                 "passedChecks": ["typecheck", "unit-tests"],
+                "passedCheckIds": {
+                  "typecheck": "CR_kwDOExampleA1",
+                  "unit-tests": "CR_kwDOExampleA2"
+                },
+                "failedCheckIds": {
+                  "lint": "CR_lint_1"
+                },
+                "completionOwed": true,
                 "remarksThrough": "2026-06-20T12:01:00.000Z",
                 "remarkIds": ["remark-1"],
                 "conflicting": false,
@@ -2019,6 +2067,14 @@
                 "failedChecks": [],
                 "passed": true,
                 "passedChecks": ["typecheck", "unit-tests"],
+                "passedCheckIds": {
+                  "typecheck": "CR_kwDOExampleA1",
+                  "unit-tests": "CR_kwDOExampleA2"
+                },
+                "failedCheckIds": {
+                  "lint": "CR_lint_1"
+                },
+                "completionOwed": true,
                 "remarksThrough": "2026-06-20T12:01:00.000Z",
                 "remarkIds": ["remark-1"],
                 "conflicting": false,
@@ -2547,6 +2603,14 @@
                 "failedChecks": [],
                 "passed": true,
                 "passedChecks": ["typecheck", "unit-tests"],
+                "passedCheckIds": {
+                  "typecheck": "CR_kwDOExampleA1",
+                  "unit-tests": "CR_kwDOExampleA2"
+                },
+                "failedCheckIds": {
+                  "lint": "CR_lint_1"
+                },
+                "completionOwed": true,
                 "remarksThrough": "2026-06-20T12:01:00.000Z",
                 "remarkIds": ["remark-1"],
                 "conflicting": false,
@@ -3104,6 +3168,14 @@
                   "failedChecks": [],
                   "passed": true,
                   "passedChecks": ["typecheck", "unit-tests"],
+                  "passedCheckIds": {
+                    "typecheck": "CR_kwDOExampleA1",
+                    "unit-tests": "CR_kwDOExampleA2"
+                  },
+                  "failedCheckIds": {
+                    "lint": "CR_lint_1"
+                  },
+                  "completionOwed": true,
                   "remarksThrough": "2026-06-20T12:01:00.000Z",
                   "remarkIds": ["remark-1"],
                   "conflicting": false,
@@ -3204,6 +3276,14 @@
               "failedChecks": [],
               "passed": true,
               "passedChecks": ["typecheck", "unit-tests"],
+              "passedCheckIds": {
+                "typecheck": "CR_kwDOExampleA1",
+                "unit-tests": "CR_kwDOExampleA2"
+              },
+              "failedCheckIds": {
+                "lint": "CR_lint_1"
+              },
+              "completionOwed": true,
               "remarksThrough": "2026-06-20T12:01:00.000Z",
               "remarkIds": ["remark-1"],
               "conflicting": false,
@@ -5196,6 +5276,14 @@
                   "failedChecks": [],
                   "passed": true,
                   "passedChecks": ["typecheck", "unit-tests"],
+                  "passedCheckIds": {
+                    "typecheck": "CR_kwDOExampleA1",
+                    "unit-tests": "CR_kwDOExampleA2"
+                  },
+                  "failedCheckIds": {
+                    "lint": "CR_lint_1"
+                  },
+                  "completionOwed": true,
                   "remarksThrough": "2026-06-20T12:01:00.000Z",
                   "remarkIds": ["remark-1"],
                   "conflicting": false,
@@ -6949,6 +7037,14 @@
                 "failedChecks": [],
                 "passed": true,
                 "passedChecks": ["typecheck", "unit-tests"],
+                "passedCheckIds": {
+                  "typecheck": "CR_kwDOExampleA1",
+                  "unit-tests": "CR_kwDOExampleA2"
+                },
+                "failedCheckIds": {
+                  "lint": "CR_lint_1"
+                },
+                "completionOwed": true,
                 "remarksThrough": "2026-06-20T12:01:00.000Z",
                 "remarkIds": ["remark-1"],
                 "conflicting": false,
@@ -7069,11 +7165,19 @@
       "state": "open",
       "checks": [
         {
+          "observationId": "CR_kwDOExampleB1",
           "name": "typecheck",
           "status": "success",
           "description": "All workspace packages typechecked",
           "url": "https://github.com/TokenBrice/hobotnica/actions/runs/1",
           "required": true
+        },
+        {
+          "name": "Deploy preview",
+          "status": "pending",
+          "description": "This workflow run has not finished.",
+          "url": "https://github.com/TokenBrice/hobotnica/actions/runs/2",
+          "synthetic": true
         }
       ]
     },

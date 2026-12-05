@@ -1,7 +1,7 @@
 import type { PullRequestCheck, PullRequestCheckStatus } from "@hobotnica/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { dedupeChecks } from "./pullRequestChecks.ts";
+import { dedupeChecks, resolveCheckEntries } from "./pullRequestChecks.ts";
 
 function entry(
   name: string,
@@ -10,18 +10,21 @@ function entry(
     readonly workflowName?: string | null;
     readonly at?: string | null;
     readonly sequence?: number;
+    readonly hidden?: boolean;
   } = {},
 ): {
   readonly check: PullRequestCheck;
   readonly workflowName: string | null;
   readonly at: string | null;
   readonly sequence?: number;
+  readonly hidden?: boolean;
 } {
   return {
     check: { name, status, description: null, url: null },
     workflowName: extra.workflowName ?? null,
     at: extra.at ?? null,
     ...(extra.sequence === undefined ? {} : { sequence: extra.sequence }),
+    ...(extra.hidden === undefined ? {} : { hidden: extra.hidden }),
   };
 }
 
@@ -215,5 +218,53 @@ describe("dedupeChecks", () => {
     ]);
 
     expect(checks.map((check) => check.name)).toEqual(["CI / build", "build"]);
+  });
+
+  it("leaves a hidden entry out, never letting it replace the visible check of its name", () => {
+    const visible = entry("build", "success", { workflowName: "CI", at: "2026-08-11T16:00:00Z" });
+    const hidden = entry("build", "pending", {
+      workflowName: "CI",
+      at: "2026-08-11T18:00:00Z",
+      hidden: true,
+    });
+
+    for (const runs of [
+      [visible, hidden],
+      [hidden, visible],
+    ]) {
+      expect(dedupeChecks(runs)).toEqual([visible.check]);
+    }
+  });
+
+  it("keeps a check named for its workflow while another workflow's same-named check is hidden", () => {
+    const checks = dedupeChecks([
+      entry("test", "success", { workflowName: "A", at: "2026-08-11T16:00:00Z" }),
+      entry("test", "success", { workflowName: "B", at: "2026-08-11T16:00:00Z", hidden: true }),
+    ]);
+
+    expect(checks.map((check) => check.name)).toEqual(["A / test"]);
+  });
+
+  it("leaves a check unqualified when the hidden entry of its name is its own workflow's", () => {
+    const checks = dedupeChecks([
+      entry("test", "success", { workflowName: "A", at: "2026-08-11T16:00:00Z" }),
+      entry("test", "success", { workflowName: "A", at: "2026-08-11T18:00:00Z", hidden: true }),
+    ]);
+
+    expect(checks.map((check) => check.name)).toEqual(["test"]);
+  });
+
+  it("names a check for its workflow only while another workflow shares its name", () => {
+    const shared = resolveCheckEntries([
+      entry("build", "success", { workflowName: "CI", at: "2026-08-11T16:00:00Z" }),
+      entry("build", "success", { workflowName: "Release", at: "2026-08-11T16:00:00Z" }),
+    ]);
+    const unique = resolveCheckEntries([
+      entry("build", "success", { workflowName: "CI", at: "2026-08-11T16:00:00Z" }),
+    ]);
+
+    expect(shared.displayNameFor("CI", "build")).toBe("CI / build");
+    expect(unique.displayNameFor("CI", "build")).toBe("build");
+    expect(unique.displayNameFor(null, "build")).toBe("build");
   });
 });

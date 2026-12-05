@@ -95,6 +95,23 @@ export const ThreadPullRequestWatch = Schema.Struct({
    * ones passed early, or the failed ones while a failure keeps the required ones from passing.
    */
   owedChecks: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  /**
+   * Observation IDs by check name of the gate checks acknowledged on this head, plus the required
+   * siblings that passed or were skipped on a failed run, so a same-head rerun is told apart from
+   * the superseded check run it restores.
+   */
+  passedCheckIds: Schema.optional(Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString)),
+  /**
+   * Observation IDs by check name of the checks failing at the last complete read, so a fast
+   * rerun that fails again under a new ID is news, while a failing check whose display name
+   * changes across workflows is not woken twice.
+   */
+  failedCheckIds: Schema.optional(Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString)),
+  /**
+   * One wake is owed once checks settle green on this head, whether seeded when the watch started
+   * while the host still ran checks or preserved across a read that temporarily masked the gate.
+   */
+  completionOwed: Schema.optional(Schema.Boolean),
   /** Approval holds keyed by workflow run URL, or check name when no run URL is known. */
   awaitingApproval: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** The agent was told checks await approval on this head, so later ones stay quiet. */

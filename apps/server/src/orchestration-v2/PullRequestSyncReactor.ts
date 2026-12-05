@@ -81,6 +81,15 @@ const PUSH_COMMAND = new RegExp(
   `${COMMAND_START}(?:git(?:\\s+-[cC]\\s+\\S+)*\\s+push|gh\\s+stack\\s+(?:push|submit)|cafe\\s+stack\\s+submit|jj\\s+git\\s+push)(?=$|[\\s;&|)])`,
   "u",
 );
+// A host command that runs checks again on the same head: a workflow rerun, a branch update,
+// a reopened pull request, or one marked ready for review.
+const RERUN_COMMAND = new RegExp(
+  `${COMMAND_START}gh\\s+(?:pr\\s+(?:update-branch|reopen|ready)|run\\s+rerun)(?=$|[\\s;&|)])`,
+  "u",
+);
+// `gh pr ready --undo` returns a pull request to draft, which starts no checks. An explicit
+// `--undo=false` marks ready, as the flag's absence does, in every spelling Go's pflag accepts.
+const READY_UNDO_WORD = /^--undo(?:=(?!(?:false|f|0)$).*)?$/iu;
 
 // Codex runs each command as `/bin/zsh -lc <script>`, quoting the script in pieces such as
 // `"a "'`b`'" c"`.
@@ -143,7 +152,62 @@ function shellSegments(script: string): ReadonlyArray<string> {
 const shellCode = (script: string) =>
   script.replace(HEREDOC_BODY, "<<").replace(QUOTED_OR_COMMENT, "''");
 
-const isPushCommand = (input: string) => PUSH_COMMAND.test(shellCode(shellScript(input)));
+/** Unquoted shell words of one command segment, stopping before an unquoted `#` comment. */
+function shellSegmentWords(segment: string): ReadonlyArray<string> {
+  const words: Array<string> = [];
+  let current = "";
+  let inWord = false;
+  let quote: string | null = null;
+  for (let index = 0; index < segment.length; index++) {
+    const char = segment[index] ?? "";
+    if (quote !== null) {
+      if (char === "\\" && quote === '"') {
+        const next = segment[++index] ?? "";
+        current += '"\\$`'.includes(next) ? next : `\\${next}`;
+      } else if (char === quote) {
+        quote = null;
+      } else {
+        current += char;
+      }
+      continue;
+    }
+    if (char === "#" && !inWord) break;
+    if (/\s/u.test(char)) {
+      if (inWord) {
+        words.push(current);
+        current = "";
+        inWord = false;
+      }
+      continue;
+    }
+    inWord = true;
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === "\\") {
+      current += segment[++index] ?? "";
+      continue;
+    }
+    current += char;
+  }
+  if (inWord) words.push(current);
+  return words;
+}
+
+/**
+ * Each command of the input is judged alone, so `--undo` on another one does not exempt
+ * `gh pr ready`, and quoted text and comments, which carry no command, match none.
+ */
+const reopensWatchedChecks = (input: string) =>
+  shellSegments(shellScript(input).replace(HEREDOC_BODY, "<<")).some((rawSegment) => {
+    const codeSegment = rawSegment.replace(QUOTED_OR_COMMENT, "''");
+    return (
+      PUSH_COMMAND.test(codeSegment) ||
+      (RERUN_COMMAND.test(codeSegment) &&
+        !shellSegmentWords(rawSegment).some((word) => READY_UNDO_WORD.test(word)))
+    );
+  });
 
 type CommandExecution = Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>;
 
@@ -780,12 +844,12 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  // A push can start new checks, so the thread's watches forget whether checks were running and
-  // hold the thread until they read the pull request again. The run is still going, so the
-  // thread never shows as done in between.
+  // A push, a rerun, or a pull request reopened or marked ready can start new checks, so the
+  // thread's watches forget whether checks were running and hold the thread until they read the
+  // pull request again. The run is still going, so the thread never shows as done in between.
   const reopenWatchedChecks = Effect.fn("PullRequestSyncReactor.reopenWatchedChecks")(
     function* (threadId: ThreadId, item: CommandExecution) {
-      if (isOrchestrationV2WorkActive(item.status) || !isPushCommand(item.input)) return;
+      if (isOrchestrationV2WorkActive(item.status) || !reopensWatchedChecks(item.input)) return;
       const threads = yield* projections.getThreadsWithPullRequests(threadId);
       const answered = threads.some((thread) =>
         (thread.pullRequests ?? []).some((link) => link.watch?.checksPending !== undefined),

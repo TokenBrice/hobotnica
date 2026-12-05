@@ -11,6 +11,7 @@ query RoutingIdentityViewer {
 # an older Enterprise server may not know it, and an unknown field fails the whole read.
 fragment CheckContext on StatusCheckRollupContext {
   ... on StatusContext {
+    id
     context
     state
     targetUrl
@@ -19,6 +20,7 @@ fragment CheckContext on StatusCheckRollupContext {
     isRequired(pullRequestNumber: $number) @include(if: $required)
   }
   ... on CheckRun {
+    id
     permalink
     name
     status
@@ -28,6 +30,7 @@ fragment CheckContext on StatusCheckRollupContext {
     detailsUrl
     isRequired(pullRequestNumber: $number) @include(if: $required)
     checkSuite {
+      status
       workflowRun {
         event
         runNumber
@@ -166,6 +169,8 @@ query PullRequestCore(
         nodes {
           commit {
             statusCheckRollup {
+              # GitHub's own rollup over every context, which the pages below cannot all reach.
+              state
               contexts(first: 100) {
                 nodes {
                   ...CheckContext
@@ -198,6 +203,7 @@ query PullRequestCheckContexts(
         nodes {
           commit {
             statusCheckRollup {
+              state
               contexts(first: 100, after: $after) {
                 nodes {
                   ...CheckContext

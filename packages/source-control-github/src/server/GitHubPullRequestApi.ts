@@ -1323,7 +1323,8 @@ export const make = Effect.gen(function* () {
   /**
    * Every check context of the head commit, a page at a time, for a rollup the detail read cut at
    * its first hundred. Each page names the head it read, so a push mid-walk fails rather than
-   * mixing two revisions' checks.
+   * mixing two revisions' checks. `rollupState` is the newest page's word on every context, which
+   * says what a walk that stopped short left unread.
    */
   const readAllCheckContexts = Effect.fn("GitHubPullRequestApi.readAllCheckContexts")(function* (
     input: Parameters<GitHubPullRequestApi["Service"]["getPullRequestDetail"]>[0],
@@ -1334,6 +1335,7 @@ export const make = Effect.gen(function* () {
     const target = { ...input, operation: "getPullRequestDetail", allowReserve };
     const contexts = [...first.contexts];
     let after = first.nextCursor;
+    let rollupState = first.rollupState;
     for (let page = 1; after !== null && page < CHECK_CONTEXT_PAGES; page++) {
       const result = yield* client
         .PullRequestCheckContexts({
@@ -1352,11 +1354,16 @@ export const make = Effect.gen(function* () {
           new Error("Pull request head changed while reading checks."),
         );
       }
-      if (next.nextCursor === after) return { contexts, truncated: true };
+      rollupState = next.rollupState ?? rollupState;
+      if (next.nextCursor === after) return { contexts, truncated: true, rollupState };
       contexts.push(...next.contexts);
       after = next.nextCursor;
     }
-    return { contexts, truncated: first.nextCursor === null || after !== null };
+    return {
+      contexts,
+      truncated: first.nextCursor === null || after !== null,
+      rollupState,
+    };
   });
 
   // GitHub refuses a requested-reviewer list holding a team the viewer cannot see. Remember the
@@ -1404,25 +1411,35 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((allowReserve) =>
         readRequestedReviewers(input, 100, read).pipe(
           graphql({ ...input, operation, allowReserve }),
-          Effect.flatMap((result) =>
-            found({ ...input, operation })(toPullRequestCore(result)).pipe(
+          Effect.flatMap((result) => {
+            const firstChecksPage = toPullRequestCheckContextsPage(result);
+            return found({ ...input, operation })(toPullRequestCore(result)).pipe(
               Effect.filterOrElse(
-                (core) => !core.checksTruncated,
+                () => firstChecksPage?.hasNextPage !== true,
                 (core) =>
-                  readAllCheckContexts(
-                    input,
-                    allowReserve,
-                    toPullRequestCheckContextsPage(result)!,
-                  ).pipe(
-                    Effect.map((all) => ({
-                      ...core,
-                      ...pullRequestChecksFromContexts(all.contexts),
-                      checksTruncated: all.truncated,
-                    })),
+                  readAllCheckContexts(input, allowReserve, firstChecksPage!).pipe(
+                    // A gate superseded, a suite still going or a page unread on the first page
+                    // may be answered by a later one, so the whole rollup alone says which.
+                    Effect.map((all) => {
+                      const {
+                        supersededGateIds: _superseded,
+                        checksInProgress: _inProgress,
+                        checksTruncated: _truncated,
+                        checksState: _state,
+                        ...rest
+                      } = core;
+                      return {
+                        ...rest,
+                        ...pullRequestChecksFromContexts(all.contexts, {
+                          truncated: all.truncated,
+                          rollupState: all.rollupState,
+                        }),
+                      };
+                    }),
                   ),
               ),
-            ),
-          ),
+            );
+          }),
         ),
       ),
     );

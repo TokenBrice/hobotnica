@@ -1858,6 +1858,15 @@ export const make = Effect.gen(function* () {
             ...(changeRequest.visibility === undefined
               ? {}
               : { visibility: changeRequest.visibility }),
+            ...(changeRequest.checksInProgress === undefined
+              ? {}
+              : { checksInProgress: changeRequest.checksInProgress }),
+            ...(changeRequest.checksTruncated === undefined
+              ? {}
+              : { checksTruncated: changeRequest.checksTruncated }),
+            ...(changeRequest.supersededGateIds === undefined
+              ? {}
+              : { supersededGateIds: changeRequest.supersededGateIds }),
           })),
         ),
       ),

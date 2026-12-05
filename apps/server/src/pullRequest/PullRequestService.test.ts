@@ -33,6 +33,7 @@ import { fakePullRequestProvider } from "@hobotnica/source-control-testing/fakeS
 import {
   PullRequestProviderError,
   type ProviderChangeRequest,
+  type ProviderChangeRequestDetail,
   type PullRequestProviderApi,
 } from "@hobotnica/source-control-core/server/PullRequestProvider";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
@@ -146,6 +147,57 @@ it.effect("reads maintainer edits and changes them through the update command", 
     yield* service.update({ ...ref, maintainerCanModify: false });
     assert.strictEqual((yield* service.detail(ref)).maintainerCanModify, false);
   }),
+);
+
+it.effect(
+  "carries a host's running suites, truncated check list, and superseded gates in detail",
+  () =>
+    Effect.gen(function* () {
+      const hiddenGate = {
+        name: "PR gate",
+        status: "pending" as const,
+        description: "Waiting for a newer workflow run.",
+        url: null,
+        required: true,
+      };
+      let running: Pick<
+        ProviderChangeRequestDetail,
+        "checks" | "checksInProgress" | "checksTruncated" | "supersededGateIds"
+      > = {
+        checks: [hiddenGate],
+        checksInProgress: true,
+        checksTruncated: true,
+        supersededGateIds: { "PR gate": "CR_old" },
+      };
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequest: () => Effect.succeed({ ...hostedChangeRequest("Body"), ...running }),
+          }),
+        ],
+      });
+      const ref = {
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 1,
+        allowStale: false,
+      };
+      const rerun = yield* service.detail(ref, { bypassCache: true });
+      assert.deepStrictEqual(rerun.checks, [hiddenGate]);
+      assert.strictEqual(rerun.checksInProgress, true);
+      assert.strictEqual(rerun.checksTruncated, true);
+      assert.deepStrictEqual(rerun.supersededGateIds, { "PR gate": "CR_old" });
+      // A host that reports none of them leaves all three out.
+      running = { checks: [] };
+      const quiet = yield* service.detail(ref, { bypassCache: true });
+      assert.deepStrictEqual(quiet.checks, []);
+      assert.isUndefined(quiet.checksInProgress);
+      assert.isUndefined(quiet.checksTruncated);
+      assert.isUndefined(quiet.supersededGateIds);
+    }),
 );
 
 it.effect("refuses maintainer edits on a host without the capability", () =>

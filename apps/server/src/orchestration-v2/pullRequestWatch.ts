@@ -78,6 +78,10 @@ export interface PullRequestWatchReport {
 const isFailedCheck = (check: PullRequestCheck) =>
   check.status === "failure" || check.status === "cancelled";
 
+// The identity of one execution of a check, so a same-head rerun is told from the run it replaced.
+const checkIdentity = (check: PullRequestCheck): string | undefined =>
+  check.observationId ?? check.checkRunId;
+
 // A GitHub Actions job's URL extends its workflow run's URL; their names need not match.
 const workflowRunOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+/)?.[0] ?? null;
 const approvalKey = (check: PullRequestCheck) => workflowRunOf(check.url) ?? check.name;
@@ -110,6 +114,9 @@ export function evaluatePullRequestWatch(
     | "author"
     | "rebaseRequired"
     | "mergeQueueRemoval"
+    | "checksInProgress"
+    | "checksTruncated"
+    | "supersededGateIds"
   >,
   remarks: ReadonlyArray<WatchRemark> | null,
   now: number,
@@ -130,31 +137,137 @@ export function evaluatePullRequestWatch(
   let approvalAnnounced = headMoved ? false : (watch.approvalAnnounced ?? false);
   // A watch with no answer (saved before the field, or since a push) waits only while the clock
   // below runs.
-  let checksPending = headMoved ? false : (watch.checksPending ?? watch.checksAwaitedSince != null);
-  // An unavailable approval read cannot establish success or that no checks exist.
-  const unread = detail.checks.some((check) => check.placeholder === true);
+  const priorChecksPending = headMoved ? false : watch.checksPending;
+  let checksPending: boolean | undefined = headMoved
+    ? false
+    : (watch.checksPending ?? (watch.checksAwaitedSince != null ? true : undefined));
+  let completionOwed = headMoved ? false : (watch.completionOwed ?? false);
   const checks = detail.checks.filter((check) => check.placeholder !== true);
   const failed = checks.filter(isFailedCheck);
   const awaiting = checks.filter((check) => check.status === "action-required");
+  // A map, since a check may be named `__proto__` or `toString`, which a plain object cannot hold.
+  const passedCheckIds = new Map<string, string>(
+    headMoved ? [] : Object.entries(watch.passedCheckIds ?? {}),
+  );
+  const failedIdsBefore = new Map<string, string>(
+    headMoved ? [] : Object.entries(watch.failedCheckIds ?? {}),
+  );
+  const knownFailedIds = new Set(failedIdsBefore.values());
+  // The identities of the checks failing at the last complete read, by name.
+  const failedCheckIds = new Map(failedIdsBefore);
+  // A watch saved before `passedCheckIds` knows only the names it was told.
+  const legacyAcknowledged = (name: string) =>
+    watch.passedChecks.length > 0 ? watch.passedChecks.includes(name) : watch.passed;
+  if (!headMoved) {
+    // A watch saved before `passedCheckIds` learns the superseded check's identity from the read
+    // that hides it, so its return after a failed or partial rerun is not news.
+    if (detail.supersededGateIds !== undefined) {
+      for (const [name, id] of Object.entries(detail.supersededGateIds)) {
+        if (!passedCheckIds.has(name) && legacyAcknowledged(name)) passedCheckIds.set(name, id);
+      }
+    }
+    // It learns each passing required check's identity too, so a later read that hides only one
+    // of several is not news for the other.
+    if (watch.passed && watch.passedCheckIds === undefined) {
+      for (const check of checks) {
+        const id = checkIdentity(check);
+        if (
+          check.required === true &&
+          check.status !== "pending" &&
+          !isFailedCheck(check) &&
+          id !== undefined &&
+          !passedCheckIds.has(check.name) &&
+          legacyAcknowledged(check.name)
+        ) {
+          passedCheckIds.set(check.name, id);
+        }
+      }
+    }
+  }
+  for (const check of failed) passedCheckIds.delete(check.name);
+  // A check the host itself moved back to pending is a new execution, unlike one hidden by a rerun.
+  for (const check of checks) {
+    const id = checkIdentity(check);
+    if (check.status === "pending" && id !== undefined && passedCheckIds.get(check.name) === id) {
+      passedCheckIds.delete(check.name);
+    }
+  }
+  // An unavailable approval read or a truncated check list cannot establish success or that no
+  // checks exist.
+  const unread =
+    detail.checksTruncated === true || detail.checks.some((check) => check.placeholder === true);
+  const suiteInProgress = detail.checksInProgress === true;
+  const hasPendingCheck = checks.some((check) => check.status === "pending");
+  // A check suite can sit between jobs while every check it created reads complete. A synthetic
+  // workflow row is the suite's own summary, not a job the suite waits on.
+  const hasRealPendingCheck = checks.some(
+    (check) => check.status === "pending" && check.synthetic !== true,
+  );
+  const hasRealCheck = checks.some((check) => check.synthetic !== true);
+  const dagGap = suiteInProgress && !hasRealPendingCheck;
+  // A queued workflow's synthetic row says the suite is still going, though no check runs yet.
+  const hasSyntheticPending = checks.some(
+    (check) => check.status === "pending" && check.synthetic === true,
+  );
+  const workflowActive = suiteInProgress || hasSyntheticPending;
   const failedBefore = failedChecks;
-  const newlyFailed = failed.filter((check) => !failedBefore.includes(check.name));
+  // A failure is news by a name the watch never saw fail, or by an identity it never saw fail.
+  const newlyFailed = failed.filter((check) => {
+    const id = checkIdentity(check);
+    if (id !== undefined && knownFailedIds.has(id)) return false;
+    if (!failedBefore.includes(check.name)) return true;
+    const previousId = failedCheckIds.get(check.name);
+    return id !== undefined && previousId !== undefined && previousId !== id;
+  });
   if (checks.length > 0) {
     // A run awaiting approval waits on a person, like a review, so only running checks count.
-    // An unfinished baseline read keeps the seed below for the next one.
+    // A read that cannot show every check keeps the last answer while nothing failed, since
+    // a failure it can see already says the checks are no longer running.
     checksPending =
-      checks.some((check) => check.status === "pending") ||
-      (checksBaseline && unread && watch.checksPending === true);
+      suiteInProgress || hasPendingCheck
+        ? true
+        : unread && failed.length === 0
+          ? priorChecksPending
+          : false;
     // The baseline hides failures from before the watch, but CI running at the start can fail
     // before the first read.
-    if (newlyFailed.length > 0 && (!checksBaseline || watch.checksPending === true)) {
+    if (
+      newlyFailed.length > 0 &&
+      (!checksBaseline || watch.checksPending === true || completionOwed)
+    ) {
       changes.push({ kind: "checks-failed", failed: newlyFailed });
+      // An announced baseline failure still owes a recovery wake if the baseline stays deferred.
+      if (checksBaseline) completionOwed = true;
     }
     if (!approvalAnnounced && awaiting.length > 0) {
       if (!checksBaseline) changes.push({ kind: "checks-awaiting-approval", checks: awaiting });
       approvalAnnounced = true;
     }
-    failedChecks = failed.map((check) => check.name);
-
+    // A failure the watch knows that a truncated read leaves out may still be running.
+    const visibleNames = new Set(checks.map((check) => check.name));
+    failedChecks = unread
+      ? [
+          ...new Set([
+            ...failedBefore.filter((name) => !visibleNames.has(name)),
+            ...failed.map((check) => check.name),
+          ]),
+        ]
+      : failed.map((check) => check.name);
+    // Only a complete read says which failures are gone; an unread one keeps the identities it
+    // cannot see, as it keeps their names.
+    for (const check of checks) {
+      if (!isFailedCheck(check)) failedCheckIds.delete(check.name);
+    }
+    if (!unread) {
+      for (const name of failedCheckIds.keys()) {
+        if (!failedChecks.includes(name)) failedCheckIds.delete(name);
+      }
+    }
+    for (const check of failed) {
+      const id = checkIdentity(check);
+      if (id !== undefined) failedCheckIds.set(check.name, id);
+      else failedCheckIds.delete(check.name);
+    }
     // Approval reads can omit gated runs. Keep each hold until its jobs finish.
     const awaitingNow = [...new Set(awaiting.map(approvalKey))];
     const nameUnfinished = (name: string) => {
@@ -185,62 +298,163 @@ export function evaluatePullRequestWatch(
           (workflowRunOf(key) === key ? !finished.has(key) : nameUnfinished(key)),
       ),
     ];
+  } else if (suiteInProgress) {
+    // A suite that has created no check run yet is still running checks.
+    checksPending = true;
+  } else if (!unread) {
+    // Nothing runs and the read can be trusted, so the answer is that checks are not pending.
+    checksPending = false;
   }
   const required = checks.filter((check) => check.required === true);
   const gate = required.length > 0 ? required : checks;
   const passedNow =
     awaitingApproval.length === 0 &&
     gate.every((check) => check.status !== "pending" && !isFailedCheck(check));
-  if (checks.length > 0 && !(unread && passedNow)) {
-    const gateNames = gate.map((check) => check.name);
-    const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
-    // Required checks can finish between sweeps; detect new names. With no required checks, ignore advisory gate growth.
-    const gateGrew = required.length > 0 && gateNames.some((name) => !told.includes(name));
+  const gateNames = gate.map((check) => check.name);
+  const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
+  const knownPassedIds = new Set(passedCheckIds.values());
+  // Required checks can finish between sweeps; detect new names. With no required checks, ignore advisory gate growth.
+  // A renamed check is not new while it keeps the identity of the execution already told.
+  const gateGrew =
+    required.length > 0 &&
+    gate.some((check) => {
+      if (told.includes(check.name)) return false;
+      const id = checkIdentity(check);
+      return id === undefined || !knownPassedIds.has(id);
+    });
+  // A check reporting a new identity on the same head ran again, as after `gh pr ready`. With no
+  // required checks that is news only while a rerun is expected, so advisory churn stays quiet.
+  // An execution already acknowledged under another display name is no rerun.
+  const explicitRerunExpected = watch.checksPending !== false || completionOwed;
+  const gateReran =
+    (required.length > 0 || explicitRerunExpected) &&
+    gate.some((check) => {
+      const id = checkIdentity(check);
+      const previousId = passedCheckIds.get(check.name);
+      return (
+        id !== undefined && previousId !== undefined && previousId !== id && !knownPassedIds.has(id)
+      );
+    });
+  const gateHasStaleRequired =
+    required.length > 0 &&
+    gate.some((check) => {
+      const id = checkIdentity(check);
+      return id !== undefined && passedCheckIds.get(check.name) === id;
+    });
+  // The gate the watch was told, every check of it, by the identity it was told at.
+  const alreadyToldGate =
+    !passed &&
+    required.length > 0 &&
+    gate.every((check) => {
+      const id = checkIdentity(check);
+      return id !== undefined && knownPassedIds.has(id);
+    });
+  // A suite still running beside a required check the watch saw may be yet to start a sibling's
+  // job, which still shows the superseded run's result. A gate the watch told waits only on a
+  // rerun it can see; one it has not told may be a first run still in progress.
+  const partialRerunInProgress =
+    suiteInProgress && gateHasStaleRequired && (gateReran || (!passed && !alreadyToldGate));
+  const gateUnstable = unread || dagGap || partialRerunInProgress;
+  // A gap between jobs or a partly rerun gate says nothing yet about the head's checks, so the
+  // gate's answer waits for a read that can be trusted, keeping what was told before.
+  if (checks.length > 0 && !(gateUnstable && passedNow)) {
+    const requiredNames = new Set(required.map((check) => check.name));
     // Other checks still pending when required ones passed are owed one wake when all settle.
-    // Only those are owed, so later advisory churn never wakes. One turned required is gate news.
-    const owed =
-      passedNow && passed
-        ? checks
-            .filter((check) => check.required !== true && owedChecks.includes(check.name))
-            .map((check) => check.name)
-        : [];
+    // Only those are owed, so later advisory churn never wakes. One turned required is gate news,
+    // and a name that leaves the read stays owed: a synthetic workflow row gives way to its jobs.
+    const owed = passedNow && passed ? owedChecks.filter((name) => !requiredNames.has(name)) : [];
     const settled =
+      !suiteInProgress &&
+      !unread &&
       failed.length === 0 &&
       awaitingApproval.length === 0 &&
-      checks.every((check) => check.status !== "pending");
+      !hasPendingCheck;
     owedChecks = owed;
-    if (passedNow && (!passed || gateGrew)) {
+    // A read that cannot yet show the whole gate must not erase a completion the watch owes.
+    if (!passedNow && !gate.some(isFailedCheck) && watch.passed && owedBefore.length > 0) {
+      completionOwed = true;
+    }
+    if (passedNow && (!passed || gateGrew || gateReran)) {
       // CI running at the start that has since settled green is news. The start rollup can be
       // pending only on optional checks, so a passed gate alone is not.
-      if (!checksBaseline || (watch.checksPending === true && settled)) {
+      const shouldAnnounce = checksBaseline
+        ? (watch.checksPending === true || completionOwed) && settled
+        : !alreadyToldGate;
+      if (shouldAnnounce) {
         changes.push({ kind: "checks-passed", count: gate.length, required: required.length > 0 });
+        if (settled) completionOwed = false;
+      } else if (settled && completionOwed) {
+        changes.push({ kind: "checks-passed", count: checks.length, required: false });
+        completionOwed = false;
       }
+      // A gate that reran keeps owing the optional checks it owed that still run or fail, so
+      // their recovery is still the completion the watch waits for; one that passed is paid.
+      const keptOwed = owed.flatMap((name) => {
+        const priorFailedId = failedIdsBefore.get(name);
+        const match = checks.find(
+          (check) =>
+            check.required !== true &&
+            (check.status === "pending" || isFailedCheck(check)) &&
+            (check.name === name ||
+              (priorFailedId !== undefined && checkIdentity(check) === priorFailedId)),
+        );
+        return match === undefined ? [] : [match.name];
+      });
+      const pendingOptional = checks
+        .filter((check) => check.required !== true && check.status === "pending")
+        .map((check) => check.name);
       owedChecks =
-        required.length > 0
-          ? checks
-              .filter((check) => check.required !== true && check.status === "pending")
-              .map((check) => check.name)
+        required.length > 0 && (checksBaseline || !alreadyToldGate)
+          ? [...new Set([...keptOwed, ...pendingOptional])]
           : [];
-    } else if (settled && owed.length > 0) {
+      if (owedChecks.length > 0) completionOwed = false;
+    } else if (settled && (owed.length > 0 || completionOwed)) {
       changes.push({ kind: "checks-passed", count: checks.length, required: false });
       owedChecks = [];
+      completionOwed = false;
     } else if (gate.some(isFailedCheck)) {
       // A failed gate never sends the passed wake. A failure seen while other checks still run, or
       // a failed check that ran again, owes one wake once every check has finished. Only whether
-      // the list is empty matters here, and the failed checks are never empty.
-      const rerun = failedBefore.some((name) => !failedChecks.includes(name));
+      // the list is empty matters here, and the failed checks are never empty. A failure that
+      // only changed its display name did not run again.
+      const failedIdsNow = new Set(failed.flatMap((check) => checkIdentity(check) ?? []));
+      const rerun = failedBefore.some((name) => {
+        if (failedChecks.includes(name)) return false;
+        const id = failedIdsBefore.get(name);
+        return id === undefined || !failedIdsNow.has(id);
+      });
       const running =
         unread ||
+        suiteInProgress ||
         awaitingApproval.length > 0 ||
         checks.some((check) => check.status === "pending" || check.status === "action-required");
       if (running) {
         if (owedBefore.length > 0 || rerun || newlyFailed.length > 0) owedChecks = failedChecks;
-      } else if (owedBefore.length > 0 || rerun) {
-        changes.push({
-          kind: "checks-finished",
-          passed: checks.filter((check) => check.status === "success").length,
-          failing: failed,
-        });
+      } else {
+        // Once every check has finished failing, the failure is the news; no later read repeats
+        // it as a completion.
+        completionOwed = false;
+        if (owedBefore.length > 0 || rerun) {
+          changes.push({
+            kind: "checks-finished",
+            passed: checks.filter((check) => check.status === "success").length,
+            failing: failed,
+          });
+        }
+      }
+    }
+    if (passedNow) {
+      for (const check of gate) {
+        const id = checkIdentity(check);
+        if (id !== undefined) passedCheckIds.set(check.name, id);
+      }
+    } else if (gate.some(isFailedCheck) && required.length > 0) {
+      // A failed run hides which required siblings passed or were skipped, so their identities are
+      // kept for the read that shows the rerun. A first run still pending records nothing.
+      for (const check of gate) {
+        if (check.status === "pending" || isFailedCheck(check)) continue;
+        const id = checkIdentity(check);
+        if (id !== undefined) passedCheckIds.set(check.name, id);
       }
     }
     passed = passedNow;
@@ -254,9 +468,9 @@ export function evaluatePullRequestWatch(
     headMoved || watch.awaitingBaseline === "all"
       ? DateTime.formatIso(DateTime.makeUnsafe(now))
       : (watch.checksAwaitedSince ?? null);
-  let checksAwaitedSince = checks.length > 0 ? null : awaitedBefore;
+  let checksAwaitedSince = hasRealCheck ? null : awaitedBefore;
   const awaitedMs = checksAwaitedSince === null ? 0 : now - Date.parse(checksAwaitedSince);
-  if (!unread && awaitedMs >= PULL_REQUEST_WATCH_NO_CHECKS_MS) {
+  if (!unread && !workflowActive && awaitedMs >= PULL_REQUEST_WATCH_NO_CHECKS_MS) {
     if (detail.capabilities.checksAlwaysReport === true) {
       changes.push({ kind: "no-checks", minutes: Math.round(awaitedMs / 60_000) });
     }
@@ -345,7 +559,10 @@ export function evaluatePullRequestWatch(
           awaitingBaseline: "checks" as const,
         }),
       checksAwaitedSince,
-      checksPending,
+      ...(checksPending !== undefined && { checksPending }),
+      ...(passedCheckIds.size > 0 && { passedCheckIds: Object.fromEntries(passedCheckIds) }),
+      ...(failedCheckIds.size > 0 && { failedCheckIds: Object.fromEntries(failedCheckIds) }),
+      ...(completionOwed && { completionOwed: true }),
       ...(watch.until !== undefined && { until: watch.until }),
     },
     exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,

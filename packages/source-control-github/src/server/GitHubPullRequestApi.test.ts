@@ -541,6 +541,7 @@ function restCallsTo(needle: string): ReadonlyArray<GitHubRest.GitHubRestInput> 
 const SUBJECT_SCOPE_QUERY = "PullRequestSubject";
 const checkRun = (fields: Record<string, unknown>) => ({
   __typename: "CheckRun",
+  id: "CR_1",
   permalink: "https://github.com/acme/project/checks",
   name: "",
   status: "COMPLETED",
@@ -548,7 +549,7 @@ const checkRun = (fields: Record<string, unknown>) => ({
   startedAt: null,
   completedAt: null,
   detailsUrl: null,
-  checkSuite: { workflowRun: null },
+  checkSuite: { status: "COMPLETED", workflowRun: null },
   ...fields,
 });
 
@@ -556,6 +557,7 @@ const checkContextsPage = (
   nodes: ReadonlyArray<Record<string, unknown>>,
   endCursor: string | null,
   headRefOid = "abc123",
+  rollupState = "SUCCESS",
 ) =>
   encodeJson({
     data: {
@@ -567,6 +569,7 @@ const checkContextsPage = (
               {
                 commit: {
                   statusCheckRollup: {
+                    state: rollupState,
                     contexts: { nodes, pageInfo: { hasNextPage: endCursor !== null, endCursor } },
                   },
                 },
@@ -576,6 +579,37 @@ const checkContextsPage = (
         },
       },
     },
+  });
+
+const coreWithChecks = (
+  nodes: ReadonlyArray<Record<string, unknown>>,
+  endCursor: string | null,
+  rollupState = "SUCCESS",
+) =>
+  coreResponse({
+    commits: {
+      nodes: [
+        {
+          commit: {
+            statusCheckRollup: {
+              state: rollupState,
+              contexts: { nodes, pageInfo: { hasNextPage: endCursor !== null, endCursor } },
+            },
+          },
+        },
+      ],
+    },
+  });
+
+const GATE_RUN = {
+  event: "pull_request",
+  workflow: { id: "W_kwDOAAAAAAAAtQ", name: "Pull Request Checks" },
+};
+const GATE_JOB_URL = "https://github.com/acme/web/actions/runs/47458139862/job/145478717300";
+const workflowCheck = (runNumber: number, suiteStatus: string, fields: Record<string, unknown>) =>
+  checkRun({
+    ...fields,
+    checkSuite: { status: suiteStatus, workflowRun: { ...GATE_RUN, runNumber } },
   });
 
 const workflowApprovalDetail = (headRefOid = "abc123", isCrossRepository = true) =>
@@ -3891,6 +3925,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                     {
                       commit: {
                         statusCheckRollup: {
+                          state: "FAILURE",
                           contexts: {
                             nodes: [
                               checkRun({
@@ -3898,6 +3933,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                                 status: "COMPLETED",
                                 conclusion: "SUCCESS",
                                 checkSuite: {
+                                  status: "COMPLETED",
                                   workflowRun: {
                                     event: "push",
                                     runNumber: 1,
@@ -3910,6 +3946,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                                 status: "COMPLETED",
                                 conclusion: "FAILURE",
                                 checkSuite: {
+                                  status: "COMPLETED",
                                   workflowRun: {
                                     event: "push",
                                     runNumber: 1,
@@ -4058,6 +4095,8 @@ layer("GitHubPullRequestApi.layer", (it) => {
                       {
                         commit: {
                           statusCheckRollup: {
+                            // The rollup knows of the failure the second page carries.
+                            state: "FAILURE",
                             contexts: {
                               nodes: [checkRun({ name: "first", conclusion: "SUCCESS" })],
                               pageInfo: { hasNextPage: true, endCursor: "c1" },
@@ -4107,6 +4146,385 @@ layer("GitHubPullRequestApi.layer", (it) => {
       }),
   );
 
+  it.effect(
+    "lets the whole rollup, not its first page, say which gates a newer run superseded",
+    () =>
+      Effect.gen(function* () {
+        const OLD_GATE = "https://github.com/acme/web/actions/runs/47458139862/job/145478717300";
+        const NEW_GATE = "https://github.com/acme/web/actions/runs/47461489662/job/145489927550";
+        // Page one alone would hold run 2823's gate: run 2824 is going and has not reported its own.
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson(
+                coreWithChecks(
+                  [
+                    workflowCheck(2823, "COMPLETED", {
+                      id: "CR_2823",
+                      name: "PR gate",
+                      conclusion: "SUCCESS",
+                      isRequired: true,
+                      permalink: OLD_GATE,
+                      detailsUrl: OLD_GATE,
+                      completedAt: "2026-12-05T01:05:02Z",
+                    }),
+                    workflowCheck(2824, "IN_PROGRESS", {
+                      id: "CR_2824_secrets",
+                      name: "secrets",
+                      conclusion: "SUCCESS",
+                      completedAt: "2026-12-05T01:29:45Z",
+                    }),
+                  ],
+                  "c1",
+                ),
+              ),
+            ),
+          ),
+        );
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              checkContextsPage(
+                [
+                  workflowCheck(2824, "IN_PROGRESS", {
+                    id: "CR_2824",
+                    name: "PR gate",
+                    conclusion: "SUCCESS",
+                    isRequired: true,
+                    permalink: NEW_GATE,
+                    detailsUrl: NEW_GATE,
+                    completedAt: "2026-12-05T01:33:42Z",
+                  }),
+                  workflowCheck(2824, "IN_PROGRESS", {
+                    id: "CR_2824_test",
+                    name: "test (server)",
+                    status: "IN_PROGRESS",
+                    conclusion: null,
+                    completedAt: "0001-01-01T00:00:00Z",
+                  }),
+                ],
+                null,
+              ),
+            ),
+          ),
+        );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const detail = yield* cli.getPullRequestDetail({
+          ...pullRequestInput,
+          repository: "acme/superseded",
+        });
+
+        expect(
+          detail.checks.map(({ name, status, observationId }) => [name, status, observationId]),
+        ).toEqual([
+          ["PR gate", "success", "CR_2824"],
+          ["secrets", "success", "CR_2824_secrets"],
+          ["test (server)", "pending", "CR_2824_test"],
+        ]);
+        expect(detail.checks[0]?.checkRunId).toBe("145489927550");
+        expect(detail.supersededGateIds).toBeUndefined();
+        expect(detail.checksInProgress).toBe(true);
+        expect(detail.checksTruncated).toBe(false);
+        expect(detail.checksState).toBe("pending");
+      }),
+  );
+
+  it.effect("keeps a rollup it could not finish reading pending, and says it was cut short", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockImplementation((call) =>
+        Effect.sync(() => {
+          const after = String(call.kind === "graphql" ? call.variables?.["after"] : "");
+          return output(
+            call.kind === "rest"
+              ? "{}"
+              : call.operationName === "PullRequestCheckContexts"
+                ? checkContextsPage(
+                    [checkRun({ name: `check ${after}`, conclusion: "SUCCESS" })],
+                    `next ${after}`,
+                    "abc123",
+                    "PENDING",
+                  )
+                : encodeJson(
+                    coreWithChecks(
+                      [checkRun({ name: "first", conclusion: "SUCCESS" })],
+                      "c1",
+                      "PENDING",
+                    ),
+                  ),
+          );
+        }),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const detail = yield* cli.getPullRequestDetail({
+        ...pullRequestInput,
+        repository: "acme/long-checks",
+      });
+
+      expect(mockedExecute).toHaveBeenCalledTimes(10);
+      expect(detail.checks).toHaveLength(10);
+      expect(detail.checks.every((check) => check.status === "success")).toBe(true);
+      expect(detail.checksTruncated).toBe(true);
+      expect(detail.checksInProgress).toBe(true);
+      expect(detail.checksState).toBe("pending");
+      const after = variablesOf("PullRequestCheckContexts").map((variables) => variables["after"]);
+      expect(after).toHaveLength(9);
+      expect(after.slice(0, 2)).toEqual(["c1", "next c1"]);
+    }),
+  );
+
+  it.effect(
+    "walks every check page even when the rollup is green, and lets a green rollup vouch past the page limit",
+    () =>
+      Effect.gen(function* () {
+        // First, a two-page green PR must still read page 2 so newer check runs on page 2 are seen.
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson(
+                coreWithChecks(
+                  [checkRun({ name: "first", conclusion: "SUCCESS" })],
+                  "c1",
+                  "SUCCESS",
+                ),
+              ),
+            ),
+          ),
+        );
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              checkContextsPage(
+                [checkRun({ name: "second", conclusion: "SUCCESS" })],
+                null,
+                "abc123",
+                "SUCCESS",
+              ),
+            ),
+          ),
+        );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const twoPage = yield* cli.getPullRequestDetail({
+          ...pullRequestInput,
+          repository: "acme/two-page-green",
+        });
+        expect(mockedExecute).toHaveBeenCalledTimes(2);
+        expect(twoPage.checks.map((check) => check.name)).toEqual(["first", "second"]);
+        expect(twoPage.checksTruncated).toBe(false);
+        expect(twoPage.checksInProgress).toBeUndefined();
+        expect(twoPage.checksState).toBe("passing");
+
+        // Second, once the ten-page walk stops short, a green rollup still vouches for the tail.
+        mockedExecute.mockClear();
+        mockedExecute.mockImplementation((call) =>
+          Effect.sync(() => {
+            const after =
+              call.kind === "graphql" ? String(call.variables?.["after"] ?? "") : undefined;
+            return output(
+              call.kind !== "graphql"
+                ? ""
+                : call.operationName === "PullRequestCheckContexts"
+                  ? checkContextsPage(
+                      [checkRun({ name: `check ${after}`, conclusion: "SUCCESS" })],
+                      `next ${after}`,
+                      "abc123",
+                      "SUCCESS",
+                    )
+                  : encodeJson(
+                      coreWithChecks(
+                        [checkRun({ name: "first", conclusion: "SUCCESS" })],
+                        "c1",
+                        "SUCCESS",
+                      ),
+                    ),
+            );
+          }),
+        );
+        const detail = yield* cli.getPullRequestDetail({
+          ...pullRequestInput,
+          repository: "acme/wide-checks",
+        });
+
+        expect(mockedExecute).toHaveBeenCalledTimes(10);
+        expect(detail.checks).toHaveLength(10);
+        expect(detail.checksTruncated).toBe(false);
+        expect(detail.checksInProgress).toBeUndefined();
+        expect(detail.checksState).toBe("passing");
+      }),
+  );
+
+  it.effect(
+    "reads on to the failure a rollup reports past the page the detail read cut short",
+    () =>
+      Effect.gen(function* () {
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson(
+                coreWithChecks(
+                  [checkRun({ name: "first", conclusion: "SUCCESS" })],
+                  "c1",
+                  "FAILURE",
+                ),
+              ),
+            ),
+          ),
+        );
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              checkContextsPage(
+                [
+                  checkRun({ name: "second", conclusion: "SUCCESS" }),
+                  checkRun({ name: "last", conclusion: "FAILURE" }),
+                ],
+                null,
+                "abc123",
+                "FAILURE",
+              ),
+            ),
+          ),
+        );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const detail = yield* cli.getPullRequestDetail({
+          ...pullRequestInput,
+          repository: "acme/late-failure",
+        });
+
+        expect(mockedExecute).toHaveBeenCalledTimes(2);
+        expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+          ["last", "failure"],
+          ["first", "success"],
+          ["second", "success"],
+        ]);
+        expect(detail.checksTruncated).toBe(false);
+        expect(detail.checksInProgress).toBeUndefined();
+        expect(detail.checksState).toBe("failing");
+      }),
+  );
+
+  it.effect(
+    "keeps a gate's newer failure that only a later page reported, over the older pass the first page would hold",
+    () =>
+      Effect.gen(function* () {
+        const gate = (runNumber: number, id: string, conclusion: string, completedAt: string) =>
+          workflowCheck(runNumber, "COMPLETED", {
+            id,
+            name: "PR gate",
+            conclusion,
+            isRequired: true,
+            permalink: GATE_JOB_URL,
+            detailsUrl: GATE_JOB_URL,
+            completedAt,
+          });
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson(
+                coreWithChecks(
+                  [
+                    gate(2822, "CR_2822", "SUCCESS", "2026-12-05T00:55:00Z"),
+                    workflowCheck(2824, "IN_PROGRESS", {
+                      id: "CR_2824_prepare",
+                      name: "prepare",
+                      conclusion: "SUCCESS",
+                      completedAt: "2026-12-05T01:29:45Z",
+                    }),
+                  ],
+                  "c1",
+                  "FAILURE",
+                ),
+              ),
+            ),
+          ),
+        );
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              checkContextsPage(
+                [gate(2823, "CR_2823", "FAILURE", "2026-12-05T01:05:02Z")],
+                null,
+                "abc123",
+                "FAILURE",
+              ),
+            ),
+          ),
+        );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const detail = yield* cli.getPullRequestDetail({
+          ...pullRequestInput,
+          repository: "acme/gate-between",
+        });
+
+        expect(
+          detail.checks.map(({ name, status, observationId }) => [name, status, observationId]),
+        ).toEqual([
+          ["PR gate", "failure", "CR_2823"],
+          ["prepare", "success", "CR_2824_prepare"],
+        ]);
+        expect(detail.supersededGateIds).toBeUndefined();
+        expect(detail.checksInProgress).toBe(true);
+        expect(detail.checksTruncated).toBe(false);
+        expect(detail.checksState).toBe("failing");
+      }),
+  );
+
+  it.effect("reads an Actions job's annotations by the job a detail read named, not its run", () =>
+    Effect.gen(function* () {
+      const job = "https://github.com/octo/repo/actions/runs/10/job/11";
+      mockedExecute.mockImplementation((call) =>
+        Effect.sync(() =>
+          output(
+            call.kind === "graphql"
+              ? encodeJson(
+                  coreWithChecks(
+                    [
+                      checkRun({
+                        name: "build",
+                        conclusion: "SUCCESS",
+                        permalink: job,
+                        detailsUrl: job,
+                      }),
+                    ],
+                    null,
+                  ),
+                )
+              : call.path.includes("/annotations?")
+                ? encodeJson([
+                    {
+                      path: "test.ts",
+                      start_line: 8,
+                      annotation_level: "failure",
+                      message: "Broken",
+                    },
+                  ])
+                : "setup\nbuild\nError: boom",
+          ),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const [build] = (yield* cli.getPullRequestDetail(pullRequestInput)).checks;
+      if (build === undefined || build.checkRunId === undefined)
+        return yield* Effect.die("the check was not read with its job id");
+      expect(build.checkRunId).toBe("11");
+      const [log] = yield* cli.readCheckLogs({
+        host: "github.com",
+        repository: "octo/repo",
+        checks: [{ name: build.name, url: build.url, checkRunId: build.checkRunId }],
+        tailLines: 5,
+      });
+      expect(log).toMatchObject({
+        annotations: [{ path: "test.ts", line: 8, message: "Broken" }],
+        log: "setup\nbuild\nError: boom",
+      });
+      expect(restCallsTo("/annotations").map((call) => call.path)).toEqual([
+        "repos/octo/repo/check-runs/11/annotations?per_page=20",
+      ]);
+      expect(restCallsTo("/logs").map((call) => call.path)).toEqual([
+        "repos/octo/repo/actions/jobs/11/logs",
+      ]);
+    }),
+  );
+
   it.effect.each([false, true])(
     "refuses to combine checks from different head revisions (reviewer refusal: %s)",
     (refused) =>
@@ -4118,6 +4536,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
               {
                 commit: {
                   statusCheckRollup: {
+                    state: "PENDING",
                     contexts: {
                       nodes: [],
                       pageInfo: { hasNextPage: true, endCursor: "c1" },

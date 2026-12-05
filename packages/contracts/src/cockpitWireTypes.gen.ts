@@ -486,7 +486,9 @@ export interface WirePullRequestCheck {
   readonly status: WirePullRequestCheckStatus;
   readonly required?: boolean;
   readonly checkRunId?: string;
+  readonly observationId?: string;
   readonly placeholder?: boolean;
+  readonly synthetic?: boolean;
 }
 
 export interface WirePullRequestStackMembership {
@@ -600,6 +602,13 @@ export interface WireThreadPullRequestWatch {
   readonly generation?: string;
   readonly passedChecks: ReadonlyArray<string>;
   readonly owedChecks?: ReadonlyArray<string>;
+  readonly passedCheckIds?: {
+    readonly [key: string]: string;
+  };
+  readonly failedCheckIds?: {
+    readonly [key: string]: string;
+  };
+  readonly completionOwed?: boolean;
   readonly awaitingApproval?: ReadonlyArray<string>;
   readonly approvalAnnounced?: boolean;
   readonly mergeQueueRemovalId?: string | null;

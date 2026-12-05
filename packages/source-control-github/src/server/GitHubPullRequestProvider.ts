@@ -240,6 +240,8 @@ function withUnfinishedWorkflowRuns(
         status: "pending",
         description: "This workflow run has not finished.",
         url: run.url,
+        // A run awaiting its jobs, not a job of its own: it holds the thread but is no real job.
+        synthetic: true,
       })),
   ];
 }

@@ -120,6 +120,8 @@ export type PullRequestCheckStatus = typeof PullRequestCheckStatus.Type;
 
 export const PullRequestCheck = Schema.Struct({
   checkRunId: Schema.optionalKey(Schema.String),
+  /** Opaque host identity of this check execution, so a same-head rerun is told apart from the check it replaced. */
+  observationId: Schema.optionalKey(TrimmedNonEmptyString),
   name: TrimmedNonEmptyString,
   status: PullRequestCheckStatus,
   description: Schema.NullOr(Schema.String),
@@ -130,6 +132,11 @@ export const PullRequestCheck = Schema.Struct({
    * approval when that read fails, so nothing waits on it or counts it as passing.
    */
   placeholder: Schema.optional(Schema.Boolean),
+  /**
+   * A workflow-run row synthesized from unfinished runs before its job checks appear. It is still
+   * pending, to hold the thread, but is no real job: DAG-gap and no-checks-clock clearing skip it.
+   */
+  synthetic: Schema.optional(Schema.Boolean),
 });
 export type PullRequestCheck = typeof PullRequestCheck.Type;
 
@@ -595,6 +602,12 @@ export const PullRequestDetail = Schema.Struct({
   reviewers: Schema.Array(PullRequestActor),
   labels: Schema.Array(PullRequestLabel),
   checks: Schema.Array(PullRequestCheck),
+  /** The host still runs a check suite on the head, even between jobs while no check reads pending. */
+  checksInProgress: Schema.optional(Schema.Boolean),
+  /** The host could not list every check context, so some went unread. */
+  checksTruncated: Schema.optional(Schema.Boolean),
+  /** Required checks hidden while a newer workflow run has yet to report them: name to observation id. */
+  supersededGateIds: Schema.optional(Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString)),
   mergeCapabilities: PullRequestMergeCapabilities,
   viewer: Schema.optional(TrimmedNonEmptyString),
   baseComparison: Schema.optional(PullRequestBaseComparison),

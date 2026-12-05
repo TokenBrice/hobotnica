@@ -218,6 +218,24 @@ function planRead(
 const checksPendingBeforeOf = ({ watch }: WatchTarget) =>
   watch.checksPending === undefined ? {} : { checksPendingBefore: watch.checksPending };
 
+// A check may be named `__proto__` or `toString`, so own entries are compared, not lookups.
+const checkIdsEqual = (
+  left: Readonly<Record<string, string>> | undefined,
+  right: Readonly<Record<string, string>> | undefined,
+) => {
+  const sorted = (ids: Readonly<Record<string, string>> | undefined) =>
+    Object.entries(ids ?? {}).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const leftEntries = sorted(left);
+  const rightEntries = sorted(right);
+  return (
+    leftEntries.length === rightEntries.length &&
+    leftEntries.every(([key, id], index) => {
+      const other = rightEntries[index];
+      return other !== undefined && other[0] === key && other[1] === id;
+    })
+  );
+};
+
 function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatch): boolean {
   return (
     left.startedAt === right.startedAt &&
@@ -225,6 +243,9 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.failedChecks.join("\n") === right.failedChecks.join("\n") &&
     left.passed === right.passed &&
     left.passedChecks.join("\n") === right.passedChecks.join("\n") &&
+    checkIdsEqual(left.passedCheckIds, right.passedCheckIds) &&
+    checkIdsEqual(left.failedCheckIds, right.failedCheckIds) &&
+    (left.completionOwed ?? false) === (right.completionOwed ?? false) &&
     (left.owedChecks ?? []).join("\n") === (right.owedChecks ?? []).join("\n") &&
     (left.awaitingApproval ?? []).join("\n") === (right.awaitingApproval ?? []).join("\n") &&
     (left.approvalAnnounced ?? false) === (right.approvalAnnounced ?? false) &&
@@ -804,6 +825,7 @@ export const make = Effect.gen(function* () {
       fingerprint: group.fingerprint,
       inFlight:
         detail.mergeability === "unknown" ||
+        detail.checksInProgress === true ||
         detail.checks.some((check) => check.status === "pending"),
       remarksComplete: plan.activity ? remarks !== null : (last?.remarksComplete ?? false),
       watches: new Set(group.targets.map(watchKey)),

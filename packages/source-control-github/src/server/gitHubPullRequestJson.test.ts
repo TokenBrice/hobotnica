@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildReviewSubmission,
   buildReviewerRequest,
+  pullRequestChecksFromContexts,
   pullRequestLookup,
   toPullRequestWatchFingerprint,
   decodePullRequestFilesJson,
@@ -330,6 +331,7 @@ describe("pull request detail decoding", () => {
   const check = (fields: Record<string, unknown>) =>
     fields["__typename"] === "StatusContext"
       ? {
+          id: "STATUS_1",
           context: "",
           state: "PENDING",
           targetUrl: null,
@@ -339,6 +341,7 @@ describe("pull request detail decoding", () => {
         }
       : {
           __typename: "CheckRun",
+          id: "CHECK_1",
           permalink: "https://github.com/acme/project/checks",
           name: "",
           status: "COMPLETED",
@@ -346,7 +349,7 @@ describe("pull request detail decoding", () => {
           startedAt: null,
           completedAt: null,
           detailsUrl: null,
-          checkSuite: { workflowRun: null },
+          checkSuite: { status: "COMPLETED", workflowRun: null },
           ...fields,
         };
   const inWorkflow = ({
@@ -354,11 +357,13 @@ describe("pull request detail decoding", () => {
     workflowId = `W_kwDORLtfbc4${String(workflowName)}`,
     event = "pull_request",
     runNumber = 95380,
+    suiteStatus = "COMPLETED",
     ...fields
   }: Record<string, unknown>) =>
     check({
       ...fields,
       checkSuite: {
+        status: suiteStatus,
         workflowRun: { event, runNumber, workflow: { id: workflowId, name: workflowName } },
       },
     });
@@ -366,6 +371,8 @@ describe("pull request detail decoding", () => {
   const coreJson = (
     rollup: ReadonlyArray<Record<string, unknown>>,
     pullRequest: Record<string, unknown> = {},
+    hasNextPage = false,
+    rollupState = "SUCCESS",
   ) =>
     JSON.stringify({
       data: {
@@ -415,9 +422,10 @@ describe("pull request detail decoding", () => {
                 {
                   commit: {
                     statusCheckRollup: {
+                      state: rollupState,
                       contexts: {
                         nodes: rollup,
-                        pageInfo: { hasNextPage: false, endCursor: null },
+                        pageInfo: { hasNextPage, endCursor: hasNextPage ? "Y3Vyc29yOjE" : null },
                       },
                     },
                   },
@@ -432,7 +440,12 @@ describe("pull request detail decoding", () => {
   const detailOf = (
     rollup: ReadonlyArray<Record<string, unknown>>,
     pullRequest?: Record<string, unknown>,
-  ) => expectSuccess(decodePullRequestCoreJson(coreJson(rollup, pullRequest)));
+    hasNextPage = false,
+    rollupState = "SUCCESS",
+  ) =>
+    expectSuccess(
+      decodePullRequestCoreJson(coreJson(rollup, pullRequest, hasNextPage, rollupState)),
+    );
 
   it.each([
     [{}, true],
@@ -785,6 +798,617 @@ describe("pull request detail decoding", () => {
       expect(detail.checksState).toBe("failing");
     },
   );
+
+  const GATE_WORKFLOW = { workflowName: "Pull Request Checks", workflowId: "W_kwDOAAAAAAAAtQ" };
+  const GATE_JOB = "https://github.com/acme/project/actions/runs/47458139862/job/145478717300";
+  const olderGate = (fields: Record<string, unknown> = {}) =>
+    inWorkflow({
+      ...GATE_WORKFLOW,
+      name: "PR gate",
+      id: "CR_2823",
+      runNumber: 2823,
+      isRequired: true,
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      startedAt: null,
+      completedAt: "2026-12-05T01:05:02Z",
+      permalink: GATE_JOB,
+      detailsUrl: GATE_JOB,
+      ...fields,
+    });
+  const olderOptional = (fields: Record<string, unknown> = {}) =>
+    inWorkflow({
+      ...GATE_WORKFLOW,
+      runNumber: 2823,
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      completedAt: "2026-12-05T01:05:00Z",
+      ...fields,
+    });
+  const rerun = (fields: Record<string, unknown> = {}) =>
+    inWorkflow({
+      ...GATE_WORKFLOW,
+      runNumber: 2824,
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      completedAt: "2026-12-05T01:29:47Z",
+      ...fields,
+    });
+  const activeRerun = (fields: Record<string, unknown> = {}) =>
+    rerun({ suiteStatus: "IN_PROGRESS", ...fields });
+
+  it.each([
+    [
+      "an Actions job",
+      "https://github.com/acme/project/actions/runs/47461489662/job/145489927550",
+      "145489927550",
+    ],
+    [
+      "an Actions job listing",
+      "https://github.com/acme/project/actions/runs/47461489662/jobs/145489927550",
+      "145489927550",
+    ],
+    [
+      "a check_run_id query",
+      "https://github.com/acme/project/checks/1?check_run_id=145489927550&pr=2553",
+      "145489927550",
+    ],
+    ["a non-Actions run", "https://github.com/acme/project/runs/601", "601"],
+    [
+      "an Actions run without a job",
+      "https://github.com/acme/project/actions/runs/47461489662",
+      undefined,
+    ],
+    [
+      "an Actions job listing without a job",
+      "https://github.com/acme/project/actions/runs/47461489662/jobs",
+      undefined,
+    ],
+    ["an app's deployment", "https://vercel.com/acme/project/deployments/1", undefined],
+  ])("reads the check run id from %s", (_label, permalink, checkRunId) => {
+    const [only] = detailOf([check({ name: "job", permalink })]).checks;
+    expect(only).toEqual(expect.objectContaining(checkRunId === undefined ? {} : { checkRunId }));
+    expect(Object.hasOwn(only ?? {}, "checkRunId")).toBe(checkRunId !== undefined);
+  });
+
+  it("names each check execution by its node id, for check runs and commit statuses alike", () => {
+    const detail = detailOf([
+      check({ name: "build", id: "CR_9", conclusion: "SUCCESS" }),
+      check({
+        __typename: "StatusContext",
+        id: "SC_9",
+        context: "ci/jenkins",
+        state: "SUCCESS",
+        targetUrl: "https://ci.example.com/job/9",
+      }),
+    ]);
+    expect(detail.checks.map(({ name, observationId }) => [name, observationId])).toEqual([
+      ["build", "CR_9"],
+      ["ci/jenkins", "SC_9"],
+    ]);
+  });
+
+  it("holds a superseded required gate while the newer run of its workflow is still going", () => {
+    const detail = detailOf([
+      olderGate({ id: "CR_2822", runNumber: 2822 }),
+      olderGate({ id: "CR_2823" }),
+      olderOptional({ name: "secrets", id: "CR_2823_secrets" }),
+      activeRerun({ name: "prepare", id: "CR_2824_prepare" }),
+      activeRerun({
+        name: "test (server)",
+        id: "CR_2824_test",
+        status: "IN_PROGRESS",
+        conclusion: null,
+        completedAt: "0001-01-01T00:00:00Z",
+      }),
+    ]);
+
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+      ["PR gate", "pending"],
+      ["prepare", "success"],
+      ["test (server)", "pending"],
+    ]);
+    expect(detail.checks[0]).toEqual({
+      name: "PR gate",
+      status: "pending",
+      description: "Waiting for a newer workflow run.",
+      url: null,
+      required: true,
+    });
+    expect(detail.supersededGateIds).toEqual({ "PR gate": "CR_2823" });
+    expect(detail.checksInProgress).toBe(true);
+    expect(detail.checksState).toBe("pending");
+  });
+
+  it.each([
+    ["later", "2026-12-05T01:33:42Z", "2026-12-05T01:05:02Z", false],
+    ["the same", "2026-12-05T01:05:02Z", "2026-12-05T01:05:02Z", false],
+    ["the same, read newest first", "2026-12-05T01:05:02Z", "2026-12-05T01:05:02Z", true],
+    ["no", null, null, false],
+  ])(
+    "lets the newer run's gate win once it reports it, with %s timestamps",
+    (_label, at, olderAt, newestFirst) => {
+      const job = "https://github.com/acme/project/actions/runs/47461489662/job/145489927550";
+      const gate = rerun({
+        name: "PR gate",
+        id: "CR_2824",
+        isRequired: true,
+        permalink: job,
+        detailsUrl: job,
+        completedAt: at,
+      });
+      const detail = detailOf(
+        newestFirst
+          ? [gate, olderGate({ completedAt: olderAt })]
+          : [olderGate({ completedAt: olderAt }), gate],
+      );
+
+      expect(detail.checks).toEqual([
+        {
+          name: "PR gate",
+          status: "success",
+          description: null,
+          url: job,
+          observationId: "CR_2824",
+          checkRunId: "145489927550",
+          required: true,
+        },
+      ]);
+      expect(detail.supersededGateIds).toBeUndefined();
+      expect(detail.checksInProgress).toBeUndefined();
+      expect(detail.checksState).toBe("passing");
+    },
+  );
+
+  it("restores the older gate once the newer run finished without reporting it", () => {
+    const detail = detailOf([
+      olderGate(),
+      rerun({ name: "prepare", id: "CR_2824_prepare", suiteStatus: "COMPLETED" }),
+    ]);
+
+    expect(
+      detail.checks.map(({ name, status, observationId }) => [name, status, observationId]),
+    ).toEqual([
+      ["PR gate", "success", "CR_2823"],
+      ["prepare", "success", "CR_2824_prepare"],
+    ]);
+    expect(detail.checks[0]?.checkRunId).toBe("145478717300");
+    expect(detail.supersededGateIds).toBeUndefined();
+    expect(detail.checksState).toBe("passing");
+  });
+
+  // GitHub sends `pull_request` for a label-triggered run, so another event is what stands apart.
+  it("lets a dispatched run's lineage leave pull request runs alone", () => {
+    const detail = detailOf([
+      olderGate(),
+      activeRerun({ name: "prepare", event: "workflow_dispatch", runNumber: 2900 }),
+    ]);
+
+    expect(
+      detail.checks.map(({ name, status, observationId }) => [name, status, observationId]),
+    ).toEqual([
+      ["PR gate", "success", "CR_2823"],
+      ["prepare", "success", "CHECK_1"],
+    ]);
+    expect(detail.supersededGateIds).toBeUndefined();
+  });
+
+  it.each(["FAILURE", "CANCELLED"] as const)(
+    "lets a newer run's %s between two passing runs of a gate stand, in either listing order",
+    (conclusion) => {
+      const oldest = olderGate({
+        id: "CR_2822",
+        runNumber: 2822,
+        completedAt: "2026-12-05T00:55:00Z",
+      });
+      const between = olderGate({
+        id: "CR_2823",
+        conclusion,
+        completedAt: "2026-12-05T01:05:02Z",
+      });
+      const active = activeRerun({ name: "prepare", id: "CR_2824_prepare" });
+
+      for (const rollup of [
+        [oldest, between, active],
+        [active, between, oldest],
+        [between, active, oldest],
+      ]) {
+        const detail = detailOf(rollup);
+        expect(
+          detail.checks.map(({ name, status, observationId }) => [name, status, observationId]),
+        ).toEqual([
+          ["PR gate", conclusion === "FAILURE" ? "failure" : "cancelled", "CR_2823"],
+          ["prepare", "success", "CR_2824_prepare"],
+        ]);
+        expect(detail.checksState).toBe("failing");
+        expect(detail.checksInProgress).toBe(true);
+        expect(detail.supersededGateIds).toBeUndefined();
+      }
+    },
+  );
+
+  it("keeps a required check named for its workflow while another workflow hides its optional twin", () => {
+    const ciBuild = inWorkflow({
+      name: "build",
+      workflowName: "CI",
+      isRequired: true,
+      runNumber: 7,
+      conclusion: "SUCCESS",
+      completedAt: "2026-12-05T01:00:00Z",
+    });
+    const e2eBuild = inWorkflow({
+      name: "build",
+      workflowName: "E2E",
+      runNumber: 3,
+      conclusion: "SUCCESS",
+      completedAt: "2026-12-05T01:00:00Z",
+    });
+    const e2eStarted = inWorkflow({
+      name: "lint",
+      workflowName: "E2E",
+      runNumber: 4,
+      suiteStatus: "IN_PROGRESS",
+      conclusion: "SUCCESS",
+      completedAt: "2026-12-05T01:05:00Z",
+    });
+    const e2eFinished = inWorkflow({
+      name: "lint",
+      workflowName: "E2E",
+      runNumber: 4,
+      conclusion: "SUCCESS",
+      completedAt: "2026-12-05T01:06:00Z",
+    });
+
+    expect(
+      detailOf([e2eBuild, ciBuild, e2eStarted]).checks.map((check) => [check.name, check.status]),
+    ).toEqual([
+      ["CI / build", "success"],
+      ["lint", "success"],
+    ]);
+    expect(
+      detailOf([e2eBuild, ciBuild, e2eFinished]).checks.map((check) => [check.name, check.status]),
+    ).toEqual([
+      ["E2E / build", "success"],
+      ["CI / build", "success"],
+      ["lint", "success"],
+    ]);
+  });
+
+  it("returns each workflow's own gate id when two workflows hide a same-named required check", () => {
+    const detail = detailOf([
+      inWorkflow({
+        name: "build",
+        workflowName: "CI",
+        id: "CR_ci_build",
+        runNumber: 10,
+        isRequired: true,
+        conclusion: "SUCCESS",
+        completedAt: "2026-12-05T01:00:00Z",
+      }),
+      inWorkflow({
+        name: "test",
+        workflowName: "CI",
+        id: "CR_ci_test",
+        runNumber: 11,
+        status: "IN_PROGRESS",
+        conclusion: null,
+        completedAt: "0001-01-01T00:00:00Z",
+      }),
+      inWorkflow({
+        name: "build",
+        workflowName: "Release",
+        id: "CR_release_build",
+        runNumber: 20,
+        isRequired: true,
+        conclusion: "SUCCESS",
+        completedAt: "2026-12-05T02:00:00Z",
+      }),
+      inWorkflow({
+        name: "package",
+        workflowName: "Release",
+        id: "CR_release_package",
+        runNumber: 21,
+        status: "IN_PROGRESS",
+        conclusion: null,
+        completedAt: "0001-01-01T00:00:00Z",
+      }),
+    ]);
+
+    expect(detail.checks.map(({ name, status }) => [name, status]).toSorted()).toEqual([
+      ["CI / build", "pending"],
+      ["Release / build", "pending"],
+      ["package", "pending"],
+      ["test", "pending"],
+    ]);
+    expect(detail.supersededGateIds).toEqual({
+      "CI / build": "CR_ci_build",
+      "Release / build": "CR_release_build",
+    });
+  });
+
+  it("hides an older run's passing optional checks only while the newer run is going", () => {
+    const prepare = activeRerun({ name: "prepare" });
+    expect(
+      detailOf([olderOptional({ name: "secrets" }), prepare]).checks.map((c) => c.name),
+    ).toEqual(["prepare"]);
+    expect(
+      detailOf([
+        olderOptional({ name: "secrets" }),
+        rerun({ name: "prepare", suiteStatus: "COMPLETED" }),
+      ]).checks.map((c) => c.name),
+    ).toEqual(["secrets", "prepare"]);
+    // A failure is never a result the newer run can be trusted to replace.
+    expect(
+      detailOf([olderOptional({ name: "lint", conclusion: "FAILURE" }), prepare]).checks.map(
+        (c) => [c.name, c.status],
+      ),
+    ).toEqual([
+      ["lint", "failure"],
+      ["prepare", "success"],
+    ]);
+  });
+
+  it("reads a suite between jobs as in progress, so a green rollup is not final", () => {
+    const detail = detailOf([activeRerun({ name: "prepare", id: "CR_2824_prepare" })]);
+
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+      ["prepare", "success"],
+    ]);
+    expect(detail.checksInProgress).toBe(true);
+    expect(detail.checksState).toBe("pending");
+  });
+
+  it.each([
+    [
+      "a suite waiting for a person's approval",
+      { status: "WAITING", conclusion: null, suiteStatus: "WAITING" },
+    ],
+    ["a check awaiting approval", { conclusion: "ACTION_REQUIRED", suiteStatus: "IN_PROGRESS" }],
+    ["a finished suite", { suiteStatus: "COMPLETED" }],
+  ])("does not count %s as checks in progress", (_label, fields) => {
+    const detail = detailOf([rerun({ name: "deploy", ...fields })]);
+    expect(detail.checksInProgress).toBeUndefined();
+  });
+
+  it("does not count a commit status, nor a check run whose suite status went unread", () => {
+    expect(
+      detailOf([check({ __typename: "StatusContext", context: "ci/jenkins", state: "PENDING" })])
+        .checksInProgress,
+    ).toBeUndefined();
+    const unread = {
+      permalink: GATE_JOB,
+      name: "prepare",
+      status: "IN_PROGRESS",
+      conclusion: null,
+      workflowRun: { event: "pull_request", runNumber: 2824, workflow: { id: "W_kwDOAAAAAAAAtQ" } },
+    };
+    expect(pullRequestChecksFromContexts([unread]).checksInProgress).toBeUndefined();
+  });
+
+  it.each([
+    ["PENDING", true, "pending"],
+    ["EXPECTED", true, "pending"],
+  ] as const)(
+    "keeps a cut-short rollup pending while GitHub's own rollup says %s",
+    (rollupState, inProgress, state) => {
+      const detail = detailOf(
+        [check({ name: "build", conclusion: "SUCCESS" })],
+        {},
+        true,
+        rollupState,
+      );
+
+      expect(detail.checks.map((check) => check.status)).toEqual(["success"]);
+      expect(detail.checksTruncated).toBe(true);
+      expect(detail.checksInProgress).toBe(inProgress ? true : undefined);
+      expect(detail.checksState).toBe(state);
+    },
+  );
+
+  it("keeps a cut-short rollup pending when nothing says what the unread pages hold", () => {
+    const build = {
+      name: "build",
+      status: "success",
+      description: null,
+      url: null,
+      observationId: "CHECK_1",
+    };
+
+    expect(
+      pullRequestChecksFromContexts([check({ name: "build", conclusion: "SUCCESS" })]),
+    ).toEqual({
+      checks: [build],
+      checksState: "passing",
+      checksTruncated: false,
+    });
+    expect(
+      pullRequestChecksFromContexts([check({ name: "build", conclusion: "SUCCESS" })], true),
+    ).toEqual({ checks: [build], checksState: "pending", checksTruncated: true });
+    expect(
+      pullRequestChecksFromContexts([check({ name: "build", conclusion: "SUCCESS" })], {
+        truncated: true,
+      }),
+    ).toEqual({ checks: [build], checksState: "pending", checksTruncated: true });
+  });
+
+  it("lets a complete rollup vouch for the pages a cut-short read left unread", () => {
+    const detail = detailOf([check({ name: "build", conclusion: "SUCCESS" })], {}, true, "SUCCESS");
+
+    expect(detail.checksTruncated).toBe(false);
+    expect(detail.checksInProgress).toBeUndefined();
+    expect(detail.checksState).toBe("passing");
+  });
+
+  it("reads a failure past the last page a cut-short read reached", () => {
+    const beyond = {
+      name: "Checks beyond read limit",
+      status: "failure",
+      description: "GitHub reported a failing check beyond the first 1,000 check contexts.",
+      url: null,
+    };
+    const build = check({ name: "build", conclusion: "SUCCESS" });
+    const passingBuild = {
+      name: "build",
+      status: "success",
+      description: null,
+      url: null,
+      observationId: "CHECK_1",
+    };
+    for (const rollupState of ["FAILURE", "ERROR"] as const) {
+      const detail = detailOf([build], {}, true, rollupState);
+
+      expect(detail.checksTruncated).toBe(true);
+      expect(detail.checksInProgress).toBeUndefined();
+      expect(detail.checksState).toBe("failing");
+      // The watch reads a failing check, so it wakes instead of waiting on pages it cannot see.
+      expect(detail.checks).toEqual([beyond, passingBuild]);
+      expect(pullRequestChecksFromContexts([build], { truncated: true, rollupState })).toEqual({
+        checks: [beyond, passingBuild],
+        checksState: "failing",
+        checksTruncated: true,
+      });
+    }
+    // A failure the read can already see needs no summary beside it, nor does a rollup that
+    // says nothing failed.
+    const visible = detailOf(
+      [check({ name: "build", conclusion: "FAILURE" })],
+      {},
+      true,
+      "FAILURE",
+    );
+    expect(visible.checks.map((check) => [check.name, check.status])).toEqual([
+      ["build", "failure"],
+    ]);
+    expect(visible.checksState).toBe("failing");
+    expect(visible.checksTruncated).toBe(true);
+    expect(detailOf([build], {}, true, "PENDING").checks).toEqual([passingBuild]);
+  });
+
+  it("keeps another workflow's check named for its workflow when a superseded run's cancelled check shares the name", () => {
+    const detail = detailOf([
+      inWorkflow({
+        name: "build",
+        workflowName: "Lint",
+        workflowId: "W_lint",
+        runNumber: 1,
+        conclusion: "CANCELLED",
+      }),
+      inWorkflow({
+        name: "format",
+        workflowName: "Lint",
+        workflowId: "W_lint",
+        runNumber: 2,
+        conclusion: "SUCCESS",
+      }),
+      inWorkflow({
+        name: "build",
+        workflowName: "CI",
+        workflowId: "W_ci",
+        runNumber: 7,
+        conclusion: "SUCCESS",
+      }),
+    ]);
+
+    // The cancelled Lint/build is left out, yet it keeps CI's build named for its workflow.
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+      ["format", "success"],
+      ["CI / build", "success"],
+    ]);
+    expect(detail.checksState).toBe("passing");
+  });
+
+  it("keeps a failure ahead of a suite still running or a page left unread", () => {
+    const failing = {
+      name: "build",
+      status: "COMPLETED",
+      conclusion: "FAILURE",
+      checkSuiteStatus: "IN_PROGRESS",
+      workflowName: "CI",
+      workflowRun: { event: "pull_request", runNumber: 7, workflow: { id: "W_ci" } },
+    };
+
+    expect(pullRequestChecksFromContexts([failing])).toMatchObject({
+      checksState: "failing",
+      checksInProgress: true,
+    });
+    for (const rollupState of ["PENDING", "EXPECTED", null] as const) {
+      expect(
+        pullRequestChecksFromContexts([failing], { truncated: true, rollupState }),
+      ).toMatchObject({ checksState: "failing", checksTruncated: true });
+    }
+    expect(
+      detailOf(
+        [inWorkflow({ name: "build", workflowName: "CI", conclusion: "FAILURE" })],
+        {},
+        true,
+        "PENDING",
+      ),
+    ).toMatchObject({ checksState: "failing", checksTruncated: true, checksInProgress: true });
+  });
+
+  it("folds what the contexts say about a paged read into one checks state", () => {
+    const run = { event: "pull_request", workflow: { id: "W_kwDOAAAAAAAAtQ" } };
+    const PREPARE_JOB = "https://github.com/acme/project/actions/runs/47461489662/job/1";
+    const gate = {
+      permalink: GATE_JOB,
+      name: "PR gate",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      isRequired: true,
+      id: "CR_2823",
+      workflowName: "Pull Request Checks",
+      workflowRun: { ...run, runNumber: 2823 },
+    };
+    const prepare = {
+      permalink: PREPARE_JOB,
+      name: "prepare",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      id: "CR_2824_prepare",
+      checkSuiteStatus: "IN_PROGRESS",
+      workflowName: "Pull Request Checks",
+      workflowRun: { ...run, runNumber: 2824 },
+    };
+    const settledPrepare = {
+      name: "prepare",
+      status: "success",
+      description: null,
+      url: null,
+      observationId: "CR_2824_prepare",
+      checkRunId: "1",
+    };
+
+    expect(pullRequestChecksFromContexts([gate, prepare])).toEqual({
+      checks: [
+        {
+          name: "PR gate",
+          status: "pending",
+          description: "Waiting for a newer workflow run.",
+          url: null,
+          required: true,
+        },
+        settledPrepare,
+      ],
+      checksState: "pending",
+      checksTruncated: false,
+      checksInProgress: true,
+      supersededGateIds: { "PR gate": "CR_2823" },
+    });
+    const settled = { ...prepare, checkSuiteStatus: "COMPLETED" };
+    expect(pullRequestChecksFromContexts([settled])).toEqual({
+      checks: [settledPrepare],
+      checksState: "passing",
+      checksTruncated: false,
+    });
+    expect(pullRequestChecksFromContexts([settled], true)).toEqual({
+      checks: [settledPrepare],
+      checksState: "pending",
+      checksTruncated: true,
+    });
+    expect(
+      pullRequestChecksFromContexts([settled], { truncated: true, rollupState: "SUCCESS" }),
+    ).toEqual({ checks: [settledPrepare], checksState: "passing", checksTruncated: false });
+  });
 
   it("merges reviews with comments in time order and keeps a bodyless approval", () => {
     const detail = expectSuccess(activity(JSON.parse(detailJson) as Record<string, unknown>));
