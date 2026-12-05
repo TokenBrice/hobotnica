@@ -45,6 +45,8 @@ const catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"] = {
   resolve: () => Effect.succeed(resolved),
 };
 
+const loginSecret = "1234567890abcdef.SecretPart9876";
+
 const makeHarness = (
   method: AcpSchema.AuthMethod,
   failVerification = false,
@@ -72,6 +74,7 @@ const makeHarness = (
       settings,
       cwd: "/workspace",
       environment: { PATH: "/tools", OVERRIDE: "base" },
+      sensitiveValues: [loginSecret],
       onChanged: (value) =>
         Effect.sync(() => {
           changed.push(value);
@@ -363,6 +366,21 @@ it.effect("surfaces what the login command printed when it exits non-zero", () =
       "The provider login command did not finish successfully. Connect to the VPN, then sign in again.",
     );
     assert.deepEqual(h.changed, []);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("redacts instance secrets from what a failed login command printed", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(terminalMethod);
+    yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    h.data(`401 Unauthorized for key ${loginSecret}\r\n`);
+    h.exit(1);
+    const failed = yield* h.phase("failed");
+    assert.strictEqual(
+      failed.message,
+      "The provider login command did not finish successfully. 401 Unauthorized for key [redacted]",
+    );
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

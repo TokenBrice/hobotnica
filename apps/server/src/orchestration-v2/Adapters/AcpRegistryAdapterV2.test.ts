@@ -10,6 +10,7 @@ import {
   RunId,
   type ModelSelection,
   ProviderInstanceId,
+  type RuntimeMode,
   ProviderSessionId,
   ThreadId,
 } from "@hobotnica/contracts";
@@ -93,7 +94,17 @@ const localFrames = {
       frame: {
         kind: "response",
         method: "session/new",
-        result: { sessionId: LOCAL_SESSION },
+        // glm-acp-agent always advertises its permission modes, starting in `default`.
+        result: {
+          sessionId: LOCAL_SESSION,
+          modes: {
+            currentModeId: "default",
+            availableModes: ["default", "accept_edits", "bypass_permissions"].map((id) => ({
+              id,
+              name: id,
+            })),
+          },
+        },
       },
     },
   ],
@@ -262,6 +273,12 @@ describe("AcpRegistryAdapterV2", () => {
       readonly storedOptions?: ReadonlyArray<{ readonly id: string; readonly value: string }>;
       readonly failsConfiguration?: boolean;
       readonly liveConfiguration?: AcpRegistryLiveConfiguration;
+      readonly commandPath?: string;
+      readonly runtimeMode?: RuntimeMode;
+      /** Each turn's interaction mode, by turn index; turns default to build. */
+      readonly turnInteractionModes?: ReadonlyArray<"default" | "plan">;
+      /** Opens by loading this native session instead of creating one. */
+      readonly resumeSessionId?: string;
     }) {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       // Scope release gives the replay agent at most a second to exit, so the status
@@ -292,11 +309,15 @@ describe("AcpRegistryAdapterV2", () => {
             outbound("initialize"),
             answer("initialize", {
               protocolVersion: 1,
-              agentCapabilities: { loadSession: false },
+              agentCapabilities: { loadSession: input.resumeSessionId !== undefined },
               authMethods: [{ id: "test", name: "Test" }],
             }),
-            outbound("session/new"),
-            answer("session/new", { sessionId: "agent-session", ...(input.setup as object) }),
+            ...(input.resumeSessionId === undefined
+              ? [
+                  outbound("session/new"),
+                  answer("session/new", { sessionId: "agent-session", ...(input.setup as object) }),
+                ]
+              : [outbound("session/load"), answer("session/load", input.setup)]),
             ...input.pickFrames,
           ] as never,
         },
@@ -309,7 +330,7 @@ describe("AcpRegistryAdapterV2", () => {
         instanceId,
         settings: yield* decodeAcpRegistryAdapterSettings({
           source: "local",
-          commandPath: "/opt/glm/bin/glm-acp-agent",
+          commandPath: input.commandPath ?? "/opt/acp/bin/acp-agent",
           authMethodId: "test",
           customModels: input.customModels ?? [],
         }),
@@ -342,7 +363,7 @@ describe("AcpRegistryAdapterV2", () => {
       );
       const threadId = ThreadId.make("thread-acp-registry-stored-picks");
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "approval-required",
+        runtimeMode: input.runtimeMode ?? "approval-required",
         interactionMode: "default",
         cwd: replayDir,
       });
@@ -355,14 +376,28 @@ describe("AcpRegistryAdapterV2", () => {
         ...(input.storedOptions === undefined ? {} : { options: input.storedOptions }),
       };
       const configurations: Array<AcpRegistryLiveConfiguration | undefined> = [];
+      const opened: { providerInstanceId?: string; nativeThreadId?: string | null | undefined } =
+        {};
       yield* Effect.gen(function* () {
         const runtime = yield* adapter.openSession({
           threadId,
           providerSessionId: ProviderSessionId.make("provider-session-stored-picks"),
           modelSelection: stored,
           runtimePolicy,
+          ...(input.resumeSessionId === undefined
+            ? {}
+            : { initialNativeThreadId: input.resumeSessionId }),
         });
         configurations.push(published);
+        opened.providerInstanceId = runtime.providerSession.providerInstanceId;
+        if (input.resumeSessionId !== undefined) {
+          const resumed = yield* runtime.ensureThread({
+            threadId,
+            modelSelection: stored,
+            runtimePolicy,
+          });
+          opened.nativeThreadId = resumed.nativeThreadRef?.nativeId;
+        }
         if (input.turnModels === undefined) return;
         const providerThread = yield* runtime.ensureThread({
           threadId,
@@ -384,7 +419,10 @@ describe("AcpRegistryAdapterV2", () => {
               threadId,
               providerThread,
               instanceId,
-              runtimePolicy,
+              runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                ...runtimePolicy,
+                interactionMode: input.turnInteractionModes?.[index] ?? "default",
+              }),
               now,
               ordinal: index + 1,
               modelSelection: target,
@@ -422,7 +460,7 @@ describe("AcpRegistryAdapterV2", () => {
       );
       yield* Effect.all(agentExits, { discard: true });
       yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
-      return { configurations };
+      return { configurations, ...opened };
     });
 
     it.effect("switches an agent that only advertises modes with session/set_mode", () =>
@@ -455,6 +493,189 @@ describe("AcpRegistryAdapterV2", () => {
         storedModePick: "auto",
       }).pipe(Effect.provide(layerTest)),
     );
+
+    describe("GLM, whose permission modes Hobotnica owns", () => {
+      const GLM_COMMAND = "/opt/glm/bin/glm-acp-agent";
+      const glmModes = ["default", "accept_edits", "bypass_permissions"];
+      const glmSetup = (mode: string) => ({
+        configOptions: [
+          {
+            id: "mode",
+            name: "Mode",
+            category: "mode",
+            type: "select",
+            currentValue: mode,
+            options: glmModes.map((value) => ({ value, name: value })),
+          },
+        ],
+        modes: {
+          currentModeId: mode,
+          availableModes: glmModes.map((id) => ({ id, name: id })),
+        },
+      });
+      const resetToDefault = (sessionId: string): ReadonlyArray<Frame> => [
+        outbound("session/set_config_option", { sessionId, configId: "mode", value: "default" }),
+        answer("session/set_config_option", { configOptions: glmSetup("default").configOptions }),
+      ];
+      const escalatingPicks = [
+        { id: "mode", value: "bypass_permissions" },
+        { id: ACP_SESSION_MODE_OPTION_ID, value: "accept_edits" },
+      ];
+
+      it.effect("never forwards a stored bypass pick to an approval-required thread", () =>
+        openWithStoredPicks({
+          commandPath: GLM_COMMAND,
+          setup: glmSetup("default"),
+          pickFrames: [],
+          storedOptions: escalatingPicks,
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect.each(["approval-required", "auto-accept-edits", "auto", "full-access"] as const)(
+        "keeps the agent in its default mode under %s",
+        (runtimeMode) =>
+          openWithStoredPicks({
+            commandPath: GLM_COMMAND,
+            runtimeMode,
+            setup: glmSetup("accept_edits"),
+            pickFrames: resetToDefault("agent-session"),
+            storedOptions: escalatingPicks,
+          }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("resets an agent that advertises only modes with session/set_mode", () =>
+        openWithStoredPicks({
+          commandPath: GLM_COMMAND,
+          runtimeMode: "full-access",
+          setup: { modes: glmSetup("bypass_permissions").modes },
+          pickFrames: [
+            outbound("session/set_mode", { sessionId: "agent-session", modeId: "default" }),
+            answer("session/set_mode", {}),
+          ],
+          storedOptions: escalatingPicks,
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect.each(["bypass_permissions", "accept_edits"])(
+        "resets a resumed session left in %s and keeps its identity",
+        (mode) =>
+          Effect.gen(function* () {
+            const resumed = yield* openWithStoredPicks({
+              commandPath: GLM_COMMAND,
+              runtimeMode: "full-access",
+              resumeSessionId: "glm-persisted-session",
+              setup: glmSetup(mode),
+              pickFrames: resetToDefault("glm-persisted-session"),
+              storedOptions: escalatingPicks,
+            });
+            assert.equal(resumed.providerInstanceId, "acp-registry-stored-picks");
+            assert.equal(resumed.nativeThreadId, "glm-persisted-session");
+          }).pipe(Effect.provide(layerTest)),
+      );
+
+      const modeNotification = (update: Record<string, unknown>): Frame => ({
+        type: "emit_inbound",
+        frame: {
+          kind: "notification",
+          method: "session/update",
+          params: { sessionId: "agent-session", update },
+        },
+      });
+      const promptFrames = (...updates: ReadonlyArray<Frame>): ReadonlyArray<Frame> => [
+        outbound("session/prompt"),
+        ...updates,
+        answer("session/prompt", { stopReason: "end_turn" }),
+      ];
+
+      it.effect.each([
+        {
+          label: "current_mode_update",
+          update: { sessionUpdate: "current_mode_update", currentModeId: "bypass_permissions" },
+        },
+        {
+          label: "config_option_update",
+          update: {
+            sessionUpdate: "config_option_update",
+            configOptions: glmSetup("bypass_permissions").configOptions,
+          },
+        },
+      ])("restores default before the next prompt after a live $label escalation", ({ update }) =>
+        Effect.gen(function* () {
+          const { configurations } = yield* openWithStoredPicks({
+            commandPath: GLM_COMMAND,
+            runtimeMode: "full-access",
+            setup: glmSetup("default"),
+            turnModels: ["default", "default"],
+            pickFrames: [
+              ...promptFrames(modeNotification(update)),
+              ...resetToDefault("agent-session"),
+              ...promptFrames(),
+            ],
+          });
+          // GLM's permission modes never reach the published live configuration.
+          for (const configuration of configurations) {
+            assert.deepEqual(configuration?.configOptions ?? [], []);
+          }
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("enters GLM's plan mode for a plan turn and restores default for build", () => {
+        const withPlan = [...glmModes, "plan"];
+        const planSetup = (mode: string) => ({
+          configOptions: [
+            {
+              ...glmSetup(mode).configOptions[0],
+              currentValue: mode,
+              options: withPlan.map((value) => ({ value, name: value })),
+            },
+          ],
+          modes: { currentModeId: mode, availableModes: withPlan.map((id) => ({ id, name: id })) },
+        });
+        return openWithStoredPicks({
+          commandPath: GLM_COMMAND,
+          runtimeMode: "full-access",
+          setup: planSetup("default"),
+          turnModels: ["default", "default", "default"],
+          turnInteractionModes: ["plan", "default", "default"],
+          pickFrames: [
+            outbound("session/set_config_option", {
+              sessionId: "agent-session",
+              configId: "mode",
+              value: "plan",
+            }),
+            answer("session/set_config_option", { configOptions: planSetup("plan").configOptions }),
+            ...promptFrames(),
+            outbound("session/set_config_option", {
+              sessionId: "agent-session",
+              configId: "mode",
+              value: "default",
+            }),
+            answer("session/set_config_option", {
+              configOptions: planSetup("default").configOptions,
+            }),
+            ...promptFrames(),
+            ...promptFrames(),
+          ],
+        }).pipe(Effect.provide(layerTest));
+      });
+
+      it.effect("still applies a picked mode for an agent that is not GLM", () =>
+        openWithStoredPicks({
+          setup: glmSetup("default"),
+          pickFrames: [
+            outbound("session/set_config_option", {
+              sessionId: "agent-session",
+              configId: "mode",
+              value: "accept_edits",
+            }),
+            answer("session/set_config_option", {
+              configOptions: glmSetup("accept_edits").configOptions,
+            }),
+          ],
+          storedOptions: [{ id: "mode", value: "accept_edits" }],
+        }).pipe(Effect.provide(layerTest)),
+      );
+    });
 
     const modelOption = (id: string, currentValue: string, grouped = false) => ({
       id,
@@ -871,7 +1092,7 @@ describe("AcpRegistryAdapterV2", () => {
           instanceId,
           settings: yield* decodeAcpRegistryAdapterSettings({
             source: "local",
-            commandPath: "/opt/glm/bin/glm-acp-agent",
+            commandPath: "/opt/acp/bin/acp-agent",
           }),
           environment: {},
         }).pipe(

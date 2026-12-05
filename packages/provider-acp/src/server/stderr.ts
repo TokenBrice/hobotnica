@@ -10,15 +10,43 @@ const SECRET_TOKEN_PATTERN =
 
 export function appendAcpStderrTail(current: string, chunk: string): string {
   const next = `${current}${chunk}`;
-  return next.length <= ACP_STDERR_TAIL_MAX_CHARS ? next : next.slice(-ACP_STDERR_TAIL_MAX_CHARS);
+  if (next.length <= ACP_STDERR_TAIL_MAX_CHARS) return next;
+  const tail = next.slice(-ACP_STDERR_TAIL_MAX_CHARS);
+  // A cut line could start mid-secret, and a secret's suffix no longer matches its literal.
+  const lineStart = tail.indexOf("\n");
+  return lineStart === -1 ? tail : tail.slice(lineStart + 1);
 }
+
+// Shorter values would redact ordinary words; the token patterns below still cover them.
+const MIN_SENSITIVE_VALUE_LENGTH = 8;
 
 export function sanitizeAcpStderrExcerpt(
   text: string,
   homeDirectory: string,
   environment: NodeJS.ProcessEnv = process.env,
+  sensitiveValues: ReadonlyArray<string> = [],
 ): string {
   let result = text.replaceAll("\0", "");
+  // Agents also echo a secret inside URLs and JSON. Longest first, so a secret containing another
+  // is never left half redacted.
+  const secrets = [
+    ...new Set(
+      sensitiveValues
+        .map((value) => value.trim())
+        .flatMap((value) =>
+          value.length < MIN_SENSITIVE_VALUE_LENGTH
+            ? []
+            : [
+                value,
+                JSON.stringify(value).slice(1, -1),
+                ...(value.isWellFormed() ? [encodeURIComponent(value)] : []),
+              ],
+        ),
+    ),
+  ].toSorted((left, right) => right.length - left.length);
+  for (const secret of secrets) {
+    result = result.split(secret).join("[redacted]");
+  }
   const homes = [environment.HOME, environment.USERPROFILE, homeDirectory].filter(
     (value): value is string => typeof value === "string" && value.length > 1,
   );

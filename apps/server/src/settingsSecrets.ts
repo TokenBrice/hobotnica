@@ -24,6 +24,9 @@ import {
 
 export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
 
+// The ACP registry's GLM flavor reads either name as its Z.AI API key.
+const GLM_API_KEY_NAMES: ReadonlySet<string> = new Set(["Z_AI_API_KEY", "ZAI_API_KEY"]);
+
 const providerSecretFields = new Map<string, ReadonlyArray<string>>([
   ["codex", secretSettingsFields(CodexSettings)],
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
@@ -137,7 +140,9 @@ export function mapSettingsSecrets(
       const sensitive =
         variable.sensitive ||
         (driver === deepseekClient.driverKind &&
-          variable.name.toUpperCase() === deepseekClient.environmentFields[0].name);
+          variable.name.toUpperCase() === deepseekClient.environmentFields[0].name) ||
+        (driver === acpRegistryClient.driverKind &&
+          GLM_API_KEY_NAMES.has(variable.name.toUpperCase()));
       const result = map({
         secretName: `provider-env-${encode(instanceId)}-${encode(variable.name)}`,
         kind: "environment",

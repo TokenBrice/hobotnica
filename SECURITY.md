@@ -198,6 +198,11 @@ The overlay disables DSH's `session-log-deepseek` upload plugin. Local JSONL his
 for session resume.
 The binary and operator-configured DSH home are within the server user's trust boundary.
 
+## GLM ACP permissions
+
+glm-acp-agent always runs in its `default` mode, so every edit and command reaches Hobotnica's ACP
+client policy as a permission request. Its own bypass modes are never forwarded, and `auto` is not offered.
+
 ## Interactive HTML boards
 
 - Inline and A/B compare frames use the same opaque-origin `allow-scripts allow-forms` sandbox. The frame bootstraps accept host messages only when `e.source === window.parent`, keeping sibling frames from changing each other's theme or selections. HTML render theme values reject CSS `url(` functions, including case and spacing variants. They also reject CSS escapes and comments.

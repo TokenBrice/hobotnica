@@ -319,3 +319,40 @@ it.effect(
       ),
     ),
 );
+
+it.effect("redacts literal instance secrets from a crashed agent's stderr", () =>
+  Effect.gen(function* () {
+    const secret = "1234567890abcdef.SecretPart9876";
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(124),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: Stream.empty,
+          stderr: Stream.make(new TextEncoder().encode(`401 Unauthorized: key ${secret}\n`)),
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
+    );
+    const error = yield* AcpSessionRuntime.make({
+      spawn: { command: "glm-acp-agent", args: [] },
+      cwd: "/workspace",
+      clientInfo: { name: "test", version: "0.0.0" },
+      sensitiveValues: [secret],
+    }).pipe(
+      Effect.flatMap((runtime) => runtime.start()),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(NodeCrypto.layer),
+      Effect.flip,
+    );
+    assert.equal(error._tag, "AcpProcessExitedError");
+    assert.include(error.message, "401 Unauthorized: key [redacted]");
+    assert.notInclude(error.message, secret);
+  }),
+);

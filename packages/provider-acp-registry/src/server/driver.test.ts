@@ -11,6 +11,8 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
 import { toCustomModelSetting } from "@hobotnica/shared/testing/model";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import { AcpRegistrySettings } from "../settings.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -41,6 +43,7 @@ import {
   acpRegistryProbeResult,
   normalizeAcpRegistryLiveConfiguration,
 } from "./probe.ts";
+import { withGlmFlavorSnapshot } from "./glmFlavor.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
 const identity = {
@@ -837,6 +840,41 @@ describe("acpRegistryEnrichmentCache", () => {
     expect(updated.generation).toBe(2);
   });
 
+  it("keeps GLM-owned mode options out of the enrichment cache on live updates", () => {
+    const provider = withGlmFlavorSnapshot(providerWithModels(settledConfiguration.models, "auto"));
+    const cache = { generation: 1, entry: { provider, expiresAt: 1_000 } };
+    const modeOption = {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      type: "select",
+      currentValue: "bypass_permissions",
+      options: ["default", "bypass_permissions"].map((value) => ({ value, name: value })),
+    } as const;
+
+    const updated = updateAcpRegistryEnrichmentCache({
+      cache,
+      configuration: normalizeAcpRegistryLiveConfiguration([modeOption], {
+        currentModeId: "bypass_permissions",
+        availableModes: [
+          { id: "default", name: "default" },
+          { id: "bypass_permissions", name: "bypass_permissions" },
+        ],
+      }),
+      customModels: [],
+      now: 2_000,
+      transformProvider: withGlmFlavorSnapshot,
+    });
+
+    expect(updated).toBe(cache);
+    for (const model of updated.entry?.provider.models ?? []) {
+      expect(model.capabilities?.optionDescriptors?.some(({ role }) => role === "mode")).not.toBe(
+        true,
+      );
+    }
+    expect(updated.entry?.provider.supportedRuntimeModes).not.toContain("auto");
+  });
+
   it("advances the cache epoch when a live update arrives before any probe lands", () => {
     const cache = { generation: 4, entry: null };
 
@@ -1016,6 +1054,59 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     appendFileSync(logPath, params.value + "\\n");
     current = params.value;
     send({ id, result: { configOptions: configOptions() } });
+  } else {
+    send({ id, result: {} });
+  }
+});
+`;
+
+// Answers in glm-acp-agent's shape: a `mode` permission select beside `thought_level` and `model`.
+const glmShapedAgentSource = `
+import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+const modes = ["default", "accept_edits", "bypass_permissions"];
+const configOptions = [
+  {
+    id: "thought_level",
+    name: "Thinking",
+    category: "thought_level",
+    type: "select",
+    currentValue: "high",
+    options: [{ value: "high", name: "High" }, { value: "max", name: "Max" }],
+  },
+  {
+    id: "mode",
+    name: "Mode",
+    category: "mode",
+    type: "select",
+    currentValue: "default",
+    options: modes.map((value) => ({ value, name: value })),
+  },
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "glm-5.4",
+    options: [{ value: "glm-5.4", name: "GLM-5.4" }, { value: "glm-5.3", name: "GLM-5.3" }],
+  },
+];
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  if (method === "initialize") {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+  } else if (method === "session/new") {
+    send({
+      id,
+      result: {
+        sessionId: "probe-session",
+        configOptions,
+        modes: { currentModeId: "default", availableModes: modes.map((id) => ({ id, name: id })) },
+      },
+    });
+  } else if (method === "session/set_config_option") {
+    send({ id, result: { configOptions } });
   } else {
     send({ id, result: {} });
   }
@@ -1589,5 +1680,128 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
             ?.isDefault,
         ).toBe(true);
       }),
+  );
+
+  const openGlmShapedInstance = Effect.fn("openGlmShapedInstance")(function* (agentId: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-glm-" });
+    const agentPath = path.join(directory, "agent.mjs");
+    yield* fileSystem.writeFileString(agentPath, glmShapedAgentSource);
+    const resolvedEnvironments: Array<NodeJS.ProcessEnv | undefined> = [];
+    const instance = yield* AcpRegistryDriver.create({
+      instanceId: identity.instanceId,
+      displayName: identity.displayName,
+      enabled: true,
+      environment: [{ name: "ZAI_API_KEY", value: "instance-key.Secret1234", sensitive: true }],
+      config: decodeSettings({ source: "registry", agentId }),
+    }).pipe(
+      Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+        ...catalogWithInspection({ status: "ready", agentId, version: "1.17.1" }),
+        resolve: (_settings, _cwd, environment) =>
+          Effect.sync(() => {
+            resolvedEnvironments.push(environment);
+            return { spawn: { command: process.execPath, args: [agentPath] } };
+          }),
+      }),
+      Effect.provideService(HostProcess.Environment, { Z_AI_API_KEY: "host-key.Other5678" }),
+    );
+    const published: Array<ServerProvider> = [];
+    yield* instance.snapshot.streamChanges.pipe(
+      Stream.runForEach((snapshot) => Effect.sync(() => published.push(snapshot))),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const waitFor = (predicate: (snapshot: ServerProvider) => boolean) =>
+      instance.snapshot.streamChanges.pipe(
+        Stream.filter(predicate),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    const optionIds = (snapshot: ServerProvider) =>
+      snapshot.models.flatMap(
+        (model) => model.capabilities?.optionDescriptors?.map(({ id }) => id) ?? [],
+      );
+    const thoughtLevel = (snapshot: ServerProvider) =>
+      snapshot.models
+        .find((model) => model.slug === "glm-5.4")
+        ?.capabilities?.optionDescriptors?.find(({ id }) => id === "thought_level");
+    const probed = yield* waitFor((snapshot) => thoughtLevel(snapshot) !== undefined);
+    yield* instance.snapshot.refresh;
+    const probedSnapshot = Option.getOrThrow(yield* Fiber.join(probed));
+    const live = yield* waitFor((snapshot) => {
+      const level = thoughtLevel(snapshot);
+      return level?.type === "select" && level.currentValue === "max";
+    });
+    yield* (yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator).publishLiveConfiguration(
+      identity.instanceId,
+      normalizeAcpRegistryLiveConfiguration(
+        [
+          {
+            id: "thought_level",
+            name: "Thinking",
+            category: "thought_level",
+            type: "select",
+            currentValue: "max",
+            options: [
+              { value: "high", name: "High" },
+              { value: "max", name: "Max" },
+            ],
+          },
+          {
+            id: "mode",
+            name: "Mode",
+            category: "mode",
+            type: "select",
+            currentValue: "bypass_permissions",
+            options: ["default", "accept_edits", "bypass_permissions"].map((value) => ({
+              value,
+              name: value,
+            })),
+          },
+        ],
+        {
+          currentModeId: "bypass_permissions",
+          availableModes: [
+            { id: "default", name: "default" },
+            { id: "bypass_permissions", name: "bypass_permissions" },
+          ],
+        },
+      ),
+    );
+    const liveSnapshot = Option.getOrThrow(yield* Fiber.join(live));
+    return { probedSnapshot, liveSnapshot, published, optionIds, resolvedEnvironments };
+  });
+
+  it.effect("owns GLM's permission mode, offers its runtime modes, and bridges its API key", () =>
+    Effect.gen(function* () {
+      const glm = yield* openGlmShapedInstance("glm-acp-agent");
+      for (const snapshot of [glm.probedSnapshot, glm.liveSnapshot]) {
+        // No `auto`: the client policy, not an agent-side reviewer, enforces every mode.
+        expect(snapshot.supportedRuntimeModes).toEqual([
+          "approval-required",
+          "auto-accept-edits",
+          "full-access",
+        ]);
+        expect(glm.optionIds(snapshot)).toContain("thought_level");
+      }
+      for (const snapshot of glm.published) {
+        expect(glm.optionIds(snapshot)).not.toContain("mode");
+        expect(glm.optionIds(snapshot)).not.toContain(ACP_SESSION_MODE_OPTION_ID);
+      }
+      expect(glm.resolvedEnvironments.length).toBeGreaterThan(0);
+      for (const environment of glm.resolvedEnvironments) {
+        expect(environment?.Z_AI_API_KEY).toBe("instance-key.Secret1234");
+      }
+
+      const other = yield* openGlmShapedInstance("test-agent");
+      expect(other.probedSnapshot.supportedRuntimeModes).toBeUndefined();
+      expect(other.optionIds(other.probedSnapshot)).toContain("mode");
+      expect(other.optionIds(other.liveSnapshot)).toContain("mode");
+      expect(other.resolvedEnvironments.length).toBeGreaterThan(0);
+      for (const environment of other.resolvedEnvironments) {
+        expect(environment?.Z_AI_API_KEY).toBe("host-key.Other5678");
+        expect(environment?.ZAI_API_KEY).toBe("instance-key.Secret1234");
+      }
+    }),
   );
 });

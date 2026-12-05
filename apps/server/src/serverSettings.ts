@@ -745,7 +745,8 @@ const make = Effect.gen(function* () {
     function* (settings: ServerSettings) {
       const pending: SettingsSecret[] = [];
       mapSettingsSecrets(settings, (secret) => {
-        if (secret.kind === "field" && !secret.redacted && secret.value.length > 0) {
+        // Sensitive environment literals (API keys such as `Z_AI_API_KEY`) move too.
+        if (secret.sensitive && !secret.redacted && secret.value.length > 0) {
           pending.push(secret);
         }
         return secret;

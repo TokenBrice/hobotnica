@@ -172,6 +172,8 @@ interface AcpSessionOptions {
   readonly transformSessionUpdate?: (
     notification: EffectAcpSchema.SessionNotification,
   ) => EffectAcpSchema.SessionNotification;
+  /** Literal secrets from the spawn environment, redacted from stderr excerpts. */
+  readonly sensitiveValues?: ReadonlyArray<string>;
   /** Redact secrets before logging. Failure closes the runtime. */
   readonly onStderr?: (text: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   /** Disable only for non-interactive discovery that must surface auth-required immediately. */
@@ -509,7 +511,12 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
           Effect.ignore,
           Effect.andThen(Ref.get(stderrTailRef)),
           Effect.map((tail) => {
-            const stderr = sanitizeAcpStderrExcerpt(tail, homeDirectory);
+            const stderr = sanitizeAcpStderrExcerpt(
+              tail,
+              homeDirectory,
+              undefined,
+              options.sensitiveValues,
+            );
             return stderr.length === 0
               ? error
               : new EffectAcpErrors.AcpProcessExitedError({

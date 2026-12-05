@@ -12,6 +12,8 @@ Cockpit's **Settings → Providers & Auth** (`Ctrl+,`) includes a dedicated **GL
 2. Provide `Z_AI_API_KEY` (or `ZAI_API_KEY`) in the Hobotnica server environment (for the Linux user service, add an `Environment=` line via `systemctl --user edit hobotnica.service` and restart).
 3. Save and click **Refresh** to verify binary status and load models.
 
+A key set in the instance's environment variables wins over the server's own and is stored as a secret; `ZAI_API_KEY` is passed to the agent as `Z_AI_API_KEY`. The thread's [permission mode](#permissions-and-terminals) alone controls GLM's permissions: the Model Picker hides GLM's own **Mode** selector, and the agent asks Hobotnica before every edit and command. GLM has no **Auto** mode: an **Auto** thread runs as **Supervised**, and a delegated task inheriting **Auto** runs as **Auto-accept edits**. Hobotnica's own MCP tools are authorized by its MCP server at `/mcp` under the same permission mode, not through these approval requests.
+
 ## Configure ACP Registry or custom local ACP commands
 
 Configure additional ACP Registry agents or local ACP commands under `providerInstances` in `<hobotnica-home>/userdata/settings.json` (open directly via **Settings → General → Open settings.json in editor**):

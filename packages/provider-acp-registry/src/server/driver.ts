@@ -27,7 +27,6 @@ import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "
 import { makeAcpRegistryTextGeneration } from "./textGeneration.ts";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
 import { makeManagedServerProvider } from "@hobotnica/provider-core/server/managedProvider";
-import { mergeProviderInstanceEnvironment } from "@hobotnica/provider-core/server/instanceEnvironment";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -55,6 +54,11 @@ import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpRegistryAuth from "./auth.ts";
 import * as AcpRegistryAuthenticationState from "./authenticationState.ts";
+import {
+  isGlmAcpRegistrySettings,
+  resolveAcpRegistryProcessEnvironment,
+  withGlmFlavorSnapshot,
+} from "./glmFlavor.ts";
 import {
   acpRegistryCurrentModelOptions,
   acpRegistryModelsToDiscover,
@@ -98,16 +102,16 @@ export function updateAcpRegistryEnrichmentCache(input: {
   readonly configuration: AcpRegistryLiveConfiguration;
   readonly customModels: ReadonlyArray<CustomModelSetting>;
   readonly now: number;
+  /** Reapplies flavor-owned snapshot rules (GLM's runtime modes and hidden mode options). */
+  readonly transformProvider?: (provider: ServerProvider) => ServerProvider;
 }): AcpRegistryEnrichmentCache {
-  const { cache, configuration, customModels, now } = input;
+  const { cache, configuration, customModels, now, transformProvider = (p) => p } = input;
   if (cache.entry === null) {
     // Only a live catalog update advances the epoch; options-only updates must not discard an in-flight probe.
     return configuration.models.length > 0 ? { ...cache, generation: cache.generation + 1 } : cache;
   }
-  const provider = applyAcpRegistryLiveConfiguration(
-    cache.entry.provider,
-    configuration,
-    customModels,
+  const provider = transformProvider(
+    applyAcpRegistryLiveConfiguration(cache.entry.provider, configuration, customModels),
   );
   if (Equal.equals(provider, cache.entry.provider)) return cache;
   const catalogChanged = !Equal.equals(
@@ -245,7 +249,7 @@ function baseSnapshot(
     readonly probeError?: AcpRegistryOperationError;
   },
 ): ServerProvider {
-  return {
+  const snapshot: ServerProvider = {
     instanceId: input.instanceId,
     driver: DRIVER_KIND,
     ...(input.displayName ? { displayName: input.displayName } : {}),
@@ -284,6 +288,7 @@ function baseSnapshot(
     slashCommands: input.probe?.slashCommands ?? [],
     skills: input.probe?.skills ?? [],
   };
+  return isGlmAcpRegistrySettings(input.settings) ? withGlmFlavorSnapshot(snapshot) : snapshot;
 }
 
 export function applyAcpRegistryAvailableCommands(
@@ -465,6 +470,7 @@ export const checkAcpRegistryProviderStatus = Effect.fn("AcpRegistryDriver.check
       readonly settings: AcpRegistrySettings;
       readonly cwd: string;
       readonly environment: NodeJS.ProcessEnv;
+      readonly sensitiveValues?: ReadonlyArray<string>;
       readonly modelDiscovery?: Omit<AcpRegistryModelDiscovery, "onProbed"> & {
         readonly onProbed: (provider: ServerProvider) => Effect.Effect<ReadonlyArray<string>>;
       };
@@ -502,6 +508,7 @@ export const checkAcpRegistryProviderStatus = Effect.fn("AcpRegistryDriver.check
         settings: input.settings,
         cwd: input.cwd,
         environment: providerProbeEnvironment(input.environment),
+        ...(input.sensitiveValues === undefined ? {} : { sensitiveValues: input.sensitiveValues }),
         ...(modelDiscovery === undefined
           ? {}
           : {
@@ -614,10 +621,15 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       continuationKey: continuationIdentity.continuationKey,
     };
     const effectiveConfig = { ...config, enabled } satisfies AcpRegistrySettings;
-    const processEnvironment = yield* mergeProviderInstanceEnvironment(
-      environment,
-      hostEnvironment,
-    );
+    const { environment: processEnvironment, sensitiveValues } =
+      yield* resolveAcpRegistryProcessEnvironment({
+        settings: effectiveConfig,
+        instanceEnvironment: environment,
+        hostEnvironment,
+      });
+    const withFlavorSnapshot = isGlmAcpRegistrySettings(effectiveConfig)
+      ? withGlmFlavorSnapshot
+      : (provider: ServerProvider) => provider;
     const orchestrationAdapter = yield* AcpRegistryAdapterV2Driver.create({
       instanceId,
       displayName,
@@ -640,6 +652,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       ...identity,
       settings: effectiveConfig,
       environment: processEnvironment,
+      sensitiveValues,
     };
     const confirmedAuthentication =
       yield* AcpRegistryAuthenticationState.makeAcpRegistryAuthenticationState({
@@ -664,9 +677,11 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       if (reported !== undefined) {
         yield* learnedModelOptions.learn(reported.modelId, reported.options, "live");
       }
-      return withAcpRegistryLearnedModelOptions(
-        applyAcpRegistryLiveConfiguration(provider, configuration, effectiveConfig.customModels),
-        yield* learnedModelOptions.get,
+      return withFlavorSnapshot(
+        withAcpRegistryLearnedModelOptions(
+          applyAcpRegistryLiveConfiguration(provider, configuration, effectiveConfig.customModels),
+          yield* learnedModelOptions.get,
+        ),
       );
     });
     // Tracks the latest live revision already applied so restarting enrichSnapshot skips replaying it.
@@ -706,12 +721,14 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
           isSyntheticDefaultOnly(candidate.models)
         ) {
           const custom = candidate.models.filter((model) => model.isCustom);
-          return withAcpRegistryLearnedModelOptions(
-            { ...candidate, models: [...accepted, ...custom] },
-            learned,
+          return withFlavorSnapshot(
+            withAcpRegistryLearnedModelOptions(
+              { ...candidate, models: [...accepted, ...custom] },
+              learned,
+            ),
           );
         }
-        return withAcpRegistryLearnedModelOptions(candidate, learned);
+        return withFlavorSnapshot(withAcpRegistryLearnedModelOptions(candidate, learned));
       });
       if (Option.isNone(runtimeCoordinator)) {
         return yield* withAcceptedFallback(provider);
@@ -1036,6 +1053,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                         configuration,
                         customModels: effectiveConfig.customModels,
                         now,
+                        transformProvider: withFlavorSnapshot,
                       }),
                     );
                     yield* publishSnapshot(updated);
@@ -1083,6 +1101,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       settings: effectiveConfig,
       cwd: host.paths.cwd,
       environment: processEnvironment,
+      sensitiveValues,
       onChanged: (authenticated) =>
         confirmedAuthentication
           .set(authenticated)
@@ -1135,6 +1154,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         instanceId,
         settings: effectiveConfig,
         environment: processEnvironment,
+        sensitiveValues,
       }),
     } satisfies ProviderInstance;
   }),

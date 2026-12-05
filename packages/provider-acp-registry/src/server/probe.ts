@@ -399,6 +399,8 @@ export interface AcpRegistryConfigurationProbeInput {
   readonly settings: AcpRegistrySettings;
   readonly cwd: string;
   readonly environment: NodeJS.ProcessEnv;
+  /** Literal secrets redacted from the agent's stderr excerpts. */
+  readonly sensitiveValues?: ReadonlyArray<string>;
   readonly modelDiscovery?: AcpRegistryModelDiscovery;
 }
 
@@ -517,6 +519,9 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
               }),
             ),
           ...(input.settings.authMethodId ? { authMethodId: input.settings.authMethodId } : {}),
+          ...(input.sensitiveValues === undefined
+            ? {}
+            : { sensitiveValues: input.sensitiveValues }),
         }).pipe(
           Layer.provide(
             Layer.mergeAll(
@@ -706,6 +711,7 @@ export const makeAcpRegistryManagementRuntime = Effect.fn("AcpRegistryProbe.make
         clientInfo: { name: "hobotnica-session-manager", version: "0.0.0" },
         authenticateOnAuthRequired: false,
         ...(input.settings.authMethodId ? { authMethodId: input.settings.authMethodId } : {}),
+        ...(input.sensitiveValues === undefined ? {} : { sensitiveValues: input.sensitiveValues }),
       }).pipe(
         Layer.provide(
           Layer.mergeAll(

@@ -25,10 +25,16 @@ import {
 } from "./probe.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
+import {
+  acpRegistryLocalExecutableName,
+  GLM_NATIVE_PERMISSION_MODE,
+  GLM_OWNED_OPTION_IDS,
+  isGlmAcpRegistrySettings,
+  resolveAcpRegistryProcessEnvironment,
+} from "./glmFlavor.ts";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 import { makeAcpNativeLoggerFactory } from "@hobotnica/provider-acp/server/nativeLogging";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
-import { mergeProviderInstanceEnvironment } from "@hobotnica/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import {
@@ -48,12 +54,13 @@ export const ACP_REGISTRY_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(ACP_R
 
 const DEFAULT_ACP_REGISTRY_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({});
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
-const GLM_EXECUTABLE_PATTERN = /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/i;
 
 export interface AcpRegistryAdapterV2Options {
   readonly instanceId: Parameters<typeof makeAcpAdapterV2>[0]["instanceId"];
   readonly settings: AcpRegistrySettings;
   readonly environment: NodeJS.ProcessEnv;
+  /** Literal secrets redacted from the agent's stderr excerpts. */
+  readonly sensitiveValues?: ReadonlyArray<string>;
   readonly selfInvocation: SelfInvocation;
   readonly nativeLogging?: Parameters<typeof makeAcpAdapterV2>[0]["nativeLogging"];
   readonly makeRuntime?: (
@@ -116,6 +123,9 @@ function makeAcpRegistryRuntime(
                   env: { ...resolved.spawn.env, ...processEnvironment },
                 },
           ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
+          ...(options.sensitiveValues === undefined
+            ? {}
+            : { sensitiveValues: options.sensitiveValues }),
           customModels: readCustomModelEntries(options.settings.customModels).map(
             (entry) => entry.slug,
           ),
@@ -134,19 +144,13 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   const runtimeCoordinator = Option.getOrUndefined(
     yield* Effect.serviceOption(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator),
   );
-  const registryAgentId = options.settings.source === "local" ? "" : options.settings.agentId;
   const startupKey =
-    options.settings.source === "local" ? `local:${options.instanceId}` : registryAgentId;
-  const localExecutableName =
-    options.settings.source === "local"
-      ? (options.settings.commandPath.trim().split(/[\\/]/).pop() ?? "")
-      : "";
-  const isGlm =
-    registryAgentId === "glm-acp-agent" ||
-    (options.settings.source === "local" && GLM_EXECUTABLE_PATTERN.test(localExecutableName));
-  if (options.settings.source === "local" && localExecutableName.length > 0 && !isGlm) {
+    options.settings.source === "local" ? `local:${options.instanceId}` : options.settings.agentId;
+  const localExecutableName = acpRegistryLocalExecutableName(options.settings);
+  const isGlm = isGlmAcpRegistrySettings(options.settings);
+  if (localExecutableName.length > 0 && !isGlm) {
     yield* Effect.logWarning(
-      "Local ACP executable name does not match GLM detection (expected glm or glm-acp-agent); per-turn prompt usage reporting is disabled.",
+      "Local ACP executable name does not match GLM detection (expected glm or glm-acp-agent); per-turn prompt usage reporting and GLM permission mode ownership are disabled.",
       {
         instanceId: options.instanceId,
         commandPath: options.settings.commandPath,
@@ -154,6 +158,28 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
       },
     );
   }
+  // GLM's permission modes are Hobotnica's; never publish them into the snapshot.
+  const liveConfiguration: typeof normalizeAcpRegistryLiveConfiguration = (
+    configOptions,
+    modeState,
+    modelState,
+    normalizeOptions,
+  ) =>
+    isGlm
+      ? normalizeAcpRegistryLiveConfiguration(
+          configOptions.filter(
+            (option) => option.category !== "mode" && !GLM_OWNED_OPTION_IDS.includes(option.id),
+          ),
+          undefined,
+          modelState,
+          normalizeOptions,
+        )
+      : normalizeAcpRegistryLiveConfiguration(
+          configOptions,
+          modeState,
+          modelState,
+          normalizeOptions,
+        );
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
     capabilities: AcpProviderCapabilitiesV2,
@@ -161,7 +187,13 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     compactViaAdvertisedCommand: true,
     promptFailure: (cause) => acpRegistryPromptFailure(cause),
     // glm-acp-agent is the one agent whose per-turn usage a live probe has verified.
-    ...(isGlm ? { reportsPerTurnPromptUsage: true } : {}),
+    ...(isGlm
+      ? {
+          reportsPerTurnPromptUsage: true,
+          ownedModelOptionIds: GLM_OWNED_OPTION_IDS,
+          sessionModeForPolicy: () => GLM_NATIVE_PERMISSION_MODE,
+        }
+      : {}),
     makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(options, catalog),
     ...(runtimeCoordinator === undefined
       ? {}
@@ -172,17 +204,13 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
               normalizeAcpRegistryCommands(commands),
             ),
           onSessionConfigurationUpdate: (configOptions, modeState, modelState, updateOptions) => {
-            const normalized = normalizeAcpRegistryLiveConfiguration(
-              configOptions,
-              modeState,
-              modelState,
-            );
+            const normalized = liveConfiguration(configOptions, modeState, modelState);
             const catalogKey = acpRegistryLiveCatalogKey(normalized);
             const includeCatalog =
               catalogKey.length > 0 && catalogKey !== updateOptions?.lastCatalogKey;
             const published = includeCatalog
               ? normalized
-              : normalizeAcpRegistryLiveConfiguration(configOptions, modeState, modelState, {
+              : liveConfiguration(configOptions, modeState, modelState, {
                   includeCatalog: false,
                 });
             return runtimeCoordinator
@@ -243,10 +271,17 @@ export const AcpRegistryAdapterV2Driver: ProviderAdapterDriver<
         ACP_REGISTRY_PROVIDER,
         providerEventLoggers.native,
       );
+      const settings = { ...input.config, enabled: input.enabled };
+      const { environment, sensitiveValues } = yield* resolveAcpRegistryProcessEnvironment({
+        settings,
+        instanceEnvironment: input.environment,
+        hostEnvironment,
+      });
       return yield* makeAcpRegistryAdapterV2({
         instanceId: input.instanceId,
-        settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        settings,
+        environment,
+        sensitiveValues,
         selfInvocation,
         continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
         nativeLogging,

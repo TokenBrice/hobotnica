@@ -1336,9 +1336,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           : '{"providerInstances":{"codex_personal":{"driver":"codex","environment":[{"name":"API_TOKEN","value":"inline-test-token","sensitive":true}],"config":{}}}}',
       );
       const initial = yield* serverSettings.getSettings;
+      // Startup moves the inline secret to the store; duplicate names share the last value.
       assert.equal(
         initial.providerInstances[instanceId]?.environment?.[0]?.value,
-        "inline-test-token",
+        duplicate ? "last-inline-test-token" : "inline-test-token",
       );
 
       const next = yield* serverSettings.updateSettings({
@@ -1685,6 +1686,95 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           assert.isTrue(Option.isNone(yield* store.get(name)));
         }
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("keeps GLM API keys on ACP registry instances secret, migrating plaintext ones", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const store = yield* ServerSecretStore.ServerSecretStore;
+      const instanceId = ProviderInstanceId.make("glm-acp");
+      const key = "1234567890abcdef.SecretPart9876";
+      const alias = "fedcba0987654321.AliasPart1234";
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          providerInstances: {
+            [instanceId]: {
+              driver: "acpRegistry",
+              environment: [
+                { name: "Z_AI_API_KEY", value: key, sensitive: false },
+                { name: "zai_api_key", value: alias },
+                { name: "GLM_REGION", value: "intl", sensitive: false },
+              ],
+              config: { source: "local", commandPath: "/opt/glm/bin/glm-acp-agent" },
+            },
+          },
+        }),
+      );
+      const redactedEnvironment = (settings: ServerSettings) =>
+        ServerSettingsModule.redactServerSettingsForClient(settings, { secretReferences: true })
+          .providerInstances[instanceId]?.environment;
+      const expectRedacted = (settings: ServerSettings) => {
+        const environment = redactedEnvironment(settings);
+        assert.deepInclude(environment?.[0], {
+          name: "Z_AI_API_KEY",
+          sensitive: true,
+          valueRedacted: true,
+        });
+        assert.deepInclude(environment?.[1], {
+          name: "zai_api_key",
+          sensitive: true,
+          valueRedacted: true,
+        });
+        assert.deepInclude(environment?.[2], {
+          name: "GLM_REGION",
+          value: "intl",
+          sensitive: false,
+        });
+        assert.notInclude(JSON.stringify(environment), key);
+        assert.notInclude(JSON.stringify(environment), alias);
+      };
+
+      const secretName = (name: string) =>
+        `provider-env-${Buffer.from(instanceId).toString("base64url")}-${Buffer.from(name).toString("base64url")}`;
+      const storedText = (name: string) =>
+        store
+          .get(secretName(name))
+          .pipe(Effect.map(Option.map((bytes) => new TextDecoder().decode(bytes))));
+
+      const loaded = yield* service.getSettings;
+      expectRedacted(loaded);
+      // Startup alone moves the plaintext keys into the secret store, before any save.
+      const migratedDisk = yield* fs.readFileString(config.settingsPath);
+      assert.notInclude(migratedDisk, key);
+      assert.notInclude(migratedDisk, alias);
+      assert.include(migratedDisk, "intl");
+      assert.deepEqual(yield* storedText("Z_AI_API_KEY"), Option.some(key));
+      assert.deepEqual(yield* storedText("zai_api_key"), Option.some(alias));
+      assert.deepEqual(
+        loaded.providerInstances[instanceId]?.environment?.map(({ value }) => value),
+        [key, alias, "intl"],
+      );
+      const saved = yield* service.updateSettings({
+        providerInstances: ServerSettingsModule.redactServerSettingsForClient(loaded, {
+          secretReferences: true,
+        }).providerInstances,
+      });
+      assert.deepEqual(
+        saved.providerInstances[instanceId]?.environment?.map(({ value }) => value),
+        [key, alias, "intl"],
+      );
+      expectRedacted(saved);
+      const disk = yield* fs.readFileString(config.settingsPath);
+      assert.notInclude(disk, key);
+      assert.notInclude(disk, alias);
+      assert.include(disk, "intl");
+      assert.isTrue(Option.isSome(yield* store.get(secretName("Z_AI_API_KEY"))));
+      assert.isTrue(Option.isSome(yield* store.get(secretName("zai_api_key"))));
+      expectRedacted(yield* service.getSettings);
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
   it.effect(

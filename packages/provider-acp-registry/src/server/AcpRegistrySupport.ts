@@ -61,7 +61,7 @@ const OFFLINE_REGISTRY_DETAIL =
   'Online ACP Registry downloads are disabled. Configure a local ACP executable (source: "local") instead.';
 
 // Persisted `source: "registry"` rows with a commandPath still resolve as local executables.
-function resolveEffectiveSource(settings: AcpRegistrySettings): "local" | "registry" {
+export function resolveEffectiveSource(settings: AcpRegistrySettings): "local" | "registry" {
   return settings.source === "local" || settings.commandPath.trim().length > 0
     ? "local"
     : "registry";

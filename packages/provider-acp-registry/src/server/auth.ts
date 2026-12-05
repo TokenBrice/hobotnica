@@ -25,6 +25,10 @@ import { normalizeAcpRegistryAuthMethods, normalizeAcpRegistryWebUrl } from "./p
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import {
+  appendAcpStderrTail,
+  sanitizeAcpStderrExcerpt,
+} from "@hobotnica/provider-acp/server/stderr";
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
@@ -72,6 +76,8 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   readonly settings: AcpRegistrySettings;
   readonly cwd: string;
   readonly environment: NodeJS.ProcessEnv;
+  /** Literal secrets redacted from the login command's output. */
+  readonly sensitiveValues?: ReadonlyArray<string>;
   readonly onChanged: (authenticated: boolean) => Effect.Effect<void>;
   readonly makeRuntime?: (
     spawn: AcpSessionRuntime.AcpSpawnInput,
@@ -116,6 +122,9 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
               terminal: false,
             },
             clientInfo: { name: "hobotnica-provider-auth", version: "0.0.0" },
+            ...(options.sensitiveValues === undefined
+              ? {}
+              : { sensitiveValues: options.sensitiveValues }),
           }).pipe(
             Layer.provide(
               Layer.mergeAll(
@@ -226,7 +235,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
     // Kept in the callback so output that arrives just before exit is not lost to the reader.
     let printed = "";
     const detachData = process.onData((data) => {
-      printed = (printed + data).slice(-4_096);
+      printed = appendAcpStderrTail(printed, data);
       Queue.offerUnsafe(output, data.slice(-16_384));
     });
     const detachExit = process.onExit(({ exitCode }) => {
@@ -275,7 +284,9 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         operation: "start",
         detail: appendDetail(
           "The provider login command did not finish successfully.",
-          lastPrintedLines(printed),
+          lastPrintedLines(
+            sanitizeAcpStderrExcerpt(printed, "", options.environment, options.sensitiveValues),
+          ),
         ),
       });
   });

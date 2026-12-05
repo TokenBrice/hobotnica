@@ -8,7 +8,8 @@ The registered drivers are `BUILT_IN_DRIVERS` in
 [`builtInDrivers.ts`](../../apps/server/src/provider/builtInDrivers.ts): first-party Codex, Claude
 Code, Antigravity, Grok, and DeepSeek drivers, plus the generic ACP registry and local command
 driver (`packages/provider-acp`, `packages/provider-acp-registry`). Grok and DeepSeek use dedicated
-ACP flavors. To add or rename a driver, follow the
+ACP flavors. GLM (`glm-acp-agent`) is a maintainer-owned ACP flavor inside the ACP registry driver
+(see [Owned registry flavors](#owned-registry-flavors)). To add or rename a driver, follow the
 [add-provider skill](../../.agents/skills/add-provider/SKILL.md);
 [`builtInDrivers.docs.test.ts`](../../apps/server/src/provider/builtInDrivers.docs.test.ts) fails
 until its user guide, secret fields, icon, and theme color exist.
@@ -46,6 +47,21 @@ ACP text generation, are welcome.
 
 A misleading permission guarantee in Hobotnica is a Hobotnica bug. Correct the shared behavior so
 the capability and permission claims match what the protocol can enforce.
+
+### Owned registry flavors
+
+The maintainers own GLM (`glm-acp-agent`, by registry agent id or local executable name) as a
+first-party flavor of `packages/provider-acp-registry`, so existing `glm-acp` instances, threads,
+and native sessions keep working. Inside that package its flavor code stays behind the one GLM
+check (`glmFlavor.ts`); outside it, only the server's API key secret rule (`settingsSecrets.ts`)
+and default instance discovery (`GlmAcpDiscovery.ts`) know about GLM. Every other registry or
+local agent gets the spec-only behavior above. glm-acp-agent's own `accept_edits` and
+`bypass_permissions` modes skip its workspace check or its permission requests, so the flavor owns
+the `mode` option, keeps the agent in `default` for every runtime mode (also after a session load,
+and again before a prompt when the agent switched modes itself), and makes Hobotnica's ACP client
+policy the one enforcement point. GLM offers three runtime modes (`approval-required`,
+`auto-accept-edits`, `full-access`): it has no reviewer for `auto`, so an `auto` thread runs as
+Supervised and an inherited `auto` delegate steps down to `auto-accept-edits`.
 
 ## Honest capabilities and permissions
 

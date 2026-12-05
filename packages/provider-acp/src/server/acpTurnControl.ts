@@ -24,6 +24,7 @@ import { addAcpUsage } from "./acpUsage.ts";
 import {
   isAgentBusyPromptError,
   acpUnfinishedStopMessage,
+  isAcpPlanModeId,
   isCompactionMessage,
   unsentAcpAppContext,
   type AcpAppContextEntry,
@@ -500,7 +501,15 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext, steersWithPrompt: 
       } else {
         const configuredSelection = yield* Ref.get(activeSelection);
         const configuredInteractionMode = yield* Ref.get(activeInteractionMode);
+        // The agent may leave a policy-owned mode mid-session (`current_mode_update` or a mode
+        // `config_option_update`); restore it before the next prompt. Plan mode only narrows it.
+        const policyMode = flavor.sessionModeForPolicy?.(turnInput.runtimePolicy);
+        const liveModeId =
+          policyMode === undefined
+            ? undefined
+            : (yield* ctx.cell.runtime.getModeState)?.currentModeId;
         if (
+          (liveModeId !== undefined && liveModeId !== policyMode && !isAcpPlanModeId(liveModeId)) ||
           configuredSelection === null ||
           !modelSelectionsEqual(configuredSelection, turnInput.modelSelection) ||
           configuredInteractionMode !== turnInput.runtimePolicy.interactionMode ||
