@@ -23,6 +23,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
+import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import {
   HttpBody,
@@ -1081,6 +1082,115 @@ it.effect("terminates HTTP MCP sessions with DELETE", () =>
       expect(reusedSessionResponse.status).toBe(404);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+// glm-acp-agent aborts an MCP HTTP body after 30 seconds without a chunk once headers arrive.
+it.effect(
+  "answers a 45 second tool call over HTTP in one JSON body, sending no headers early",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const token = "providerTokenWithoutDots";
+        const scope: McpInvocationContext.McpInvocationScope = {
+          environmentId,
+          requestNamespace: "provider-session",
+          thread: {
+            threadId: ThreadId.make("thread-provider"),
+            providerSessionId: "provider-session",
+            providerInstanceId: ProviderInstanceId.make("glm-acp"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const SlowToolkit = Toolkit.make(
+          Tool.make("slow", {
+            description: "Answers after 45 seconds.",
+            success: Schema.Struct({ ok: Schema.Boolean }),
+          }),
+        );
+        const started = yield* Deferred.make<void>();
+        const layerServer = McpHttpServer.layerMcpTransport(
+          McpHttpServer.toolkitRegistration(
+            SlowToolkit,
+            McpToolAccess.toLayer(SlowToolkit, {
+              slow: McpToolAccess.reads(() =>
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Effect.sleep("45 seconds")),
+                  Effect.as({ ok: true }),
+                ),
+              ),
+            }),
+          ),
+        ).pipe(
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(
+            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              resolve: (presented) =>
+                Effect.succeed(
+                  presented === token
+                    ? (scope as McpInvocationContext.McpThreadInvocationScope)
+                    : undefined,
+                ),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(layerServer, {
+          disableListenLog: true,
+          disableLogger: true,
+        }).pipe(Layer.build);
+        const httpClient = (yield* HttpClient.HttpClient).pipe(
+          HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+        );
+        // The headers and 2025-06-18 session flow glm-acp-agent's HTTP MCP client sends.
+        const post = (method: string, body: object, sessionId?: string, name?: string) =>
+          httpClient.post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              "mcp-protocol-version": "2025-06-18",
+              "mcp-method": method,
+              ...(sessionId === undefined ? {} : { "mcp-session-id": sessionId }),
+              ...(name === undefined ? {} : { "mcp-name": name }),
+            },
+            body: HttpBody.text(
+              JSON.stringify({ jsonrpc: "2.0", method, ...body }),
+              "application/json",
+            ),
+          });
+        const initialized = yield* post("initialize", {
+          id: 1,
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "glm-acp-agent", version: "1.0.0" },
+          },
+        });
+        const sessionId = initialized.headers["mcp-session-id"];
+        expect(initialized.status).toBe(200);
+        expect(sessionId).toBeDefined();
+        expect((yield* post("notifications/initialized", {}, sessionId)).status).toBe(202);
+
+        const call = yield* post(
+          "tools/call",
+          { id: 2, params: { name: "slow", arguments: {} } },
+          sessionId,
+          "slow",
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("30 seconds");
+        // No response yet means no headers yet, so the client's body idle timer has not started.
+        expect(call.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("15 seconds");
+        const response = yield* Fiber.join(call);
+        expect(response.status).toBe(200);
+        // A buffered body: Effect streams SSE (sending headers at once) only for multi-message replies.
+        expect(response.headers["content-type"]).toContain("application/json");
+        expect(yield* response.json).toMatchObject({
+          id: 2,
+          result: { structuredContent: { ok: true } },
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect(

@@ -2,7 +2,10 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import type { FleetAgentEntry } from "../state/fleetReducer.ts";
-import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
+import {
+  resolveProviderIdentityKey,
+  resolveProviderIdentityMeta,
+} from "../state/providerOptions.ts";
 import { deriveAgentPortraitMood, type AgentStatusDescription } from "../state/subagentFormat.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
@@ -26,10 +29,6 @@ const VARIANT_STYLES = {
     planBar: "w-12",
   },
 } as const;
-
-function agentProviderKey(agent: FleetAgentEntry) {
-  return agent.providerDriver || agent.providerInstanceId;
-}
 
 /** Terminal and paused agents freeze their timer at the last update when no completion is known. */
 export function resolveAgentCompletedAtMs(
@@ -61,8 +60,7 @@ export function AgentRow({
   readonly footer?: ReactNode;
 }) {
   const styles = VARIANT_STYLES[variant];
-  const provider = agentProviderKey(agent);
-  const providerMeta = resolveProviderVisualMeta(provider);
+  const providerMeta = resolveProviderIdentityMeta(agent.providerDriver, agent.providerInstanceId);
   return (
     <div
       {...rowAttributes}
@@ -99,7 +97,7 @@ export function AgentRowPortrait({
   const styles = VARIANT_STYLES[variant];
   return (
     <AgentPortrait
-      provider={agentProviderKey(agent)}
+      provider={resolveProviderIdentityKey(agent.providerDriver, agent.providerInstanceId)}
       model={agent.model}
       effort={agent.effort}
       threadId={agent.childThreadId ?? agent.owningThreadId}

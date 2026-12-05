@@ -51,7 +51,7 @@ export const CANONICAL_PROVIDER_META: Readonly<Record<CanonicalProviderKey, Prov
     colorVar: "var(--provider-glm)",
     glyph: "■",
     loginCommand: "",
-    driverAliases: ["glm", "glm-acp-agent", "acp-registry", "acp"],
+    driverAliases: ["glm", "glm-acp-agent"],
   },
   grok: {
     key: "grok",
@@ -144,6 +144,7 @@ export const EFFORT_OPTION_IDS: ReadonlySet<string> = new Set([
   "thinkingLevel",
   "thinkingEffort",
   "thinking",
+  "thought_level",
 ]);
 
 const CANONICAL_EFFORT_LABELS: Readonly<Record<string, string>> = {
@@ -240,20 +241,8 @@ const DEFAULT_DESCRIPTORS_BY_PROVIDER: Readonly<
       ],
     },
   ],
-  glm: [
-    {
-      id: "reasoningEffort",
-      label: "Reasoning",
-      type: "select",
-      role: "reasoning",
-      currentValue: "medium",
-      options: [
-        { id: "low", label: "Low" },
-        { id: "medium", label: "Medium", isDefault: true },
-        { id: "high", label: "High" },
-      ],
-    },
-  ],
+  // glm-acp-agent advertises `thought_level` per model; the live catalog carries it.
+  glm: [],
   grok: [],
   deepseek: [],
 };
@@ -286,6 +275,31 @@ export function resolveProviderVisualMeta(
   return FALLBACK_PROVIDER_META;
 }
 
+/**
+ * A provider's meta from its driver. A generic driver such as `acpRegistry` runs many agents
+ * (`claude-agent-acp`, `codex-acp`, `devin`), so its instance id may only name GLM, the one
+ * registry agent Hobotnica flavors; any other instance stays custom.
+ */
+export function resolveProviderIdentityMeta(
+  driver: string | null | undefined,
+  instanceId: string | null | undefined,
+): ProviderVisualMeta {
+  if (!driver?.trim()) return resolveProviderVisualMeta(instanceId);
+  const fromDriver = resolveProviderVisualMeta(driver);
+  if (fromDriver.key !== "custom") return fromDriver;
+  const fromInstance = resolveProviderVisualMeta(instanceId);
+  return fromInstance.key === "glm" ? fromInstance : FALLBACK_PROVIDER_META;
+}
+
+/** The key `ProviderIcon` and `AgentPortrait` take: canonical when known, else the raw id. */
+export function resolveProviderIdentityKey(
+  driver: string | null | undefined,
+  instanceId: string | null | undefined,
+): string {
+  const meta = resolveProviderIdentityMeta(driver, instanceId);
+  return meta.key === "custom" ? driver || instanceId || "" : meta.key;
+}
+
 export function resolveModelOptionDescriptors(
   provider: Pick<
     WireProviderStatus,
@@ -311,7 +325,7 @@ export function resolveModelOptionDescriptors(
     if (workspaceSnapshot?.optionDescriptors && workspaceSnapshot.optionDescriptors.length > 0) {
       return workspaceSnapshot.optionDescriptors;
     }
-    const meta = resolveProviderVisualMeta(provider.driver || provider.instanceId);
+    const meta = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
     if (meta.key !== "custom") {
       return DEFAULT_DESCRIPTORS_BY_PROVIDER[meta.key];
     }

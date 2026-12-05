@@ -140,9 +140,7 @@ export function reasoningDescriptorFor(
   );
   return (
     selects.find((descriptor) => descriptor.role === "reasoning") ??
-    selects.find(
-      (descriptor) => EFFORT_OPTION_IDS.has(descriptor.id) || descriptor.id === "thought_level",
-    ) ??
+    selects.find((descriptor) => EFFORT_OPTION_IDS.has(descriptor.id)) ??
     null
   );
 }

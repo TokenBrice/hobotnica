@@ -25,6 +25,8 @@ import {
   INTERACTION_MODE_OPTIONS,
   isUltrathinkActive,
   resolveModelOptionDescriptors,
+  resolveProviderIdentityKey,
+  resolveProviderIdentityMeta,
   selectProviderQuotaWindows,
   setOptionValue,
   type CanonicalProviderKey,
@@ -86,9 +88,9 @@ function rowKeyFor(providerId: string, modelSlug: string): string {
 }
 
 function getProviderCanonicalKey(provider: WireProviderStatus): CanonicalProviderKey | "custom" {
-  const fromInstance = resolveProviderIconKey(provider.instanceId, provider.displayName);
-  if (fromInstance !== "custom") return fromInstance;
-  return resolveProviderIconKey(provider.driver, provider.displayName);
+  const fromIdentity = resolveProviderIdentityMeta(provider.driver, provider.instanceId).key;
+  if (fromIdentity !== "custom") return fromIdentity;
+  return resolveProviderIconKey(null, provider.displayName);
 }
 
 function getProviderLabel(
@@ -854,7 +856,7 @@ export function ModelPickerPopover({
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-ui font-normal focus:outline-none"
         >
           <ProviderIcon
-            provider={row.provider.driver || row.provider.instanceId}
+            provider={resolveProviderIdentityKey(row.provider.driver, row.provider.instanceId)}
             providerName={row.provider.displayName}
             size={15}
             colored
@@ -1005,7 +1007,10 @@ export function ModelPickerPopover({
                 } ${entry.dimmed ? "opacity-60" : ""}`}
               >
                 <ProviderIcon
-                  provider={entry.provider.driver || entry.provider.instanceId}
+                  provider={resolveProviderIdentityKey(
+                    entry.provider.driver,
+                    entry.provider.instanceId,
+                  )}
                   providerName={entry.provider.displayName}
                   size={18}
                   colored

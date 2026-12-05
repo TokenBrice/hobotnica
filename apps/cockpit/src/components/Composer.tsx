@@ -62,7 +62,7 @@ import {
   isUltrathinkActive,
   resolveEffectiveDefaultRuntimeMode,
   resolveModelOptionDescriptors,
-  resolveProviderVisualMeta,
+  resolveProviderIdentityMeta,
   RUNTIME_MODE_OPTIONS,
   selectPrimaryWarningQuotaWindow,
   type CockpitSlashCommandDefinition,
@@ -489,8 +489,9 @@ export const Composer = memo(function Composer({
       null,
     [modelSelection?.instanceId, providers],
   );
-  const providerMeta = resolveProviderVisualMeta(
-    activeProvider?.driver || modelSelection?.instanceId,
+  const providerMeta = resolveProviderIdentityMeta(
+    activeProvider?.driver,
+    activeProvider?.instanceId ?? modelSelection?.instanceId,
   );
   const optionDescriptors = useMemo(
     () => resolveModelOptionDescriptors(activeProvider, modelSelection?.model, cwd ?? undefined),

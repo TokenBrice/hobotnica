@@ -6,7 +6,10 @@ import { Check, Copy, RefreshCw } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { findProviderForCanonicalKey } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
-import type { CanonicalProviderKey } from "../../state/providerOptions.ts";
+import {
+  resolveProviderIdentityMeta,
+  type CanonicalProviderKey,
+} from "../../state/providerOptions.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { ProviderIcon } from "../ProviderIcons.tsx";
 import {
@@ -179,6 +182,40 @@ function deepseekInstanceConflictDriver(
   return instance.driver;
 }
 
+function glmInstanceConflictDriver(
+  instance: WireProviderInstanceConfig | undefined,
+): string | null {
+  if (instance === undefined || instance.driver.toLowerCase() === "acpregistry") return null;
+  return instance.driver;
+}
+
+const GLM_REGISTRY_AGENT_ID = "glm-acp-agent";
+const GLM_EXECUTABLE_PATTERN = /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/iu;
+
+/**
+ * The GLM card, or an ACP Registry instance the server flavors as GLM (`isGlmAcpRegistrySettings`):
+ * a local executable named `glm`/`glm-acp-agent`, else the `glm-acp-agent` registry agent. Never
+ * the display name, so "OpenCode (GLM)" running `opencode` stays a plain ACP agent.
+ */
+function isGlmProviderCard(
+  provider: WireProviderStatus | null,
+  existingInstance: WireProviderInstanceConfig | undefined,
+  canonicalKey: CanonicalProviderKey | undefined,
+): boolean {
+  if (canonicalKey !== undefined) return canonicalKey === "glm";
+  const driver = existingInstance?.driver ?? provider?.driver ?? "";
+  if (driver.toLowerCase() !== "acpregistry") return false;
+  if (existingInstance === undefined) {
+    return resolveProviderIdentityMeta(driver, provider?.instanceId).key === "glm";
+  }
+  const config = readProviderConfig(existingInstance.config);
+  const commandPath = typeof config.commandPath === "string" ? config.commandPath.trim() : "";
+  if (config.source !== "registry" || commandPath.length > 0) {
+    return GLM_EXECUTABLE_PATTERN.test(commandPath.split(/[\\/]/u).pop() ?? "");
+  }
+  return typeof config.agentId === "string" && config.agentId.trim() === GLM_REGISTRY_AGENT_ID;
+}
+
 export interface ProvidersTabProps {
   readonly refreshingAll: boolean;
   readonly onActionError: (message: string | null) => void;
@@ -277,26 +314,38 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
         settings?.providerInstances[provider?.instanceId ?? DEFAULT_DEEPSEEK_INSTANCE_ID];
       if (settings === null || deepseekInstanceConflictDriver(target) !== null) return;
     }
+    if (canonicalKey === "glm" && provider === null) {
+      const target = settings?.providerInstances[DEFAULT_GLM_INSTANCE_ID];
+      if (settings === null || glmInstanceConflictDriver(target) !== null) return;
+    }
     setBusyProviderId(toggleKey);
     onActionError(null);
     try {
       if (provider === null) {
         if (canonicalKey === "glm") {
+          const existingInstance = settings?.providerInstances[DEFAULT_GLM_INSTANCE_ID];
           await updateSettings({
             patch: {},
-            providerInstanceMutation: {
-              operation: "create",
-              instanceId: DEFAULT_GLM_INSTANCE_ID,
-              instance: {
-                driver: "acpRegistry",
-                displayName: "GLM",
-                enabled: true,
-                config: {
-                  source: "local",
-                  commandPath: DEFAULT_GLM_COMMAND_PATH,
-                },
-              },
-            },
+            providerInstanceMutation:
+              existingInstance === undefined
+                ? {
+                    operation: "create",
+                    instanceId: DEFAULT_GLM_INSTANCE_ID,
+                    instance: {
+                      driver: "acpRegistry",
+                      displayName: "GLM",
+                      enabled: true,
+                      config: {
+                        source: "local",
+                        commandPath: DEFAULT_GLM_COMMAND_PATH,
+                      },
+                    },
+                  }
+                : {
+                    operation: "upsert",
+                    instanceId: DEFAULT_GLM_INSTANCE_ID,
+                    instance: { ...existingInstance, enabled: true },
+                  },
           });
         } else if (canonicalKey === "gemini") {
           await updateSettings({
@@ -438,20 +487,24 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
       refreshingAll || (provider !== null && refreshingInstanceId === provider.instanceId);
     const displayName = provider?.displayName || defaultLabel;
     const isAntigravity = isAntigravityProvider(provider, canonicalKey);
-    const isGlm = canonicalKey === "glm";
     const isGrok = canonicalKey === "grok" || provider?.driver.toLowerCase() === "grok";
     const glmId = provider?.instanceId ?? DEFAULT_GLM_INSTANCE_ID;
     const isDeepSeek = canonicalKey === "deepseek" || provider?.driver.toLowerCase() === "deepseek";
     const grokId = provider?.instanceId ?? "grok";
     const deepseekId = provider?.instanceId ?? DEFAULT_DEEPSEEK_INSTANCE_ID;
     const instanceId =
-      provider?.instanceId ?? (isGlm ? glmId : isGrok ? grokId : isDeepSeek ? deepseekId : null);
+      provider?.instanceId ??
+      (canonicalKey === "glm" ? glmId : isGrok ? grokId : isDeepSeek ? deepseekId : null);
     const existingInstance =
       instanceId === null ? undefined : settings?.providerInstances[instanceId];
+    const isGlm = isGlmProviderCard(provider, existingInstance, canonicalKey);
     const deepseekConflictDriver = isDeepSeek
       ? deepseekInstanceConflictDriver(existingInstance)
       : null;
-    const toggleBlocked = isDeepSeek && (settings === null || deepseekConflictDriver !== null);
+    const glmConflictDriver = isGlm ? glmInstanceConflictDriver(existingInstance) : null;
+    const toggleBlocked =
+      (isDeepSeek && (settings === null || deepseekConflictDriver !== null)) ||
+      (isGlm && (settings === null || glmConflictDriver !== null));
     const rawConfig = readProviderConfig(existingInstance?.config);
     const savedGrokPath = typeof rawConfig.binaryPath === "string" ? rawConfig.binaryPath : "";
     const grokPath = grokPathDraft?.instanceId === grokId ? grokPathDraft.value : savedGrokPath;
@@ -465,7 +518,7 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
         ? null
         : (modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null);
     const binaryMissing = isBinaryMissing(provider);
-    const binaryKey = isGrok ? "grok" : isDeepSeek ? "deepseek" : canonicalKey;
+    const binaryKey = isGrok ? "grok" : isDeepSeek ? "deepseek" : isGlm ? "glm" : canonicalKey;
     const expectedBinary =
       configuredCommandPath ?? (binaryKey ? DEFAULT_PROVIDER_BINARY[binaryKey] : null);
     const binaryIsPath = expectedBinary !== null && /[/\\]/.test(expectedBinary);
@@ -483,7 +536,7 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <ProviderIcon
-              provider={provider?.driver ?? canonicalKey ?? cardKey}
+              provider={isGlm ? "glm" : (provider?.driver ?? canonicalKey ?? cardKey)}
               providerName={displayName}
               size={16}
               colored
@@ -565,9 +618,14 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
 
         {isGlm ? (
           <GlmConfigControls
+            key={glmId}
             glmId={glmId}
             provider={provider}
             existingInstance={existingInstance}
+            settingsLoaded={settings !== null}
+            conflictDriver={glmConflictDriver}
+            pending={busyProviderId !== null}
+            onPendingChange={(next) => setBusyProviderId(next ? cardKey : null)}
           />
         ) : null}
 

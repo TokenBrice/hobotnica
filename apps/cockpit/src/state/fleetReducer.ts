@@ -28,6 +28,7 @@ import {
 import { extractHtmlRenderMeta, extractSentMessage } from "./cockpitHelpers.ts";
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import { getProjectionTurnItemTypeKey } from "./orchestrationV2Projection.ts";
+import { EFFORT_OPTION_IDS } from "./providerOptions.ts";
 import { nonEmptyString, parseIsoMs, truncatePreview } from "./valueHelpers.ts";
 
 export type FleetFilterMode = "active" | "all" | "failed" | "attention";
@@ -205,7 +206,7 @@ function extractEffort(
   if (options !== undefined) {
     for (const option of options) {
       if (
-        (option.id === "effort" || option.id === "reasoningEffort" || option.id === "reasoning") &&
+        EFFORT_OPTION_IDS.has(option.id) &&
         typeof option.value === "string" &&
         option.value.trim().length > 0
       ) {

@@ -59,6 +59,7 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
 import { findFleetTask, selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
+import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
 import {
   formatCompactModelEffort,
   resolveFirstOperatorPendingRequestId,
@@ -676,10 +677,10 @@ function LiveChildInspectorBody({
     owningThread?.worktreePath ??
     (owningThread ? (shell.projectsById[owningThread.projectId]?.workspaceRoot ?? null) : null);
 
-  const provider =
-    matchedEntry?.providerDriver ||
-    matchedEntry?.providerInstanceId ||
-    childProjection?.thread.providerInstanceId;
+  const provider = resolveProviderIdentityKey(
+    matchedEntry?.providerDriver,
+    matchedEntry?.providerInstanceId || childProjection?.thread.providerInstanceId,
+  );
   const headerDotColorVar =
     status?.dotColorVar ??
     (hasPendingAttention

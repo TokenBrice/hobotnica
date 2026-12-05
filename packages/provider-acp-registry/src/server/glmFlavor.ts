@@ -8,6 +8,9 @@ import type {
 import { createModelCapabilities } from "@hobotnica/shared/model";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Schema from "effect/Schema";
+import * as EffectAcpErrors from "effect-acp/errors";
 import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import { mergeProviderInstanceEnvironment } from "@hobotnica/provider-core/server/instanceEnvironment";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
@@ -36,6 +39,23 @@ export const GLM_OWNED_OPTION_IDS: ReadonlyArray<string> = ["mode", ACP_SESSION_
 
 const GLM_API_KEY = "Z_AI_API_KEY";
 const GLM_API_KEY_ALIAS = "ZAI_API_KEY";
+const GLM_SESSION_DIR = "ACP_GLM_SESSION_DIR";
+
+/**
+ * A local throttle, not a Z.AI limit: the GLM Coding Plan shares one quota across concurrent
+ * prompts. `maxConcurrentDelegatedSessions` raises it up to 64 (12 to 25 suits the Balance API).
+ */
+const GLM_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS = 3;
+
+/** The configured delegated-session cap, else GLM's default; other agents keep the server's. */
+export function acpRegistryMaxConcurrentDelegatedSessions(
+  settings: AcpRegistrySettings,
+): number | undefined {
+  return (
+    settings.maxConcurrentDelegatedSessions ??
+    (isGlmAcpRegistrySettings(settings) ? GLM_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS : undefined)
+  );
+}
 
 /** The executable a local (or `commandPath`-carrying registry) instance runs, else "". */
 export function acpRegistryLocalExecutableName(settings: AcpRegistrySettings): string {
@@ -330,3 +350,42 @@ export function classifyAcpProviderErrorText(
 export function isTransientRateLimitFailure(failure: OrchestrationV2ProviderFailure): boolean {
   return failure.code === "429" && failure.retryable === true;
 }
+
+const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
+const GLM_SESSION_SETUP_METHODS = ["session/new", "session/load", "session/resume", "session/fork"];
+// glm-acp-agent connects session MCP servers inside session setup and fails it with their
+// error (`MCP hobotnica initialize failed: ...`, or a bare `fetch failed` from the socket).
+const GLM_MCP_STARTUP_FAILURE = /\bMCP\b|\bfetch failed\b/u;
+
+/** A GLM session setup that failed because its HTTP MCP server could not be reached. */
+export function isGlmHttpMcpStartupError(error: EffectAcpErrors.AcpError): boolean {
+  if (!isAcpRequestError(error) || error.code !== -32603) return false;
+  if (error.method === undefined || !GLM_SESSION_SETUP_METHODS.includes(error.method)) {
+    return false;
+  }
+  return GLM_MCP_STARTUP_FAILURE.test(acpErrorDataDetail(error.data) ?? error.errorMessage);
+}
+
+/**
+ * Probes and hidden text-generation sessions keep GLM's session files in a scoped temporary
+ * directory, so they never land in the user's session history.
+ */
+export const withEphemeralGlmSessionDirectory = Effect.fn(
+  "AcpRegistry.withEphemeralGlmSessionDirectory",
+)(function* (
+  settings: AcpRegistrySettings,
+  environment: NodeJS.ProcessEnv,
+  prefix: "hobotnica-glm-probe-" | "hobotnica-glm-text-",
+) {
+  if (!isGlmAcpRegistrySettings(settings)) return environment;
+  const sessionDirectory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+    prefix,
+  });
+  const windows = (yield* HostProcess.Platform) === "win32";
+  const inherited = Object.fromEntries(
+    Object.entries(environment).filter(([name]) =>
+      windows ? name.toUpperCase() !== GLM_SESSION_DIR : name !== GLM_SESSION_DIR,
+    ),
+  );
+  return { ...inherited, [GLM_SESSION_DIR]: sessionDirectory };
+});

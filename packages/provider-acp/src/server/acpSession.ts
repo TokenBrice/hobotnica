@@ -645,6 +645,11 @@ export interface AcpOps {
     acpMcpServers: readonly EffectAcpSchema.McpServer[];
     httpMcpServers: readonly EffectAcpSchema.McpServer[];
   }>;
+  readonly withHttpMcpFallback: <A>(
+    threadId: ThreadId | null,
+    setup: (mcpContext: AcpMcpContext) => Effect.Effect<A, EffectAcpErrors.AcpError>,
+    options?: { readonly respawnRuntime?: boolean },
+  ) => Effect.Effect<A, EffectAcpErrors.AcpError>;
   readonly startAcpRuntime: (
     threadId: ThreadId | null,
     resumeSessionId?: string | undefined,
@@ -758,6 +763,8 @@ class AcpSessionCell {
   runtimeScope: Scope.Closeable | undefined;
   runtime!: AcpRuntime;
   runtimeMcpBridge: AcpMcpOverAcpBridge | undefined;
+  // Set once an HTTP MCP session setup failed; every later setup attaches stdio MCP instead.
+  httpMcpDisabled = false;
   emitTool: (
     context: ActiveAcpTurn,
     incoming: AcpToolCallState,
@@ -1074,7 +1081,20 @@ export function* makeAcpSessionContext(
   input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
 ) {
   const cell = new AcpSessionCell();
-  const state = yield* allocateAcpSessionState(adapter, input, cell);
+  const sessionAdapter: AcpAdapterContext = {
+    ...adapter,
+    readMcpContext: (threadId) =>
+      adapter
+        .readMcpContext(threadId)
+        .pipe(
+          Effect.map((context) =>
+            cell.httpMcpDisabled && context.httpServers.length > 0
+              ? { ...context, httpServers: [] }
+              : context,
+          ),
+        ),
+  };
+  const state = yield* allocateAcpSessionState(sessionAdapter, input, cell);
   const registered: Partial<AcpOps> = {};
   const ops = new Proxy(registered, {
     get(target, name: string | symbol) {
@@ -1085,7 +1105,7 @@ export function* makeAcpSessionContext(
     },
   }) as AcpOps;
   return {
-    adapter,
+    adapter: sessionAdapter,
     input,
     state,
     cell,

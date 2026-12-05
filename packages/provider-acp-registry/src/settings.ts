@@ -49,5 +49,14 @@ export const AcpRegistrySettings = Schema.Struct({
   customModels: Schema.Array(CustomModelSetting).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  maxConcurrentDelegatedSessions: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 })),
+  ).pipe(
+    Schema.annotateKey({
+      title: "Max concurrent subagents",
+      description:
+        "Delegated sessions this instance runs at once. GLM defaults to 3; other agents to 12.",
+    }),
+  ),
 });
 export type AcpRegistrySettings = typeof AcpRegistrySettings.Type;

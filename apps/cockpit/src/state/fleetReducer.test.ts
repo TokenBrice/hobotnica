@@ -631,6 +631,46 @@ describe("fleetReducer", () => {
     ).toBe("Updated review");
   });
 
+  it("reads a GLM subagent's thought_level as its effort", () => {
+    const projection = makeFleetProjection("thread-1", [
+      {
+        id: "sub-glm",
+        threadId: "thread-1",
+        runId: "run-1",
+        parentNodeId: "node-1",
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "acpRegistry",
+        providerInstanceId: "glm-acp",
+        providerThreadId: null,
+        childThreadId: "child-glm",
+        nativeTaskRef: null,
+        prompt: "Review the diff",
+        title: "GLM Reviewer",
+        model: "glm-5.4",
+        modelSelection: {
+          instanceId: "glm-acp",
+          model: "glm-5.4",
+          options: [{ id: "thought_level", value: "High" }],
+        },
+        status: "running",
+        result: null,
+        startedAt: T0,
+        completedAt: null,
+        updatedAt: T0,
+      },
+    ]);
+
+    const [glm] = selectFleetAgentsForThread({
+      threadId: "thread-1",
+      telemetryByKey: {},
+      summaries: [],
+      projection,
+    });
+
+    expect(glm?.effort).toBe("high");
+  });
+
   it("parses council verdicts, extracts headings outside code fences, matches section keys, and builds digest", () => {
     const codexMd = [
       "**Verdict:** BLOCK",

@@ -1,17 +1,25 @@
 import { type ProviderInstanceEnvironment, SecretProviderId } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import * as EffectAcpErrors from "effect-acp/errors";
 
 import { AcpRegistrySettings } from "../settings.ts";
 import {
   acpErrorDataDetail,
+  acpRegistryMaxConcurrentDelegatedSessions,
   classifyAcpProviderErrorText,
   glmUnfinishedStopMessage,
   glmUnsolicitedCancelFailure,
   isGlmAcpRegistrySettings,
+  isGlmHttpMcpStartupError,
   resolveAcpRegistryProcessEnvironment,
+  withEphemeralGlmSessionDirectory,
 } from "./glmFlavor.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
@@ -452,5 +460,142 @@ describe("glmFlavor", () => {
     expect(
       glmUnsolicitedCancelFailure("Connection lost. Send a message to continue. Then I resumed."),
     ).toBeUndefined();
+  });
+  describe("maxConcurrentDelegatedSessions", () => {
+    const decode = Schema.decodeUnknownExit(AcpRegistrySettings);
+
+    it("decodes settings saved before the field existed without adding it", () => {
+      const settings = decodeSettings({ source: "local", commandPath: "/opt/glm/bin/glm" });
+      expect(Object.hasOwn(settings, "maxConcurrentDelegatedSessions")).toBe(false);
+    });
+
+    it.each([0, 65, 1.5, "3"])("rejects %j", (value) => {
+      expect(Exit.isFailure(decode({ maxConcurrentDelegatedSessions: value }))).toBe(true);
+    });
+
+    it.each([1, 20, 64])("accepts %j", (value) => {
+      expect(decodeSettings({ maxConcurrentDelegatedSessions: value })).toMatchObject({
+        maxConcurrentDelegatedSessions: value,
+      });
+    });
+
+    it("defaults GLM to 3 and honors an explicit cap", () => {
+      expect(acpRegistryMaxConcurrentDelegatedSessions(glmSettings)).toBe(3);
+      expect(
+        acpRegistryMaxConcurrentDelegatedSessions(
+          decodeSettings({
+            source: "local",
+            commandPath: "/opt/glm/bin/glm-acp-agent",
+            maxConcurrentDelegatedSessions: 20,
+          }),
+        ),
+      ).toBe(20);
+    });
+
+    it("leaves other agents on the server default unless set", () => {
+      const devin = decodeSettings({ source: "registry", agentId: "devin" });
+      expect(acpRegistryMaxConcurrentDelegatedSessions(devin)).toBeUndefined();
+      expect(
+        acpRegistryMaxConcurrentDelegatedSessions({ ...devin, maxConcurrentDelegatedSessions: 7 }),
+      ).toBe(7);
+    });
+  });
+
+  describe("HTTP MCP startup failures", () => {
+    const setupError = (method: string | undefined, details: string, code = -32603) =>
+      new EffectAcpErrors.AcpRequestError({
+        code,
+        errorMessage: "Internal error",
+        data: { details },
+        ...(method === undefined ? {} : { method }),
+      });
+
+    it.each(["session/new", "session/load", "session/resume", "session/fork"])(
+      "retries %s without HTTP MCP when the MCP connection failed",
+      (method) => {
+        expect(
+          isGlmHttpMcpStartupError(
+            setupError(method, "MCP hobotnica initialize failed: HTTP 401: unauthorized"),
+          ),
+        ).toBe(true);
+        expect(isGlmHttpMcpStartupError(setupError(method, "fetch failed"))).toBe(true);
+      },
+    );
+
+    it("keeps other setup failures and prompt failures as they are", () => {
+      expect(isGlmHttpMcpStartupError(setupError("session/new", "Agent is shutting down"))).toBe(
+        false,
+      );
+      expect(
+        isGlmHttpMcpStartupError(setupError("session/prompt", "MCP hobotnica tools/call failed")),
+      ).toBe(false);
+      expect(
+        isGlmHttpMcpStartupError(setupError("session/new", "MCP hobotnica failed", -32602)),
+      ).toBe(false);
+      expect(isGlmHttpMcpStartupError(setupError(undefined, "MCP hobotnica failed"))).toBe(false);
+    });
+  });
+
+  describe("ephemeral session directory", () => {
+    const withDirectory = (
+      settings: typeof glmSettings,
+      environment: NodeJS.ProcessEnv,
+      platform: NodeJS.Platform = "linux",
+    ) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const scope = yield* Scope.make();
+        const resolved = yield* withEphemeralGlmSessionDirectory(
+          settings,
+          environment,
+          "hobotnica-glm-probe-",
+        ).pipe(Scope.provide(scope));
+        const directory = resolved.ACP_GLM_SESSION_DIR;
+        const existed = directory === undefined ? false : yield* fs.exists(directory);
+        yield* Scope.close(scope, Exit.void);
+        const remains = directory === undefined ? false : yield* fs.exists(directory);
+        return { resolved, existed, remains };
+      }).pipe(
+        Effect.provide(NodeServices.layer),
+        Effect.provideService(HostProcess.Platform, platform),
+      );
+
+    it.effect("replaces the user's GLM session directory for the scope's lifetime", () =>
+      Effect.gen(function* () {
+        const { resolved, existed, remains } = yield* withDirectory(glmSettings, {
+          PATH: "/usr/bin",
+          ACP_GLM_SESSION_DIR: "/home/test/.local/state/glm-acp-agent/sessions",
+        });
+        expect(resolved.PATH).toBe("/usr/bin");
+        expect(resolved.ACP_GLM_SESSION_DIR).not.toBe(
+          "/home/test/.local/state/glm-acp-agent/sessions",
+        );
+        expect(resolved.ACP_GLM_SESSION_DIR).toContain("hobotnica-glm-probe-");
+        expect(existed).toBe(true);
+        expect(remains).toBe(false);
+      }),
+    );
+
+    it.effect("drops a differently cased inherited name on Windows", () =>
+      Effect.gen(function* () {
+        const { resolved } = yield* withDirectory(
+          glmSettings,
+          { acp_glm_session_dir: "C:\\Users\\test\\sessions" },
+          "win32",
+        );
+        expect(Object.keys(resolved)).toEqual(["ACP_GLM_SESSION_DIR"]);
+      }),
+    );
+
+    it.effect("leaves other agents' environment untouched", () =>
+      Effect.gen(function* () {
+        const environment = { PATH: "/usr/bin" };
+        const { resolved } = yield* withDirectory(
+          decodeSettings({ source: "registry", agentId: "devin" }),
+          environment,
+        );
+        expect(resolved).toBe(environment);
+      }),
+    );
   });
 });

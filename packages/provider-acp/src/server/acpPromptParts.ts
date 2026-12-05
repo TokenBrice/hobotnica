@@ -131,11 +131,15 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext, supportsImagePromp
     const mcpSession = yield* mcpSessions.read(turnInput.threadId);
     const sessionSetup = yield* Ref.get(activeSessionSetup);
     const mcpCapabilities = sessionSetup?.initializeResult.agentCapabilities?.mcpCapabilities;
+    // The transport the session setup actually sent: a startup that fell back from HTTP MCP
+    // attached the stdio bridge, which needs the shell fallback notes.
+    const mcpTransport = yield* ctx.cell.runtime.mcpTransport ?? Effect.undefined;
     const usesHttp =
       pooled ||
       (flavor.mcpOverHttp === true &&
-        mcpCapabilities?.http === true &&
-        mcpCapabilities.acp !== true);
+        (mcpTransport === undefined
+          ? mcpCapabilities?.http === true && mcpCapabilities.acp !== true
+          : mcpTransport === "http"));
     const instructionState = {
       interactionMode: turnInput.runtimePolicy.interactionMode,
       hasHobotnicaMcp: mcpSession !== undefined,

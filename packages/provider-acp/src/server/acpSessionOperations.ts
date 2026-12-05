@@ -768,12 +768,19 @@ export function makeAcpSessionOperations(
               });
             }
             const sourceSessionId = yield* nativeThreadId(driver, forkInput.sourceProviderThread);
-            const mcpContext = yield* readMcpContext(forkInput.targetThreadId);
-            ctx.ops.prepareTerminalEnvironment(mcpContext);
-            const forked = yield* ctx.cell.runtime.forkSession(
-              sourceSessionId,
-              yield* ctx.ops.activateMcpContext(mcpContext),
-              forkMeta,
+            ctx.ops.prepareTerminalEnvironment(yield* readMcpContext(forkInput.targetThreadId));
+            const respawnRuntime = (yield* Ref.get(activeSessionId)) === null;
+            const forked = yield* ctx.ops.withHttpMcpFallback(
+              forkInput.targetThreadId,
+              (mcpContext) =>
+                ctx.ops
+                  .activateMcpContext(mcpContext)
+                  .pipe(
+                    Effect.flatMap((activationOptions) =>
+                      ctx.cell.runtime.forkSession(sourceSessionId, activationOptions, forkMeta),
+                    ),
+                  ),
+              { respawnRuntime },
             );
             ctx.ops.rememberTerminalEnvironment(
               forked.sessionId,

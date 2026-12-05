@@ -4,6 +4,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
+import { findProviderForCanonicalKey } from "./cockpitHelpers.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
   CANONICAL_PROVIDER_META,
@@ -20,6 +21,8 @@ import {
   isUltrathinkActive,
   resolveEffectiveDefaultRuntimeMode,
   resolveModelOptionDescriptors,
+  resolveProviderIdentityKey,
+  resolveProviderIdentityMeta,
   resolveProviderVisualMeta,
   setOptionValue,
   summarizeProviderQuota,
@@ -83,6 +86,58 @@ describe("providerOptions", () => {
     expect(RUNTIME_MODE_OPTIONS[0]?.id).toBe("full-access");
     expect(INTERACTION_MODE_OPTIONS.map((mode) => mode.id)).toEqual(["default", "plan"]);
     expect(BUILTIN_SLASH_COMMANDS.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it("treats generic ACP Registry agents as custom unless the instance is GLM", () => {
+    for (const driver of ["acp", "acp-registry", "acpRegistry"]) {
+      expect(resolveProviderVisualMeta(driver).key).toBe("custom");
+    }
+    expect(resolveProviderIdentityMeta("acpRegistry", "glm-acp").key).toBe("glm");
+    expect(resolveProviderIdentityMeta("acpRegistry", "glm-api").key).toBe("glm");
+    for (const instanceId of ["claude-agent-acp", "codex-acp", "gemini", "gemini-acp", "devin"]) {
+      expect(resolveProviderIdentityMeta("acpRegistry", instanceId).key).toBe("custom");
+    }
+    expect(resolveProviderIdentityMeta("codex", "glm-acp").key).toBe("codex");
+    expect(resolveProviderIdentityMeta(undefined, "claude-team").key).toBe("claude");
+    expect(resolveProviderIdentityMeta(undefined, undefined).key).toBe("custom");
+    expect(resolveProviderIdentityKey("acpRegistry", "glm-acp")).toBe("glm");
+    expect(resolveProviderIdentityKey("acpRegistry", "claude-agent-acp")).toBe("acpRegistry");
+    expect(resolveProviderIdentityKey(null, "devin")).toBe("devin");
+  });
+
+  it("never lets a generic ACP Registry agent claim a canonical settings card", () => {
+    const status = (driver: string, instanceId: string) =>
+      ({ driver, instanceId }) as WireProviderStatus;
+    const providers = [
+      status("acpRegistry", "claude-agent-acp"),
+      status("acpRegistry", "codex-acp"),
+      status("acpRegistry", "gemini"),
+      status("acpRegistry", "glm-acp"),
+      status("claudeAgent", "claude"),
+    ];
+    expect(findProviderForCanonicalKey(providers, "claude")?.instanceId).toBe("claude");
+    expect(findProviderForCanonicalKey(providers, "codex")).toBeNull();
+    expect(findProviderForCanonicalKey(providers, "gemini")).toBeNull();
+    expect(findProviderForCanonicalKey(providers, "glm")?.instanceId).toBe("glm-acp");
+    expect(
+      findProviderForCanonicalKey(
+        [{ ...status("acpRegistry", "opencode"), displayName: "OpenCode (GLM)" }],
+        "glm",
+      ),
+    ).toBeNull();
+  });
+
+  it("shows only advertised GLM options and labels its thought_level effort", () => {
+    const glm = {
+      driver: "acpRegistry",
+      instanceId: "glm-acp",
+      models: [{ slug: "glm-5.4", name: "GLM-5.4", isCustom: false, capabilities: null }],
+    };
+    expect(resolveModelOptionDescriptors(glm, "glm-5.4")).toEqual([]);
+    const devin = { ...glm, instanceId: "devin" };
+    expect(formatModelEffortLabel(devin, "glm-5.4", [{ id: "thought_level", value: "high" }])).toBe(
+      "High",
+    );
   });
 
   it("uses only advertised DeepSeek descriptors without inventing a reasoning default", () => {

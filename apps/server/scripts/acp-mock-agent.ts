@@ -28,6 +28,7 @@ const antigravityResumeThoughtLevel = process.env.T3_ACP_RESUME_THOUGHT_LEVEL;
 const copilotModesProfile = process.env.T3_ACP_COPILOT_MODES === "1";
 const copilotModeId = (name: string) =>
   `https://agentclientprotocol.com/protocol/session-modes#${name}`;
+// "none" advertises the mode option without a category.
 const modeOptionCategory = process.env.T3_ACP_MODE_OPTION_CATEGORY ?? "mode";
 // Comma-separated command names the mock advertises, so `/compact` support is testable.
 const advertisedCommandNames = (process.env.T3_ACP_AVAILABLE_COMMANDS ?? "")
@@ -98,6 +99,44 @@ const newSessionErrorData =
     : Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(
         process.env.T3_ACP_NEW_SESSION_ERROR_DATA,
       );
+// The "Internal error" `data` for a `session/new` that carries an HTTP MCP server, as
+// glm-acp-agent answers when it cannot connect to that server.
+const httpMcpNewSessionErrorData =
+  process.env.T3_ACP_HTTP_MCP_NEW_SESSION_ERROR_DATA === undefined
+    ? undefined
+    : Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(
+        process.env.T3_ACP_HTTP_MCP_NEW_SESSION_ERROR_DATA,
+      );
+// The session setups that answer an HTTP MCP server with that error; `session/new` by default.
+const httpMcpErrorMethods = new Set(
+  (process.env.T3_ACP_HTTP_MCP_ERROR_METHODS ?? "session/new").split(","),
+);
+const failHttpMcpSetup = (
+  method: string,
+  mcpServers: ReadonlyArray<AcpSchema.McpServer> | null | undefined,
+) =>
+  httpMcpNewSessionErrorData !== undefined &&
+  httpMcpErrorMethods.has(method) &&
+  mcpServers?.some((server) => "type" in server && server.type === "http") === true
+    ? Effect.fail(
+        AcpError.AcpRequestError.internalError("Internal error", httpMcpNewSessionErrorData),
+      )
+    : Effect.void;
+const failForkSession = process.env.T3_ACP_FAIL_FORK_SESSION === "1";
+const promptStopReason = process.env.T3_ACP_PROMPT_STOP_REASON as AcpSchema.StopReason | undefined;
+// The `error` an `error` stop reason carries, as JSON `{ code, message, data? }`.
+const promptStopError =
+  process.env.T3_ACP_PROMPT_STOP_ERROR === undefined
+    ? undefined
+    : Schema.decodeSync(
+        Schema.fromJsonString(
+          Schema.Struct({
+            code: Schema.Number,
+            message: Schema.String,
+            data: Schema.optionalKey(Schema.Unknown),
+          }),
+        ),
+      )(process.env.T3_ACP_PROMPT_STOP_ERROR);
 const failPromptOrdinal = Number(process.env.T3_ACP_FAIL_PROMPT_ORDINAL);
 const compactionPromptOrdinals = new Set(
   (process.env.T3_ACP_COMPACTION_PROMPT_ORDINALS ?? "").split(",").map(Number),
@@ -212,7 +251,7 @@ function configOptions(): ReadonlyArray<AcpSchema.SessionConfigOption> {
       {
         configId: "mode",
         name: "Mode",
-        category: "mode",
+        ...(modeOptionCategory === "none" ? {} : { category: "mode" }),
         type: "select",
         currentValue: currentModeId,
         options: availableModes.map((mode) => ({
@@ -340,7 +379,7 @@ function configOptions(): ReadonlyArray<AcpSchema.SessionConfigOption> {
     {
       configId: "mode",
       name: "Mode",
-      category: modeOptionCategory,
+      ...(modeOptionCategory === "none" ? {} : { category: modeOptionCategory }),
       type: "select" as const,
       currentValue: currentModeId,
       options: availableModes.map((mode) => ({
@@ -603,6 +642,9 @@ const program = Effect.gen(function* () {
           sessionUpdate: "state_update",
           state: "idle",
           stopReason,
+          ...(stopReason === "error" && promptStopError !== undefined
+            ? { error: promptStopError }
+            : {}),
           ...(_meta === undefined ? {} : { _meta }),
         },
       })
@@ -703,6 +745,7 @@ const program = Effect.gen(function* () {
       if (newSessionErrorData !== undefined) {
         return yield* AcpError.AcpRequestError.internalError("Internal error", newSessionErrorData);
       }
+      yield* failHttpMcpSetup("session/new", request.mcpServers);
       yield* mockMcp?.setup(sessionId, request.mcpServers) ?? Effect.void;
       if (antigravityProfile) {
         yield* publishAntigravityCommands(sessionId);
@@ -729,6 +772,7 @@ const program = Effect.gen(function* () {
   yield* agent.handleResumeSession((request) =>
     Effect.gen(function* () {
       yield* requireAuthentication();
+      yield* failHttpMcpSetup("session/resume", request.mcpServers);
       yield* mockMcp?.setup(request.sessionId, request.mcpServers) ?? Effect.void;
       yield* agent.client.sessionUpdate({
         sessionId: request.sessionId,
@@ -778,6 +822,7 @@ const program = Effect.gen(function* () {
   yield* agent.handleLoadSession((request) =>
     Effect.gen(function* () {
       const requestedSessionId = String(request.sessionId ?? sessionId);
+      yield* failHttpMcpSetup("session/load", request.mcpServers);
       sessionsLoading.add(requestedSessionId);
       yield* mockMcp?.setup(requestedSessionId, request.mcpServers) ?? Effect.void;
       if (loadedCommandNames !== undefined) {
@@ -890,6 +935,10 @@ const program = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* requireAuthentication();
       const forkedSessionId = `${request.sessionId}-fork`;
+      if (failForkSession) {
+        return yield* AcpError.AcpRequestError.internalError("fork failed");
+      }
+      yield* failHttpMcpSetup("session/fork", request.mcpServers);
       yield* mockMcp?.setup(forkedSessionId, request.mcpServers) ?? Effect.void;
       return {
         sessionId: forkedSessionId,
@@ -2080,7 +2129,7 @@ const program = Effect.gen(function* () {
         },
       });
 
-      return yield* finishPrompt(requestedSessionId, "end_turn");
+      return yield* finishPrompt(requestedSessionId, promptStopReason ?? "end_turn");
     }),
   );
 

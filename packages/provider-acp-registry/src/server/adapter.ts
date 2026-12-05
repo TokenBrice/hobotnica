@@ -29,6 +29,7 @@ import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.
 import {
   acpErrorDataDetail,
   acpRegistryLocalExecutableName,
+  acpRegistryMaxConcurrentDelegatedSessions,
   classifyAcpProviderErrorText,
   GLM_NATIVE_PERMISSION_MODE,
   GLM_OWNED_OPTION_IDS,
@@ -36,6 +37,7 @@ import {
   glmUnsolicitedCancelFailure,
   isGenericAcpErrorMessage,
   isGlmAcpRegistrySettings,
+  isGlmHttpMcpStartupError,
   isTransientRateLimitFailure,
   resolveAcpRegistryProcessEnvironment,
 } from "./glmFlavor.ts";
@@ -45,6 +47,7 @@ import { makeAcpNativeLoggerFactory } from "@hobotnica/provider-acp/server/nativ
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
@@ -125,7 +128,7 @@ export function acpRegistryPromptFailure(
 }
 
 /** A `stopReason: "error"` response's error, as the request error `promptFailure` reads. */
-function promptResponseError(error: EffectAcpSchema.PromptResponse["error"]) {
+export function acpRegistryPromptResponseError(error: EffectAcpSchema.PromptResponse["error"]) {
   return new EffectAcpErrors.AcpRequestError({
     code: error?.code ?? -32603,
     errorMessage: error?.message ?? "Provider turn failed.",
@@ -253,6 +256,9 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           unsolicitedCancelFailure: glmUnsolicitedCancelFailure,
           // Longer than glm-acp-agent's own 300 second stream idle timeout.
           promptInactivityTimeout: "15 minutes",
+          // glm-acp-agent advertises HTTP MCP; an unreachable endpoint falls back to stdio.
+          mcpOverHttp: true,
+          retryWithoutHttpMcpOnStartupError: isGlmHttpMcpStartupError,
         }
       : {}),
     ...(rateLimitCooldown === undefined
@@ -275,7 +281,9 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
                           switch (result.stopReason) {
                             // ACP v2 reports a failed idle prompt as a response, not an error.
                             case "error":
-                              return recordIfRateLimited(promptResponseError(result.error));
+                              return recordIfRateLimited(
+                                acpRegistryPromptResponseError(result.error),
+                              );
                             case "end_turn":
                             case "max_tokens":
                             case "max_turn_requests":
@@ -332,7 +340,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
         }),
     ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),
   };
-  return yield* makeAcpAdapterV2({
+  const adapter = yield* makeAcpAdapterV2({
     instanceId: options.instanceId,
     flavor,
     selfInvocation: options.selfInvocation,
@@ -341,6 +349,12 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
       : { continuationRequests: options.continuationRequests }),
     ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
   });
+  const maxConcurrentDelegatedSessions = acpRegistryMaxConcurrentDelegatedSessions(
+    options.settings,
+  );
+  return maxConcurrentDelegatedSessions === undefined
+    ? adapter
+    : ProviderAdapter.ProviderAdapterV2.of({ ...adapter, maxConcurrentDelegatedSessions });
 });
 
 export type AcpRegistryAdapterV2DriverEnv =

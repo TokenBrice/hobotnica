@@ -378,7 +378,6 @@
     "packages/provider-acp-registry/src/server/AcpRegistrySupport.ts:makeAcpRegistryCatalog",
     "packages/provider-acp-registry/src/server/adapter.ts:ACP_REGISTRY_DEFAULT_INSTANCE_ID",
     "packages/provider-acp-registry/src/server/adapter.ts:ACP_REGISTRY_PROVIDER",
-    "packages/provider-acp-registry/src/server/adapter.ts:acpRegistryPromptFailure",
     "packages/provider-acp-registry/src/server/adapter.ts:makeAcpRegistryAdapterV2",
     "packages/provider-acp-registry/src/server/auth.ts:formatFailureDetail",
     "packages/provider-acp-registry/src/server/driver.ts:applyAcpRegistryAvailableCommands",

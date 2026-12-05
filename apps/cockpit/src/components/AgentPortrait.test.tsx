@@ -727,4 +727,69 @@ describe("AgentPortrait across fleet surfaces", () => {
       ).toBe(true);
     }
   });
+
+  it("shows the GLM icon for a GLM ACP Registry agent and a generic icon for other registry agents", () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-glm": makeFleetTelemetry({
+        key: "child-glm",
+        subagentId: "sub-glm",
+        owningThreadId: "thread-acp",
+        childThreadId: "child-glm",
+        title: "GLM Reviewer",
+        providerDriver: "acpRegistry",
+        providerInstanceId: "glm-acp",
+        model: "glm-5.4",
+      }),
+      "child-claude-acp": makeFleetTelemetry({
+        key: "child-claude-acp",
+        subagentId: "sub-claude-acp",
+        owningThreadId: "thread-acp",
+        childThreadId: "child-claude-acp",
+        title: "Claude ACP Reviewer",
+        providerDriver: "acpRegistry",
+        providerInstanceId: "claude-agent-acp",
+        model: "default",
+      }),
+    };
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-acp",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+    useCockpitStore.setState({
+      activeThreadId: "thread-acp",
+      compareOpen: true,
+      subagentTelemetryByKey: telemetryByKey,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-acp",
+        projection: makeCodexProjection("thread-acp"),
+      },
+    });
+
+    act(() => {
+      root.render(
+        <div>
+          <div data-surface="fleet">
+            <FleetRail threadId="thread-acp" />
+          </div>
+          <div data-surface="wave">
+            <DelegationWaveCard threadId="thread-acp" wave={wave} fleetVisible={false} />
+          </div>
+          <div data-surface="compare">
+            <CouncilCompare threadId="thread-acp" />
+          </div>
+        </div>,
+      );
+    });
+
+    for (const surface of ["fleet", "wave", "compare"]) {
+      const scope = container.querySelector(`[data-surface="${surface}"]`)!;
+      expect(scope.querySelector('svg[data-provider-icon="glm"]')).not.toBeNull();
+      expect(scope.querySelector('svg[data-provider-icon="custom"]')).not.toBeNull();
+      expect(scope.querySelector('svg[data-provider-icon="claude"]')).toBeNull();
+    }
+  });
 });

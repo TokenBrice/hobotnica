@@ -33,6 +33,7 @@ import {
   isAcpThoughtLevelOption,
 } from "@hobotnica/provider-acp/server/sessionConfig";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
+import { withEphemeralGlmSessionDirectory } from "./glmFlavor.ts";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 
 const MAX_AUTH_METHODS = 32;
@@ -476,6 +477,13 @@ const discoverAcpRegistryModelOptions = Effect.fn("AcpRegistryProbe.discoverMode
   },
 );
 
+const ephemeralSessionDirectoryFailure = (cause: unknown) =>
+  new AcpRegistryOperationError({
+    reason: "probe_failed",
+    message: "Could not create a temporary session directory for the GLM agent.",
+    cause,
+  });
+
 export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeConfiguration")(
   function* (input: AcpRegistryConfigurationProbeInput) {
     const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
@@ -488,8 +496,13 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
     const random = yield* SecureRandom.SecureRandom;
     const pty = yield* Effect.serviceOption(PtyAdapter.PtyAdapter);
 
+    const environment = yield* withEphemeralGlmSessionDirectory(
+      input.settings,
+      input.environment,
+      "hobotnica-glm-probe-",
+    ).pipe(Effect.mapError(ephemeralSessionDirectoryFailure));
     const resolved = yield* catalog
-      .resolve(input.settings, input.cwd, input.environment)
+      .resolve(input.settings, input.cwd, environment)
       .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError));
 
     const openSession = Effect.gen(function* () {
@@ -695,8 +708,13 @@ export const makeAcpRegistryManagementRuntime = Effect.fn("AcpRegistryProbe.make
     const runtimeCoordinator = yield* Effect.serviceOption(
       AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator,
     );
+    const environment = yield* withEphemeralGlmSessionDirectory(
+      input.settings,
+      input.environment,
+      "hobotnica-glm-text-",
+    ).pipe(Effect.mapError(ephemeralSessionDirectoryFailure));
     const resolved = yield* catalog
-      .resolve(input.settings, input.cwd, input.environment)
+      .resolve(input.settings, input.cwd, environment)
       .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError));
     const runtimeContext = yield* Layer.build(
       AcpSessionRuntime.layer({

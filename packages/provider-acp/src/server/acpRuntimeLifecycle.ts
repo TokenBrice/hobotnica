@@ -99,22 +99,38 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     return mcpBridge;
   });
 
-  const startWithOptionalHttpMcp = <A, R>(
+  /**
+   * Runs a session setup with the thread's MCP context. When the flavor names its failure an
+   * HTTP MCP startup error, the session drops HTTP MCP for good and retries once over stdio,
+   * first re-spawning the runtime when `respawnRuntime` is set (its own setup attached HTTP).
+   */
+  const withHttpMcpFallback = <A, R>(
     threadId: ThreadId | null,
-    start: (context: AcpMcpContext) => Effect.Effect<A, EffectAcpErrors.AcpError, R>,
+    setup: (context: AcpMcpContext) => Effect.Effect<A, EffectAcpErrors.AcpError, R>,
+    options?: { readonly respawnRuntime?: boolean },
   ) =>
     readMcpContext(threadId).pipe(
       Effect.flatMap((context) =>
-        start(context).pipe(
+        setup(context).pipe(
           Effect.catchIf(
             (error) =>
               context.httpServers.length > 0 &&
               flavor.retryWithoutHttpMcpOnStartupError?.(error) === true,
             () =>
-              Effect.logWarning("ACP session startup failed with HTTP MCP. Retrying without MCP.", {
-                driver,
-                threadId,
-              }).pipe(Effect.andThen(Effect.suspend(() => start({ ...context, httpServers: [] })))),
+              Effect.logWarning(
+                "ACP session setup failed with HTTP MCP. Retrying without HTTP MCP.",
+                { driver, threadId },
+              ).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    ctx.cell.httpMcpDisabled = true;
+                  }),
+                ),
+                Effect.andThen(
+                  options?.respawnRuntime === true ? restartAcpRuntime(threadId) : Effect.void,
+                ),
+                Effect.andThen(Effect.suspend(() => setup({ ...context, httpServers: [] }))),
+              ),
           ),
         ),
       ),
@@ -156,7 +172,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     resumeSessionId?: string,
   ) {
     if (resumeSessionId !== undefined) yield* Ref.set(loadingSessionId, resumeSessionId);
-    const startup = startWithOptionalHttpMcp(
+    const startup = withHttpMcpFallback(
       threadId,
       Effect.fnUntraced(function* (mcpContext) {
         yield* spawnAcpRuntime(threadId, mcpContext, resumeSessionId);
@@ -180,7 +196,29 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     );
   });
 
-  const startReplacementAcpRuntime = Effect.fnUntraced(function* (
+  /**
+   * A replacement opens a new native session, so it tries HTTP MCP again; the live session keeps
+   * its stdio fallback when the replacement never commits.
+   */
+  const startReplacementAcpRuntime = (
+    threadId: ThreadId | null,
+    commitSessionState: (
+      replacement: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+    ) => Effect.Effect<void>,
+  ) =>
+    Effect.suspend(() => {
+      const previousHttpMcpDisabled = ctx.cell.httpMcpDisabled;
+      ctx.cell.httpMcpDisabled = false;
+      return replaceAcpRuntime(threadId, commitSessionState).pipe(
+        Effect.onError(() =>
+          Effect.sync(() => {
+            ctx.cell.httpMcpDisabled = previousHttpMcpDisabled;
+          }),
+        ),
+      );
+    });
+
+  const replaceAcpRuntime = Effect.fnUntraced(function* (
     threadId: ThreadId | null,
     commitSessionState: (
       replacement: AcpSessionRuntime.AcpSessionRuntimeStartResult,
@@ -270,7 +308,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
         ),
       );
     });
-    const startup = startWithOptionalHttpMcp(threadId, startCandidate);
+    const startup = withHttpMcpFallback(threadId, startCandidate);
     const {
       replacementRuntime,
       started,
@@ -428,6 +466,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
   });
   return {
     activateMcpContext,
+    withHttpMcpFallback,
     startAcpRuntime,
     startReplacementAcpRuntime,
     commitReplacementSession,
@@ -435,6 +474,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
   } satisfies Pick<
     AcpOps,
     | "activateMcpContext"
+    | "withHttpMcpFallback"
     | "startAcpRuntime"
     | "startReplacementAcpRuntime"
     | "commitReplacementSession"

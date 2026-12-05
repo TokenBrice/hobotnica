@@ -41,6 +41,7 @@ import {
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
+import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
 import {
   buildSecretRequestAnswerPayload,
   buildUserInputAnswersPayload,
@@ -1598,10 +1599,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
         telemetry?.providerDriver ??
         subagentRecord?.driver ??
         summary?.driver ??
-        (providerInstanceId
-          ? (providerDriverByInstanceId.get(providerInstanceId) ?? null)
-          : null) ??
-        providerInstanceId;
+        (providerInstanceId ? (providerDriverByInstanceId.get(providerInstanceId) ?? null) : null);
 
       const rawModel =
         telemetry?.model ??
@@ -1617,7 +1615,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
       map.set(child.threadId, {
         childThreadId: child.threadId,
         title: child.title,
-        provider: driver,
+        provider: resolveProviderIdentityKey(driver, providerInstanceId),
         modelLabel: formatCompactModelEffort(rawModel, null, true),
         inspectTarget: {
           key: telemetry?.key ?? summary?.key ?? child.threadId,

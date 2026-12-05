@@ -34,7 +34,10 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { formatDurationMs } from "../state/elapsedTimer.ts";
-import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
+import {
+  resolveProviderIdentityKey,
+  resolveProviderIdentityMeta,
+} from "../state/providerOptions.ts";
 import { computeItemDurationMs, relativizePath, SplitFilePath } from "./commandRowShared.tsx";
 import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
@@ -560,8 +563,8 @@ export const CommandRow = memo(function CommandRow({
   }
 
   if (item.type === "subagent") {
-    const provider = item.driver || item.providerInstanceId;
-    const meta = resolveProviderVisualMeta(provider);
+    const provider = resolveProviderIdentityKey(item.driver, item.providerInstanceId);
+    const meta = resolveProviderIdentityMeta(item.driver, item.providerInstanceId);
     const label = item.title || item.prompt.split("\n")[0] || "Subagent";
     const running = item.status === "running" || item.status === "pending";
     const failed = item.status === "failed";

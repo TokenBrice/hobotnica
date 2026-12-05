@@ -41,7 +41,10 @@ import {
   selectFleetAgentsForThread,
   type FleetAgentEntry,
 } from "../state/fleetReducer.ts";
-import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
+import {
+  resolveProviderIdentityKey,
+  resolveProviderIdentityMeta,
+} from "../state/providerOptions.ts";
 import { detectWorkingSetCollisions, formatCompactModelEffort } from "../state/subagentDetails.ts";
 import {
   deriveAgentPortraitMood,
@@ -793,8 +796,14 @@ export function CouncilCompare({
           >
             {seats.map((seat) => {
               const isOpen = openKeySet.has(seat.entry.key);
-              const provider = seat.entry.providerDriver || seat.entry.providerInstanceId;
-              const providerMeta = resolveProviderVisualMeta(provider);
+              const provider = resolveProviderIdentityKey(
+                seat.entry.providerDriver,
+                seat.entry.providerInstanceId,
+              );
+              const providerMeta = resolveProviderIdentityMeta(
+                seat.entry.providerDriver,
+                seat.entry.providerInstanceId,
+              );
               const modelEffort = formatCompactModelEffort(
                 seat.entry.model,
                 seat.entry.effort,
@@ -987,7 +996,10 @@ export function CouncilCompare({
       ) : (
         <div className={`grid min-h-0 flex-1 gap-2.5 overflow-hidden p-3 ${columnGridClass}`}>
           {openSeats.map((seat) => {
-            const provider = seat.entry.providerDriver || seat.entry.providerInstanceId;
+            const provider = resolveProviderIdentityKey(
+              seat.entry.providerDriver,
+              seat.entry.providerInstanceId,
+            );
             const modelEffort = formatCompactModelEffort(seat.entry.model, seat.entry.effort, true);
             const focusedLocalHeading = focusedHeadingBySeat[seat.entry.key] ?? null;
             const outlineOpen = openOutlineBySeatKey[seat.entry.key] === true;

@@ -72,6 +72,19 @@ holds counts as never sent: a Stop, session close, or agent exit ends its turn w
 `session/prompt` or `session/cancel` frame. Only an ACP runtime that names its literal secrets
 (`sensitiveValues`) writes agent stderr lines to the native log, each redacted before it is cut.
 
+GLM connects to Hobotnica's MCP tools over HTTP (`mcpOverHttp`). When any session setup (new, load,
+resume, or fork) fails with an MCP connection error, that session retries it on stdio and stays on
+stdio for every later setup, including after a runtime restart. A replacement native session
+(a forced new thread) tries HTTP again and keeps the old choice if it never commits. The runtime records the transport
+only once a setup succeeds, so a failed fork or load never changes the active session's shell
+fallback hint. An endpoint that hangs instead of refusing hits Hobotnica's 90-second session setup
+timeout before glm-acp-agent's own 120-second MCP initialize timeout, so it fails rather than
+falling back. glm-acp-agent drops an HTTP MCP response whose body stays idle for 30 seconds after
+its headers, which is safe because `McpHttpServer` answers a single tool call as one buffered JSON
+body with no early headers; its 120-second overall timeout is the same on stdio. GLM runs at most three delegated sessions at once
+unless `maxConcurrentDelegatedSessions` says otherwise. Probes and text generation pass a scoped
+temporary `ACP_GLM_SESSION_DIR` so they never write into the user's session store.
+
 ## Honest capabilities and permissions
 
 - **Declare only what the provider actually supports.** Turn off fork, rollback, steering, or

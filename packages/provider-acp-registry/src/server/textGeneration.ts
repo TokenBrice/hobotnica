@@ -1,4 +1,5 @@
 import { TextGenerationError } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { readCustomModelEntries } from "@hobotnica/shared/model";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
@@ -9,10 +10,18 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import type { ProviderTextGeneration } from "@hobotnica/provider-core/server/textGeneration";
 import * as TextGenerationOperations from "@hobotnica/provider-core/server/textGenerationOperations";
+import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 import { findModelConfigOption } from "@hobotnica/provider-acp/server/runtimeModel";
-import { flattenSelectChoices } from "@hobotnica/provider-acp/server/sessionConfig";
+import {
+  ACP_EMPTY_OPTION_VALUE,
+  ACP_SESSION_MODE_OPTION_ID,
+  flattenSelectChoices,
+} from "@hobotnica/provider-acp/server/sessionConfig";
+import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
+import { acpRegistryPromptFailure, acpRegistryPromptResponseError } from "./adapter.ts";
+import { isGlmAcpRegistrySettings } from "./glmFlavor.ts";
 import {
   makeAcpRegistryManagementRuntime,
   type AcpRegistryConfigurationProbeInput,
@@ -20,6 +29,79 @@ import {
 
 const TIMEOUT = "3 minutes";
 const isTextGenerationError = Schema.is(TextGenerationError);
+const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
+/** A hidden session keeps the agent's default mode, whether or not the option has a category. */
+const MODE_OPTION_IDS: ReadonlyArray<string> = ["mode", ACP_SESSION_MODE_OPTION_ID];
+/** Model ids that keep the session's current model, as the session configuration treats them. */
+const DEFAULT_MODEL_SENTINELS: ReadonlyArray<string> = ["", "default", "auto"];
+
+/**
+ * Opens the requested model, failing rather than answering with another one, then applies the
+ * advertised model options. Mode options never apply: a hidden session keeps its default mode.
+ */
+const applyModelSelection = Effect.fn("AcpRegistryTextGeneration.applyModelSelection")(function* (
+  runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+  started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+  request: Pick<TextGenerationOperations.Request<Schema.Top>, "operation" | "modelSelection">,
+  customModels: ReadonlyArray<string>,
+) {
+  const unavailable = (detail: string) =>
+    new TextGenerationError({ operation: request.operation, detail });
+  const model = request.modelSelection.model;
+  const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);
+  const modelState = started.sessionSetupResult.models;
+  const currentModel = modelOption?.currentValue ?? modelState?.currentModelId;
+  if (!DEFAULT_MODEL_SENTINELS.includes(model) && currentModel !== model) {
+    const isCustomModel = customModels.includes(model);
+    if (modelOption !== undefined) {
+      if (
+        !isCustomModel &&
+        !flattenSelectChoices(modelOption.options).some((choice) => choice.value === model)
+      ) {
+        return yield* unavailable(`The ACP agent does not offer the model '${model}'.`);
+      }
+      yield* runtime.setConfigOption(modelOption.id, model, {
+        allowUnlistedValue: isCustomModel,
+      });
+    } else if (modelState != null) {
+      if (
+        !isCustomModel &&
+        !modelState.availableModels.some((choice) => choice.modelId === model)
+      ) {
+        return yield* unavailable(`The ACP agent does not offer the model '${model}'.`);
+      }
+      yield* runtime.setSessionModel(model);
+    } else {
+      return yield* unavailable(`The ACP agent cannot switch to the model '${model}'.`);
+    }
+  }
+  const selections = request.modelSelection.options ?? [];
+  if (selections.length === 0) return;
+  const configOptions = yield* runtime.getConfigOptions;
+  for (const selection of selections) {
+    if (MODE_OPTION_IDS.includes(selection.id)) continue;
+    const option = configOptions.find((candidate) => candidate.id === selection.id);
+    // Model options union every model's; skip one this model does not advertise.
+    if (option === undefined || option.category === "mode" || option.category === "model") {
+      continue;
+    }
+    const value = selection.value === ACP_EMPTY_OPTION_VALUE ? "" : selection.value;
+    if (
+      option.type === "select" &&
+      (typeof value !== "string" ||
+        !flattenSelectChoices(option.options).some((choice) => choice.value === value))
+    ) {
+      continue;
+    }
+    if (option.currentValue === value) continue;
+    yield* runtime.setConfigOption(option.id, value).pipe(
+      Effect.catchIf(
+        (error) => isAcpRequestError(error) && error.code === -32602,
+        () => Effect.void,
+      ),
+    );
+  }
+});
 
 export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneration.make")(function* (
   input: Omit<AcpRegistryConfigurationProbeInput, "cwd">,
@@ -28,6 +110,7 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const random = yield* SecureRandom.SecureRandom;
   const fs = yield* FileSystem.FileSystem;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const run: TextGenerationOperations.Runner = Effect.fn("AcpRegistryTextGeneration.run")(
     function* (request) {
       const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-acp-text-" });
@@ -56,31 +139,33 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
           .deleteSession(started.sessionId)
           .pipe(Effect.interruptible, Effect.timeout("5 seconds"), Effect.ignore),
       );
-      const model = request.modelSelection.model;
-      const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);
-      if (model.length > 0 && model !== "default" && modelOption?.currentValue !== model) {
-        const modelState = started.sessionSetupResult.models;
-        const isCustomModel = readCustomModelEntries(input.settings.customModels).some(
-          (entry) => entry.slug === model,
-        );
-        if (modelOption !== undefined) {
-          if (
-            isCustomModel ||
-            flattenSelectChoices(modelOption.options).some((choice) => choice.value === model)
-          ) {
-            yield* runtime.setConfigOption(modelOption.id, model, {
-              allowUnlistedValue: isCustomModel,
-            });
-          }
-        } else if (
-          modelState != null &&
-          modelState.currentModelId !== model &&
-          (isCustomModel || modelState.availableModels.some((choice) => choice.modelId === model))
-        ) {
-          yield* runtime.setSessionModel(model);
-        }
+      yield* applyModelSelection(
+        runtime,
+        started,
+        request,
+        readCustomModelEntries(input.settings.customModels).map((entry) => entry.slug),
+      );
+      const response = yield* runtime.prompt({ prompt: [{ type: "text", text: request.prompt }] });
+      if (response.stopReason === "error") {
+        const failure = acpRegistryPromptFailure(acpRegistryPromptResponseError(response.error), {
+          glm: isGlmAcpRegistrySettings(input.settings),
+          homeDirectory,
+          ...(input.sensitiveValues === undefined
+            ? {}
+            : { sensitiveValues: input.sensitiveValues }),
+        });
+        return yield* new TextGenerationError({
+          operation: request.operation,
+          detail: `The ACP agent failed: ${failure.message}`,
+          cause: failure,
+        });
       }
-      yield* runtime.prompt({ prompt: [{ type: "text", text: request.prompt }] });
+      if (response.stopReason !== "end_turn") {
+        return yield* new TextGenerationError({
+          operation: request.operation,
+          detail: `The ACP agent stopped before finishing its reply (${response.stopReason}).`,
+        });
+      }
       const text = (yield* Ref.get(output)).trim();
       if (text.length === 0) {
         return yield* new TextGenerationError({

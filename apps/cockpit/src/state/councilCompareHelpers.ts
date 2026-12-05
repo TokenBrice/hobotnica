@@ -1,6 +1,6 @@
 import { formatElapsedDuration } from "./elapsedTimer.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
-import { resolveProviderVisualMeta } from "./providerOptions.ts";
+import { resolveProviderIdentityMeta } from "./providerOptions.ts";
 import { nonEmptyString, truncatePreview } from "./valueHelpers.ts";
 
 export type CouncilVerdictKind = "block" | "approve" | "changes" | "warning" | "neutral";
@@ -675,7 +675,7 @@ export interface CouncilDigestSeat {
 }
 
 function formatDigestModelLabel(entry: FleetAgentEntry): string {
-  const providerMeta = resolveProviderVisualMeta(entry.providerDriver || entry.providerInstanceId);
+  const providerMeta = resolveProviderIdentityMeta(entry.providerDriver, entry.providerInstanceId);
   return [providerMeta.label, entry.model ?? null, entry.effort ? `(${entry.effort})` : null]
     .filter((part): part is string => part !== null && part.length > 0)
     .join(" · ");

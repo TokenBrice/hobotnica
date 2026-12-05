@@ -56,6 +56,13 @@ describe("ProviderIcons", () => {
         expectedKey: "deepseek",
         expectedFill: "var(--provider-deepseek)",
       },
+      {
+        provider: "acpRegistry",
+        providerName: "Devin",
+        expectedKey: "custom",
+        expectedFill: "var(--ink-secondary)",
+      },
+      { provider: "acp", expectedKey: "custom", expectedFill: "var(--ink-secondary)" },
       { provider: "unknown-provider", expectedKey: "custom", expectedFill: "var(--ink-secondary)" },
       { provider: "notdeepseek", expectedKey: "custom", expectedFill: "var(--ink-secondary)" },
       { provider: null, expectedKey: "custom", expectedFill: "var(--ink-secondary)" },

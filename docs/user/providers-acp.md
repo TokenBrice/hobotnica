@@ -8,9 +8,14 @@ Hobotnica negotiates ACP v2 preview when supported and falls back to ACP v1 auto
 
 Cockpit's **Settings → Providers & Auth** (`Ctrl+,`) includes a dedicated **GLM (Z.AI)** local ACP configuration card:
 
-1. Install `glm-acp-agent` (auto-discovered on `PATH` or under `$XDG_DATA_HOME/glm-acp-agent`, or override with the absolute path in `HOBOTNICA_GLM_ACP_AGENT`, or set **Command path** and optional **Arguments** in Settings).
-2. Provide `Z_AI_API_KEY` (or `ZAI_API_KEY`) in the Hobotnica server environment (for the Linux user service, add an `Environment=` line via `systemctl --user edit hobotnica.service` and restart).
-3. Save and click **Refresh** to verify binary status and load models.
+1. Install `glm-acp-agent` (auto-discovered on `PATH` or under `$XDG_DATA_HOME/glm-acp-agent`, or override with the absolute path in `HOBOTNICA_GLM_ACP_AGENT`, or set **Executable path** and optional **Extra args** such as `--max-turns 250` in Settings).
+2. Paste your Z.AI key into **API key** on the card, or provide `Z_AI_API_KEY` (or `ZAI_API_KEY`) in the Hobotnica server environment (for the Linux user service, add an `Environment=` line via `systemctl --user edit hobotnica.service` and restart).
+3. Pick the **Endpoint**: **GLM Coding Plan** (the default), **Z.AI Balance API**, or a custom HTTPS URL (`http://` only for a proxy on `localhost`, never with a user name or password). Choosing a preset saves its URL in `ACP_GLM_BASE_URL`, so a server-wide value cannot override it. Optionally set **Max output tokens** (`ACP_GLM_MAX_TOKENS`, 1024-262144), **Max turns per prompt** (`ACP_GLM_MAX_TURNS`, 1-1000), and **Max concurrent subagents** (1-64, default 3; 12-25 suits the Balance API). An empty field removes the setting.
+4. Click **Save & Test**. The card turns red when the saved instance still fails its check and amber when it reports a warning, instead of reporting success. The key and model check runs in the background after the save; a disabled instance is saved without a check.
+
+Saving changes and validates only the fields you edited: the instance's enabled state, its source (a registry instance stays on the registry), and other environment variables are kept. If another driver already owns the instance ID, the card explains the conflict and saves nothing. A second `acpRegistry` instance that runs `glm` or `glm-acp-agent` (or the `glm-acp-agent` registry agent) gets the same card under **Additional Providers**; its display name alone never makes it a GLM instance.
+
+GLM reaches Hobotnica's MCP tools over HTTP, falling back to stdio for the rest of that native session when the agent cannot start, load, resume, or fork a session with an HTTP MCP server. Model probes and title or commit text generation run with a throwaway `ACP_GLM_SESSION_DIR`, so they never appear in the agent's own session history.
 
 A key set in the instance's environment variables wins over the server's own and is stored as a secret; `ZAI_API_KEY` is passed to the agent as `Z_AI_API_KEY`. The thread's [permission mode](#permissions-and-terminals) alone controls GLM's permissions: the Model Picker hides GLM's own **Mode** selector, and the agent asks Hobotnica before every edit and command. GLM has no **Auto** mode: an **Auto** thread runs as **Supervised**, and a delegated task inheriting **Auto** runs as **Auto-accept edits**. Hobotnica's own MCP tools are authorized by its MCP server at `/mcp` under the same permission mode, not through these approval requests.
 

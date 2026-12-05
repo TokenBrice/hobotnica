@@ -124,6 +124,7 @@ export function makeAcpSessionConfigurationOps(
   const { readMcpContext, driver, pooled, flavor } = ctx.adapter;
   const {
     initialSessionActivationFailure,
+    activeSessionId,
     loadingSessionId,
     activeSessionSetup,
     activeSelection,
@@ -142,9 +143,10 @@ export function makeAcpSessionConfigurationOps(
     if (initialFailure !== undefined) {
       return yield* initialFailure;
     }
-    const mcpContext = yield* readMcpContext(threadId);
-    const activationOptions = yield* ctx.ops.activateMcpContext(mcpContext);
-    ctx.ops.prepareTerminalEnvironment(mcpContext, sessionId);
+    ctx.ops.prepareTerminalEnvironment(yield* readMcpContext(threadId), sessionId);
+    // A runtime with no active session (a restart's) has not started; its own session setup
+    // attached HTTP MCP, so a stdio retry needs a fresh one.
+    const respawnRuntime = (yield* Ref.get(activeSessionId)) === null;
     yield* Ref.set(loadingSessionId, sessionId);
     const activated = yield* Effect.gen(function* () {
       if (!canLoadSession && !canResumeSession) {
@@ -155,9 +157,20 @@ export function makeAcpSessionConfigurationOps(
       }
       yield* ctx.cell.reportStartupPhase("resume");
       if (pooled) return yield* ctx.ops.startAcpRuntime(threadId, sessionId);
-      return canLoadSession
-        ? yield* ctx.cell.runtime.loadSession(sessionId, activationOptions)
-        : yield* ctx.cell.runtime.resumeSession(sessionId, activationOptions);
+      return yield* ctx.ops.withHttpMcpFallback(
+        threadId,
+        (mcpContext) =>
+          ctx.ops
+            .activateMcpContext(mcpContext)
+            .pipe(
+              Effect.flatMap((activationOptions) =>
+                canLoadSession
+                  ? ctx.cell.runtime.loadSession(sessionId, activationOptions)
+                  : ctx.cell.runtime.resumeSession(sessionId, activationOptions),
+              ),
+            ),
+        { respawnRuntime },
+      );
     }).pipe(
       Effect.onError(() => Ref.set(loadingSessionId, null)),
       Effect.ensuring(Effect.suspend(() => ctx.cell.reportStartupPhase(undefined))),

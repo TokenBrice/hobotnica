@@ -19,6 +19,7 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
+import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
 import { selectChildPendingOperatorActionsForRoot } from "../state/shellReducer.ts";
 import {
   formatCompactModelEffort,
@@ -231,7 +232,7 @@ const WaveAvatarCluster = memo(function WaveAvatarCluster({
           return (
             <AgentPortrait
               key={agent.key}
-              provider={agent.providerDriver || agent.providerInstanceId}
+              provider={resolveProviderIdentityKey(agent.providerDriver, agent.providerInstanceId)}
               model={agent.model}
               effort={agent.effort}
               threadId={agent.childThreadId ?? agent.owningThreadId}

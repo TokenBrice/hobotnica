@@ -1276,6 +1276,368 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("caps GLM's concurrent delegated sessions at 3 unless configured", () =>
+    Effect.gen(function* () {
+      const adapterFor = (settings: Record<string, unknown>) =>
+        Effect.gen(function* () {
+          return yield* makeAcpRegistryAdapterV2({
+            selfInvocation: yield* resolveSelfInvocation(),
+            instanceId: ProviderInstanceId.make("acp-registry-concurrency"),
+            settings: yield* decodeAcpRegistryAdapterSettings(settings),
+            environment: {},
+          }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
+        });
+      const glm = { source: "local", commandPath: "/opt/glm/bin/glm-acp-agent" };
+      const other = { source: "registry", agentId: "devin" };
+      assert.equal((yield* adapterFor(glm)).maxConcurrentDelegatedSessions, 3);
+      assert.equal(
+        (yield* adapterFor({ ...glm, maxConcurrentDelegatedSessions: 20 }))
+          .maxConcurrentDelegatedSessions,
+        20,
+      );
+      assert.isUndefined((yield* adapterFor(other)).maxConcurrentDelegatedSessions);
+      assert.equal(
+        (yield* adapterFor({ ...other, maxConcurrentDelegatedSessions: 7 }))
+          .maxConcurrentDelegatedSessions,
+        7,
+      );
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect.each([
+    { httpMcpFails: false, transports: ["http"], shellFallback: false },
+    { httpMcpFails: true, transports: ["http", "stdio"], shellFallback: true },
+  ])(
+    "gives GLM HTTP MCP and states the transport it ended up with (HTTP MCP fails: $httpMcpFails)",
+    ({ httpMcpFails, transports, shellFallback }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-glm-http-mcp-" });
+        const requestLog = path.join(logs, "requests.ndjson");
+        type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        const promptReceived = yield* Deferred.make<Parameters<RuntimeService["prompt"]>[0]>();
+        const instanceId = ProviderInstanceId.make("glm-http-mcp");
+        const threadId = ThreadId.make("thread-glm-http-mcp");
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-glm-http-mcp"),
+          threadId,
+          providerSessionId: "mcp-session-glm-http-mcp",
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer glm-http-mcp",
+          browserToolsAvailable: false,
+        });
+        const adapter = yield* makeAcpRegistryAdapterV2({
+          selfInvocation: yield* resolveSelfInvocation(),
+          instanceId,
+          settings: yield* decodeAcpRegistryAdapterSettings({
+            source: "local",
+            commandPath: "/opt/glm/bin/glm",
+          }),
+          environment: {},
+          makeRuntime: ({ processEnvironment, ...input }) =>
+            AcpSessionRuntime.make({
+              ...input,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                env: {
+                  ...processEnvironment,
+                  // This profile advertises a `default` mode, as glm-acp-agent does.
+                  T3_ACP_ANTIGRAVITY: "1",
+                  T3_ACP_MCP_HTTP: "1",
+                  T3_ACP_REQUEST_LOG_PATH: requestLog,
+                  T3_ACP_HANG_PROMPT_FOREVER: "1",
+                  ...(httpMcpFails
+                    ? {
+                        T3_ACP_HTTP_MCP_NEW_SESSION_ERROR_DATA: JSON.stringify({
+                          details: "MCP hobotnica initialize failed: fetch failed",
+                        }),
+                      }
+                    : {}),
+                },
+              },
+            }).pipe(
+              Effect.map((runtime): RuntimeService => ({
+                ...runtime,
+                prompt: (request, options) =>
+                  Deferred.succeed(promptReceived, request).pipe(
+                    Effect.andThen(runtime.prompt(request, options)),
+                  ),
+              })),
+            ),
+        }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
+        const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-glm-http-mcp"),
+        });
+        yield* runtime
+          .startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              runtimePolicy,
+              now: yield* DateTime.now,
+            }),
+          )
+          .pipe(Effect.forkScoped);
+        const sent = JSON.stringify((yield* Deferred.await(promptReceived)).prompt);
+        const sessionSetups = (yield* fileSystem.readFileString(requestLog))
+          .trim()
+          .split("\n")
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                method?: string;
+                params?: { mcpServers?: ReadonlyArray<{ type?: string; name: string }> };
+              },
+          )
+          .filter((request) => request.method === "session/new");
+        assert.deepEqual(
+          sessionSetups.map(({ params }) =>
+            params?.mcpServers?.map((server) => server.type ?? "stdio"),
+          ),
+          transports.map((transport) => [transport]),
+        );
+        if (shellFallback) assert.include(sent, "acp-mcp-call");
+        else assert.notInclude(sent, "acp-mcp-call");
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  /** A GLM session on the mock agent whose HTTP MCP setups fail for `httpMcpErrorMethods`. */
+  const openGlmHttpMcpFallbackSession = Effect.fnUntraced(function* (input: {
+    readonly httpMcpErrorMethods: ReadonlyArray<string>;
+    /** Extra agent environment for the n-th spawned agent process, counting from 1. */
+    readonly agentEnvironment?: (ordinal: number) => Record<string, string>;
+  }) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const mockAgentPath = yield* path.fromFileUrl(
+      new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+    );
+    const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-glm-mcp-fallback-" });
+    const requestLog = path.join(logs, "requests.ndjson");
+    type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+    const natives: Array<RuntimeService> = [];
+    const prompts = yield* Queue.unbounded<string>();
+    const instanceId = ProviderInstanceId.make("glm-http-mcp-fallback");
+    const threadId = ThreadId.make("thread-glm-http-mcp-fallback");
+    const forkThreadId = ThreadId.make("thread-glm-http-mcp-fallback-fork");
+    for (const id of [threadId, forkThreadId]) {
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make(`environment-${id}`),
+        threadId: id,
+        providerSessionId: `mcp-session-${id}`,
+        providerInstanceId: instanceId,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: `Bearer ${id}`,
+        browserToolsAvailable: false,
+      });
+    }
+    const adapter = yield* makeAcpRegistryAdapterV2({
+      selfInvocation: yield* resolveSelfInvocation(),
+      instanceId,
+      settings: yield* decodeAcpRegistryAdapterSettings({
+        source: "local",
+        commandPath: "/opt/glm/bin/glm",
+      }),
+      environment: {},
+      makeRuntime: ({ processEnvironment, ...runtimeInput }) =>
+        AcpSessionRuntime.make({
+          ...runtimeInput,
+          spawn: {
+            command: process.execPath,
+            args: [mockAgentPath],
+            env: {
+              ...processEnvironment,
+              T3_ACP_ANTIGRAVITY: "1",
+              T3_ACP_MCP_HTTP: "1",
+              T3_ACP_SESSION_LIFECYCLE: "1",
+              T3_ACP_REQUEST_LOG_PATH: requestLog,
+              T3_ACP_HTTP_MCP_NEW_SESSION_ERROR_DATA: JSON.stringify({
+                details: "MCP hobotnica initialize failed: fetch failed",
+              }),
+              T3_ACP_HTTP_MCP_ERROR_METHODS: input.httpMcpErrorMethods.join(","),
+              ...input.agentEnvironment?.(natives.length + 1),
+            },
+          },
+        }).pipe(
+          Effect.map((runtime): RuntimeService => {
+            natives.push(runtime);
+            return {
+              ...runtime,
+              prompt: (request, options) =>
+                Queue.offer(prompts, JSON.stringify(request.prompt)).pipe(
+                  Effect.andThen(runtime.prompt(request, options)),
+                ),
+            };
+          }),
+        ),
+    }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
+    const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+    const session = yield* openAcpTestSession(adapter, {
+      threadId,
+      providerSessionId: ProviderSessionId.make("provider-session-glm-http-mcp-fallback"),
+      events,
+    });
+    let ordinal = 0;
+    return {
+      ...session,
+      threadId,
+      forkThreadId,
+      natives,
+      prompts,
+      /** Starts the next turn and waits for its terminal. */
+      runTurn: Effect.gen(function* () {
+        ordinal += 1;
+        yield* session.runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread: session.providerThread,
+            instanceId,
+            runtimePolicy: session.runtimePolicy,
+            now: yield* DateTime.now,
+            ordinal,
+          }),
+        );
+        while (true) {
+          const event = yield* Queue.take(events);
+          if (event.type === "turn.terminal") return event;
+        }
+      }),
+      /** Each session setup the agent received, with the MCP transports it carried. */
+      sessionSetups: fileSystem.readFileString(requestLog).pipe(
+        Effect.map((log) =>
+          log
+            .trim()
+            .split("\n")
+            .map(
+              (line) =>
+                JSON.parse(line) as {
+                  method?: string;
+                  params?: { mcpServers?: ReadonlyArray<{ type?: string }> };
+                },
+            )
+            .filter(({ method }) => method?.startsWith("session/") === true)
+            .flatMap(({ method, params }) =>
+              params?.mcpServers === undefined
+                ? []
+                : [`${method}:${params.mcpServers.map((server) => server.type ?? "stdio")}`],
+            ),
+        ),
+      ),
+    };
+  });
+
+  const ALL_SESSION_SETUPS = ["session/new", "session/load", "session/resume", "session/fork"];
+
+  it.effect("keeps a stdio-fallback GLM session on stdio when a fork fails", () =>
+    Effect.gen(function* () {
+      const session = yield* openGlmHttpMcpFallbackSession({
+        httpMcpErrorMethods: ALL_SESSION_SETUPS,
+        agentEnvironment: () => ({ T3_ACP_FAIL_FORK_SESSION: "1" }),
+      });
+      yield* session.runtime
+        .forkThread({
+          sourceProviderThread: session.providerThread,
+          targetThreadId: session.forkThreadId,
+        })
+        .pipe(Effect.flip);
+      // A fork that fails while attaching HTTP MCP leaves the active session's transport alone.
+      const native = session.natives[1]!;
+      yield* native
+        .forkSession("mock-session-1", {
+          mcpServers: [],
+          acpMcpServers: [],
+          httpMcpServers: [
+            { type: "http", name: "hobotnica", url: "http://127.0.0.1:43123/mcp", headers: [] },
+          ],
+        })
+        .pipe(Effect.flip);
+      assert.equal(yield* native.mcpTransport!, "stdio");
+      assert.equal((yield* session.runTurn).status, "completed");
+      assert.include(yield* Queue.take(session.prompts), "acp-mcp-call");
+      assert.deepEqual(yield* session.sessionSetups, [
+        "session/new:http",
+        "session/new:stdio",
+        "session/fork:stdio",
+        "session/fork:http",
+      ]);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("keeps a stdio-fallback GLM session on stdio across a runtime restart", () =>
+    Effect.gen(function* () {
+      const session = yield* openGlmHttpMcpFallbackSession({
+        httpMcpErrorMethods: ALL_SESSION_SETUPS,
+        // The first agent refuses HTTP MCP; the second hosts a prompt that never ends.
+        agentEnvironment: (ordinal) => (ordinal === 2 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {}),
+      });
+      const hung = yield* session.runTurn.pipe(Effect.forkScoped);
+      yield* Queue.take(session.prompts);
+      yield* session.natives[1]!.notify("_test/exit", {});
+      assert.equal((yield* Fiber.join(hung)).status, "failed");
+
+      assert.equal((yield* session.runTurn).status, "completed");
+      assert.include(yield* Queue.take(session.prompts), "acp-mcp-call");
+      assert.lengthOf(session.natives, 3);
+      assert.deepEqual(yield* session.sessionSetups, [
+        "session/new:http",
+        "session/new:stdio",
+        "session/new:stdio",
+        "session/resume:stdio",
+      ]);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("falls back to stdio MCP when a GLM session resume refuses HTTP MCP", () =>
+    Effect.gen(function* () {
+      const session = yield* openGlmHttpMcpFallbackSession({
+        // ACP v2 resumes through `session/resume`, which the mock serves as a load.
+        httpMcpErrorMethods: ["session/load", "session/resume"],
+        agentEnvironment: (ordinal) => (ordinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {}),
+      });
+      const hung = yield* session.runTurn.pipe(Effect.forkScoped);
+      assert.notInclude(yield* Queue.take(session.prompts), "acp-mcp-call");
+      yield* session.natives[0]!.notify("_test/exit", {});
+      assert.equal((yield* Fiber.join(hung)).status, "failed");
+
+      assert.equal((yield* session.runTurn).status, "completed");
+      assert.include(yield* Queue.take(session.prompts), "acp-mcp-call");
+      assert.deepEqual(yield* session.sessionSetups, [
+        "session/new:http",
+        "session/new:http",
+        "session/resume:http",
+        "session/new:stdio",
+        "session/resume:stdio",
+      ]);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("falls back to stdio MCP when a GLM fork refuses HTTP MCP", () =>
+    Effect.gen(function* () {
+      const session = yield* openGlmHttpMcpFallbackSession({
+        httpMcpErrorMethods: ["session/fork"],
+      });
+      const forked = yield* session.runtime.forkThread({
+        sourceProviderThread: session.providerThread,
+        targetThreadId: session.forkThreadId,
+      });
+      assert.equal(forked.nativeThreadRef?.nativeId, "mock-session-1-fork");
+      assert.lengthOf(session.natives, 1);
+      assert.deepEqual(yield* session.sessionSetups, [
+        "session/new:http",
+        "session/fork:http",
+        "session/fork:stdio",
+      ]);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.effect("counts per-turn usage for a local glm command", () =>
     Effect.gen(function* () {
       const session = yield* openLocalReplaySession(

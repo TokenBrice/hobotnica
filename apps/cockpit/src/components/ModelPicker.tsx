@@ -8,7 +8,11 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 
 import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { DEFAULT_INTERACTION_MODE, formatModelEffortLabel } from "../state/providerOptions.ts";
+import {
+  DEFAULT_INTERACTION_MODE,
+  formatModelEffortLabel,
+  resolveProviderIdentityKey,
+} from "../state/providerOptions.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
@@ -159,7 +163,10 @@ export function ModelPicker({
     [activeProvider, cwd, modelSelection?.model, modelSelection?.options],
   );
 
-  const activeProviderId = activeProvider?.driver || modelSelection?.instanceId;
+  const activeProviderId = resolveProviderIdentityKey(
+    activeProvider?.driver,
+    activeProvider?.instanceId ?? modelSelection?.instanceId,
+  );
   const triggerLabel =
     activeModelObj?.shortName || activeModelObj?.name || modelSelection?.model || "Select model";
 

@@ -404,8 +404,6 @@ describe("ACP Registry probe", () => {
   it.live.each([
     { model: "default", omitModelOptions: false, customModels: [], writes: 0 },
     { model: "composer-2", omitModelOptions: false, customModels: [], writes: 1 },
-    { model: "retired-model", omitModelOptions: false, customModels: [], writes: 0 },
-    { model: "composer-2", omitModelOptions: true, customModels: [], writes: 0 },
     { model: "custom-model", omitModelOptions: false, customModels: ["custom-model"], writes: 1 },
   ])(
     "generates text and deletes its session with $model and omitted options $omitModelOptions",
@@ -526,4 +524,215 @@ describe("ACP Registry probe", () => {
       ).reason,
     ).toBe("probe_failed");
   });
+  const runTextGeneration = (input: {
+    readonly agentEnvironment: Record<string, string>;
+    readonly settings: Record<string, unknown>;
+    readonly environment?: NodeJS.ProcessEnv;
+    readonly sensitiveValues?: ReadonlyArray<string>;
+    readonly modelSelection: {
+      readonly model: string;
+      readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+    };
+  }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "acp-title-" });
+      const requestLogPath = NodePath.join(directory, "requests.ndjson");
+      const resolvedEnvironments: Array<NodeJS.ProcessEnv> = [];
+      const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
+        inspect: () => Effect.die("unused inspect"),
+        resolve: (_settings, _cwd, environment = {}) =>
+          Effect.sync(() => resolvedEnvironments.push(environment)).pipe(
+            Effect.as({
+              spawn: {
+                command: "node",
+                args: [mockAgentPath],
+                env: {
+                  ...process.env,
+                  T3_ACP_SESSION_LIFECYCLE: "1",
+                  T3_ACP_V2_MANAGEMENT: "1",
+                  T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+                  T3_ACP_PROMPT_RESPONSE_TEXT: '{"title":"Migrate Sessions to Postgres"}',
+                  ...input.agentEnvironment,
+                },
+              },
+            }),
+          ),
+      });
+      const textGeneration = yield* makeAcpRegistryTextGeneration({
+        instanceId,
+        settings: decodeSettings(input.settings),
+        environment: input.environment ?? process.env,
+        ...(input.sensitiveValues === undefined ? {} : { sensitiveValues: input.sensitiveValues }),
+      }).pipe(Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog));
+      const result = yield* textGeneration
+        .generateThreadTitle({
+          cwd: process.cwd(),
+          message: "Move session storage from Redis to Postgres",
+          modelSelection: { instanceId, ...input.modelSelection },
+        })
+        .pipe(Effect.result);
+      const requests = (yield* fs.readFileString(requestLogPath))
+        .split("\n")
+        .filter((line) => line.length > 0)
+        .map((line) => JSON.parse(line) as { method: string; params?: unknown });
+      return { result, requests, resolvedEnvironments };
+    });
+
+  it.live.each([
+    { model: "retired-model", omitModelOptions: false, detail: "does not offer the model" },
+    { model: "composer-2", omitModelOptions: true, detail: "cannot switch to the model" },
+  ])(
+    "refuses to generate text with $model, omitted options $omitModelOptions, on another model",
+    ({ model, omitModelOptions, detail }) =>
+      Effect.gen(function* () {
+        const { result, requests } = yield* runTextGeneration({
+          agentEnvironment: { T3_ACP_OMIT_MODEL_OPTIONS: omitModelOptions ? "1" : "0" },
+          settings: { agentId: "mock-agent" },
+          modelSelection: { model },
+        });
+        expect(result).toMatchObject({ _tag: "Failure", failure: { detail: expect.any(String) } });
+        if (result._tag === "Failure") expect(result.failure.detail).toContain(detail);
+        expect(requests.map((request) => request.method)).not.toContain("session/prompt");
+        expect(requests.filter((request) => request.method === "session/delete")).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("applies the advertised options the title request names, never a mode", () =>
+    Effect.gen(function* () {
+      const { result, requests } = yield* runTextGeneration({
+        agentEnvironment: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL: "1" },
+        settings: { agentId: "mock-agent" },
+        modelSelection: {
+          model: "gemini-test-high",
+          options: [
+            { id: "thought_level", value: "low" },
+            { id: "mode", value: "yolo" },
+            { id: "unadvertised", value: "on" },
+          ],
+        },
+      });
+      expect(result).toMatchObject({
+        _tag: "Success",
+        success: { title: "Migrate Sessions to Postgres" },
+      });
+      expect(
+        requests
+          .filter((request) => request.method === "session/set_config_option")
+          .map((request) => request.params),
+      ).toEqual([
+        expect.objectContaining({ configId: "model", value: "gemini-test-high" }),
+        expect.objectContaining({ configId: "thought_level", value: "low" }),
+      ]);
+      expect(requests.map((request) => request.method)).not.toContain("session/set_mode");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live.each(["max_tokens", "refusal", "cancelled"])(
+    "fails a title whose prompt stopped with %s before reading its reply",
+    (stopReason) =>
+      Effect.gen(function* () {
+        const { result } = yield* runTextGeneration({
+          agentEnvironment: { T3_ACP_PROMPT_STOP_REASON: stopReason },
+          settings: { agentId: "mock-agent" },
+          modelSelection: { model: "default" },
+        });
+        expect(result).toMatchObject({
+          _tag: "Failure",
+          failure: {
+            detail: `The ACP agent stopped before finishing its reply (${stopReason}).`,
+          },
+        });
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("never applies an uncategorized mode option or switches away from an auto model", () =>
+    Effect.gen(function* () {
+      const { result, requests } = yield* runTextGeneration({
+        agentEnvironment: { T3_ACP_MODE_OPTION_CATEGORY: "none" },
+        settings: { agentId: "mock-agent" },
+        modelSelection: { model: "auto", options: [{ id: "mode", value: "architect" }] },
+      });
+      expect(result._tag).toBe("Success");
+      expect(requests.map((request) => request.method)).not.toContain("session/set_config_option");
+      expect(requests.map((request) => request.method)).not.toContain("session/set_model");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("surfaces a prompt's redacted error when it stops with an error", () =>
+    Effect.gen(function* () {
+      const { result } = yield* runTextGeneration({
+        agentEnvironment: {
+          T3_ACP_PROMPT_STOP_REASON: "error",
+          T3_ACP_PROMPT_STOP_ERROR: JSON.stringify({
+            code: -32603,
+            message: "Internal error",
+            data: { details: "401 Unauthorized: key zai-secret-key rejected" },
+          }),
+        },
+        settings: { source: "local", commandPath: "/opt/glm/bin/glm-acp-agent" },
+        sensitiveValues: ["zai-secret-key"],
+        modelSelection: { model: "default" },
+      });
+      expect(result._tag).toBe("Failure");
+      if (result._tag !== "Failure") return;
+      expect(result.failure.detail).toContain("401");
+      expect(result.failure.detail).not.toContain("zai-secret-key");
+      expect(result.failure.cause).toMatchObject({ class: "permission_error", code: "401" });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("keeps GLM title sessions in a temporary session directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const userSessions = "/home/test/.local/state/glm-acp-agent/sessions";
+      const { result, resolvedEnvironments } = yield* runTextGeneration({
+        agentEnvironment: {},
+        settings: { source: "local", commandPath: "/opt/glm/bin/glm-acp-agent" },
+        environment: { ...process.env, ACP_GLM_SESSION_DIR: userSessions },
+        modelSelection: { model: "default" },
+      });
+      expect(result._tag).toBe("Success");
+      const sessionDirectory = resolvedEnvironments[0]?.ACP_GLM_SESSION_DIR;
+      expect(sessionDirectory).toContain("hobotnica-glm-text-");
+      expect(sessionDirectory).not.toBe(userSessions);
+      expect(yield* fs.exists(sessionDirectory!)).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("keeps GLM probe sessions in a temporary session directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const userSessions = "/home/test/.local/state/glm-acp-agent/sessions";
+      const seen: Array<{ readonly directory: string | undefined; readonly existed: boolean }> = [];
+      const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
+        inspect: () => Effect.die("unused inspect"),
+        resolve: (_settings, _cwd, environment = {}) =>
+          fs.exists(environment.ACP_GLM_SESSION_DIR ?? "").pipe(
+            Effect.orDie,
+            Effect.map((existed) => {
+              seen.push({ directory: environment.ACP_GLM_SESSION_DIR, existed });
+              return {
+                spawn: {
+                  command: "node",
+                  args: [mockAgentPath],
+                  env: { ...process.env, T3_ACP_V2_MANAGEMENT: "1" },
+                },
+              };
+            }),
+          ),
+      });
+      const result = yield* probeAcpRegistryConfiguration({
+        instanceId,
+        settings: decodeSettings({ source: "local", commandPath: "/opt/glm/bin/glm" }),
+        cwd: process.cwd(),
+        environment: { ...process.env, ACP_GLM_SESSION_DIR: userSessions },
+      }).pipe(Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog));
+      expect(result.probe.ready).toBe(true);
+      expect(seen).toEqual([
+        { directory: expect.stringContaining("hobotnica-glm-probe-"), existed: true },
+      ]);
+      expect(yield* fs.exists(seen[0]!.directory!)).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

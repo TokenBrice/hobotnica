@@ -59,7 +59,7 @@ import {
 } from "../state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { projectRemovalBlock } from "../state/projectRemoval.ts";
-import { getOptionValue, resolveProviderVisualMeta } from "../state/providerOptions.ts";
+import { getOptionValue, resolveProviderIdentityMeta } from "../state/providerOptions.ts";
 import {
   createSettledNavSummaryFromAppThread,
   isListedOrchestratorThread,
@@ -216,17 +216,21 @@ function ownPendingCount(summary: FlatNavThreadSummary): number {
 function collectPriorProviders(
   currentProviderKey: string,
   history: ReadonlyArray<string> | undefined,
+  providerDriverByInstanceId: ReadonlyMap<string, string>,
 ): ReadonlyArray<string> {
   if (!history || history.length === 0) return [];
-  const seenIconKeys = new Set<string>([resolveProviderIconKey(currentProviderKey)]);
+  const iconProvider = (instanceId: string) =>
+    resolvePortraitProviderDriver(instanceId, providerDriverByInstanceId);
+  const seenIconKeys = new Set<string>([resolveProviderIconKey(iconProvider(currentProviderKey))]);
   const priors: string[] = [];
   for (let idx = history.length - 1; idx >= 0; idx -= 1) {
     const candidate = history[idx];
     if (!candidate) continue;
-    const iconKey = resolveProviderIconKey(candidate);
+    const provider = iconProvider(candidate);
+    const iconKey = resolveProviderIconKey(provider);
     if (seenIconKeys.has(iconKey)) continue;
     seenIconKeys.add(iconKey);
-    priors.push(candidate);
+    priors.push(provider ?? candidate);
     if (priors.length >= 2) break;
   }
   return priors;
@@ -269,7 +273,7 @@ function resolvePortraitProviderDriver(
   ) {
     return configuredDriver;
   }
-  const visualKey = resolveProviderVisualMeta(instanceId).key;
+  const visualKey = resolveProviderIdentityMeta(configuredDriver, instanceId).key;
   switch (visualKey) {
     case "codex":
       return "codex";
@@ -739,7 +743,11 @@ const ThreadCard = memo(function ThreadCard({
 
   const providerKey = thread.modelSelection.instanceId || thread.providerInstanceId;
   const portraitProvider = resolvePortraitProviderDriver(providerKey, providerDriverByInstanceId);
-  const priorProviders = collectPriorProviders(providerKey, thread.providerInstanceHistory);
+  const priorProviders = collectPriorProviders(
+    providerKey,
+    thread.providerInstanceHistory,
+    providerDriverByInstanceId,
+  );
   const resolvedEffort = extractPortraitEffort(thread.modelSelection.options);
   const portraitStatusPip = resolvePortraitStatusPip(status);
   const hideCurrentProviderIcon = showPortrait;
@@ -885,7 +893,7 @@ const ThreadCard = memo(function ThreadCard({
                 />
               ))}
               {!hideCurrentProviderIcon ? (
-                <ProviderIcon provider={providerKey} size={13} colored />
+                <ProviderIcon provider={portraitProvider} size={13} colored />
               ) : null}
             </span>
           ) : null}
@@ -1103,7 +1111,7 @@ function SettledThreadRow({
               ) : null}
               {!hideTrailingProviderIcon ? (
                 <span className="ml-auto shrink-0">
-                  <ProviderIcon provider={providerKey} size={11} colored />
+                  <ProviderIcon provider={portraitProvider} size={11} colored />
                 </span>
               ) : null}
             </span>
