@@ -15,14 +15,7 @@ interface ConfigFeedback {
   readonly kind: "ok" | "warning" | "error";
   readonly text: string;
   /** The input the error belongs to, so editing that input clears it. */
-  readonly field?:
-    | "apiKey"
-    | "sessions"
-    | "path"
-    | "endpoint"
-    | "maxTokens"
-    | "maxTurns"
-    | "concurrency";
+  readonly field?: "apiKey" | "sessions" | "path" | "maxTokens" | "maxTurns" | "concurrency";
 }
 
 /** What an enabled provider's refreshed status says beyond a clean check, or null. */
@@ -175,22 +168,8 @@ const GLM_API_KEY_HINT =
 
 const GLM_API_KEY_ENV = "Z_AI_API_KEY";
 const GLM_API_KEY_ALIAS_ENV = "ZAI_API_KEY";
-const GLM_BASE_URL_ENV = "ACP_GLM_BASE_URL";
 const GLM_MAX_TOKENS_ENV = "ACP_GLM_MAX_TOKENS";
 const GLM_MAX_TURNS_ENV = "ACP_GLM_MAX_TURNS";
-const GLM_CODING_PLAN_BASE_URL = "https://api.z.ai/api/coding/paas/v4";
-const GLM_BALANCE_BASE_URL = "https://api.z.ai/api/paas/v4";
-
-type GlmEndpointPreset = "coding" | "balance" | "custom";
-
-const GLM_ENDPOINT_PRESETS: ReadonlyArray<{
-  readonly id: GlmEndpointPreset;
-  readonly label: string;
-}> = [
-  { id: "coding", label: "GLM Coding Plan" },
-  { id: "balance", label: "Z.AI Balance API" },
-  { id: "custom", label: "Custom HTTPS URL" },
-];
 
 const SETTINGS_INPUT_CLASS =
   "min-w-0 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none";
@@ -648,26 +627,6 @@ function withEnvironmentValue(
   return value.length > 0 ? [...others, { name, value }] : others;
 }
 
-const LOOPBACK_URL_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/** An `https://` endpoint, or `http://` to a loopback proxy, never with embedded credentials. */
-function isAllowedGlmBaseUrl(raw: string): boolean {
-  if (!/^https?:\/\//iu.test(raw)) return false;
-  try {
-    const url = new URL(raw);
-    if (url.username !== "" || url.password !== "" || url.hostname === "") return false;
-    return url.protocol === "https:" || LOOPBACK_URL_HOSTNAMES.has(url.hostname);
-  } catch {
-    return false;
-  }
-}
-
-function glmEndpointPreset(baseUrl: string): GlmEndpointPreset {
-  const normalized = baseUrl.replace(/\/+$/u, "");
-  if (normalized.length === 0 || normalized === GLM_CODING_PLAN_BASE_URL) return "coding";
-  return normalized === GLM_BALANCE_BASE_URL ? "balance" : "custom";
-}
-
 /** An empty field, or a whole number within the bounds; undefined when invalid. */
 function parseBoundedInteger(
   text: string,
@@ -710,24 +669,18 @@ export function GlmConfigControls({
     savedCommandPath.length === 0 &&
     typeof saved.rawConfig.agentId === "string" &&
     saved.rawConfig.agentId.trim().length > 0;
-  const savedBaseUrl = savedEnvironmentValue(environment, GLM_BASE_URL_ENV);
-  const savedPreset = glmEndpointPreset(savedBaseUrl);
   const savedConcurrency =
     typeof saved.rawConfig.maxConcurrentDelegatedSessions === "number"
       ? String(saved.rawConfig.maxConcurrentDelegatedSessions)
       : "";
 
   const [apiKeyDraft, setApiKeyDraft] = useState("");
-  const [presetDraft, setPresetDraft] = useState<GlmEndpointPreset | null>(null);
-  const [customUrlDraft, setCustomUrlDraft] = useState<string | null>(null);
   const [maxTokensDraft, setMaxTokensDraft] = useState<string | null>(null);
   const [maxTurnsDraft, setMaxTurnsDraft] = useState<string | null>(null);
   const [concurrencyDraft, setConcurrencyDraft] = useState<string | null>(null);
   const [pathDraft, setPathDraft] = useState<string | null>(null);
   const [argsDraft, setArgsDraft] = useState<string | null>(null);
 
-  const presetValue = presetDraft ?? savedPreset;
-  const customUrlValue = customUrlDraft ?? (savedPreset === "custom" ? savedBaseUrl : "");
   const maxTokensValue = maxTokensDraft ?? savedEnvironmentValue(environment, GLM_MAX_TOKENS_ENV);
   const maxTurnsValue = maxTurnsDraft ?? savedEnvironmentValue(environment, GLM_MAX_TURNS_ENV);
   const concurrencyValue = concurrencyDraft ?? savedConcurrency;
@@ -768,8 +721,6 @@ export function GlmConfigControls({
     if (!savedOk) return;
     setApiKeyDraft("");
     if (resetDrafts === "all") {
-      setPresetDraft(null);
-      setCustomUrlDraft(null);
       setMaxTokensDraft(null);
       setMaxTurnsDraft(null);
       setConcurrencyDraft(null);
@@ -792,14 +743,6 @@ export function GlmConfigControls({
       return fail("apiKey", "Paste the actual API key, not the saved key placeholder.");
     }
     // Only edited fields are validated, so a hand-edited saved value never blocks other saves.
-    const endpointTouched = presetDraft !== null || customUrlDraft !== null;
-    const customUrl = customUrlValue.trim();
-    if (endpointTouched && presetValue === "custom" && !isAllowedGlmBaseUrl(customUrl)) {
-      return fail(
-        "endpoint",
-        "Custom endpoint must be an https:// URL (http:// only for localhost) without credentials.",
-      );
-    }
     const maxTokens = parseBoundedInteger(maxTokensValue, 1_024, 262_144);
     if (maxTokensDraft !== null && maxTokens === undefined) {
       return fail("maxTokens", "Max output tokens must be a whole number 1024-262144.");
@@ -844,16 +787,6 @@ export function GlmConfigControls({
         ...nextEnvironment.filter((variable) => !isGlmApiKeyVariable(variable)),
         { name: GLM_API_KEY_ENV, value: apiKey, sensitive: true },
       ];
-    }
-    if (endpointTouched) {
-      // An explicit Coding Plan URL, so a host-level ACP_GLM_BASE_URL cannot silently win.
-      const baseUrl =
-        presetValue === "balance"
-          ? GLM_BALANCE_BASE_URL
-          : presetValue === "custom"
-            ? customUrl
-            : GLM_CODING_PLAN_BASE_URL;
-      nextEnvironment = withEnvironmentValue(nextEnvironment, GLM_BASE_URL_ENV, baseUrl);
     }
     if (maxTokensDraft !== null) {
       nextEnvironment = withEnvironmentValue(
@@ -921,47 +854,6 @@ export function GlmConfigControls({
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>Endpoint</span>
-            <select
-              disabled={blocked}
-              value={presetValue}
-              onChange={(event) => {
-                setPresetDraft(event.target.value as GlmEndpointPreset);
-                clearFieldError("endpoint");
-              }}
-              aria-label="GLM endpoint"
-              className={SETTINGS_INPUT_CLASS}
-            >
-              {GLM_ENDPOINT_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          {presetValue === "custom" ? (
-            <label className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className={SETTINGS_FIELD_LABEL_CLASS}>Custom URL</span>
-              <input
-                type="url"
-                disabled={blocked}
-                spellCheck={false}
-                value={customUrlValue}
-                onChange={(event) => {
-                  setCustomUrlDraft(event.target.value);
-                  clearFieldError("endpoint");
-                }}
-                placeholder="https://"
-                aria-label="GLM custom endpoint URL"
-                aria-invalid={feedback?.field === "endpoint" || undefined}
-                className={SETTINGS_INPUT_CLASS}
-              />
-            </label>
-          ) : null}
-        </div>
-
         <div className="grid grid-cols-3 gap-2 max-sm:grid-cols-1">
           <label className="flex min-w-0 flex-col gap-1">
             <span className={SETTINGS_FIELD_LABEL_CLASS}>Max output tokens</span>
@@ -1018,7 +910,7 @@ export function GlmConfigControls({
               className={SETTINGS_INPUT_CLASS}
             />
             <span className={GLM_FIELD_HINT_CLASS}>
-              Default 3 for Coding Plan; raise to 12-25 for Z.AI Balance API.
+              Default 3; adjust to match your GLM Coding Plan concurrency (for example 3-6).
             </span>
           </label>
         </div>

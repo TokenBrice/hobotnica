@@ -93,7 +93,7 @@ describe("providerOptions", () => {
       expect(resolveProviderVisualMeta(driver).key).toBe("custom");
     }
     expect(resolveProviderIdentityMeta("acpRegistry", "glm-acp").key).toBe("glm");
-    expect(resolveProviderIdentityMeta("acpRegistry", "glm-api").key).toBe("glm");
+    expect(resolveProviderIdentityMeta("acpRegistry", "glm-secondary").key).toBe("glm");
     for (const instanceId of ["claude-agent-acp", "codex-acp", "gemini", "gemini-acp", "devin"]) {
       expect(resolveProviderIdentityMeta("acpRegistry", instanceId).key).toBe("custom");
     }

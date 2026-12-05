@@ -9,19 +9,12 @@ Hobotnica negotiates ACP v2 preview when supported and falls back to ACP v1 auto
 Cockpit's **Settings → Providers & Auth** (`Ctrl+,`) includes a dedicated **GLM (Z.AI)** local ACP configuration card:
 
 1. Install `glm-acp-agent`. Hobotnica finds it on `PATH` or under `$XDG_DATA_HOME/glm-acp-agent`, or at the absolute path in `HOBOTNICA_GLM_ACP_AGENT`; you can also set **Executable path** and optional **Extra args** on the card. When it finds the agent at startup or on **Refresh All**, Hobotnica adds a `glm-acp` instance once. If you delete that instance it stays deleted, and an existing `glm-acp` instance that belongs to another provider is left alone. A disabled `glm-acp` stays disabled; only a missing, non-executable, or moved executable path is repaired.
-2. Give it your Z.AI API key: paste it into **`Z_AI_API_KEY`** on the card (stored as a secret), or set `Z_AI_API_KEY` (or `ZAI_API_KEY`) in the Hobotnica server environment. For the Linux user service, add an `Environment=` line via `systemctl --user edit hobotnica.service` and restart. Run `glm-acp-agent --setup` in a terminal only to configure the agent for standalone CLI use outside Hobotnica.
-3. Pick the **Endpoint**:
-   - **GLM Coding Plan** (the default): `https://api.z.ai/api/coding/paas/v4`, the subscription plan whose quota is shared across concurrent prompts.
-   - **Z.AI Balance API**: `https://api.z.ai/api/paas/v4`, pay-as-you-go balance billing.
-   - **Custom HTTPS URL**: reveals a **Custom URL** field for any HTTPS URL (`http://` only for a proxy on `localhost`, never with a user name or password).
-
-   Choosing a preset saves its URL in `ACP_GLM_BASE_URL`, so a server-wide value cannot override it.
-
-4. Optionally tune the limits. An empty field removes the setting.
+2. Give it your Z.AI GLM Coding Plan key: paste it into **`Z_AI_API_KEY`** on the card (stored as a secret), or set `Z_AI_API_KEY` (or `ZAI_API_KEY`) in the Hobotnica server environment. For the Linux user service, add an `Environment=` line via `systemctl --user edit hobotnica.service` and restart. Run `glm-acp-agent --setup` in a terminal only to configure the agent for standalone CLI use outside Hobotnica.
+3. Optionally tune the limits. An empty field removes the setting.
    - **Max output tokens** (`ACP_GLM_MAX_TOKENS`, 1024-262144): `glm-acp-agent` gives `glm-5-turbo` a 128K context window and takes the output budget out of it, so keep 32768 (or leave the field empty) if you use `glm-5-turbo`. GLM-5.3 and GLM-5.4 have a 1M context window; 65536 to 98304 leaves room for long replies.
    - **Max turns per prompt** (`ACP_GLM_MAX_TURNS`, 1-1000): 250 suits long agentic tasks.
-   - **Max concurrent subagents** (`maxConcurrentDelegatedSessions`, 1-64, default 3): how many delegated GLM tasks run at once on this instance. Keep 3 on the GLM Coding Plan; 12-25 suits the Balance API. GLM does not enforce read-only access for `research` or `review` delegates, so a wave with several GLM seats sharing one checkout warns about concurrent edits; use `isolation: "worktree"` to avoid them.
-5. Click **Save & Test**. The card turns red when the saved instance still fails its check and amber when it reports a warning, instead of reporting success. The key and model check runs in the background after the save; a disabled instance is saved without a check.
+   - **Max concurrent subagents** (`maxConcurrentDelegatedSessions`, 1-64, default 3): how many delegated GLM tasks run at once on this instance. Adjust it to match your GLM Coding Plan subscription's live concurrency (for example 3 to 6). GLM does not enforce read-only access for `research` or `review` delegates, so a wave with several GLM seats sharing one checkout warns about concurrent edits; use `isolation: "worktree"` to avoid them.
+4. Click **Save & Test**. The card turns red when the saved instance still fails its check and amber when it reports a warning, instead of reporting success. The key and model check runs in the background after the save; a disabled instance is saved without a check.
 
 If a working agent times out during the readiness check (60 seconds by default), raise `HOBOTNICA_ACP_REGISTRY_PROBE_TIMEOUT_MS` (in milliseconds) in the server's environment and restart.
 

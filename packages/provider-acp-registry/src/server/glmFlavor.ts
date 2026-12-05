@@ -42,8 +42,8 @@ const GLM_API_KEY_ALIAS = "ZAI_API_KEY";
 const GLM_SESSION_DIR = "ACP_GLM_SESSION_DIR";
 
 /**
- * A local throttle, not a Z.AI limit: the GLM Coding Plan shares one quota across concurrent
- * prompts. `maxConcurrentDelegatedSessions` raises it up to 64 (12 to 25 suits the Balance API).
+ * A local throttle for the GLM Coding Plan subscription, which shares one concurrency pool across
+ * in-flight prompts. `maxConcurrentDelegatedSessions` adjusts it between 1 and 64.
  */
 const GLM_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS = 3;
 

@@ -3331,7 +3331,7 @@ describe("GLM provider settings", () => {
       findButtonByText(card, "Save & Test")!.click();
     });
 
-  it("saves the key, endpoint, limits, and concurrency without touching other settings", async () => {
+  it("saves the key, limits, and concurrency without touching other settings", async () => {
     const instance = {
       driver: "acpRegistry",
       displayName: "GLM",
@@ -3353,19 +3353,13 @@ describe("GLM provider settings", () => {
     const card = container.querySelector('[data-provider-card="glm"]')!;
     expect(field(card, "GLM API key").type).toBe("password");
     expect(findButtonByText(card, "Remove key")).not.toBeNull();
-    expect(field<HTMLSelectElement>(card, "GLM endpoint").value).toBe("coding");
+    expect(card.querySelector('[aria-label="GLM endpoint"]')).toBeNull();
     expect(field(card, "GLM extra args").placeholder).toBe("--max-turns 250");
 
     act(() => setInputValue(field(card, "GLM max output tokens"), "512"));
     await submit(card);
     expect(card.querySelector('[role="alert"]')?.textContent).toContain("1024-262144");
-    act(() => {
-      setInputValue(field(card, "GLM max output tokens"), "65536");
-      setSelectValue(field<HTMLSelectElement>(card, "GLM endpoint"), "custom");
-    });
-    act(() => setInputValue(field(card, "GLM custom endpoint URL"), "http://api.example"));
-    await submit(card);
-    expect(card.querySelector('[role="alert"]')?.textContent).toContain("https://");
+    act(() => setInputValue(field(card, "GLM max output tokens"), "65536"));
     act(() => setInputValue(field(card, "GLM API key"), "\u2022\u2022\u2022\u2022"));
     await submit(card);
     expect(card.querySelector('[role="alert"]')?.textContent).toContain("actual API key");
@@ -3373,9 +3367,8 @@ describe("GLM provider settings", () => {
 
     act(() => {
       setInputValue(field(card, "GLM API key"), " zai-new-key ");
-      setSelectValue(field<HTMLSelectElement>(card, "GLM endpoint"), "balance");
       setInputValue(field(card, "GLM max turns per prompt"), "250");
-      setInputValue(field(card, "GLM max concurrent subagents"), "12");
+      setInputValue(field(card, "GLM max concurrent subagents"), "6");
     });
     await submit(card);
     expect(updateSettings).toHaveBeenLastCalledWith({
@@ -3385,11 +3378,10 @@ describe("GLM provider settings", () => {
         instanceId: "glm-acp",
         instance: {
           ...instance,
-          config: { ...instance.config, maxConcurrentDelegatedSessions: 12 },
+          config: { ...instance.config, maxConcurrentDelegatedSessions: 6 },
           environment: [
             { name: "HTTPS_PROXY", value: "http://proxy.internal:3128" },
             { name: "Z_AI_API_KEY", value: "zai-new-key", sensitive: true },
-            { name: "ACP_GLM_BASE_URL", value: "https://api.z.ai/api/paas/v4" },
             { name: "ACP_GLM_MAX_TOKENS", value: "65536" },
             { name: "ACP_GLM_MAX_TURNS", value: "250" },
           ],
@@ -3414,14 +3406,12 @@ describe("GLM provider settings", () => {
         aliasKey,
         { name: "ACP_GLM_MAX_TOKENS", value: "512" },
         { name: "acp_glm_max_turns", value: "7" },
-        { name: "ACP_GLM_BASE_URL", value: "http://127.0.0.1:4000/v4" },
       ],
     };
     const { updateSettings } = renderProviders({ "glm-acp": instance }, [glmProvider()]);
     const card = container.querySelector('[data-provider-card="glm"]')!;
     // An empty Z_AI_API_KEY ahead of a saved alias still offers removal.
     expect(findButtonByText(card, "Remove key")).not.toBeNull();
-    expect(field<HTMLSelectElement>(card, "GLM endpoint").value).toBe("custom");
 
     expect(field(card, "GLM max turns per prompt").value).toBe("");
     act(() => {
@@ -3440,7 +3430,6 @@ describe("GLM provider settings", () => {
             { name: "Z_AI_API_KEY", value: "" },
             aliasKey,
             { name: "acp_glm_max_turns", value: "7" },
-            { name: "ACP_GLM_BASE_URL", value: "http://127.0.0.1:4000/v4" },
             { name: "ACP_GLM_MAX_TOKENS", value: "65536" },
             { name: "ACP_GLM_MAX_TURNS", value: "250" },
           ],
@@ -3458,44 +3447,9 @@ describe("GLM provider settings", () => {
     expect(saved.environment).toEqual([
       { name: "ACP_GLM_MAX_TOKENS", value: "512" },
       { name: "acp_glm_max_turns", value: "7" },
-      { name: "ACP_GLM_BASE_URL", value: "http://127.0.0.1:4000/v4" },
       { name: "Z_AI_API_KEY", value: "zai-new-key", sensitive: true },
     ]);
     expect(field(card, "GLM API key").value).toBe("");
-  });
-
-  it("writes the Coding Plan URL when chosen and accepts only safe custom URLs", async () => {
-    const instance = {
-      driver: "acpRegistry",
-      displayName: "GLM",
-      enabled: true,
-      config: { source: "local", commandPath: "glm-acp-agent" },
-      environment: [{ name: "ACP_GLM_BASE_URL", value: "https://api.z.ai/api/paas/v4" }],
-    };
-    const { updateSettings } = renderProviders({ "glm-acp": instance }, [glmProvider()]);
-    const card = container.querySelector('[data-provider-card="glm"]')!;
-    act(() => setSelectValue(field<HTMLSelectElement>(card, "GLM endpoint"), "custom"));
-    for (const url of [
-      "http://api.example/v4",
-      "https://user:secret@api.example/v4",
-      "https:/api.example/v4",
-    ]) {
-      act(() => setInputValue(field(card, "GLM custom endpoint URL"), url));
-      await submit(card);
-      expect(card.querySelector('[role="alert"]')?.textContent).toContain("https://");
-    }
-    expect(updateSettings).not.toHaveBeenCalled();
-    act(() => setInputValue(field(card, "GLM custom endpoint URL"), "http://localhost:4000/v4"));
-    await submit(card);
-    expect(updateSettings.mock.lastCall?.[0].providerInstanceMutation.instance.environment).toEqual(
-      [{ name: "ACP_GLM_BASE_URL", value: "http://localhost:4000/v4" }],
-    );
-
-    act(() => setSelectValue(field<HTMLSelectElement>(card, "GLM endpoint"), "coding"));
-    await submit(card);
-    expect(updateSettings.mock.lastCall?.[0].providerInstanceMutation.instance.environment).toEqual(
-      [{ name: "ACP_GLM_BASE_URL", value: "https://api.z.ai/api/coding/paas/v4" }],
-    );
   });
 
   it("keeps a registry-sourced GLM instance on the registry when its path is untouched", async () => {
@@ -3544,33 +3498,26 @@ describe("GLM provider settings", () => {
     expect(field(card, "GLM API key").value).toBe("");
   });
 
-  it("reads saved endpoint and limits, clears them, and removes a redacted key", async () => {
+  it("reads saved limits, clears them, and removes a redacted key", async () => {
     const savedKey = { name: "Z_AI_API_KEY", value: "", sensitive: true, valueRedacted: true };
     const instance = {
       driver: "acpRegistry",
       displayName: "GLM",
       enabled: true,
       config: { commandPath: "glm-acp-agent", maxConcurrentDelegatedSessions: 5 },
-      environment: [
-        savedKey,
-        { name: "ACP_GLM_BASE_URL", value: "https://api.z.ai/api/coding/paas/v4/" },
-        { name: "ACP_GLM_MAX_TOKENS", value: "32768" },
-      ],
+      environment: [savedKey, { name: "ACP_GLM_MAX_TOKENS", value: "32768" }],
     };
     const { updateSettings } = renderProviders({ "glm-acp": instance }, [glmProvider()]);
     const card = container.querySelector('[data-provider-card="glm"]')!;
     expect(field(card, "GLM API key").placeholder).toContain("Saved");
     expect(card.textContent).not.toContain("Paste Z_AI_API_KEY above");
-    expect(field<HTMLSelectElement>(card, "GLM endpoint").value).toBe("coding");
     expect(field(card, "GLM max output tokens").value).toBe("32768");
     expect(field(card, "GLM max concurrent subagents").value).toBe("5");
 
     act(() => {
       setInputValue(field(card, "GLM max output tokens"), "");
       setInputValue(field(card, "GLM max concurrent subagents"), "");
-      setSelectValue(field<HTMLSelectElement>(card, "GLM endpoint"), "custom");
     });
-    act(() => setInputValue(field(card, "GLM custom endpoint URL"), " https://glm.example/v4 "));
     await submit(card);
     expect(updateSettings).toHaveBeenLastCalledWith({
       patch: {},
@@ -3580,7 +3527,7 @@ describe("GLM provider settings", () => {
         instance: {
           ...instance,
           config: { source: "local", commandPath: "glm-acp-agent" },
-          environment: [savedKey, { name: "ACP_GLM_BASE_URL", value: "https://glm.example/v4" }],
+          environment: [savedKey],
         },
       },
     });
@@ -3670,9 +3617,9 @@ describe("GLM provider settings", () => {
         enabled: true,
         config: { source: "local", commandPath: "glm-acp-agent" },
       },
-      "zai-balance": {
+      "glm-secondary": {
         driver: "acpRegistry",
-        displayName: "Z.AI Balance",
+        displayName: "GLM Secondary",
         enabled: true,
         config: { source: "local", commandPath: "/opt/glm/bin/glm" },
         environment: [{ name: "ACP_GLM_MAX_TOKENS", value: "98304" }],
@@ -3686,10 +3633,10 @@ describe("GLM provider settings", () => {
     };
     renderProviders(instances, [
       glmProvider(),
-      glmProvider({ instanceId: "zai-balance", displayName: "Z.AI Balance" }),
+      glmProvider({ instanceId: "glm-secondary", displayName: "GLM Secondary" }),
       glmProvider({ instanceId: "devin", displayName: "Devin" }),
     ]);
-    const second = container.querySelector('[data-provider-card="zai-balance"]')!;
+    const second = container.querySelector('[data-provider-card="glm-secondary"]')!;
     expect(field(second, "GLM max output tokens").value).toBe("98304");
     expect(second.querySelector('[data-provider-icon="glm"]')).not.toBeNull();
     const devin = container.querySelector('[data-provider-card="devin"]')!;
