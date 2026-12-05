@@ -6,7 +6,9 @@ import {
   resolveProviderInstanceEnabled,
   type ProviderInstanceConfigMap,
   type ServerSettings,
+  type ServerSettingsError,
 } from "@hobotnica/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { it as effectIt } from "@effect/vitest";
@@ -16,9 +18,15 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, expect, it } from "vite-plus/test";
+import { AcpRegistryAdapterV2Driver } from "@hobotnica/provider-acp-registry/server";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSecretStore from "../security/ServerSecretStore.ts";
+import * as ServerSettingsModule from "../serverSettings.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { GLM_ACP_BINARY_NAME, GLM_ACP_INSTANCE_ID } from "./GlmAcpDiscovery.ts";
 import {
@@ -364,7 +372,7 @@ describe("seedLocalGlmInstance", () => {
         yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-glm-custom-" }),
       );
       const homeDir = path.join(root, "home");
-      const customBin = path.join(root, "custom", "my-glm-agent");
+      const customBin = path.join(root, "custom", GLM_ACP_BINARY_NAME);
       const discoveredBin = path.join(
         homeDir,
         ".local",
@@ -488,7 +496,7 @@ describe("seedLocalGlmInstance", () => {
             enabled: true,
             config: {
               source: "registry",
-              agentId: "glm",
+              agentId: "glm-acp-agent",
             },
           },
         },
@@ -517,11 +525,461 @@ describe("seedLocalGlmInstance", () => {
             enabled: true,
             config: {
               source: "registry",
-              agentId: "glm",
+              agentId: "glm-acp-agent",
             },
           });
         }),
       ),
+  );
+});
+
+describe("seedLocalGlmInstance ownership", () => {
+  const createExecutable = Effect.fnUntraced(function* (filePath: string, mode = 0o755) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* fileSystem.makeDirectory(path.dirname(filePath), { recursive: true });
+    yield* fileSystem.writeFileString(filePath, "#!/bin/sh\nexit 0\n");
+    yield* fileSystem.chmod(filePath, mode);
+  });
+
+  /** A GLM install under a temp home, a settings store, and a state dir for the seed marker. */
+  /** Runs `write` right after the first settings read, as a concurrent edit would. */
+  const settingsWithConcurrentWrite = (
+    initialProviderInstances: ServerSettings["providerInstances"],
+    write?: (
+      service: ServerSettingsService["Service"],
+    ) => Effect.Effect<unknown, ServerSettingsError>,
+  ) => {
+    const base = ServerSettingsService.layerTest({ providerInstances: initialProviderInstances });
+    if (write === undefined) return base;
+    return Layer.effect(
+      ServerSettingsService,
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        let reads = 0;
+        return {
+          ...service,
+          getSettings: service.getSettings.pipe(
+            Effect.tap(() => (reads++ === 0 ? write(service).pipe(Effect.orDie) : Effect.void)),
+          ),
+        };
+      }),
+    ).pipe(Layer.provide(base));
+  };
+
+  const withGlmHome = <A, E>(
+    initialProviderInstances: ServerSettings["providerInstances"],
+    body: (input: {
+      readonly root: string;
+      readonly homeDir: string;
+      readonly binaryPath: string;
+      readonly seed: Effect.Effect<
+        { readonly updated: boolean; readonly commandPath: string | null },
+        never,
+        ServerSettingsService | ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path
+      >;
+      readonly instances: Effect.Effect<
+        ServerSettings["providerInstances"],
+        never,
+        ServerSettingsService
+      >;
+      readonly remove: (
+        id: ProviderInstanceId,
+      ) => Effect.Effect<void, never, ServerSettingsService>;
+    }) => Effect.Effect<
+      A,
+      E,
+      ServerSettingsService | ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path
+    >,
+    concurrentWrite?: (
+      service: ServerSettingsService["Service"],
+    ) => Effect.Effect<unknown, ServerSettingsError>,
+  ) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-glm-owner-" }),
+      );
+      const homeDir = path.join(root, "home");
+      const binaryPath = path.join(
+        homeDir,
+        ".local",
+        "share",
+        GLM_ACP_BINARY_NAME,
+        "39ecd3f",
+        GLM_ACP_BINARY_NAME,
+      );
+      const seed = seedLocalGlmInstance().pipe(
+        Effect.provideService(HostProcess.Environment, { PATH: "" }),
+        Effect.provideService(HostProcess.HomeDirectory, homeDir),
+        Effect.provideService(HostProcess.WorkingDirectory, root),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.orDie,
+      );
+      const instances = ServerSettingsService.pipe(
+        Effect.flatMap((service) => service.getSettings),
+        Effect.map((settings) => settings.providerInstances),
+        Effect.orDie,
+      );
+      const remove = (id: ProviderInstanceId) =>
+        ServerSettingsService.pipe(
+          Effect.flatMap((service) =>
+            service.updateProviderInstance({ operation: "remove", instanceId: id }),
+          ),
+          Effect.asVoid,
+          Effect.orDie,
+        );
+      return yield* body({ root, homeDir, binaryPath, seed, instances, remove });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          settingsWithConcurrentWrite(initialProviderInstances, concurrentWrite),
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-glm-owner-state-" }),
+        ).pipe(Layer.provideMerge(NodeServices.layer)),
+      ),
+    );
+
+  effectIt.effect("never takes over a glm-acp id another provider owns", () =>
+    withGlmHome(
+      {
+        [GLM_ACP_INSTANCE_ID]: {
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "GLM via Codex",
+        },
+        [ProviderInstanceId.make("opencode-glm")]: {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          displayName: "OpenCode (GLM)",
+          config: { source: "local", commandPath: "/usr/bin/opencode" },
+        },
+      },
+      ({ binaryPath, seed, instances }) =>
+        Effect.gen(function* () {
+          yield* createExecutable(binaryPath);
+          expect(yield* seed).toEqual({ updated: false, commandPath: null });
+          const after = yield* instances;
+          expect(after[GLM_ACP_INSTANCE_ID]).toEqual({
+            driver: ProviderDriverKind.make("codex"),
+            displayName: "GLM via Codex",
+          });
+          expect(after[ProviderInstanceId.make("opencode-glm")]?.config).toEqual({
+            source: "local",
+            commandPath: "/usr/bin/opencode",
+          });
+        }),
+    ),
+  );
+
+  effectIt.effect("leaves a glm-acp row that runs another executable alone", () =>
+    Effect.gen(function* () {
+      for (const opencodeExists of [true, false]) {
+        yield* withGlmHome({}, ({ root, binaryPath, seed, instances }) =>
+          Effect.gen(function* () {
+            const path = yield* Path.Path;
+            const settings = yield* ServerSettingsService;
+            yield* createExecutable(binaryPath);
+            const opencode = path.join(root, "usr", "bin", "opencode");
+            if (opencodeExists) yield* createExecutable(opencode);
+            const instance = {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              displayName: "GLM",
+              environment: [
+                { name: "OPENCODE_CONFIG", value: "/etc/opencode.json", sensitive: false },
+              ],
+              config: { source: "local", commandPath: opencode, commandArgs: ["acp"] },
+            };
+            yield* settings
+              .updateProviderInstance({
+                operation: "upsert",
+                instanceId: GLM_ACP_INSTANCE_ID,
+                instance,
+              })
+              .pipe(Effect.orDie);
+            expect(yield* seed).toEqual({ updated: false, commandPath: null });
+            expect((yield* instances)[GLM_ACP_INSTANCE_ID]).toEqual(instance);
+          }),
+        );
+      }
+    }),
+  );
+
+  effectIt.effect("records an upgraded GLM row even while its binary is missing", () =>
+    withGlmHome(
+      {
+        [GLM_ACP_INSTANCE_ID]: {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          displayName: "GLM",
+          config: { source: "local", commandPath: GLM_ACP_BINARY_NAME },
+        },
+      },
+      ({ binaryPath, seed, instances, remove }) =>
+        Effect.gen(function* () {
+          expect(yield* seed).toEqual({ updated: false, commandPath: null });
+          yield* remove(GLM_ACP_INSTANCE_ID);
+          yield* createExecutable(binaryPath);
+          expect(yield* seed).toEqual({ updated: false, commandPath: null });
+          expect((yield* instances)[GLM_ACP_INSTANCE_ID]).toBeUndefined();
+        }),
+    ),
+  );
+
+  effectIt.effect("treats a dangling marker symlink as recorded and never writes through it", () =>
+    Effect.gen(function* () {
+      for (const upgraded of [false, true]) {
+        const initial: ServerSettings["providerInstances"] = upgraded
+          ? {
+              [ProviderInstanceId.make("glm-work")]: {
+                driver: ProviderDriverKind.make("acpRegistry"),
+                displayName: "GLM",
+                config: { source: "local", commandPath: GLM_ACP_BINARY_NAME },
+              },
+            }
+          : {};
+        yield* withGlmHome(initial, ({ root, binaryPath, seed, instances }) =>
+          Effect.gen(function* () {
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { stateDir } = yield* ServerConfig.ServerConfig;
+            yield* createExecutable(binaryPath);
+            const outside = path.join(root, "outside", "target.json");
+            yield* fileSystem.makeDirectory(path.dirname(outside), { recursive: true });
+            yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+            yield* fileSystem.symlink(outside, path.join(stateDir, "glm-acp-seeded.json"));
+
+            const result = yield* seed;
+            expect(yield* fileSystem.exists(outside)).toBe(false);
+            if (upgraded) {
+              expect(result).toEqual({ updated: true, commandPath: binaryPath });
+            } else {
+              expect(result).toEqual({ updated: false, commandPath: null });
+              expect((yield* instances)[GLM_ACP_INSTANCE_ID]).toBeUndefined();
+            }
+          }),
+        );
+      }
+    }),
+  );
+
+  const opencodeRow = {
+    driver: ProviderDriverKind.make("acpRegistry"),
+    displayName: "OpenCode",
+    config: { source: "local", commandPath: "/usr/bin/opencode" },
+  };
+
+  effectIt.effect("never overwrites a glm-acp row created while seeding", () =>
+    withGlmHome(
+      {},
+      ({ binaryPath, seed, instances }) =>
+        Effect.gen(function* () {
+          yield* createExecutable(binaryPath);
+          expect(yield* seed).toEqual({ updated: false, commandPath: null });
+          expect((yield* instances)[GLM_ACP_INSTANCE_ID]).toEqual(opencodeRow);
+        }),
+      (service) =>
+        service.updateProviderInstance({
+          operation: "upsert",
+          instanceId: GLM_ACP_INSTANCE_ID,
+          instance: opencodeRow,
+        }),
+    ),
+  );
+
+  effectIt.effect("skips a path repair when the row changed during validation", () =>
+    Effect.gen(function* () {
+      const workId = ProviderInstanceId.make("glm-work");
+      const stale = {
+        driver: ProviderDriverKind.make("acpRegistry"),
+        displayName: "GLM",
+        config: { source: "local", commandPath: "/opt/missing/glm-acp-agent" },
+      };
+      const edited = {
+        ...stale,
+        config: { source: "local", commandPath: "/opt/new/glm-acp-agent" },
+      };
+      for (const write of [
+        (service: ServerSettingsService["Service"]) =>
+          service.updateProviderInstance({
+            operation: "upsert",
+            instanceId: workId,
+            instance: edited,
+          }),
+        (service: ServerSettingsService["Service"]) =>
+          service.updateProviderInstance({ operation: "remove", instanceId: workId }),
+      ]) {
+        yield* withGlmHome(
+          { [workId]: stale },
+          ({ binaryPath, seed, instances }) =>
+            Effect.gen(function* () {
+              yield* createExecutable(binaryPath);
+              expect(yield* seed).toEqual({ updated: false, commandPath: binaryPath });
+              const after = (yield* instances)[workId];
+              expect(after === undefined || after.config).toEqual(
+                after === undefined ? true : edited.config,
+              );
+            }),
+          write,
+        );
+      }
+    }),
+  );
+
+  effectIt.effect("seeds glm-acp once and does not bring it back after a delete", () =>
+    withGlmHome({}, ({ binaryPath, seed, instances, remove }) =>
+      Effect.gen(function* () {
+        // No binary yet: nothing seeded and nothing recorded, so a later install still seeds.
+        expect(yield* seed).toEqual({ updated: false, commandPath: null });
+        yield* createExecutable(binaryPath);
+        expect(yield* seed).toEqual({ updated: true, commandPath: binaryPath });
+        yield* remove(GLM_ACP_INSTANCE_ID);
+        expect(yield* seed).toEqual({ updated: false, commandPath: null });
+        expect((yield* instances)[GLM_ACP_INSTANCE_ID]).toBeUndefined();
+      }),
+    ),
+  );
+
+  effectIt.effect("records an upgraded install's existing GLM so deleting it sticks", () =>
+    withGlmHome(
+      {
+        [GLM_ACP_INSTANCE_ID]: {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          displayName: "GLM",
+          enabled: false,
+          config: { source: "local", commandPath: GLM_ACP_BINARY_NAME },
+        },
+      },
+      ({ binaryPath, seed, instances, remove }) =>
+        Effect.gen(function* () {
+          yield* createExecutable(binaryPath);
+          expect(yield* seed).toEqual({ updated: true, commandPath: binaryPath });
+          expect((yield* instances)[GLM_ACP_INSTANCE_ID]?.enabled).toBe(false);
+          yield* remove(GLM_ACP_INSTANCE_ID);
+          expect(yield* seed).toEqual({ updated: false, commandPath: null });
+          expect((yield* instances)[GLM_ACP_INSTANCE_ID]).toBeUndefined();
+        }),
+    ),
+  );
+
+  effectIt.effect("repairs a commandPath that lost its execute bit or resolves into ~/.t3", () =>
+    withGlmHome({}, ({ root, homeDir, binaryPath, seed, instances }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const settings = yield* ServerSettingsService;
+        yield* createExecutable(binaryPath);
+        const plainFile = path.join(root, "stale", GLM_ACP_BINARY_NAME);
+        yield* createExecutable(plainFile, 0o644);
+        // A launcher outside `~/.t3` whose target lives inside it (a temp home, never the real one).
+        const stockTarget = path.join(homeDir, ".t3", "bin", GLM_ACP_BINARY_NAME);
+        yield* createExecutable(stockTarget);
+        const launcher = path.join(root, "launchers", GLM_ACP_BINARY_NAME);
+        yield* fileSystem.makeDirectory(path.dirname(launcher), { recursive: true });
+        yield* fileSystem.symlink(stockTarget, launcher);
+
+        const plainId = ProviderInstanceId.make("glm-plain");
+        const linkedId = ProviderInstanceId.make("glm-linked");
+        for (const [instanceId, commandPath] of [
+          [plainId, plainFile],
+          [linkedId, launcher],
+        ] as const) {
+          yield* settings
+            .updateProviderInstance({
+              operation: "upsert",
+              instanceId,
+              instance: {
+                driver: ProviderDriverKind.make("acpRegistry"),
+                displayName: "GLM",
+                config: { source: "local", commandPath },
+              },
+            })
+            .pipe(Effect.orDie);
+        }
+        expect(yield* seed).toEqual({ updated: true, commandPath: binaryPath });
+        const after = yield* instances;
+        expect(after[plainId]?.config).toEqual({ source: "local", commandPath: binaryPath });
+        expect(after[linkedId]?.config).toEqual({ source: "local", commandPath: binaryPath });
+      }),
+    ),
+  );
+});
+
+const decodeAcpRegistryConfig = Schema.decodeUnknownSync(AcpRegistryAdapterV2Driver.configSchema);
+
+describe("v0.3.3 GLM upgrade", () => {
+  const layerWithSecrets = ServerSettingsModule.layer.pipe(
+    Layer.provideMerge(ServerSecretStore.layer),
+    Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+    Layer.provideMerge(
+      Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3-glm-upgrade-" })),
+    ),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+
+  effectIt.effect(
+    "secures a disabled glm-acp's legacy key and repairs its path without enabling it",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const service = yield* ServerSettingsService;
+        const store = yield* ServerSecretStore.ServerSecretStore;
+        const root = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-glm-upgrade-home-" }),
+        );
+        const homeDir = path.join(root, "home");
+        const binaryPath = path.join(
+          homeDir,
+          ".local",
+          "share",
+          GLM_ACP_BINARY_NAME,
+          "39ecd3f",
+          GLM_ACP_BINARY_NAME,
+        );
+        yield* fileSystem.makeDirectory(path.dirname(binaryPath), { recursive: true });
+        yield* fileSystem.writeFileString(binaryPath, "#!/bin/sh\nexit 0\n");
+        yield* fileSystem.chmod(binaryPath, 0o755);
+
+        // A v0.3.3 settings.json: plaintext legacy key, no delegated-session cap.
+        const key = "0123456789abcdef.LegacyKey4321";
+        yield* fileSystem.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            providerInstances: {
+              [GLM_ACP_INSTANCE_ID]: {
+                driver: "acpRegistry",
+                displayName: "GLM",
+                enabled: false,
+                environment: [{ name: "ZAI_API_KEY", value: key, sensitive: false }],
+                config: { source: "local", commandPath: GLM_ACP_BINARY_NAME },
+              },
+            },
+          }),
+        );
+        yield* service.getSettings;
+        assert.notInclude(yield* fileSystem.readFileString(config.settingsPath), key);
+        const secretName = `provider-env-${Buffer.from(GLM_ACP_INSTANCE_ID).toString("base64url")}-${Buffer.from("ZAI_API_KEY").toString("base64url")}`;
+        assert.deepEqual(
+          Option.map(yield* store.get(secretName), (bytes) => new TextDecoder().decode(bytes)),
+          Option.some(key),
+        );
+
+        const seeded = yield* seedLocalGlmInstance().pipe(
+          Effect.provideService(HostProcess.Environment, { PATH: "" }),
+          Effect.provideService(HostProcess.HomeDirectory, homeDir),
+          Effect.provideService(HostProcess.WorkingDirectory, root),
+          Effect.provideService(HostProcess.Platform, "linux"),
+        );
+        assert.deepEqual(seeded, { updated: true, commandPath: binaryPath });
+        const upgraded = (yield* service.getSettings).providerInstances[GLM_ACP_INSTANCE_ID];
+        assert.equal(upgraded?.enabled, false);
+        assert.deepEqual(upgraded?.config, { source: "local", commandPath: binaryPath });
+        assert.deepInclude(upgraded?.environment?.[0], { name: "ZAI_API_KEY", value: key });
+        assert.notInclude(yield* fileSystem.readFileString(config.settingsPath), key);
+        // The adapter decodes the old config with no cap, so GLM's default of 3 applies.
+        const decoded = decodeAcpRegistryConfig(upgraded?.config);
+        assert.isUndefined(decoded.maxConcurrentDelegatedSessions);
+      }).pipe(Effect.scoped, Effect.provide(layerWithSecrets)),
   );
 });
 

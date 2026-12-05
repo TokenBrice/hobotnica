@@ -44,6 +44,7 @@ import {
   normalizeAcpRegistryLiveConfiguration,
 } from "./probe.ts";
 import { withGlmFlavorSnapshot } from "./glmFlavor.ts";
+import { withAcpRegistryLearnedModelOptions } from "./learnedModelOptions.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
 const identity = {
@@ -408,6 +409,82 @@ describe("acpRegistrySnapshotReadiness", () => {
       ],
       [],
     ]);
+  });
+
+  it("keeps the probed thought_level default when a live session switches levels", () => {
+    const thoughtLevel = (currentValue: string, levels: ReadonlyArray<string>) => ({
+      id: "thought_level",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select" as const,
+      currentValue,
+      options: levels.map((value) => ({ value, name: value })),
+    });
+    const glmModels = [
+      { modelId: "glm-5.4", name: "GLM-5.4" },
+      { modelId: "glm-5.3", name: "GLM-5.3" },
+    ];
+    const probed = normalizeAcpRegistryLiveConfiguration(
+      [thoughtLevel("medium", ["low", "medium", "high"])],
+      undefined,
+      { currentModelId: "glm-5.4", availableModels: glmModels },
+    );
+    const provider = buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({ source: "local", commandPath: "/opt/glm/glm-acp-agent" }),
+      checkedAt: "2026-12-01T10:00:00.000Z",
+      inspection: { status: "ready", agentId: "glm-acp-agent", version: "0.4.0" },
+      probe: {
+        probe: {
+          instanceId: identity.instanceId,
+          ready: true,
+          icon: null,
+          authMethods: [],
+          models: probed.models,
+          currentModelId: probed.currentModelId,
+          configOptions: probed.configOptions,
+          ...(probed.modelOptionIds ? { modelOptionIds: probed.modelOptionIds } : {}),
+          sessionManagement: noSessionManagement,
+        },
+        slashCommands: [],
+        skills: [],
+      },
+    });
+    const level = (snapshot: typeof provider) => {
+      const descriptor = snapshot.models
+        .find((model) => model.slug === "glm-5.4")
+        ?.capabilities?.optionDescriptors?.find(({ id }) => id === "thought_level");
+      return descriptor?.type === "select" ? descriptor : undefined;
+    };
+    expect(level(provider)?.currentValue).toBe("medium");
+
+    const live = (currentValue: string, levels: ReadonlyArray<string>) =>
+      normalizeAcpRegistryLiveConfiguration([thoughtLevel(currentValue, levels)], undefined, {
+        currentModelId: "glm-5.4",
+        availableModels: glmModels,
+      });
+    const switched = applyAcpRegistryLiveConfiguration(
+      provider,
+      live("high", ["low", "medium", "high", "max"]),
+      [],
+    );
+    expect(level(switched)?.currentValue).toBe("medium");
+    expect(level(switched)?.options.map(({ id }) => id)).toEqual(["low", "medium", "high", "max"]);
+    // Repeated live updates stay anchored to the probed default.
+    expect(
+      level(
+        applyAcpRegistryLiveConfiguration(
+          switched,
+          live("max", ["low", "medium", "high", "max"]),
+          [],
+        ),
+      )?.currentValue,
+    ).toBe("medium");
+    // A default the agent no longer offers falls back to the live value.
+    expect(
+      level(applyAcpRegistryLiveConfiguration(switched, live("high", ["low", "high"]), []))
+        ?.currentValue,
+    ).toBe("high");
   });
 
   it("keeps each Mistral Vibe model's own thinking levels", () => {
@@ -873,6 +950,75 @@ describe("acpRegistryEnrichmentCache", () => {
       );
     }
     expect(updated.entry?.provider.supportedRuntimeModes).not.toContain("auto");
+  });
+
+  it("keeps a secondary model's learned default when a live session switches to it", () => {
+    const thoughtLevel = (currentValue: string) => ({
+      id: "thought_level",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select" as const,
+      currentValue,
+      options: ["low", "medium", "high"].map((value) => ({ value, name: value })),
+    });
+    const glmModels = [
+      { modelId: "glm-5.4", name: "GLM-5.4" },
+      { modelId: "glm-5.3", name: "GLM-5.3" },
+    ];
+    const configuration = (modelId: string, level: string) =>
+      normalizeAcpRegistryLiveConfiguration([thoughtLevel(level)], undefined, {
+        currentModelId: modelId,
+        availableModels: glmModels,
+      });
+    const probed = configuration("glm-5.4", "medium");
+    // The probe snapshot carries only the default model's levels; glm-5.3's come from discovery.
+    const provider = buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({ source: "local", commandPath: "/opt/glm/glm-acp-agent" }),
+      checkedAt: "2026-12-01T10:00:00.000Z",
+      inspection: { status: "ready", agentId: "glm-acp-agent", version: "0.4.0" },
+      probe: {
+        probe: {
+          instanceId: identity.instanceId,
+          ready: true,
+          icon: null,
+          authMethods: [],
+          models: probed.models,
+          currentModelId: probed.currentModelId,
+          configOptions: probed.configOptions,
+          ...(probed.modelOptionIds ? { modelOptionIds: probed.modelOptionIds } : {}),
+          sessionManagement: noSessionManagement,
+        },
+        slashCommands: [],
+        skills: [],
+      },
+    });
+    const level = (snapshot: ServerProvider | undefined) =>
+      snapshot?.models
+        .find((model) => model.slug === "glm-5.3")
+        ?.capabilities?.optionDescriptors?.find(({ id }) => id === "thought_level")?.currentValue;
+    expect(level(provider)).toBeUndefined();
+    const discoveredDescriptors = applyAcpRegistryLiveConfiguration(
+      provider,
+      configuration("glm-5.3", "medium"),
+      [],
+    ).models.find((model) => model.slug === "glm-5.3")?.capabilities?.optionDescriptors;
+    const learned = new Map([["glm-5.3", discoveredDescriptors ?? []]]);
+
+    const updated = updateAcpRegistryEnrichmentCache({
+      cache: { generation: 1, entry: { provider, expiresAt: 1_000 } },
+      configuration: configuration("glm-5.3", "high"),
+      customModels: [],
+      now: 500,
+      learned,
+    });
+
+    expect(level(updated.entry?.provider)).toBe("medium");
+    // A refresh inside the TTL republishes the cached snapshot with learned options on top.
+    const refreshed = updated.entry
+      ? withAcpRegistryLearnedModelOptions(updated.entry.provider, learned)
+      : undefined;
+    expect(level(refreshed)).toBe("medium");
   });
 
   it("advances the cache epoch when a live update arrives before any probe lands", () => {
@@ -1728,9 +1874,10 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
     const probed = yield* waitFor((snapshot) => thoughtLevel(snapshot) !== undefined);
     yield* instance.snapshot.refresh;
     const probedSnapshot = Option.getOrThrow(yield* Fiber.join(probed));
+    // The live session adds a level and runs at `max`; the snapshot takes the level only.
     const live = yield* waitFor((snapshot) => {
       const level = thoughtLevel(snapshot);
-      return level?.type === "select" && level.currentValue === "max";
+      return level?.type === "select" && level.options.some(({ id }) => id === "low");
     });
     yield* (yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator).publishLiveConfiguration(
       identity.instanceId,
@@ -1743,6 +1890,7 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
             type: "select",
             currentValue: "max",
             options: [
+              { value: "low", name: "Low" },
               { value: "high", name: "High" },
               { value: "max", name: "Max" },
             ],
@@ -1769,7 +1917,14 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
       ),
     );
     const liveSnapshot = Option.getOrThrow(yield* Fiber.join(live));
-    return { probedSnapshot, liveSnapshot, published, optionIds, resolvedEnvironments };
+    return {
+      probedSnapshot,
+      liveSnapshot,
+      published,
+      optionIds,
+      thoughtLevel,
+      resolvedEnvironments,
+    };
   });
 
   it.effect("owns GLM's permission mode, offers its runtime modes, and bridges its API key", () =>
@@ -1783,6 +1938,8 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
           "full-access",
         ]);
         expect(glm.optionIds(snapshot)).toContain("thought_level");
+        // The live session's `max` never becomes the default offered to new threads.
+        expect(glm.thoughtLevel(snapshot)?.currentValue).toBe("high");
       }
       for (const snapshot of glm.published) {
         expect(glm.optionIds(snapshot)).not.toContain("mode");

@@ -85,6 +85,28 @@ body with no early headers; its 120-second overall timeout is the same on stdio.
 unless `maxConcurrentDelegatedSessions` says otherwise. Probes and text generation pass a scoped
 temporary `ACP_GLM_SESSION_DIR` so they never write into the user's session store.
 
+Default discovery seeds `glm-acp` at most once per state directory (`glm-acp-seeded.json` in
+`stateDir`, written once a GLM instance exists or is seeded, never on a fresh install without the
+executable), so a deleted instance is never recreated and
+an id another provider owns is never taken. An existing GLM instance's `commandPath` is rewritten
+only when it is empty, the bare name `glm-acp-agent`, or a path that is missing, not executable,
+or inside stock `~/.t3` by its own or its real path. A `source: "registry"` instance is never
+rewritten, and every user choice such as `enabled: false` is kept. A configured `commandPath` or
+`agentId` decides whether an instance is GLM before its id or name, so a `glm-acp` row that runs
+another agent is never repaired. The marker is created exclusively (`O_CREAT | O_EXCL`), so a
+symlink at its path counts as present and is never written through. Seeding uses a `create`
+mutation and a repair re-reads the row first, so neither overwrites a concurrent edit. Every local ACP spawn repeats that `~/.t3`
+check on the resolved executable and its real path, because a launcher can link into `~/.t3`
+after discovery.
+
+Per-model option defaults (such as `thought_level`) come from discovery, never from a live session:
+a session's active value updates a model's choices but keeps the stored `currentValue` while the
+agent still offers it, including a report that arrives before the agent's version is known, and
+discovery replaces a value only a live session reported, so such a model stays scheduled for
+discovery. The probe-snapshot cache applies learned options before a live update, so a secondary
+model's live level never becomes its cached default. The learned
+options cache binding carries a format version, so a cache written before this rule is ignored.
+
 ## Honest capabilities and permissions
 
 - **Declare only what the provider actually supports.** Turn off fork, rollback, steering, or
@@ -98,7 +120,9 @@ temporary `ACP_GLM_SESSION_DIR` so they never write into the user's session stor
 - **Delegated capacity and read-only delegates are declarations.** An adapter sets
   `maxConcurrentDelegatedSessions` when it can run more (or fewer) delegated turns at once than
   one process per session allows, and `defaultReadOnlyForResearchDelegates` only when it enforces
-  read-only access natively for research and review seats.
+  read-only access natively for research and review seats. A wave's shared-checkout warnings exempt only seats
+  whose effective access (`resolvedWorkspaceAccess`) is read-only; a `research` or `review` role on
+  a driver that cannot enforce it, such as GLM, still counts as a seat that can write.
 - **Startup phases come from real signals.** An adapter reports the step a starting turn is on as
   `startupPhase` on its provider session, and only when the protocol says so: a notification or an
   awaited request with one meaning, never a timer. Clear it the moment the provider can be doing

@@ -67,6 +67,7 @@ const makeHarness = (
     let exit: ((event: PtyAdapter.PtyExitEvent) => void) | undefined;
     let killed = false;
     let closedBeforeTerminal = false;
+    let resolveFailure: AcpRegistrySupport.AcpRegistryError | undefined;
     const written: Array<string | Buffer> = [];
     const sizes: number[][] = [];
     const controller = yield* makeAcpRegistryAuth({
@@ -142,6 +143,10 @@ const makeHarness = (
     }).pipe(
       Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
         ...catalog,
+        resolve: () =>
+          Effect.suspend(() =>
+            resolveFailure === undefined ? Effect.succeed(resolved) : Effect.fail(resolveFailure),
+          ),
         inspect: () =>
           Effect.sync(() => ({
             status: "ready" as const,
@@ -206,6 +211,9 @@ const makeHarness = (
       runtimes: () => runtimes,
       setVersion: (value: string) => {
         version = value;
+      },
+      failResolve: (error: AcpRegistrySupport.AcpRegistryError) => {
+        resolveFailure = error;
       },
     };
   }).pipe(Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog));
@@ -350,6 +358,26 @@ it.effect("does not report authentication when post-login verification fails", (
       failed.message,
       "The provider could not create a session after terminal sign-in. Authentication required",
     );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("resolves the agent again before verifying a terminal sign-in", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(terminalMethod);
+    yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    // The launcher now points somewhere the catalog refuses, such as into ~/.t3.
+    h.failResolve(
+      new AcpRegistrySupport.AcpRegistryError({
+        reason: "runner_unavailable",
+        detail: "Refusing to use the retargeted launcher.",
+      }),
+    );
+    h.exit(0);
+    const failed = yield* h.phase("failed");
+    assert.include(failed.message, "Could not prepare the selected ACP agent.");
+    assert.deepEqual(h.started, []);
+    assert.deepEqual(h.changed, []);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

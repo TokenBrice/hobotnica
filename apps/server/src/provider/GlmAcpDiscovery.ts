@@ -39,8 +39,11 @@ const readPathEntries = (
   return entries;
 };
 
-// Runs within GlmAcpDiscovery.discover's span; stat-only so discovery never spawns the binary.
-const validateCandidate = Effect.fnUntraced(function* (
+/**
+ * An absolute, executable regular file outside stock `~/.t3`, by its own path and its real
+ * path. Stat-only, so discovery and seeding never spawn the binary.
+ */
+export const validateGlmExecutableCandidate = Effect.fnUntraced(function* (
   candidatePath: string,
   platform: NodeJS.Platform,
 ): Effect.fn.Return<ValidatedCandidate | null, never, FileSystem.FileSystem | Path.Path> {
@@ -77,10 +80,36 @@ const validateCandidate = Effect.fnUntraced(function* (
   return { path: resolvedPath.value, mtimeMs };
 });
 
-export const isGlmAcpInstance = (instanceId: string, instance: ProviderInstanceConfig): boolean =>
-  instance.driver === "acpRegistry" &&
-  (instanceId.toLowerCase().includes("glm") ||
-    (instance.displayName ?? "").toLowerCase().includes("glm"));
+// Mirror the GLM flavor's rules in @hobotnica/provider-acp-registry (`glmFlavor.ts`).
+const GLM_EXECUTABLE_NAME = /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/i;
+const GLM_REGISTRY_AGENT_ID = "glm-acp-agent";
+
+const isGlmExecutableName = (commandPath: string): boolean =>
+  GLM_EXECUTABLE_NAME.test(commandPath.split(/[\\/]/).pop() ?? "");
+
+const configString = (config: unknown, key: string): string => {
+  if (config === null || typeof config !== "object" || Array.isArray(config)) return "";
+  const value = (config as Record<string, unknown>)[key];
+  return typeof value === "string" ? value.trim() : "";
+};
+
+/**
+ * A configured executable decides first, then a configured agent id, exactly as the GLM
+ * flavor does. Only an instance with neither falls back to the canonical `glm-acp` id or a
+ * GLM name, so `glm-acp` or `OpenCode (GLM)` running OpenCode is never GLM and never repaired.
+ */
+export const isGlmAcpInstance = (instanceId: string, instance: ProviderInstanceConfig): boolean => {
+  if (instance.driver !== "acpRegistry") return false;
+  const commandPath = configString(instance.config, "commandPath");
+  if (commandPath.length > 0) return isGlmExecutableName(commandPath);
+  const agentId = configString(instance.config, "agentId");
+  if (agentId.length > 0) return agentId === GLM_REGISTRY_AGENT_ID;
+  return (
+    instanceId === GLM_ACP_INSTANCE_ID ||
+    instanceId.toLowerCase().includes("glm") ||
+    (instance.displayName ?? "").toLowerCase().includes("glm")
+  );
+};
 
 export const discoverLocalGlmAcpExecutable = Effect.fn("GlmAcpDiscovery.discover")(
   function* (): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
@@ -93,7 +122,7 @@ export const discoverLocalGlmAcpExecutable = Effect.fn("GlmAcpDiscovery.discover
 
     const envOverride = env[GLM_ACP_ENV_OVERRIDE]?.trim();
     if (envOverride && envOverride.length > 0 && path.isAbsolute(envOverride)) {
-      const validated = yield* validateCandidate(envOverride, platform);
+      const validated = yield* validateGlmExecutableCandidate(envOverride, platform);
       if (validated !== null) return validated.path;
     }
 
@@ -101,7 +130,10 @@ export const discoverLocalGlmAcpExecutable = Effect.fn("GlmAcpDiscovery.discover
     for (const entry of readPathEntries(env, platform)) {
       const directory = path.isAbsolute(entry) ? entry : path.resolve(cwd, entry);
       for (const binaryName of binaryNames) {
-        const validated = yield* validateCandidate(path.join(directory, binaryName), platform);
+        const validated = yield* validateGlmExecutableCandidate(
+          path.join(directory, binaryName),
+          platform,
+        );
         if (validated !== null) return validated.path;
       }
     }
@@ -142,7 +174,10 @@ export const discoverLocalGlmAcpExecutable = Effect.fn("GlmAcpDiscovery.discover
       });
 
       for (const binaryName of binaryNames) {
-        const validated = yield* validateCandidate(path.join(subdirPath, binaryName), platform);
+        const validated = yield* validateGlmExecutableCandidate(
+          path.join(subdirPath, binaryName),
+          platform,
+        );
         if (validated !== null) {
           xdgCandidates.push({
             path: validated.path,

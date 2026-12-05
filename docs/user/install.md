@@ -10,7 +10,7 @@ Hobotnica runs coding agents on your machine via a local Node server (`hobotnica
 
 - **Node.js 26.13.1 or newer**
 - **Git** (plus **`gh` `>= 2.81`** for GitHub PR and issue integration)
-- **At least one installed, authenticated coding agent**: Hobotnica drives agent harnesses already installed on your machine—**Claude Code**, **Codex**, **Antigravity**, or any **ACP** agent. You can start Hobotnica first and finish provider setup in **Settings → Providers & Auth** (`Ctrl+,`).
+- **At least one installed, authenticated coding agent**: Hobotnica drives agent harnesses already installed on your machine: **Claude Code**, **Codex**, **Antigravity**, **Grok Build**, **DeepSeek**, or any local **ACP** agent (such as `glm-acp-agent` for GLM / Z.AI). You can start Hobotnica first and finish provider setup in **Settings → Providers & Auth** (`Ctrl+,`).
 - **Chrome / Chromium**: Required for server-side headless HTML render previews or the Linux Chrome `--app` launcher fallback.
 
 ### To build / develop from source
@@ -68,12 +68,14 @@ Check out the new release and run `vp i` and `vp run --filter hobotnica build` a
 
 Open **Settings → Providers & Auth** (`Ctrl+,`) to inspect binary status, authentication state, and available models for each provider, or click **Refresh All** to re-probe.
 
-| Provider        | Install and authenticate                                                                                                                                    | Guide                                     |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| **Codex**       | Install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.                                                                         | [Codex](./providers-codex.md)             |
-| **Claude**      | Install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`.                                                                  | [Claude](./providers-claude.md)           |
-| **Antigravity** | Install the managed runtime and click **Sign in with Google** (or **Use agy CLI sign-in**) in Settings.                                                     | [Antigravity](./providers-antigravity.md) |
-| **ACP / GLM**   | Configure an [ACP Registry](https://agentclientprotocol.com/get-started/registry) agent or local ACP command (such as `glm-acp-agent` with `Z_AI_API_KEY`). | [ACP](./providers-acp.md)                 |
+| Provider        | Install and authenticate                                                                                         | Guide                                     |
+| --------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| **Codex**       | Install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.                              | [Codex](./providers-codex.md)             |
+| **Claude**      | Install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`.                       | [Claude](./providers-claude.md)           |
+| **Antigravity** | Install the managed runtime and click **Sign in with Google** (or **Use agy CLI sign-in**) in Settings.          | [Antigravity](./providers-antigravity.md) |
+| **Grok**        | Install the Grok Build CLI, run `grok login`, and enable **Grok** in Settings.                                   | [Grok](./providers-grok.md)               |
+| **DeepSeek**    | Install the `dsh` CLI, enable **DeepSeek** in Settings, and save your `DEEPSEEK_API_KEY`.                        | [DeepSeek](./providers-deepseek.md)       |
+| **ACP / GLM**   | Install a local ACP-compatible agent (such as `glm-acp-agent` with `Z_AI_API_KEY`) and configure it in Settings. | [ACP](./providers-acp.md)                 |
 
 - **Binary path**: If a CLI isn't on the server's `PATH` (common with version managers or systemd services), configure its binary path in `userdata/settings.json` or ensure the service `PATH` includes it.
 - **Multiple instances**: Add extra provider instances in `userdata/settings.json` for separate accounts, API keys, or custom endpoints.
@@ -85,6 +87,8 @@ If a working CLI times out during Hobotnica's readiness check, increase its prob
 ```bash
 HOBOTNICA_CODEX_PROBE_TIMEOUT_MS=60000 HOBOTNICA_CLAUDE_PROBE_TIMEOUT_MS=60000 hobotnica serve
 ```
+
+For local ACP agents such as `glm-acp-agent`, the variable is `HOBOTNICA_ACP_REGISTRY_PROBE_TIMEOUT_MS` (default 60000).
 
 ## Next steps
 

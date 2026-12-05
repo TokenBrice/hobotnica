@@ -67,6 +67,54 @@ describe("GlmAcpDiscovery", () => {
       ).toBe(false);
       expect(isGlmAcpInstance("devReplay", acp("Replay (dev)"))).toBe(false);
     });
+
+    it("lets a configured executable or agent decide over a GLM-looking name", () => {
+      const withConfig = (
+        displayName: string,
+        config: Record<string, unknown>,
+      ): ProviderInstanceConfig => ({ ...acp(displayName), config });
+      expect(
+        isGlmAcpInstance(
+          "opencode-glm",
+          withConfig("OpenCode (GLM)", { source: "local", commandPath: "/usr/bin/opencode" }),
+        ),
+      ).toBe(false);
+      expect(
+        isGlmAcpInstance(
+          "work",
+          withConfig("Work", { source: "local", commandPath: "/opt/old/glm-acp-agent" }),
+        ),
+      ).toBe(true);
+      expect(
+        isGlmAcpInstance(
+          "zhipu",
+          withConfig("Zhipu", { source: "registry", agentId: "glm-acp-agent" }),
+        ),
+      ).toBe(true);
+      expect(
+        isGlmAcpInstance("glm-kimi", withConfig("GLM", { source: "registry", agentId: "kimi" })),
+      ).toBe(false);
+      expect(
+        isGlmAcpInstance("zhipu", withConfig("Zhipu", { source: "registry", agentId: "glm" })),
+      ).toBe(false);
+      // A configured executable decides even for the canonical id.
+      expect(
+        isGlmAcpInstance(
+          GLM_ACP_INSTANCE_ID,
+          withConfig("GLM", { source: "local", commandPath: "/usr/bin/opencode" }),
+        ),
+      ).toBe(false);
+      expect(
+        isGlmAcpInstance(
+          GLM_ACP_INSTANCE_ID,
+          withConfig("Agent", { source: "local", commandPath: "/opt/glm/glm-acp-agent" }),
+        ),
+      ).toBe(true);
+      // With neither an executable nor an agent, the canonical id is GLM's.
+      expect(isGlmAcpInstance(GLM_ACP_INSTANCE_ID, withConfig("Agent", { source: "local" }))).toBe(
+        true,
+      );
+    });
   });
 
   effectIt.effect("prefers HOBOTNICA_GLM_ACP_AGENT override over PATH and XDG share", () =>

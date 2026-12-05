@@ -20,6 +20,8 @@ import { subagentThreadTitle } from "@hobotnica/provider-core/server/subagentPro
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import type * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import { resolvedWorkspaceAccess } from "../../orchestration-v2/DelegatedAdmission.ts";
+import type * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import { requireThreadScope } from "../McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode, taskPrompt } from "../delegatedTaskModes.ts";
@@ -63,11 +65,13 @@ export const makeDelegation = (
     threadManagement,
     threadLaunch,
     gitDriver,
+    providerAdapters,
   }: {
     readonly outbox: EffectOutbox.EffectOutboxV2["Service"] | undefined;
     readonly threadManagement: ThreadManagementService.ThreadManagementService["Service"];
     readonly threadLaunch: ThreadLaunchService.ThreadLaunchService["Service"];
     readonly gitDriver: GitVcsDriver.GitVcsDriver["Service"];
+    readonly providerAdapters: ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"];
   },
   access: ReturnType<typeof makeAccess>,
   targets: ReturnType<typeof makeTargets>,
@@ -447,17 +451,25 @@ export const makeDelegation = (
       }).pipe(Effect.mapError((error) => seatFailure(seatIndex, error))),
     );
     const seats = resolvedSeats;
-    const readOnlyWave = tasks.every(({ role }) => readOnlyRole(role));
+    // A read-only role exempts a shared seat only where its driver enforces read-only access.
+    const enforcedReadOnly = yield* Effect.forEach(seats, (seat) =>
+      seat.workspaceAccess !== "read_only"
+        ? Effect.succeed(false)
+        : providerAdapters.get(seat.modelSelection.instanceId).pipe(
+            Effect.map(
+              (adapter) => resolvedWorkspaceAccess(seat.workspaceAccess, adapter) === "read_only",
+            ),
+            Effect.orElseSucceed(() => false),
+          ),
+    );
     const sharedSeats = seats.flatMap((seat, index) =>
-      seat.workspaceStrategy === undefined
+      seat.workspaceStrategy === undefined && !enforcedReadOnly[index]
         ? [`Seat ${index + 1}${seat.label === undefined ? "" : ` (${seat.label})`}`]
         : [],
     );
     const warnings =
-      readOnlyWave || sharedSeats.length === 0
-        ? []
-        : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
-    if (!readOnlyWave && maxParallel > 1 && sharedSeats.length > 1) {
+      sharedSeats.length === 0 ? [] : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
+    if (maxParallel > 1 && sharedSeats.length > 1) {
       warnings.push(
         `Wave seats ${sharedSeats.join(", ")} can share this checkout concurrently. Use isolation: "worktree" to avoid concurrent edits.`,
       );

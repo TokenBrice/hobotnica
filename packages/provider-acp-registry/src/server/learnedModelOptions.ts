@@ -1,6 +1,7 @@
 import {
   ProviderOptionDescriptor,
   type ProviderInstanceId,
+  type SelectProviderOptionDescriptor,
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
@@ -26,12 +27,18 @@ export type AcpRegistryLearnedModelOptions = ReadonlyMap<
   ReadonlyArray<ProviderOptionDescriptor>
 >;
 
+const LearnedSource = Schema.Literals(["live", "discovered"]);
+type LearnedSource = typeof LearnedSource.Type;
+// Bumped when the stored shape or meaning changes, so older files no longer match the binding.
+const LEARNED_FORMAT_VERSION = 2;
+
 const decodeStored = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
       binding: Schema.String,
       version: Schema.NullOr(Schema.String),
       models: Schema.Record(Schema.String, Schema.Array(ProviderOptionDescriptor)),
+      sources: Schema.Record(Schema.String, LearnedSource),
     }),
   ),
 );
@@ -45,17 +52,80 @@ const hash = Effect.fn("AcpRegistryLearnedModelOptions.hash")(function* (value: 
   return Hex.encode(digest);
 });
 
-interface LearnedState {
-  readonly version: string | null;
+interface LearnedEntries {
   readonly models: AcpRegistryLearnedModelOptions;
-  readonly saved:
-    | { readonly version: string | null; readonly models: AcpRegistryLearnedModelOptions }
-    | undefined;
+  readonly sources: ReadonlyMap<string, LearnedSource>;
+}
+
+interface LearnedState extends LearnedEntries {
+  readonly version: string | null;
+  readonly saved: (LearnedEntries & { readonly version: string | null }) | undefined;
+}
+
+function alignChoiceDefaults(
+  choices: SelectProviderOptionDescriptor["options"],
+  value: string,
+): SelectProviderOptionDescriptor["options"] {
+  if (!choices.some((choice) => choice.isDefault !== undefined)) return choices;
+  return choices.map((choice) => {
+    const { isDefault: _isDefault, ...rest } = choice;
+    return choice.id === value ? { ...rest, isDefault: true } : rest;
+  });
+}
+
+/**
+ * Takes the incoming descriptors (ids, labels, choices) but keeps each base option's
+ * `currentValue` while the incoming choices still offer it, so a session's active
+ * level never becomes the default offered to new threads.
+ */
+export function mergePreservingOptionDefaults(
+  base: ReadonlyArray<ProviderOptionDescriptor>,
+  incoming: ReadonlyArray<ProviderOptionDescriptor>,
+): ReadonlyArray<ProviderOptionDescriptor> {
+  let changed = false;
+  const merged = incoming.map((option): ProviderOptionDescriptor => {
+    const previous = base.find(({ id }) => id === option.id);
+    if (previous === undefined || previous.currentValue === option.currentValue) return option;
+    if (option.type === "boolean") {
+      if (previous.type !== "boolean" || previous.currentValue === undefined) return option;
+      changed = true;
+      return { ...option, currentValue: previous.currentValue };
+    }
+    if (previous.type !== "select" || previous.currentValue === undefined) return option;
+    const kept = previous.currentValue;
+    if (!option.options.some((choice) => choice.id === kept)) return option;
+    changed = true;
+    return { ...option, currentValue: kept, options: alignChoiceDefaults(option.options, kept) };
+  });
+  return changed ? merged : incoming;
+}
+
+/** Records one model's options; a live report keeps the values already learned for it. */
+function learnEntry(
+  entries: LearnedEntries,
+  modelId: string,
+  options: ReadonlyArray<ProviderOptionDescriptor>,
+  source: LearnedSource,
+): LearnedEntries {
+  const existing = entries.models.get(modelId);
+  const existingSource = entries.sources.get(modelId) ?? "live";
+  // A live session's values are its own choices; only discovery reports clean defaults.
+  const keepExisting = existing !== undefined && source === "live";
+  const next = keepExisting ? mergePreservingOptionDefaults(existing, options) : options;
+  const nextSource = keepExisting ? existingSource : source;
+  if (existing !== undefined && existingSource === nextSource && Equal.equals(existing, next)) {
+    return entries;
+  }
+  return {
+    models: new Map(entries.models).set(modelId, next),
+    sources: new Map(entries.sources).set(modelId, nextSource),
+  };
 }
 
 /**
  * Per-model options kept on disk, trusted only for the agent version they were read from.
- * Live sessions replace an entry; discovery only fills models nothing has reported yet.
+ * Live sessions update an entry's choices but keep its default values; discovery reports
+ * the agent's clean defaults, so it replaces values a live session left.
  */
 export const makeAcpRegistryLearnedModelOptionsStore = Effect.fn(
   "makeAcpRegistryLearnedModelOptionsStore",
@@ -71,6 +141,7 @@ export const makeAcpRegistryLearnedModelOptionsStore = Effect.fn(
     `acp-model-options-${yield* hash(input.instanceId)}.json`,
   );
   const binding = yield* hash({
+    formatVersion: LEARNED_FORMAT_VERSION,
     source: input.settings.source,
     agentId: input.settings.agentId,
     commandPath: input.settings.commandPath,
@@ -84,9 +155,14 @@ export const makeAcpRegistryLearnedModelOptionsStore = Effect.fn(
   const state = yield* Ref.make<LearnedState>({
     version: null,
     models: new Map(),
+    sources: new Map(),
     saved:
       saved?.binding === binding
-        ? { version: saved.version, models: new Map(Object.entries(saved.models)) }
+        ? {
+            version: saved.version,
+            models: new Map(Object.entries(saved.models)),
+            sources: new Map(Object.entries(saved.sources)),
+          }
         : undefined,
   });
   const lock = yield* Semaphore.make(1);
@@ -97,6 +173,7 @@ export const makeAcpRegistryLearnedModelOptionsStore = Effect.fn(
         binding,
         version: current.version,
         models: Object.fromEntries(current.models),
+        sources: Object.fromEntries(current.sources),
       }),
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
@@ -116,31 +193,47 @@ export const makeAcpRegistryLearnedModelOptionsStore = Effect.fn(
 
   return {
     get: Ref.get(state).pipe(Effect.map((current) => current.models)),
+    /** Models whose options came from discovery's clean session rather than a live one. */
+    getDiscovered: Ref.get(state).pipe(
+      Effect.map(
+        (current): ReadonlySet<string> =>
+          new Set(
+            [...current.sources].flatMap(([slug, source]) =>
+              source === "discovered" ? [slug] : [],
+            ),
+          ),
+      ),
+    ),
     setVersion: (version: string | null) =>
       update((current) => {
         if (version === null || version === current.version) return current;
+        let entries: LearnedEntries =
+          current.saved?.version === version
+            ? current.saved
+            : { models: new Map(), sources: new Map() };
         // Options learned before the version was known came from this same binary.
-        const learnedThisRun = current.version === null ? current.models : new Map();
-        const stored =
-          current.saved?.version === version ? current.saved.models : new Map<string, never>();
-        return { version, models: new Map([...stored, ...learnedThisRun]), saved: undefined };
+        if (current.version === null) {
+          for (const [modelId, options] of current.models) {
+            entries = learnEntry(entries, modelId, options, current.sources.get(modelId) ?? "live");
+          }
+        }
+        return { models: entries.models, sources: entries.sources, version, saved: undefined };
       }),
     learn: (
       modelId: string,
       options: ReadonlyArray<ProviderOptionDescriptor>,
-      source: "live" | "discovered",
+      source: LearnedSource,
     ) =>
       update((current) => {
-        const existing = current.models.get(modelId);
-        if (
-          existing !== undefined &&
-          (source === "discovered" || Equal.equals(existing, options))
-        ) {
-          return current;
-        }
-        return { ...current, models: new Map(current.models).set(modelId, options) };
+        const next = learnEntry(current, modelId, options, source);
+        return next === current ? current : { ...current, ...next };
       }),
-    clear: update((current) => ({ ...current, models: new Map(), saved: undefined })),
+    clear: update((current) => ({
+      ...current,
+      models: new Map(),
+      sources: new Map(),
+      saved: undefined,
+    })),
   };
 });
 
@@ -188,15 +281,16 @@ export function withAcpRegistryLearnedModelOptions(
 }
 
 /**
- * Visible models whose options no session has reported yet: favorites first, then the
- * user's model order, then the agent's. Models that advertise their levels are skipped.
+ * Visible models whose clean defaults discovery has not read yet: favorites first, then the
+ * user's model order, then the agent's. Models that advertise their levels are skipped. A
+ * model only a live session reported is still listed, since its values are that session's.
  */
 export function acpRegistryModelsToDiscover(input: {
   readonly provider: Pick<ServerProvider, "instanceId" | "models">;
   readonly settings: Pick<ServerSettings, "favorites" | "providerModelPreferences">;
-  readonly learned: AcpRegistryLearnedModelOptions;
+  readonly discovered: ReadonlySet<string>;
 }): ReadonlyArray<string> {
-  const { provider, settings, learned } = input;
+  const { provider, settings, discovered } = input;
   const preferences = settings.providerModelPreferences?.[provider.instanceId];
   const hidden = new Set(preferences?.hiddenModels ?? []);
   const rank = (slugs: ReadonlyArray<string>) =>
@@ -216,7 +310,7 @@ export function acpRegistryModelsToDiscover(input: {
         !model.isCustom &&
         model.isDefault !== true &&
         !hidden.has(model.slug) &&
-        !learned.has(model.slug) &&
+        !discovered.has(model.slug) &&
         !(model.capabilities?.optionDescriptors ?? []).some(
           (option) => option.type === "select" && option.role === "reasoning",
         ),

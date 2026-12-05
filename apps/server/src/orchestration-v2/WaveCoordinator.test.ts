@@ -29,6 +29,7 @@ import {
   OrchestrationV2WaveSeat,
   ThreadId,
   TurnItemId,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Subagent,
 } from "@hobotnica/contracts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -101,6 +102,7 @@ import {
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
 import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
+import { GLM_PRODUCTION_FAILURES } from "./testkit/glmFailureFixtures.ts";
 
 const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
 afterAll(lifecycleOracle.assertLegal);
@@ -134,6 +136,14 @@ const readOnlyAdapter = {
   instanceId: readOnlyInstanceId,
   maxConcurrentDelegatedSessions: 128,
   defaultReadOnlyForResearchDelegates: true,
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+
+const glmInstanceId = ProviderInstanceId.make("glm-acp");
+const glmAdapter = {
+  ...adapter,
+  instanceId: glmInstanceId,
+  driver: ProviderDriverKind.make("acpRegistry"),
+  maxConcurrentDelegatedSessions: 3,
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
 const admissionInstanceId = ProviderInstanceId.make("admission-pool");
@@ -659,6 +669,8 @@ const capRun = Effect.fn("WaveTest.capRun")(function* (
     readonly deferPause?: boolean;
     readonly toolStatus?: "failed" | "cancelled";
     readonly evidence?: { readonly turnCount?: number; readonly turnLimit?: number };
+    /** Ends the run with this provider failure instead of a resumable request cap. */
+    readonly failure?: OrchestrationV2ProviderFailure;
   },
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -729,7 +741,7 @@ const capRun = Effect.fn("WaveTest.capRun")(function* (
           completedAt: now,
           updatedAt: now,
           type: "error",
-          failure: {
+          failure: options?.failure ?? {
             class: "turn_limit_reached",
             code: "max_turn_requests",
             message: "Request limit reached",
@@ -1471,6 +1483,76 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         yield* orchestrator.recoverDelegatedTasks;
         assert.lengthOf(yield* pauseMessages, observed === "observed" ? 0 : 1);
       }),
+  );
+
+  it.effect("surfaces each GLM production failure on the child and in the parent's wave", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const parent = yield* seed("glm-failures");
+      const cases = [
+        GLM_PRODUCTION_FAILURES.rateLimited,
+        GLM_PRODUCTION_FAILURES.maxTokens,
+        GLM_PRODUCTION_FAILURES.turnLimit,
+        GLM_PRODUCTION_FAILURES.connectionLost,
+      ];
+      const { wave } = yield* orchestrator.dispatch(
+        request(parent, "glm-failures", "all_settled", cases.length),
+      );
+      const waveId = wave!.waveId;
+      const children: Array<ThreadId> = [];
+      for (const [seatIndex, failure] of cases.entries()) {
+        const child = childId(yield* launch(parent.threadId, waveId, seatIndex));
+        yield* capRun(child, "Partial GLM report", { failure });
+        children.push(child);
+      }
+
+      // The child keeps the adapter's exact failure, retryable flag included.
+      for (const [index, child] of children.entries()) {
+        const { runs, turnItems } = yield* orchestrator.getThreadRecords(child, [
+          "runs",
+          "turnItems",
+        ]);
+        assert.equal(runs.at(-1)?.status, "failed");
+        const failureItem = turnItems.find((item) => item.type === "error");
+        assert.deepEqual(
+          failureItem?.type === "error" ? failureItem.failure : undefined,
+          cases[index],
+        );
+      }
+
+      const members = yield* OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
+        pageWave(mcp, mcpScope(parent.threadId), waveId),
+      ).pipe(Effect.provide(makeMcpLayer(orchestrator)));
+      const tasks = members.map(fullTask);
+      // The request cap pauses for a continuation; the other three settle as failed.
+      assert.deepEqual(
+        members.map(({ status }) => status),
+        ["failed", "failed", "running", "failed"],
+      );
+      assert.deepEqual(
+        tasks.map((task) => task?.status),
+        ["failed", "failed", "paused", "failed"],
+      );
+      for (const index of [0, 1, 3]) {
+        // The parent reads the adapter's own diagnostic, never a bare "Internal error".
+        assert.equal(tasks[index]?.summary, cases[index]!.message);
+      }
+      assert.include(tasks[1]?.summary ?? "", "ACP_GLM_MAX_TOKENS");
+      assert.deepEqual(
+        tasks[2]?.pause && {
+          reason: tasks[2].pause.reason,
+          canContinueInSession: tasks[2].pause.canContinueInSession,
+          partialSummary: tasks[2].pause.partialSummary,
+        },
+        { reason: "turn_limit", canContinueInSession: false, partialSummary: "Partial GLM report" },
+      );
+      assert.deepEqual(
+        (yield* sink.waves!.memberDetails(waveId)).map((member) => member.status),
+        ["failed", "failed", "running", "failed"],
+      );
+      assert.equal((yield* sink.waves!.find(parent.threadId, { waveId }))?.settled_members, 3);
+    }),
   );
 
   it.effect.each(["pending", "completed"] as const)(
@@ -2301,7 +2383,19 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             },
           ],
         };
-        const providers = Effect.succeed([provider, altProvider]);
+        // GLM does not enforce read-only access; the pool does.
+        const glmProvider: ServerProvider = {
+          ...provider,
+          instanceId: glmInstanceId,
+          driver: glmAdapter.driver,
+          models: [{ ...provider.models[0]!, slug: "glm-5.4", name: "GLM-5.4" }],
+        };
+        const readOnlyProvider: ServerProvider = {
+          ...provider,
+          instanceId: readOnlyInstanceId,
+          models: [{ ...provider.models[0]!, slug: "pool-model", name: "pool-model" }],
+        };
+        const providers = Effect.succeed([provider, altProvider, glmProvider, readOnlyProvider]);
         const now = yield* DateTime.now;
         const admittedCommit = "a".repeat(40);
         let head = admittedCommit;
@@ -2453,7 +2547,12 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 refreshInstance: () => providers,
                 refreshWorkspaceSnapshot: () => providers,
               }),
-              ProviderAdapterRegistry.layerFromAdapters([adapter, altAdapter]),
+              ProviderAdapterRegistry.layerFromAdapters([
+                adapter,
+                altAdapter,
+                glmAdapter,
+                readOnlyAdapter,
+              ]),
               Layer.mock(ProjectService.ProjectService)({
                 workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
                 getById: () => Effect.succeedSome(workspaceProject),
@@ -2565,7 +2664,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 { task: "Review", role },
               ],
             });
-            assert.isUndefined(result.warnings);
+            // The default driver does not enforce read-only access, so its seats can still write.
+            assert.include(result.warnings?.[0], 'Use isolation: "worktree"');
             const targets = yield* Effect.forEach(
               yield* sink.waves!.memberDetails(result.waveId),
               ({ resolved_target_json }) => decodeSeatTarget(resolved_target_json),
@@ -2576,6 +2676,60 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               ["read_only", "read_only"],
             );
           }
+          // A multi-seat GLM review sharing the checkout warns; an enforcing driver's does not.
+          const glmReview = yield* mcp.delegateWave(scope, {
+            clientRequestId: "glm-review",
+            tasks: [
+              { task: "Review A", role: "review", target: { providerInstanceId: glmInstanceId } },
+              { task: "Review B", role: "review", target: { providerInstanceId: glmInstanceId } },
+            ],
+          });
+          assert.lengthOf(glmReview.warnings ?? [], 1);
+          assert.include(glmReview.warnings?.[0], "Wave seats Seat 1, Seat 2 can share");
+          const enforcedReview = yield* mcp.delegateWave(scope, {
+            clientRequestId: "enforced-review",
+            tasks: [
+              {
+                task: "Review A",
+                role: "review",
+                target: { providerInstanceId: readOnlyInstanceId },
+              },
+              {
+                task: "Review B",
+                role: "review",
+                target: { providerInstanceId: readOnlyInstanceId },
+              },
+            ],
+          });
+          assert.isUndefined(enforcedReview.warnings);
+          // Only the seat that can write counts toward concurrent sharing.
+          const mixedEnforced = yield* mcp.delegateWave(scope, {
+            clientRequestId: "mixed-enforced-review",
+            tasks: [
+              {
+                task: "Review A",
+                role: "review",
+                target: { providerInstanceId: readOnlyInstanceId },
+              },
+              { task: "Review B", role: "review", target: { providerInstanceId: glmInstanceId } },
+            ],
+          });
+          assert.isUndefined(mixedEnforced.warnings);
+          const mixedThree = yield* mcp.delegateWave(scope, {
+            clientRequestId: "mixed-three-review",
+            tasks: [
+              {
+                task: "Review A",
+                role: "review",
+                target: { providerInstanceId: readOnlyInstanceId },
+              },
+              { task: "Review B", role: "review", target: { providerInstanceId: glmInstanceId } },
+              { task: "Review C", role: "review", target: { providerInstanceId: glmInstanceId } },
+            ],
+          });
+          assert.lengthOf(mixedThree.warnings ?? [], 1);
+          assert.include(mixedThree.warnings?.[0], "Wave seats Seat 2, Seat 3 can share");
+          assert.notInclude(mixedThree.warnings?.[0], "Seat 1");
           const wide = yield* mcp.delegateWave(scope, {
             clientRequestId: "wide-research",
             tasks: Array.from({ length: 60 }, (_, index) => ({
@@ -2644,6 +2798,19 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             clientRequestId: "shared-single-task",
           });
           assert.deepEqual(sharedTask.warnings, checkout.warnings);
+          // A GLM review seat beside an enforcing one still hears about the busy checkout.
+          const busyMixed = yield* mcp.delegateWave(scope, {
+            clientRequestId: "busy-mixed-review",
+            tasks: [
+              {
+                task: "Review A",
+                role: "review",
+                target: { providerInstanceId: readOnlyInstanceId },
+              },
+              { task: "Review B", role: "review", target: { providerInstanceId: glmInstanceId } },
+            ],
+          });
+          assert.deepEqual(busyMixed.warnings, checkout.warnings);
           const individual = yield* mcp.delegateWave(scope, {
             clientRequestId: "individual",
             roster: "review",

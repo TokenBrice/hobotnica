@@ -13,4 +13,5 @@ export {
   type AcpRegistryAvailableCommands,
   type AcpRegistryLiveConfiguration,
 } from "./server/probe.ts";
+export { resolveAcpRegistryProcessEnvironment } from "./server/glmFlavor.ts";
 export { makeAcpRegistryTextGeneration } from "./server/textGeneration.ts";

@@ -59,8 +59,10 @@ import {
   makeAcpRegistryAdapterV2,
   acpRegistryPromptFailure,
   acpRegistryProbeResult,
+  resolveAcpRegistryProcessEnvironment,
 } from "@hobotnica/provider-acp-registry/testing";
 import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
+import { GLM_PRODUCTION_FAILURES } from "../testkit/glmFailureFixtures.ts";
 
 const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(
   AcpRegistryAdapterV2Driver.configSchema,
@@ -425,19 +427,30 @@ describe("AcpRegistryAdapterV2", () => {
       readonly turnInteractionModes?: ReadonlyArray<"default" | "plan">;
       /** Opens by loading this native session instead of creating one. */
       readonly resumeSessionId?: string;
+      /** Instance config as saved, in place of the default local test agent's. */
+      readonly config?: Record<string, unknown>;
+      readonly instanceId?: ProviderInstanceId;
+      /**
+       * The instance's resolved environment. When set, the agent spawns through the
+       * adapter's own catalog path, so this environment reaches the replay process.
+       */
+      readonly environment?: NodeJS.ProcessEnv;
+      readonly sensitiveValues?: ReadonlyArray<string>;
     }) {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       // Scope release gives the replay agent at most a second to exit, so the status
       // read below waits for the agent itself instead of racing its last write.
       const agentExits: Array<Effect.Effect<void>> = [];
+      const spawnEnvironments: Array<Record<string, unknown> | undefined> = [];
       const childProcessSpawner = ChildProcessSpawner.make((command) =>
-        spawner
-          .spawn(command)
-          .pipe(
-            Effect.tap((handle) =>
-              Effect.sync(() => agentExits.push(Effect.ignore(handle.exitCode))),
-            ),
+        Effect.sync(() => {
+          if (command._tag === "StandardCommand") spawnEnvironments.push(command.options.env);
+        }).pipe(
+          Effect.andThen(spawner.spawn(command)),
+          Effect.tap((handle) =>
+            Effect.sync(() => agentExits.push(Effect.ignore(handle.exitCode))),
           ),
+        ),
       );
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -469,32 +482,65 @@ describe("AcpRegistryAdapterV2", () => {
         },
         ACP_REGISTRY_PROVIDER,
       );
-      const instanceId = ProviderInstanceId.make("acp-registry-stored-picks");
+      const instanceId = input.instanceId ?? ProviderInstanceId.make("acp-registry-stored-picks");
       let published: AcpRegistryLiveConfiguration | undefined;
+      const scriptPath = yield* path.fromFileUrl(
+        new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
+      );
+      const environment = input.environment;
+      let catalogLayer = layerInjectedRuntimeCatalog;
+      if (environment !== undefined) {
+        const transcriptPath = `${statusPath}.transcript.json`;
+        yield* fileSystem.writeFileString(transcriptPath, JSON.stringify(transcript));
+        // Resolves like the local catalog: the instance environment becomes the spawn env.
+        catalogLayer = Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
+          resolve: (_settings, cwd, resolvedEnvironment) =>
+            Effect.succeed({
+              spawn: {
+                command: process.execPath,
+                args: ["--experimental-strip-types", scriptPath],
+                cwd,
+                env: {
+                  ...process.env,
+                  ...resolvedEnvironment,
+                  T3_ACP_REPLAY_TRANSCRIPT_PATH: transcriptPath,
+                  T3_ACP_REPLAY_STATUS_PATH: statusPath,
+                  T3_ACP_REPLAY_WORKSPACE: cwd,
+                },
+              },
+            }),
+        });
+      }
       const adapter = yield* makeAcpRegistryAdapterV2({
         selfInvocation: yield* resolveSelfInvocation(),
         instanceId,
-        settings: yield* decodeAcpRegistryAdapterSettings({
-          source: "local",
-          commandPath: input.commandPath ?? "/opt/acp/bin/acp-agent",
-          authMethodId: "test",
-          customModels: input.customModels ?? [],
-        }),
-        environment: {},
-        makeRuntime: makeAcpReplayRuntime({
-          customModels: input.customModels,
-          transcript,
-          statusPath,
-          scriptPath: yield* path.fromFileUrl(
-            new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
-          ),
-          childProcessSpawner,
-          fileSystem,
-        }),
+        settings: yield* decodeAcpRegistryAdapterSettings(
+          input.config ?? {
+            source: "local",
+            commandPath: input.commandPath ?? "/opt/acp/bin/acp-agent",
+            authMethodId: "test",
+            customModels: input.customModels ?? [],
+          },
+        ),
+        environment: environment ?? {},
+        ...(input.sensitiveValues === undefined ? {} : { sensitiveValues: input.sensitiveValues }),
+        ...(environment !== undefined
+          ? {}
+          : {
+              makeRuntime: makeAcpReplayRuntime({
+                customModels: input.customModels,
+                transcript,
+                statusPath,
+                scriptPath,
+                childProcessSpawner,
+                fileSystem,
+              }),
+            }),
       }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
         Effect.provide(
           Layer.mergeAll(
-            layerInjectedRuntimeCatalog,
+            catalogLayer,
             Layer.mock(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator)({
               withForegroundStartup: (_startupKey, effect) => effect,
               getLiveConfiguration: () =>
@@ -610,7 +656,12 @@ describe("AcpRegistryAdapterV2", () => {
       );
       yield* Effect.all(agentExits, { discard: true });
       yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
-      return { configurations, ...opened };
+      return {
+        configurations,
+        ...opened,
+        maxConcurrentDelegatedSessions: adapter.maxConcurrentDelegatedSessions,
+        spawnEnvironments,
+      };
     });
 
     it.effect("switches an agent that only advertises modes with session/set_mode", () =>
@@ -721,6 +772,46 @@ describe("AcpRegistryAdapterV2", () => {
             assert.equal(resumed.providerInstanceId, "acp-registry-stored-picks");
             assert.equal(resumed.nativeThreadId, "glm-persisted-session");
           }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect(
+        "resumes a v0.3.3 GLM session once enabled, in default mode with its key bridged",
+        () =>
+          Effect.gen(function* () {
+            // v0.3.3 saved GLM without a delegated-session cap, keyed by the legacy name.
+            const legacyConfig = { source: "local", commandPath: GLM_COMMAND };
+            const settings = {
+              ...(yield* decodeAcpRegistryAdapterSettings(legacyConfig)),
+              enabled: true,
+            };
+            const key = "0123456789abcdef.LegacyKey4321";
+            const { environment, sensitiveValues } = yield* resolveAcpRegistryProcessEnvironment({
+              settings,
+              instanceEnvironment: [{ name: "ZAI_API_KEY", value: key, sensitive: true }],
+              hostEnvironment: {},
+            });
+            assert.include(sensitiveValues, key);
+
+            // The same adapter resumes the stored session, resets its mode, and spawns with the key.
+            const resumed = yield* openWithStoredPicks({
+              config: legacyConfig,
+              instanceId: ProviderInstanceId.make("glm-acp"),
+              environment,
+              sensitiveValues,
+              runtimeMode: "full-access",
+              resumeSessionId: "glm-v033-session",
+              setup: glmSetup("bypass_permissions"),
+              pickFrames: resetToDefault("glm-v033-session"),
+              storedOptions: escalatingPicks,
+            });
+            assert.equal(resumed.providerInstanceId, "glm-acp");
+            assert.equal(resumed.nativeThreadId, "glm-v033-session");
+            assert.equal(resumed.maxConcurrentDelegatedSessions, 3);
+            assert.isNotEmpty(resumed.spawnEnvironments);
+            for (const spawned of resumed.spawnEnvironments) {
+              assert.equal(spawned?.Z_AI_API_KEY, key);
+            }
+          }).pipe(Effect.provide(layerTest), Effect.scoped),
       );
 
       const modeNotification = (update: Record<string, unknown>): Frame => ({
@@ -2307,6 +2398,42 @@ describe("AcpRegistryAdapterV2", () => {
         yield* stopped.reply(stoppedPrompt, { stopReason: "cancelled" });
         yield* Fiber.join(stop);
         assert.equal((yield* stopped.terminal).status, "interrupted");
+      }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
+    );
+
+    it.effect("reports GLM's four production failures as the wave fixtures replay them", () =>
+      Effect.gen(function* () {
+        // One instance each, so the 429 cooldown never holds another case's prompt.
+        const rateLimited = yield* (yield* makeGlmAdapter("glm-429")).open("rate-limited");
+        yield* rateLimited.startTurn;
+        yield* rateLimited.fail(yield* rateLimited.takePromptId, RATE_LIMITED);
+
+        const maxTokens = yield* (yield* makeGlmAdapter("glm-tokens")).open("max-tokens");
+        yield* maxTokens.startTurn;
+        yield* maxTokens.reply(yield* maxTokens.takePromptId, { stopReason: "max_tokens" });
+
+        const turnLimit = yield* (yield* makeGlmAdapter("glm-turns")).open("turn-limit");
+        yield* turnLimit.startTurn;
+        yield* turnLimit.reply(yield* turnLimit.takePromptId, { stopReason: "max_turn_requests" });
+
+        const connectionLost = yield* (yield* makeGlmAdapter("glm-connection")).open("lost");
+        yield* connectionLost.startTurn;
+        const lostPrompt = yield* connectionLost.takePromptId;
+        yield* connectionLost.say(
+          `Partial reply.\n\n${GLM_PRODUCTION_FAILURES.connectionLost.message}\n`,
+        );
+        yield* connectionLost.reply(lostPrompt, { stopReason: "cancelled" });
+
+        const failures = {
+          rateLimited: (yield* rateLimited.terminal).failure,
+          maxTokens: (yield* maxTokens.terminal).failure,
+          turnLimit: (yield* turnLimit.terminal).failure,
+          connectionLost: (yield* connectionLost.terminal).failure,
+        };
+        assert.deepEqual(failures, GLM_PRODUCTION_FAILURES);
+        for (const failure of Object.values(failures)) {
+          assert.notEqual(failure?.message, "Internal error");
+        }
       }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
     );
 

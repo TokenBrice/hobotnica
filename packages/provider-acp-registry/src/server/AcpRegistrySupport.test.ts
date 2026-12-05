@@ -139,6 +139,49 @@ describe("AcpRegistrySupport (local offline)", () => {
     }).pipe(Effect.provide(layerOffline("linux", { PATH: "" }))),
   );
 
+  it.effect("refuses a launcher whose real path is inside stock ~/.t3 at spawn time", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-local-t3-" }),
+      );
+      // A temp home stands in for the user's; the real ~/.t3 is never touched.
+      const homeDir = path.join(root, "home");
+      const writeExecutable = Effect.fnUntraced(function* (filePath: string) {
+        yield* fileSystem.makeDirectory(path.dirname(filePath), { recursive: true });
+        yield* fileSystem.writeFileString(filePath, "#!/bin/sh\nexit 0\n");
+        yield* fileSystem.chmod(filePath, 0o755);
+      });
+      const stockTarget = path.join(homeDir, ".t3", "bin", "glm-acp-agent");
+      const safeTarget = path.join(root, "opt", "glm-acp-agent");
+      yield* writeExecutable(stockTarget);
+      yield* writeExecutable(safeTarget);
+      const launchers = path.join(root, "launchers");
+      yield* fileSystem.makeDirectory(launchers, { recursive: true });
+      const stockLauncher = path.join(launchers, "glm-acp-agent");
+      const safeLauncher = path.join(launchers, "glm");
+      yield* fileSystem.symlink(stockTarget, stockLauncher);
+      yield* fileSystem.symlink(safeTarget, safeLauncher);
+
+      const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog();
+      const local = (commandPath: string) =>
+        decodeAcpRegistrySettings({ source: "local", commandPath });
+      const withHome = Effect.provideService(HostProcess.HomeDirectory, homeDir);
+      for (const commandPath of [stockLauncher, stockTarget]) {
+        const inspectError = yield* Effect.flip(catalog.inspect(local(commandPath)).pipe(withHome));
+        expect(inspectError.reason).toBe("runner_unavailable");
+        expect(inspectError.detail).toContain("~/.t3");
+        const resolveError = yield* Effect.flip(
+          catalog.resolve(local(commandPath), root).pipe(withHome),
+        );
+        expect(resolveError.reason).toBe("runner_unavailable");
+      }
+      const resolved = yield* catalog.resolve(local(safeLauncher), root).pipe(withHome);
+      expect(resolved.spawn.command).toBe(safeLauncher);
+    }).pipe(Effect.scoped, Effect.provide(layerOffline("linux", { PATH: "" }))),
+  );
+
   it.effect("rejects Windows .cmd/.bat wrappers for local commands", () =>
     Effect.gen(function* () {
       const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog();
@@ -159,6 +202,58 @@ describe("AcpRegistrySupport (local offline)", () => {
           NodePath.layerWin32,
           Layer.succeed(HostProcess.Platform, "win32"),
           Layer.succeed(HostProcess.Environment, {}),
+          Layer.succeed(SpawnExecutableResolution, async (command) => command),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("rejects a Windows launcher whose real path is a .cmd/.bat wrapper", () =>
+    Effect.gen(function* () {
+      const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog();
+      const localSettings = decodeAcpRegistrySettings({
+        source: "local",
+        commandPath: "C:\\tools\\glm.exe",
+      });
+      const inspectError = yield* Effect.flip(catalog.inspect(localSettings));
+      expect(inspectError.detail).toContain("Windows batch wrapper");
+      const resolveError = yield* Effect.flip(catalog.resolve(localSettings, "C:\\work"));
+      expect(resolveError.detail).toContain("Windows batch wrapper");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodePath.layerWin32,
+          Layer.succeed(HostProcess.Platform, "win32"),
+          Layer.succeed(HostProcess.Environment, {}),
+          Layer.succeed(HostProcess.HomeDirectory, "C:\\Users\\me"),
+          Layer.succeed(SpawnExecutableResolution, async (command) => command),
+          Layer.succeed(
+            FileSystem.FileSystem,
+            FileSystem.makeNoop({ realPath: () => Effect.succeed("C:\\tools\\glm.cmd") }),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("reports why the ~/.t3 check refused, not only a stock-home path", () =>
+    Effect.gen(function* () {
+      const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog();
+      const error = yield* Effect.flip(
+        catalog.resolve(
+          decodeAcpRegistrySettings({ source: "local", commandPath: "/opt/glm/glm-acp-agent" }),
+          "/work",
+        ),
+      );
+      expect(error.reason).toBe("runner_unavailable");
+      expect(error.detail).toContain("cannot determine home directory");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          Layer.succeed(HostProcess.Platform, "linux"),
+          Layer.succeed(HostProcess.Environment, {}),
+          Layer.succeed(HostProcess.HomeDirectory, ""),
           Layer.succeed(SpawnExecutableResolution, async (command) => command),
         ),
       ),

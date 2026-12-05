@@ -158,7 +158,7 @@ const make = Effect.gen(function* () {
   const taskResults = makeTaskResults(threadManagement, access);
   const taskStatus = makeTaskStatus({ threadManagement, activity }, access, taskResults);
   const delegation = makeDelegation(
-    { outbox, threadManagement, threadLaunch, gitDriver },
+    { outbox, threadManagement, threadLaunch, gitDriver, providerAdapters },
     access,
     targets,
     taskResults,

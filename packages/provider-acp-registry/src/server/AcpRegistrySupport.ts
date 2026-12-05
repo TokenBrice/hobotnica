@@ -1,10 +1,13 @@
 import { AcpRegistryOperationError, AcpRegistryOperationErrorReason } from "@hobotnica/contracts";
 import type { AcpRegistrySettings } from "../settings.ts";
+import { assertNotStockT3Home, type StockT3HomeForbiddenError } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { SpawnExecutableResolution } from "@hobotnica/shared/shell";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -81,16 +84,31 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(
       return yield* Effect.promise(async () => executableResolver(command, platform, environment));
     });
 
-    const validateLocalExecutable = (command: string) =>
-      platform === "win32" && /\.(?:cmd|bat)$/iu.test(command)
-        ? Effect.fail(
-            new AcpRegistryError({
-              reason: "runner_unavailable",
-              detail:
-                "Local ACP commands launch without a shell. For a Windows batch wrapper, configure the underlying executable (for example node.exe) and pass the script path as an argument.",
-            }),
-          )
-        : Effect.void;
+    // Optional so path-only callers (Windows wrapper checks) need no filesystem.
+    const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const refuseStockHome = Effect.mapError(
+      (error: StockT3HomeForbiddenError) =>
+        new AcpRegistryError({ reason: "runner_unavailable", detail: error.message }),
+    );
+    const isWindowsBatchWrapper = (command: string) =>
+      platform === "win32" && /\.(?:cmd|bat)$/iu.test(command);
+    const batchWrapperError = new AcpRegistryError({
+      reason: "runner_unavailable",
+      detail:
+        "Local ACP commands launch without a shell. For a Windows batch wrapper, configure the underlying executable (for example node.exe) and pass the script path as an argument.",
+    });
+
+    // Checked right before every spawn: a launcher outside ~/.t3 may still link into it,
+    // and a Windows launcher may still link to a batch wrapper.
+    const validateLocalExecutable = Effect.fnUntraced(function* (command: string) {
+      if (isWindowsBatchWrapper(command)) return yield* batchWrapperError;
+      yield* assertNotStockT3Home(command).pipe(refuseStockHome);
+      if (Option.isNone(fileSystem)) return;
+      const realPath = yield* fileSystem.value.realPath(command).pipe(Effect.option);
+      if (Option.isNone(realPath) || realPath.value === command) return;
+      if (isWindowsBatchWrapper(realPath.value)) return yield* batchWrapperError;
+      yield* assertNotStockT3Home(realPath.value).pipe(refuseStockHome);
+    });
 
     const inspect: AcpRegistryCatalog["Service"]["inspect"] = Effect.fn(
       "AcpRegistryCatalog.inspect",

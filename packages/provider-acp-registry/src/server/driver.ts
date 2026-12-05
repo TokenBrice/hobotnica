@@ -61,9 +61,11 @@ import {
   withGlmFlavorSnapshot,
 } from "./glmFlavor.ts";
 import {
+  type AcpRegistryLearnedModelOptions,
   acpRegistryCurrentModelOptions,
   acpRegistryModelsToDiscover,
   makeAcpRegistryLearnedModelOptionsStore,
+  mergePreservingOptionDefaults,
   withAcpRegistryLearnedModelOptions,
 } from "./learnedModelOptions.ts";
 
@@ -103,16 +105,29 @@ export function updateAcpRegistryEnrichmentCache(input: {
   readonly configuration: AcpRegistryLiveConfiguration;
   readonly customModels: ReadonlyArray<CustomModelSetting>;
   readonly now: number;
+  /** Per-model defaults the probe snapshot lacks, so a live level never stands in for them. */
+  readonly learned?: AcpRegistryLearnedModelOptions;
   /** Reapplies flavor-owned snapshot rules (GLM's runtime modes and hidden mode options). */
   readonly transformProvider?: (provider: ServerProvider) => ServerProvider;
 }): AcpRegistryEnrichmentCache {
-  const { cache, configuration, customModels, now, transformProvider = (p) => p } = input;
+  const {
+    cache,
+    configuration,
+    customModels,
+    now,
+    learned = new Map(),
+    transformProvider = (p) => p,
+  } = input;
   if (cache.entry === null) {
     // Only a live catalog update advances the epoch; options-only updates must not discard an in-flight probe.
     return configuration.models.length > 0 ? { ...cache, generation: cache.generation + 1 } : cache;
   }
   const provider = transformProvider(
-    applyAcpRegistryLiveConfiguration(cache.entry.provider, configuration, customModels),
+    applyAcpRegistryLiveConfiguration(
+      withAcpRegistryLearnedModelOptions(cache.entry.provider, learned),
+      configuration,
+      customModels,
+    ),
   );
   if (Equal.equals(provider, cache.entry.provider)) return cache;
   const catalogChanged = !Equal.equals(
@@ -345,12 +360,33 @@ export function applyAcpRegistryLiveConfiguration(
     models:
       !useLiveCatalog && configuration.configOptions.length === 0
         ? withAcpRegistryDefaultModel(provider.models, selectedProbedModelId)
-        : modelsFromDiscovery(
-            discovery,
-            customModels,
-            previousModels.filter((model) => !model.isCustom),
+        : withPreservedOptionDefaults(
+            modelsFromDiscovery(
+              discovery,
+              customModels,
+              previousModels.filter((model) => !model.isCustom),
+            ),
+            previousModels,
           ),
   };
+}
+
+/** A live session's active option values are its own; the snapshot keeps each model's defaults. */
+function withPreservedOptionDefaults(
+  models: ReadonlyArray<ServerProviderModel>,
+  previousModels: ReadonlyArray<ServerProviderModel>,
+): ReadonlyArray<ServerProviderModel> {
+  return models.map((model) => {
+    const incoming = model.capabilities?.optionDescriptors;
+    const base = previousModels.find(
+      (previous) => previous.slug === model.slug && previous.isCustom === model.isCustom,
+    )?.capabilities?.optionDescriptors;
+    if (incoming === undefined || base === undefined) return model;
+    const optionDescriptors = mergePreservingOptionDefaults(base, incoming);
+    return optionDescriptors === incoming
+      ? model
+      : { ...model, capabilities: createModelCapabilities({ optionDescriptors }) };
+  });
 }
 
 function withAcpRegistryDefaultModel(
@@ -776,7 +812,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       return acpRegistryModelsToDiscover({
         provider,
         settings: settings.value,
-        learned: yield* learnedModelOptions.get,
+        discovered: yield* learnedModelOptions.getDiscovered,
       });
     });
     const enrichProvider = Effect.fn("AcpRegistryDriver.enrichProvider")(function* (
@@ -1050,12 +1086,14 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                       }
                     }
                     const now = yield* Clock.currentTimeMillis;
+                    const learned = yield* learnedModelOptions.get;
                     yield* Ref.update(enrichmentCache, (cache) =>
                       updateAcpRegistryEnrichmentCache({
                         cache,
                         configuration,
                         customModels: effectiveConfig.customModels,
                         now,
+                        learned,
                         transformProvider: withFlavorSnapshot,
                       }),
                     );

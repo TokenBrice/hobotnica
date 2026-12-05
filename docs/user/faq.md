@@ -4,7 +4,7 @@
 
 No. A harness turns an LLM into an agent (tools, execution loop, and results)—like Claude Code's Agent SDK, Codex App Server, or Google Antigravity's ACP runtime. Hobotnica drives those harnesses through one local cockpit and orchestration server; it requires at least one installed, authenticated provider.
 
-Supported providers: **Claude Code**, **Codex**, **Google Antigravity**, and any [ACP agent](./providers-acp.md) (including GLM / Z.AI via ACP). See [Provider setup](./install.md#providers).
+Supported providers: **Claude Code**, **Codex**, **Google Antigravity**, **Grok Build**, **DeepSeek**, and any local [ACP-compatible agent](./providers-acp.md), such as `glm-acp-agent` for GLM / Z.AI with `Z_AI_API_KEY`. See [Provider setup](./install.md#providers).
 
 ## Can I use Hobotnica with my existing Claude Code or Codex subscription?
 
