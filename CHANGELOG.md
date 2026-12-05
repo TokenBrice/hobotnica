@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-05
+
+> Upgrading from `v0.3.3`: zero SQLite migrations (`001` to `016` unchanged) and no new `OrchestrationV2ProviderFailureClass` literals, so rolling back to `v0.3.3` stays safe. Existing `glm-acp` instances preserve `enabled` state and native session history; any plaintext `Z_AI_API_KEY` or `ZAI_API_KEY` entries in `settings.json` are migrated into `ServerSecretStore` on startup, and `maxConcurrentDelegatedSessions` defaults to `3` for GLM unless configured otherwise in **Settings -> Providers & Auth -> GLM (Z.AI)**.
+
+### Added
+
+- **First-party GLM (Z.AI) ACP flavor and Settings card:** Adds a dedicated `GlmConfigControls` card in **Settings -> Providers & Auth** (including secondary GLM instances under **Additional Providers**) with secret-backed `Z_AI_API_KEY` input (and legacy `ZAI_API_KEY` bridging), **Endpoint** presets (**GLM Coding Plan**, **Z.AI Balance API**, or **Custom HTTPS URL** written to `ACP_GLM_BASE_URL`), **Max output tokens** (`ACP_GLM_MAX_TOKENS`), **Max turns per prompt** (`ACP_GLM_MAX_TURNS`), and per-instance **Max concurrent subagents** (`maxConcurrentDelegatedSessions`, `1-64`, defaulting to `3` for GLM and preserving `12` for non-GLM registry agents).
+- **GLM HTTP MCP transport with stdio fallback:** Enables `mcpOverHttp: true` for GLM (eliminating per-seat `acp-mcp-bridge` stdio subprocesses and `Z_AI_API_KEY` inheritance by stdio MCP children) with automatic per-session fallback to stdio MCP across start, replacement, restart, `session/load`, `session/resume`, and `session/fork`, backed by truthful negotiated transport tracking in `acpPromptParts` and a 45-second blocking HTTP MCP verification test.
+- **Per-instance GLM 429 cooldown, connection-loss recovery, and 15-minute watchdog:** Surfaces and redacts Z.AI error details instead of generic JSON-RPC `"Internal error"`, maps Z.AI codes (`1308`/`1310`/`1113` quota/balance limits, `1302`/`1303` transient concurrency 429s, `1261` context overflow, `5xx`/stream idle timeouts) with validated timezone-aware `resetAt` extraction, pauses subsequent GLM prompts with `3s -> 8s -> 18s -> 30s` backoff plus burst deduplication and 500 ms release staggering, detects dropped connections across closed or split assistant segments (`connection_lost`), suggests `ACP_GLM_MAX_TOKENS`/`thought_level` adjustments on `max_tokens`, and adds a 15-minute GLM prompt inactivity watchdog.
+
+### Fixed
+
+- **GLM permission-mode ownership, secret migration, and stderr redaction:** Pins GLM sessions to native `"default"` mode on fresh start, session resume (including sessions previously saved in `bypass_permissions`), and live mode drift; hides GLM's native **Mode** selector and omits unsupported **Auto** mode; migrates `kind: "environment"` `Z_AI_API_KEY`/`ZAI_API_KEY` secrets at startup and save; and hardens opt-in stderr line logging with structured + literal redaction and safe >64 KiB line discarding.
+- **Ephemeral probe/text-generation isolation and `learnedModelOptions` defaults:** Isolates GLM discovery probes and hidden `textGeneration` runs in scoped temporary `ACP_GLM_SESSION_DIR` directories, hardens `textGeneration` model/option validation and `stopReason: "error"` diagnostics, preserves discovered `thought_level` defaults across live updates, restarts, and cached refreshes (bumping the learned-options cache format to `v2`), and fixes `thought_level` and `acpRegistry` provider identity across Cockpit views.
+- **GLM auto-seeding safety, spawn-time `~/.t3` checks, review-wave warnings, and ACP docs:** Protects foreign drivers and non-GLM executables from `seedLocalGlmInstance` collisions, records a non-symlink-following `glm-acp-seeded.json` marker so deleted `glm-acp` instances stay deleted across restarts and Refresh All, validates executables and real paths against `~/.t3` and Windows `.cmd`/`.bat` targets at spawn and post-login verification, bases review-wave shared-checkout warnings on effective `resolvedWorkspaceAccess`, and removes stale online ACP Registry download claims from user docs.
+
 ## [0.3.3] - 2026-12-05
 
 > Upgrading from `v0.3.2`: zero SQLite migrations (`001` to `016` unchanged). The new watch and check fields (`passedCheckIds`, `failedCheckIds`, `completionOwed`, `observationId`, `synthetic`) are optional and backward-compatible with persisted watches and replay history.
@@ -411,7 +427,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/TokenBrice/hobotnica/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/TokenBrice/hobotnica/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/TokenBrice/hobotnica/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/TokenBrice/hobotnica/compare/v0.3.0...v0.3.1
