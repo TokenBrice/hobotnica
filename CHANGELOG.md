@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-05
+
+> Upgrading from `v0.3.2`: zero SQLite migrations (`001` to `016` unchanged). The new watch and check fields (`passedCheckIds`, `failedCheckIds`, `completionOwed`, `observationId`, `synthetic`) are optional and backward-compatible with persisted watches and replay history.
+
+### Fixed
+
+- **Same-head PR watch rerun detection and fan-in gate wakes:** Detects same-head CI reruns (such as `gh pr ready`, `pull_request_update({ ready: true | updateBranch: true | state: "open" })`, `ci_rerun`, `gh run rerun`, and in-place workflow reruns) even when a fast fan-in required check (such as `PR gate`) completes between poll sweeps, whether the PR is continuously watched or unwatched and re-watched.
+- **GitHub check identity, active-suite masking, and >1,000-check rollup handling:** Queries GraphQL node `id` on both `CheckRun` and `StatusContext` (`observationId`), `checkSuite.status`, and `statusCheckRollup.state`; fixes Actions `checkRunId` extraction (so `ci_logs` queries job annotations instead of workflow run IDs); masks superseded passing required checks during active newer runs while keeping cross-workflow `Workflow / name` disambiguation and 3-run failure precedence intact; marks REST unfinished-workflow rows `synthetic: true` so they do not defeat DAG-gap detection or prematurely trigger `no-checks`; and resolves truncated >1,000-context check lists using GitHub's complete rollup state without infinite pending loops or missed out-of-window failures.
+- **Re-watch completion obligation and scoped check reopening:** Preserves prior `endedWatch` history (`failedChecks`, `passedCheckIds`, `failedCheckIds`, `approvalAnnounced`, `checksAwaitedSince`) when re-watching a PR while recording `completionOwed` when the host reports pending checks; scopes `thread.pull-request-watch.checks-reopen` to the targeted pull request in `ci_rerun` and `pull_request_update` (reading the live post-action thread shell with normalized keys); and extends shell command detection to cover `gh pr ready` (with full Go `pflag` `--undo` handling), `gh pr update-branch`, `gh pr reopen`, and `gh run rerun`.
+
 ## [0.3.2] - 2026-12-04
 
 > Upgrading from `v0.3.1`: zero SQLite migrations (`001` to `016` unchanged). Existing `waylandPresence` setups keep publishing `$XDG_RUNTIME_DIR/hobotnica/status.json` for Waybar and desktop-shell badges, while desktop `notify-send` alerts now default to `off`. Choose `Needs you` or `All` under **Settings -> General -> Integrations -> Desktop notifications** if you want pop-up alerts.
@@ -401,7 +411,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/TokenBrice/hobotnica/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/TokenBrice/hobotnica/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/TokenBrice/hobotnica/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/TokenBrice/hobotnica/compare/v0.2.9...v0.3.0
