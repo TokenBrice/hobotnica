@@ -47,9 +47,9 @@
     "sync:repos": "node scripts/sync-reference-repos.ts"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.73.4",
+    "@effect/tsgo": "0.74.1",
     "@types/node": "catalog:",
-    "knip": "6.48.0",
+    "knip": "6.50.0",
     "vite-plus": "catalog:"
   },
   "engines": {
