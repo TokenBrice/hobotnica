@@ -53,6 +53,7 @@ import {
   antigravityServesHobotnica,
   antigravitySessionMode,
   antigravityThinkingConfig,
+  isAntigravityGoogleModel,
   makeAntigravityAcpRuntime,
   OPEN_MODEL_ACCESS_RELEASE,
   type AntigravityAcpRuntimeInput,
@@ -520,8 +521,16 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       // Thinking levels differ per model and are reported only for the selected one.
       const configOptions = started.sessionSetupResult.configOptions ?? [];
       const current = configOptions.find((option) => option.id === "model")?.currentValue;
-      if (antigravityThinkingConfig(configOptions) !== undefined && typeof current === "string") {
-        for (const model of [...antigravityModelOptions(configOptions), { value: current }]) {
+      if (
+        typeof current === "string" &&
+        (antigravityThinkingConfig(configOptions) !== undefined ||
+          !isAntigravityGoogleModel(current))
+      ) {
+        const modelsToProbe = [
+          ...antigravityModelOptions(configOptions),
+          ...(isAntigravityGoogleModel(current) ? [{ value: current }] : []),
+        ];
+        for (const model of modelsToProbe) {
           yield* runtime.setModel(model.value).pipe(Effect.ignore);
         }
       }

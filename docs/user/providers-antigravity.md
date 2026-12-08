@@ -15,7 +15,7 @@ Hobotnica runs Google's official Antigravity ACP agent (`AntigravityDriver`) on 
 
 ## Models, planning, and goals
 
-- Models (including Claude and GPT when included in your plan) and thinking levels come from your Antigravity account.
+- Google Gemini models and thinking levels come from your Antigravity account (third-party models are omitted so they run through their native providers).
 - Use `/plan` for planning, `/compact` to summarize (if supported by your runtime), or `/clear` for a fresh session.
 - **Native goals**: Send `/goal <objective>` when supported by your runtime. Use `/stop` (or the stop button) to interrupt, then tell Antigravity to stop pursuing it before starting new work.
 - **Subagents**: Batched provider-native subagent activity appears read-only in the **Fleet Rail** (`Alt+3`).

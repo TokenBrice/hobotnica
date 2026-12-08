@@ -1825,6 +1825,34 @@ it.layer(
           assert.deepStrictEqual(afterFailure.models, []);
         }
       });
+
+      it("drops stale non-Google models when retaining Antigravity inventory across passive checks", () => {
+        const previousWithThirdParty = {
+          ...previousProvider,
+          models: [
+            ...previousProvider.models,
+            {
+              slug: "opus-5.5",
+              name: "Claude Opus 5.5",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+        } satisfies ServerProvider;
+        const passiveCheck = {
+          ...previousProvider,
+          status: "warning",
+          auth: { status: "unknown" },
+          checkedAt: "2026-09-02T00:01:00.000Z",
+          models: [],
+        } satisfies ServerProvider;
+
+        const merged = ProviderRegistry.mergeProviderSnapshot(previousWithThirdParty, passiveCheck);
+        assert.deepStrictEqual(
+          merged.models.map((model) => model.slug),
+          ["gemini-3.1-pro-high", "gemini-3-flash"],
+        );
+      });
     });
 
     describe("Antigravity saved account", () => {

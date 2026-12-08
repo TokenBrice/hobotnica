@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   defaultInstanceIdForDriver,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -207,5 +208,49 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       }),
       fallbackCodex,
     );
+  });
+
+  it("drops cached non-Google models when hydrating Antigravity and keeps a Google default", () => {
+    const antigravityDriver = ProviderDriverKind.make("antigravity");
+    const cachedAntigravity = makeProvider(antigravityDriver, {
+      models: [
+        {
+          slug: "opus-5.5",
+          name: "Claude Opus 5.5",
+          isCustom: false,
+          isDefault: true,
+          aliases: [ANTIGRAVITY_DEFAULT_MODEL],
+          capabilities: emptyCapabilities,
+        },
+        {
+          slug: "gpt-oss-120b-medium",
+          name: "GPT-OSS 120B (Medium)",
+          isCustom: false,
+          capabilities: emptyCapabilities,
+        },
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          capabilities: emptyCapabilities,
+        },
+      ],
+    });
+    const fallbackAntigravity = makeProvider(antigravityDriver, {
+      status: "warning",
+      auth: { status: "unknown" },
+      models: [],
+    });
+
+    const hydrated = hydrateCachedProvider({
+      cachedProvider: cachedAntigravity,
+      fallbackProvider: fallbackAntigravity,
+    });
+    assert.deepStrictEqual(
+      hydrated.models.map((model) => model.slug),
+      ["gemini-4-neon"],
+    );
+    assert.strictEqual(hydrated.models[0]?.isDefault, true);
+    assert.deepStrictEqual(hydrated.models[0]?.aliases, [ANTIGRAVITY_DEFAULT_MODEL]);
   });
 });

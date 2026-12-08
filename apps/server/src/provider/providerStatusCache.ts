@@ -1,4 +1,6 @@
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
+  ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
   ServerProvider as ServerProviderSchema,
@@ -10,6 +12,9 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
+import { isAntigravityGoogleModel } from "./acp/AntigravityAcpSupport.ts";
+
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
 
 const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
@@ -74,9 +79,28 @@ export const hydrateCachedProvider = (input: {
   }
 
   const { message: _fallbackMessage, ...fallbackWithoutMessage } = input.fallbackProvider;
+  const cachedModels =
+    input.fallbackProvider.driver === ANTIGRAVITY_DRIVER
+      ? input.cachedProvider.models.filter((model) => isAntigravityGoogleModel(model.slug))
+      : input.cachedProvider.models;
+  const mergedModels = mergeProviderModels(input.fallbackProvider.models, cachedModels);
+  const models =
+    input.fallbackProvider.driver === ANTIGRAVITY_DRIVER &&
+    mergedModels.length > 0 &&
+    !mergedModels.some((model) => model.isDefault === true)
+      ? mergedModels.map((model, index) =>
+          index === 0
+            ? {
+                ...model,
+                isDefault: true,
+                aliases: [...new Set([...(model.aliases ?? []), ANTIGRAVITY_DEFAULT_MODEL])],
+              }
+            : model,
+        )
+      : mergedModels;
   const hydratedProvider: ServerProvider = {
     ...fallbackWithoutMessage,
-    models: mergeProviderModels(input.fallbackProvider.models, input.cachedProvider.models),
+    models,
     installed: input.cachedProvider.installed,
     version: input.cachedProvider.version,
     status: input.cachedProvider.status,

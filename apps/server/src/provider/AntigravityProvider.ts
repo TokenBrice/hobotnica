@@ -38,7 +38,10 @@ import {
   type ServerProviderDraft,
 } from "@hobotnica/provider-core/server/snapshotProbe";
 
-import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
+import {
+  antigravityThinkingConfig,
+  isAntigravityGoogleModel,
+} from "./acp/AntigravityAcpSupport.ts";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
@@ -83,11 +86,30 @@ function mergeLiveThinkingConfig(
     : next;
 }
 
-function sessionModelSlug(setup: SessionSetupResult): string | undefined {
+function sessionModelEntries(setup: SessionSetupResult) {
   const config = setup.configOptions?.find(
     (option) => option.id === "model" || option.category === "model",
   );
-  return config?.type === "select" ? config.currentValue : setup.models?.currentModelId;
+  const currentValue =
+    config?.type === "select" ? config.currentValue : setup.models?.currentModelId;
+  const rawEntries =
+    config?.type === "select"
+      ? config.options.flatMap((entry) => ("value" in entry ? [entry] : entry.options))
+      : config === undefined
+        ? (setup.models?.availableModels.map((model) => ({
+            value: model.modelId,
+            name: model.name,
+          })) ?? [])
+        : [];
+  const entries = rawEntries.filter((entry) => isAntigravityGoogleModel(entry.value));
+  return { currentValue, entries };
+}
+
+function sessionModelSlug(setup: SessionSetupResult): string | undefined {
+  const { currentValue, entries } = sessionModelEntries(setup);
+  return currentValue !== undefined && entries.some((entry) => entry.value === currentValue)
+    ? currentValue
+    : entries[0]?.value;
 }
 
 export function buildAntigravityModelsFromSession(
@@ -98,28 +120,18 @@ export function buildAntigravityModelsFromSession(
     readonly authoritative?: boolean;
   },
 ): ReadonlyArray<ServerProviderModel> {
-  const config = setup.configOptions?.find(
-    (option) => option.id === "model" || option.category === "model",
-  );
-  const currentValue =
-    config?.type === "select" ? config.currentValue : setup.models?.currentModelId;
-  const entries =
-    config?.type === "select"
-      ? config.options.flatMap((entry) => ("value" in entry ? [entry] : entry.options))
-      : config === undefined
-        ? (setup.models?.availableModels.map((model) => ({
-            value: model.modelId,
-            name: model.name,
-          })) ?? [])
-        : [];
+  const { currentValue, entries } = sessionModelEntries(setup);
   const authoritative = options?.authoritative ?? true;
+  const hasEntry = (slug: string | undefined) =>
+    slug !== undefined && entries.some((entry) => entry.value === slug);
+  const fallbackDefault = hasEntry(currentValue) ? currentValue : entries[0]?.value;
   const defaultModel =
     options?.defaultModel !== undefined
-      ? entries.some((entry) => entry.value === options.defaultModel)
+      ? hasEntry(options.defaultModel)
         ? options.defaultModel
-        : currentValue
+        : fallbackDefault
       : authoritative
-        ? currentValue
+        ? fallbackDefault
         : undefined;
   const currentThinking = antigravityThinkingConfig(setup.configOptions);
   const seen = new Set<string>();
@@ -286,7 +298,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const model = configOptions?.find(
       (option) => option.id === "model" || option.category === "model",
     );
-    if (model?.type !== "select" || !model.currentValue) return;
+    if (
+      model?.type !== "select" ||
+      !model.currentValue ||
+      !isAntigravityGoogleModel(model.currentValue)
+    ) {
+      return;
+    }
     const next = antigravityThinkingConfig(configOptions) ?? null;
     if (authoritative) {
       thinkingLevels.set(model.currentValue, next);

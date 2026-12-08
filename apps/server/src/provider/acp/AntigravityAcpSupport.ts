@@ -254,12 +254,27 @@ export function antigravityRuntimeModeForSessionMode(modeId: string): RuntimeMod
   }
 }
 
-export function antigravityModelOptions(
+const GOOGLE_ANTIGRAVITY_MODEL = /^(?:(?:google|models)\/)?(?:gemini|gemma)(?:[-._]|$)/i;
+
+/** Hobotnica restricts Antigravity to Google models so third-party models run on their native providers. */
+export function isAntigravityGoogleModel(slug: string): boolean {
+  return GOOGLE_ANTIGRAVITY_MODEL.test(slug.trim());
+}
+
+function rawAntigravityModelOptions(
   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
 ) {
   const model = configOptions.find((option) => option.id === "model");
   if (model?.type !== "select") return [];
   return model.options.flatMap((entry) => ("value" in entry ? [entry] : entry.options));
+}
+
+export function antigravityModelOptions(
+  configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+) {
+  return rawAntigravityModelOptions(configOptions).filter((option) =>
+    isAntigravityGoogleModel(option.value),
+  );
 }
 
 /** Runtime 1.4 reports thinking as its own option; 1.3 encoded it in the model ID. */
@@ -279,13 +294,18 @@ export function antigravitySubagentModelCatalog(
   models: ReadonlyArray<Pick<ServerProviderModel, "slug" | "capabilities">>,
 ): AntigravityModelCatalog {
   const modelConfig = configOptions.find((option) => option.id === "model");
-  const currentModel = modelConfig?.type === "select" ? modelConfig.currentValue : undefined;
+  const currentModel =
+    modelConfig?.type === "select" && isAntigravityGoogleModel(modelConfig.currentValue)
+      ? modelConfig.currentValue
+      : undefined;
   const live = antigravityThinkingConfig(configOptions);
   return {
     modelIds: [
       ...new Set([
         ...antigravityModelOptions(configOptions).map((option) => option.value),
-        ...models.map((model) => model.slug),
+        ...models
+          .filter((model) => isAntigravityGoogleModel(model.slug))
+          .map((model) => model.slug),
       ]),
     ],
     thinkingOption: (model) => {
@@ -333,11 +353,16 @@ function resolveAntigravityModel(input: {
   const current = modelConfig?.type === "select" ? modelConfig.currentValue : undefined;
   if (input.model && input.model !== ANTIGRAVITY_DEFAULT_MODEL) return input.model;
   const options = antigravityModelOptions(input.configOptions);
-  return input.defaultModel &&
+  if (
+    input.defaultModel &&
+    isAntigravityGoogleModel(input.defaultModel) &&
     (options.some((option) => option.value === input.defaultModel) ||
       legacyAntigravityFamily(input.configOptions, input.defaultModel) !== undefined)
-    ? input.defaultModel
-    : current;
+  ) {
+    return input.defaultModel;
+  }
+  if (current !== undefined && isAntigravityGoogleModel(current)) return current;
+  return options[0]?.value;
 }
 
 /** Never replace a saved selection with the default returned by a cold resume. */
@@ -360,11 +385,24 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       defaultModel: input.defaultModel,
     });
     const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
-    if (resolved === undefined || (!explicit && resolved === current)) return current;
+    if (resolved === undefined) {
+      if (current !== undefined && !isAntigravityGoogleModel(current)) {
+        return yield* Effect.fail(
+          input.mapError(
+            EffectAcpErrors.AcpRequestError.invalidParams(
+              `Antigravity model '${current}' is unavailable in Hobotnica because Antigravity only runs Google models. No Google models are available for this account.`,
+            ),
+          ),
+        );
+      }
+      return current;
+    }
+    if (!explicit && resolved === current) return current;
     const options = antigravityModelOptions(configOptions);
-    const legacyFamily = options.some((option) => option.value === resolved)
-      ? undefined
-      : legacyAntigravityFamily(configOptions, resolved);
+    const legacyFamily =
+      !isAntigravityGoogleModel(resolved) || options.some((option) => option.value === resolved)
+        ? undefined
+        : legacyAntigravityFamily(configOptions, resolved);
     if (legacyFamily !== undefined) {
       yield* input.runtime
         .setConfigOption("model", resolved, { allowUnlistedValue: true })
@@ -372,10 +410,15 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       return legacyFamily;
     }
     if (!options.some((option) => option.value === resolved)) {
+      const thirdParty =
+        !isAntigravityGoogleModel(resolved) &&
+        rawAntigravityModelOptions(configOptions).some((option) => option.value === resolved);
       return yield* Effect.fail(
         input.mapError(
           EffectAcpErrors.AcpRequestError.invalidParams(
-            `Antigravity model '${resolved}' is unavailable for this Google account. Select an available model.`,
+            thirdParty
+              ? `Antigravity model '${resolved}' is unavailable in Hobotnica because Antigravity only runs Google models. Run third-party models through their native provider.`
+              : `Antigravity model '${resolved}' is unavailable for this Google account. Select an available model.`,
           ),
         ),
       );

@@ -2178,6 +2178,145 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  it.effect(
+    "suggests the native provider when a model is absent from the inherited provider and rejects hidden models",
+    () =>
+      Effect.gen(function* () {
+        const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+        const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+        const disabledClaudeId = ProviderInstanceId.make("claude-disabled");
+        const antigravity = {
+          ...providerSnapshot({
+            instanceId: antigravityInstanceId,
+            driver: ProviderDriverKind.make("antigravity"),
+          }),
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini 4 Neon",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: "gemini-3.8-flash",
+              name: "Gemini 3.8 Flash",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+        } satisfies ServerProvider;
+        const claude = {
+          ...providerSnapshot({
+            instanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+          }),
+          models: [
+            {
+              slug: "claude-opus-5-5",
+              name: "Claude Opus 5.5",
+              aliases: ["opus", "opus-5.5"],
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+        } satisfies ServerProvider;
+        const disabledClaude = {
+          ...claude,
+          instanceId: disabledClaudeId,
+        } satisfies ServerProvider;
+        const neonScope = makeScope({
+          environmentId: scope.environmentId,
+          requestNamespace: "mcp:providers:neon",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-providers-neon",
+            providerInstanceId: antigravityInstanceId,
+          },
+        });
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: () => {
+              const projection = parentProjection([], {
+                instanceId: antigravityInstanceId,
+                model: "gemini-4-neon",
+              });
+              return Effect.succeed({
+                ...projection,
+                thread: { ...projection.thread, providerInstanceId: antigravityInstanceId },
+                runs: projection.runs.map((run) => ({
+                  ...run,
+                  providerInstanceId: antigravityInstanceId,
+                })),
+              });
+            },
+          }),
+          ServerSettings.layerTest({
+            providerInstances: {
+              [disabledClaudeId]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: {},
+              },
+            },
+            providerModelPreferences: {
+              [antigravityInstanceId]: {
+                hiddenModels: ["gemini-3.8-flash"],
+                modelOrder: [],
+              },
+            },
+            projectSettingsOverrides: {
+              [projectId]: {
+                providerInstances: {
+                  [disabledClaudeId]: { enabled: false },
+                },
+              },
+            },
+          }),
+          providerRegistryLayer([antigravity, claude, disabledClaude]),
+          adapterRegistryLayer([antigravityInstanceId, claudeInstanceId, disabledClaudeId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const inheritedOpus = yield* service
+            .delegateTask(neonScope, {
+              task: "Implement boss wave.",
+              target: { model: "opus-5.5" },
+              mode: "async",
+              clientRequestId: "delegate-opus-without-provider",
+            })
+            .pipe(Effect.flip);
+          assert.equal(inheritedOpus.code, "model_unavailable");
+          assert.include(
+            inheritedOpus.message,
+            'Provider claudeAgent offers it as claude-opus-5-5; pass target.providerInstanceId: "claudeAgent".',
+          );
+          assert.notInclude(inheritedOpus.message, "claude-disabled");
+          assert.notInclude(inheritedOpus.message, "gemini-3.8-flash");
+
+          const hiddenGemini = yield* service
+            .delegateTask(neonScope, {
+              task: "Summarize diff.",
+              target: { providerInstanceId: antigravityInstanceId, model: "gemini-3.8-flash" },
+              mode: "async",
+              clientRequestId: "delegate-hidden-gemini",
+            })
+            .pipe(Effect.flip);
+          assert.equal(hiddenGemini.code, "model_unavailable");
+          assert.include(
+            hiddenGemini.message,
+            "Model gemini-3.8-flash is hidden for provider antigravity.",
+          );
+          assert.include(hiddenGemini.message, "gemini-4-neon");
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
+  );
+
   it.effect("driver-only delegation skips an instance the project turned off", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");

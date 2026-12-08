@@ -254,6 +254,46 @@ describe("Antigravity model catalog", () => {
     ]);
   });
 
+  it("omits third-party models and falls back to a Google default when the session starts on one", () => {
+    const models = buildAntigravityModelsFromSession({
+      configOptions: [
+        {
+          ...modelConfig,
+          currentValue: "opus-5.5",
+          options: [
+            { value: "opus-5.5", name: "Claude Opus 5.5" },
+            { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+            { value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { value: "gemma-3-27b", name: "Gemma 3 27B" },
+            { value: "google/gemini-3.8-flash", name: "Gemini 3.8 Flash" },
+          ],
+        },
+      ],
+    });
+    expect(models.map((model) => model.slug)).toEqual([
+      "gemini-4-neon",
+      "gemma-3-27b",
+      "google/gemini-3.8-flash",
+    ]);
+    expect(models.find((model) => model.isDefault)?.slug).toBe("gemini-4-neon");
+    expect(models.find((model) => model.aliases?.includes(ANTIGRAVITY_DEFAULT_MODEL))?.slug).toBe(
+      "gemini-4-neon",
+    );
+
+    const legacy = buildAntigravityModelsFromSession({
+      models: {
+        currentModelId: "opus-5.5",
+        availableModels: [
+          { modelId: "opus-5.5", name: "Claude Opus 5.5" },
+          { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+        ],
+      },
+    });
+    expect(legacy.map((model) => model.slug)).toEqual(["gemini-4-carbon"]);
+    expect(legacy[0]?.isDefault).toBe(true);
+  });
+
   it("offers each model only the thinking levels it reported when selected", () => {
     const thinking = (currentValue: string) =>
       ({
@@ -275,26 +315,26 @@ describe("Antigravity model catalog", () => {
             currentValue: "gemini",
             options: [
               { value: "gemini", name: "Gemini" },
-              { value: "claude", name: "Claude" },
-              { value: "plain", name: "Plain" },
-              { value: "unseen", name: "Unseen" },
+              { value: "gemini-alt", name: "Gemini Alt" },
+              { value: "gemini-plain", name: "Gemini Plain" },
+              { value: "gemini-unseen", name: "Gemini Unseen" },
             ],
           },
           thinking("high"),
         ],
       },
       new Map([
-        ["claude", thinking("low")],
-        ["plain", null],
+        ["gemini-alt", thinking("low")],
+        ["gemini-plain", null],
       ]),
     );
     const thinkingOf = (slug: string) =>
       models.find((model) => model.slug === slug)?.capabilities?.optionDescriptors?.[0];
 
     expect(thinkingOf("gemini")).toMatchObject({ id: "thinking_level", currentValue: "high" });
-    expect(thinkingOf("claude")).toMatchObject({ id: "thinking_level", currentValue: "low" });
-    expect(thinkingOf("plain")).toBeUndefined();
-    expect(thinkingOf("unseen")).toBeUndefined();
+    expect(thinkingOf("gemini-alt")).toMatchObject({ id: "thinking_level", currentValue: "low" });
+    expect(thinkingOf("gemini-plain")).toBeUndefined();
+    expect(thinkingOf("gemini-unseen")).toBeUndefined();
   });
 
   it("keeps each model's probed thinking levels after a restart observes only the active model", () => {
@@ -310,11 +350,11 @@ describe("Antigravity model catalog", () => {
     const deep = thinking(["low", "medium", "high", "xhigh"]);
     const models = {
       ...modelConfig,
-      currentValue: "neon",
+      currentValue: "gemini-neon",
       options: [
-        { value: "neon", name: "Neon" },
-        { value: "carbon", name: "Carbon" },
-        { value: "fixed", name: "Fixed effort" },
+        { value: "gemini-neon", name: "Neon" },
+        { value: "gemini-carbon", name: "Carbon" },
+        { value: "gemini-fixed", name: "Fixed effort" },
       ],
     } satisfies EffectAcpSchema.SessionConfigOption;
     const setup = { configOptions: [models, deep] };
@@ -336,8 +376,8 @@ describe("Antigravity model catalog", () => {
       models: buildAntigravityModelsFromSession(
         setup,
         new Map([
-          ["carbon", thinking(["low", "medium", "high"])],
-          ["fixed", null],
+          ["gemini-carbon", thinking(["low", "medium", "high"])],
+          ["gemini-fixed", null],
         ]),
       ),
     } satisfies ServerProvider;
@@ -345,7 +385,7 @@ describe("Antigravity model catalog", () => {
     const restarted = {
       ...provider,
       checkedAt: "2026-11-23T01:00:00.000Z",
-      models: buildAntigravityModelsFromSession(setup, new Map([["neon", deep]])),
+      models: buildAntigravityModelsFromSession(setup, new Map([["gemini-neon", deep]])),
     } satisfies ServerProvider;
 
     const merged = mergeProviderSnapshot(probed, restarted);
@@ -355,9 +395,9 @@ describe("Antigravity model catalog", () => {
       return descriptor?.type === "select" ? descriptor.options.map((option) => option.id) : [];
     };
 
-    expect(levelsOf("neon")).toEqual(["low", "medium", "high", "xhigh"]);
-    expect(levelsOf("carbon")).toEqual(["low", "medium", "high"]);
-    expect(levelsOf("fixed")).toEqual([]);
+    expect(levelsOf("gemini-neon")).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(levelsOf("gemini-carbon")).toEqual(["low", "medium", "high"]);
+    expect(levelsOf("gemini-fixed")).toEqual([]);
   });
 });
 
@@ -607,10 +647,10 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           }) satisfies EffectAcpSchema.SessionConfigOption;
         const catalogModels = {
           ...modelConfig,
-          currentValue: "neon",
+          currentValue: "gemini-neon",
           options: [
-            { value: "neon", name: "Neon" },
-            { value: "carbon", name: "Carbon" },
+            { value: "gemini-neon", name: "Neon" },
+            { value: "gemini-carbon", name: "Carbon" },
           ],
         } satisfies EffectAcpSchema.SessionConfigOption;
         yield* harness.provider.onSessionStarted(
@@ -630,7 +670,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         // isDefault nor overwrite cached thinking defaults for that model.
         const switchedToCarbon = {
           ...catalogModels,
-          currentValue: "carbon",
+          currentValue: "gemini-carbon",
         } satisfies EffectAcpSchema.SessionConfigOption;
         yield* harness.provider.onConfigOptionsUpdated([
           switchedToCarbon,
@@ -638,8 +678,8 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         ]);
 
         const snapshot = yield* harness.provider.snapshot.getSnapshot;
-        const neon = snapshot.models.find((model) => model.slug === "neon");
-        const carbon = snapshot.models.find((model) => model.slug === "carbon");
+        const neon = snapshot.models.find((model) => model.slug === "gemini-neon");
+        const carbon = snapshot.models.find((model) => model.slug === "gemini-carbon");
         expect(neon?.isDefault).toBe(true);
         expect(neon?.aliases).toContain(ANTIGRAVITY_DEFAULT_MODEL);
         expect(neon?.capabilities?.optionDescriptors?.[0]).toMatchObject({
@@ -656,7 +696,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           thinking("max", ["low", "medium", "high", "xhigh", "max"]),
         ]);
         const expanded = (yield* harness.provider.snapshot.getSnapshot).models.find(
-          (model) => model.slug === "neon",
+          (model) => model.slug === "gemini-neon",
         )?.capabilities?.optionDescriptors?.[0];
         expect(expanded).toMatchObject({
           id: "thought_level",
@@ -675,7 +715,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           thinking("medium", ["low", "medium"]),
         ]);
         const narrowed = (yield* harness.provider.snapshot.getSnapshot).models.find(
-          (model) => model.slug === "neon",
+          (model) => model.slug === "gemini-neon",
         )?.capabilities?.optionDescriptors?.[0];
         expect(narrowed).toMatchObject({
           id: "thought_level",
@@ -689,9 +729,9 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           { fromCatalogProbe: true },
         );
         const probed = yield* harness.provider.snapshot.getSnapshot;
-        expect(probed.models.find((model) => model.slug === "neon")?.isDefault).toBe(true);
+        expect(probed.models.find((model) => model.slug === "gemini-neon")?.isDefault).toBe(true);
         expect(
-          probed.models.find((model) => model.slug === "carbon")?.capabilities
+          probed.models.find((model) => model.slug === "gemini-carbon")?.capabilities
             ?.optionDescriptors?.[0],
         ).toMatchObject({ id: "thought_level", currentValue: "medium" });
 
@@ -714,8 +754,8 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           probed,
           yield* restarted.provider.snapshot.getSnapshot,
         );
-        const mergedNeon = merged.models.find((model) => model.slug === "neon");
-        const mergedCarbon = merged.models.find((model) => model.slug === "carbon");
+        const mergedNeon = merged.models.find((model) => model.slug === "gemini-neon");
+        const mergedCarbon = merged.models.find((model) => model.slug === "gemini-carbon");
         expect(mergedNeon?.isDefault).toBe(true);
         expect(mergedNeon?.aliases).toContain(ANTIGRAVITY_DEFAULT_MODEL);
         expect(mergedNeon?.capabilities?.optionDescriptors?.[0]).toMatchObject({
@@ -744,14 +784,14 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           merged,
           yield* restarted.provider.snapshot.getSnapshot,
         );
-        expect(updatedAfterFresh.models.find((model) => model.slug === "neon")?.isDefault).toBe(
-          undefined,
-        );
-        expect(updatedAfterFresh.models.find((model) => model.slug === "carbon")?.isDefault).toBe(
-          true,
-        );
         expect(
-          updatedAfterFresh.models.find((model) => model.slug === "carbon")?.aliases,
+          updatedAfterFresh.models.find((model) => model.slug === "gemini-neon")?.isDefault,
+        ).toBe(undefined);
+        expect(
+          updatedAfterFresh.models.find((model) => model.slug === "gemini-carbon")?.isDefault,
+        ).toBe(true);
+        expect(
+          updatedAfterFresh.models.find((model) => model.slug === "gemini-carbon")?.aliases,
         ).toContain(ANTIGRAVITY_DEFAULT_MODEL);
       }),
   );

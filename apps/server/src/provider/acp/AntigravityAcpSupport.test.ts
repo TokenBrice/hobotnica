@@ -20,6 +20,7 @@ import {
   antigravitySessionMeta,
   antigravitySessionMode,
   buildAntigravityPrompt,
+  isAntigravityGoogleModel,
 } from "./AntigravityAcpSupport.ts";
 
 const modelConfig = {
@@ -304,6 +305,100 @@ describe("applyAntigravityAcpModelSelection", () => {
 
       expect(model).toBe("gemini-3.8-flash");
       expect(selections).toEqual(["model=gemini-3.8-flash-low (unlisted)"]);
+    }),
+  );
+
+  it("allows only Google models on Antigravity", () => {
+    for (const slug of [
+      "gemini-4-neon",
+      "gemini-3.8-flash",
+      "gemini-pro-agent",
+      "gemini",
+      "gemma-3-27b",
+      "google/gemini-4-carbon",
+      "models/gemini-3.8-flash",
+    ]) {
+      expect(isAntigravityGoogleModel(slug), slug).toBe(true);
+    }
+    for (const slug of [
+      "opus-5.5",
+      "claude-opus-5-5",
+      "claude-sonnet-4-6",
+      "gpt-oss-120b-medium",
+      "gpt-6-astra",
+      "antigravity-default",
+    ]) {
+      expect(isAntigravityGoogleModel(slug), slug).toBe(false);
+    }
+  });
+
+  it.effect("rejects third-party models even when Antigravity offers or defaults to them", () =>
+    Effect.gen(function* () {
+      const { runtime, selections } = makeModelRuntime([
+        {
+          ...modelConfig,
+          currentValue: "opus-5.5",
+          options: [
+            { value: "opus-5.5", name: "Claude Opus 5.5" },
+            { value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          ],
+        },
+      ]);
+
+      for (const model of ["opus-5.5", "gpt-oss-120b-medium"]) {
+        const error = yield* applyAntigravityAcpModelSelection({
+          runtime,
+          model,
+          mapError: (cause) => cause,
+        }).pipe(Effect.flip);
+        expect(error).toMatchObject({
+          _tag: "AcpRequestError",
+          code: -32602,
+          errorMessage: expect.stringContaining("only runs Google models"),
+        });
+      }
+      expect(selections).toEqual([]);
+    }),
+  );
+
+  it.effect("switches away from a third-party default to a Google model on default selection", () =>
+    Effect.gen(function* () {
+      const { runtime, selections } = makeModelRuntime([
+        {
+          ...modelConfig,
+          currentValue: "opus-5.5",
+          options: [
+            { value: "opus-5.5", name: "Claude Opus 5.5" },
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          ],
+        },
+      ]);
+      const model = yield* applyAntigravityAcpModelSelection({
+        runtime,
+        model: ANTIGRAVITY_DEFAULT_MODEL,
+        mapError: (cause) => cause,
+      });
+      expect(model).toBe("gemini-4-neon");
+      expect(selections).toEqual(["gemini-4-neon"]);
+
+      const { runtime: noGoogle } = makeModelRuntime([
+        {
+          ...modelConfig,
+          currentValue: "opus-5.5",
+          options: [{ value: "opus-5.5", name: "Claude Opus 5.5" }],
+        },
+      ]);
+      const error = yield* applyAntigravityAcpModelSelection({
+        runtime: noGoogle,
+        model: ANTIGRAVITY_DEFAULT_MODEL,
+        mapError: (cause) => cause,
+      }).pipe(Effect.flip);
+      expect(error).toMatchObject({
+        _tag: "AcpRequestError",
+        code: -32602,
+        errorMessage: expect.stringContaining("No Google models are available"),
+      });
     }),
   );
 });

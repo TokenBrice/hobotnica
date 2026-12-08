@@ -23,6 +23,7 @@ const requestLogPath = process.env.T3_ACP_REQUEST_LOG_PATH;
 const supportsSystemPromptAppend = process.env.T3_ACP_SYSTEM_PROMPT_APPEND === "1";
 const antigravityProfile = process.env.T3_ACP_ANTIGRAVITY === "1";
 const antigravityThoughtLevel = process.env.T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL === "1";
+const antigravityThirdPartyDefault = process.env.T3_ACP_ANTIGRAVITY_THIRD_PARTY_DEFAULT === "1";
 const antigravityResumeThoughtLevel = process.env.T3_ACP_RESUME_THOUGHT_LEVEL;
 // GitHub Copilot CLI advertises URL-shaped session mode ids.
 const copilotModesProfile = process.env.T3_ACP_COPILOT_MODES === "1";
@@ -173,7 +174,11 @@ let currentModeId = antigravityProfile
   : copilotModesProfile
     ? copilotModeId("agent")
     : "ask";
-let currentModelId = antigravityProfile ? "gemini-test-low" : "default";
+let currentModelId = antigravityProfile
+  ? antigravityThirdPartyDefault
+    ? "opus-5.5"
+    : "gemini-test-low"
+  : "default";
 let currentAntigravityThoughtLevel = "high";
 let parameterizedModelPicker = false;
 let currentReasoning = "medium";
@@ -220,7 +225,7 @@ function configOptions(): ReadonlyArray<AcpSchema.SessionConfigOption> {
         currentValue: currentModeId,
         options: availableModes.map((mode) => ({ value: mode.id, name: mode.name })),
       },
-      ...(antigravityThoughtLevel
+      ...(antigravityThoughtLevel && currentModelId !== "opus-5.5"
         ? [
             {
               configId: "thought_level",
@@ -434,6 +439,7 @@ function availableModels(): ReadonlyArray<{
 }
 
 const antigravityModels = [
+  ...(antigravityThirdPartyDefault ? [{ modelId: "opus-5.5", name: "Claude Opus 5.5" }] : []),
   { modelId: "gemini-test-low", name: "Gemini Test Low" },
   { modelId: "gemini-test-high", name: "Gemini Test High" },
 ] satisfies ReadonlyArray<AcpCompat.ModelInfo>;

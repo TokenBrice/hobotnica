@@ -938,4 +938,45 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         yield* h.assertClosed;
       }),
   );
+
+  it.effect.skipIf(windowsHost)(
+    "omits third-party models and probes only Google models even when the session starts on a third-party default",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          environment: [
+            { name: "T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL", value: "1" },
+            { name: "T3_ACP_ANTIGRAVITY_THIRD_PARTY_DEFAULT", value: "1" },
+          ],
+        });
+        yield* h.refresh();
+
+        const refreshed = yield* h.instance.snapshot.getSnapshot;
+        expect(refreshed.models.map((model) => model.slug)).toEqual([
+          "gemini-test-low",
+          "gemini-test-high",
+        ]);
+        expect(refreshed.models.find((model) => model.isDefault)?.slug).toBe("gemini-test-low");
+        const levelOf = (slug: string) => {
+          const option = refreshed.models
+            .find((model) => model.slug === slug)
+            ?.capabilities?.optionDescriptors?.find(
+              (descriptor) => descriptor.id === "thought_level",
+            );
+          return option?.type === "select" ? option.currentValue : undefined;
+        };
+        expect(levelOf("gemini-test-low")).toBe("high");
+        expect(levelOf("gemini-test-high")).toBe("medium");
+
+        const modelSwitches = (yield* h.readRequests)
+          .filter(
+            (request) =>
+              request.method === "session/set_config_option" &&
+              request.params?.configId === "model",
+          )
+          .map((request) => request.params?.value);
+        expect(modelSwitches).toEqual(["gemini-test-low", "gemini-test-high"]);
+        yield* h.assertClosed;
+      }),
+  );
 });

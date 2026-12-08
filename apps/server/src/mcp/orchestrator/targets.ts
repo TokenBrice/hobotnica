@@ -178,10 +178,47 @@ function advertisedModelsHint(models: ReadonlyArray<ServerProviderModel>, reques
   const listed = models
     .toSorted((a, b) => Number(a.isLegacy ?? false) - Number(b.isLegacy ?? false))
     .slice(0, LISTED_MODEL_LIMIT);
+  if (listed.length === 0) return "No visible models are advertised.";
   const omitted = models.length - listed.length;
   return `Advertised models: ${listed.map((model) => model.slug).join(", ")}${
     omitted > 0 ? ` and ${omitted} more; orchestrator_capabilities with search finds them` : ""
   }.`;
+}
+
+interface ProviderModelOffer {
+  readonly provider: ServerProvider;
+  readonly hiddenModels?: ReadonlyArray<string> | undefined;
+}
+
+function isHiddenProviderModel(
+  model: ServerProviderModel,
+  hiddenModels: ReadonlyArray<string> | undefined,
+): boolean {
+  return !model.isCustom && hiddenModels?.includes(model.slug) === true;
+}
+
+function otherProviderModelHint(
+  otherProviders: ReadonlyArray<ProviderModelOffer>,
+  requested: string,
+): string | undefined {
+  const matches = otherProviders.flatMap(({ provider, hiddenModels }) => {
+    const match = advertisedModel(provider, requested);
+    if (match === undefined || isHiddenProviderModel(match, hiddenModels)) return [];
+    return [{ provider, model: match }];
+  });
+  if (matches.length === 0) return undefined;
+  const [only] = matches;
+  if (matches.length === 1 && only !== undefined) {
+    const asSlug = only.model.slug === requested ? "" : ` as ${only.model.slug}`;
+    return `Provider ${only.provider.instanceId} offers it${asSlug}; pass target.providerInstanceId: "${only.provider.instanceId}".`;
+  }
+  const list = matches
+    .slice(0, LISTED_MODEL_LIMIT)
+    .map(({ provider, model }) =>
+      model.slug === requested ? provider.instanceId : `${provider.instanceId} (${model.slug})`,
+    )
+    .join(", ");
+  return `Offered by providers ${list}; pass target.providerInstanceId.`;
 }
 
 /** Option ids and allowed values are all a delegating agent needs; labels are UI copy. */
@@ -215,23 +252,38 @@ function antigravitySuffixedModel(provider: ServerProvider, model: string) {
 const withV = (version: string) => (version.startsWith("v") ? version : `v${version}`);
 
 /** A provider that lists no models accepts any slug. */
-export const requireAdvertisedModel = (provider: ServerProvider, model: string) => {
+export const requireAdvertisedModel = Effect.fn("requireAdvertisedModel")(function* (
+  provider: ServerProvider,
+  model: string,
+  options?: {
+    readonly hiddenModels?: ReadonlyArray<string> | undefined;
+    readonly otherProviders?: ReadonlyArray<ProviderModelOffer> | undefined;
+  },
+) {
   if (provider.models.length === 0 || advertisedModel(provider, model) !== undefined) {
-    return Effect.void;
+    return;
   }
   const updateRequired = provider.updateRequiredModels?.find(
     (candidate) => candidate.slug === model,
   );
   const detectedVersion = provider.installedVersion ?? provider.version;
-  return Effect.fail(
-    failure(
-      "model_unavailable",
-      updateRequired === undefined
-        ? `Model ${model} is not advertised by provider ${provider.instanceId}. ${advertisedModelsHint(provider.models, model)}`
-        : `Model ${model} needs provider ${provider.instanceId} at ${withV(updateRequired.minVersion)} or newer, but the detected CLI is ${detectedVersion === null ? "an unknown version" : withV(detectedVersion)}. Ask the user to update it or point the provider's binary path at a newer install.`,
-    ),
+  const visibleModels =
+    options?.hiddenModels === undefined || options.hiddenModels.length === 0
+      ? provider.models
+      : provider.models.filter(
+          (candidate) => !isHiddenProviderModel(candidate, options.hiddenModels),
+        );
+  const otherHint =
+    updateRequired !== undefined || options?.otherProviders === undefined
+      ? undefined
+      : otherProviderModelHint(options.otherProviders, model);
+  return yield* failure(
+    "model_unavailable",
+    updateRequired === undefined
+      ? `Model ${model} is not advertised by provider ${provider.instanceId}.${otherHint === undefined ? "" : ` ${otherHint}`} ${advertisedModelsHint(visibleModels, model)}`
+      : `Model ${model} needs provider ${provider.instanceId} at ${withV(updateRequired.minVersion)} or newer, but the detected CLI is ${detectedVersion === null ? "an unknown version" : withV(detectedVersion)}. Ask the user to update it or point the provider's binary path at a newer install.`,
   );
-};
+});
 
 function providerConstraints(
   provider: ServerProvider | undefined,
@@ -581,10 +633,45 @@ export const makeTargets = (
         `Provider ${instanceId} has no model available for inheritance.`,
       );
     }
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+    );
+    const hiddenModels = settings.providerModelPreferences?.[provider.instanceId]?.hiddenModels;
+    const otherProviders = input.providers
+      .filter(
+        (candidate) =>
+          candidate.instanceId !== provider.instanceId &&
+          orchestrationCapableInstanceIds.has(candidate.instanceId) &&
+          providerConstraints(candidate, true).length === 0 &&
+          (input.skipProjectEnablementFilter === true ||
+            resolveProjectProviderInstanceEnabled(
+              settings,
+              input.parent.thread.projectId,
+              candidate.instanceId,
+            )),
+      )
+      .map((candidate) => ({
+        provider: candidate,
+        hiddenModels: settings.providerModelPreferences?.[candidate.instanceId]?.hiddenModels,
+      }));
     if (requestedModel !== undefined || input.requireAvailableModel === true) {
-      yield* requireAdvertisedModel(provider, model);
+      yield* requireAdvertisedModel(provider, model, { hiddenModels, otherProviders });
     }
     const advertised = advertisedModel(provider, model);
+    if (
+      requestedModel !== undefined &&
+      advertised !== undefined &&
+      isHiddenProviderModel(advertised, hiddenModels)
+    ) {
+      const visibleModels = provider.models.filter(
+        (candidate) => !isHiddenProviderModel(candidate, hiddenModels),
+      );
+      const otherHint = otherProviderModelHint(otherProviders, requestedModel);
+      return yield* failure(
+        "model_unavailable",
+        `Model ${advertised.slug} is hidden for provider ${provider.instanceId}.${otherHint === undefined ? "" : ` ${otherHint}`} ${advertisedModelsHint(visibleModels, requestedModel)}`,
+      );
+    }
     const descriptors = advertised?.capabilities?.optionDescriptors;
     const requestedOptions = yield* validateModelOptions(provider, model, input.target?.options);
     if (input.skipAgentModeRefusal !== true) {

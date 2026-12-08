@@ -31,6 +31,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
+import { isAntigravityGoogleModel } from "./acp/AntigravityAcpSupport.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
 import { refreshPathFromLoginShell, refreshWindowsPath } from "../os-jank.ts";
@@ -252,11 +253,13 @@ const mergeProviderModels = (
       subProvider.unavailableReason === undefined ? [] : [subProvider.name],
     ),
   );
+  const isAntigravity = provider.driver === ProviderDriverKind.make("antigravity");
   const retainablePreviousModels = previousModels.filter(
     (model) =>
       !model.isCustom &&
       !updateRequiredSlugs.has(model.slug) &&
-      !unavailableSubProviders.has(model.subProvider ?? ""),
+      !unavailableSubProviders.has(model.subProvider ?? "") &&
+      (!isAntigravity || isAntigravityGoogleModel(model.slug)),
   );
 
   if (shouldRetainMissingModels && nextModels.length === 0 && retainablePreviousModels.length > 0) {
