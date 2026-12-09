@@ -1212,3 +1212,155 @@ it.live("refuses a new handoff when handoff.pending exists without an activation
     assert.isTrue(yield* fs.exists(NodePath.join(releases, "handoff.pending")));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.live("falls back to checkout and main-repo node_modules/.bin when vp is missing from PATH", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-vp-fallback-" });
+    const repo = NodePath.join(root, "repo");
+    const worktree = NodePath.join(root, "wt");
+    const emptyPathDir = NodePath.join(root, "empty-bin");
+    const globalVpDir = NodePath.join(root, "global-bin");
+    const gitDir = NodePath.dirname(
+      (yield* spawner.string(ChildProcess.make("which", ["git"]))).trim(),
+    );
+    const app = NodePath.join(repo, "apps/server");
+    const migrations = NodePath.join(app, "src/persistence/Migrations");
+    yield* fs.makeDirectory(migrations, { recursive: true });
+    yield* fs.makeDirectory(emptyPathDir);
+    yield* fs.makeDirectory(globalVpDir);
+    yield* fs.writeFileString(NodePath.join(app, "package.json"), '{"dependencies":{}}');
+    yield* fs.writeFileString(
+      NodePath.join(repo, "pnpm-lock.yaml"),
+      "lockfileVersion: '9.0'\n\nimporters:\n  apps/server: {}\n",
+    );
+    const git = (...args: ReadonlyArray<string>) =>
+      spawner.string(ChildProcess.make("git", args, { cwd: repo }));
+    yield* git("init", "-q");
+    yield* git("config", "user.name", "Release test");
+    yield* git("config", "user.email", "release-test@example.test");
+    yield* fs.writeFileString(NodePath.join(migrations, "005_Original.ts"), "");
+    yield* git("add", ".");
+    yield* git("commit", "-qm", "Initial");
+    yield* git("worktree", "add", "-q", "-b", "wt-branch", worktree);
+
+    const repoVpBin = NodePath.join(repo, "node_modules/.bin");
+    yield* fs.makeDirectory(repoVpBin, { recursive: true });
+    yield* Effect.sync(() => {
+      NodeFS.writeFileSync(NodePath.join(repoVpBin, "vp"), "#!/bin/sh\nexit 0\n", {
+        mode: 0o700,
+      });
+      NodeFS.writeFileSync(NodePath.join(globalVpDir, "vp"), "#!/bin/sh\nexit 0\n", {
+        mode: 0o700,
+      });
+    });
+
+    const runStageWith = (options: {
+      readonly homeName: string;
+      readonly source: string;
+      readonly pathValue: string;
+      readonly installCheckoutVp: boolean;
+    }) =>
+      Effect.gen(function* () {
+        const home = NodePath.join(root, options.homeName);
+        yield* fs.makeDirectory(home);
+        const vpCalls: Array<{
+          readonly args: ReadonlyArray<string>;
+          readonly cwd: string;
+          readonly path: string;
+        }> = [];
+        const intercepted = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command) || command.command !== "vp") {
+            return spawner.spawn(command);
+          }
+          const args = command.args.map(String);
+          const cwd = String(command.options.cwd ?? "");
+          const path = String(command.options.env?.PATH ?? "");
+          vpCalls.push({ args, cwd, path });
+          return Effect.sync(() => {
+            if (
+              options.installCheckoutVp &&
+              args[0] === "i" &&
+              !args.includes("--ignore-workspace")
+            ) {
+              const checkoutVpBin = NodePath.join(cwd, "node_modules/.bin");
+              NodeFS.mkdirSync(checkoutVpBin, { recursive: true });
+              NodeFS.writeFileSync(NodePath.join(checkoutVpBin, "vp"), "#!/bin/sh\nexit 0\n", {
+                mode: 0o700,
+              });
+            }
+            if (args[0] === "run") {
+              writeArtifact(NodePath.join(cwd, "apps/server"), "export {};");
+            }
+            return makeHandle({});
+          });
+        });
+        const env = yield* HostProcess.Environment;
+        yield* stage(options.source).pipe(
+          Effect.provide(ServerConfig.layerTest(home, home)),
+          Effect.provideService(HostProcess.Environment, {
+            ...env,
+            PATH: options.pathValue,
+          }),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, intercepted),
+        );
+        return vpCalls;
+      });
+
+    const basePath = `${emptyPathDir}${NodePath.delimiter}${gitDir}`;
+    const fromRepo = yield* runStageWith({
+      homeName: "home-repo",
+      source: repo,
+      pathValue: basePath,
+      installCheckoutVp: true,
+    });
+    assert.equal(fromRepo.length, 3);
+    assert.equal(fromRepo[0]!.path, `${basePath}${NodePath.delimiter}${repoVpBin}`);
+    const checkoutVpBin = NodePath.join(fromRepo[0]!.cwd, "node_modules/.bin");
+    assert.equal(fromRepo[1]!.path, `${basePath}${NodePath.delimiter}${checkoutVpBin}`);
+    assert.equal(fromRepo[2]!.path, `${basePath}${NodePath.delimiter}${checkoutVpBin}`);
+
+    // Linked worktree has no local node_modules/.bin; it falls back to the main checkout.
+    const fromWorktree = yield* runStageWith({
+      homeName: "home-worktree",
+      source: worktree,
+      pathValue: basePath,
+      installCheckoutVp: false,
+    });
+    assert.equal(fromWorktree.length, 3);
+    for (const call of fromWorktree) {
+      assert.equal(call.path, `${basePath}${NodePath.delimiter}${repoVpBin}`);
+    }
+
+    // When vp is already on PATH, PATH is left untouched.
+    const pathWithGlobalVp = `${globalVpDir}${NodePath.delimiter}${gitDir}`;
+    const withGlobalVp = yield* runStageWith({
+      homeName: "home-global",
+      source: repo,
+      pathValue: pathWithGlobalVp,
+      installCheckoutVp: true,
+    });
+    assert.equal(withGlobalVp.length, 3);
+    for (const call of withGlobalVp) {
+      assert.equal(call.path, pathWithGlobalVp);
+    }
+
+    // A repo node_modules/.bin/vp symlink targeting ~/.t3 is refused.
+    const fakeHome = NodePath.join(root, "fake-home");
+    const stockT3 = NodePath.join(fakeHome, ".t3");
+    yield* fs.makeDirectory(stockT3, { recursive: true });
+    yield* Effect.sync(() => {
+      NodeFS.writeFileSync(NodePath.join(stockT3, "vp"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      NodeFS.unlinkSync(NodePath.join(repoVpBin, "vp"));
+      NodeFS.symlinkSync(NodePath.join(stockT3, "vp"), NodePath.join(repoVpBin, "vp"));
+    });
+    const t3Refusal = yield* runStageWith({
+      homeName: "home-t3",
+      source: repo,
+      pathValue: basePath,
+      installCheckoutVp: false,
+    }).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome), Effect.flip);
+    assert.include(t3Refusal.message, "reserved ~/.t3");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

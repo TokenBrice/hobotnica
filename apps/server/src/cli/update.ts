@@ -228,17 +228,77 @@ const capture = Effect.fn("ReleaseUpdate.capture")(function* (
   return result.trim();
 });
 
+const isExecutableFile = (file: string) => {
+  try {
+    if (!NodeFS.statSync(file).isFile()) return false;
+    NodeFS.accessSync(file, NodeFS.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const hasExecutableOnPath = (command: string, pathValue: string | undefined) => {
+  if (pathValue === undefined || pathValue.length === 0) return false;
+  for (const entry of pathValue.split(NodePath.delimiter)) {
+    if (entry.length === 0) continue;
+    if (isExecutableFile(NodePath.join(entry, command))) return true;
+  }
+  return false;
+};
+
+// `vp` is often installed only in the checkout's local `node_modules/.bin`, not globally on PATH.
+const vpFallbackEnv = (
+  env: NodeJS.ProcessEnv,
+  roots: ReadonlyArray<string>,
+  homeDir: string,
+): Readonly<Record<string, string>> | undefined => {
+  if (hasExecutableOnPath("vp", env.PATH)) return undefined;
+  const seen = new Set<string>();
+  for (const root of roots) {
+    const binDir = NodePath.join(root, "node_modules", ".bin");
+    if (seen.has(binDir)) continue;
+    seen.add(binDir);
+    const candidate = NodePath.join(binDir, "vp");
+    assertNotStockT3HomeSync(binDir, { homeDir });
+    assertNotStockT3HomeSync(candidate, { homeDir });
+    if (!isExecutableFile(candidate)) continue;
+    return {
+      PATH: env.PATH && env.PATH.length > 0 ? `${env.PATH}${NodePath.delimiter}${binDir}` : binDir,
+    };
+  }
+  return undefined;
+};
+
 const run = Effect.fn("ReleaseUpdate.command")(function* (
   command: string,
   args: ReadonlyArray<string>,
   cwd?: string,
+  envOverrides?: Readonly<Record<string, string | undefined>>,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const env = yield* HostProcess.Environment;
+  const childEnv = envOverrides === undefined ? env : { ...env, ...envOverrides };
   const exit = yield* spawner.exitCode(
-    ChildProcess.make(command, args, { cwd, env, stdout: "inherit", stderr: "inherit" }),
+    ChildProcess.make(command, args, {
+      cwd,
+      env: childEnv,
+      stdout: "inherit",
+      stderr: "inherit",
+    }),
   );
   if (exit !== 0) return yield* failure(`${command} ${args.join(" ")} exited with status ${exit}.`);
+});
+
+const runVp = Effect.fn("ReleaseUpdate.vp")(function* (
+  args: ReadonlyArray<string>,
+  cwd: string,
+  roots: ReadonlyArray<string>,
+) {
+  const env = yield* HostProcess.Environment;
+  const homeDir = yield* HostProcess.HomeDirectory;
+  const overrides = yield* io(() => vpFallbackEnv(env, roots, homeDir));
+  yield* run("vp", args, cwd, overrides);
 });
 
 const serviceUnit = "hobotnica.service";
@@ -358,6 +418,7 @@ export const stageArtifact = Effect.fn("ReleaseUpdate.stageArtifact")(function* 
   metadata: Metadata,
   releaseId = metadata.commitSha,
   publish: (operation: () => void) => Effect.Effect<void, ReleaseUpdateError> = io,
+  vpRoots: ReadonlyArray<string> = [],
 ) {
   const target = yield* io(() => releasePath(dir, releaseId));
   if (yield* io(() => NodeFS.existsSync(target))) {
@@ -434,8 +495,7 @@ export const stageArtifact = Effect.fn("ReleaseUpdate.stageArtifact")(function* 
       );
   });
   const store = yield* io(() => storeOptions(workspace));
-  yield* run(
-    "vp",
+  yield* runVp(
     [
       "i",
       "--frozen-lockfile",
@@ -450,6 +510,7 @@ export const stageArtifact = Effect.fn("ReleaseUpdate.stageArtifact")(function* 
       "copy",
     ],
     temporary,
+    [workspace, ...vpRoots],
   );
   yield* publish(() => {
     if (NodeFS.existsSync(target)) releaseMetadata(dir, releaseId);
@@ -550,7 +611,8 @@ export const stage = Effect.fn("ReleaseUpdate.stage")(function* (
       builtAt: yield* nowIso,
       schemaVersion: yield* schemaVersionAt(baselineRepo ?? repo, baselineSha),
     };
-    yield* stageArtifact(dir, app, metadata, baselineId, publish);
+    const repoVpRoots = [repo, NodePath.dirname(commonDir)];
+    yield* stageArtifact(dir, app, metadata, baselineId, publish, repoVpRoots);
     yield* publish(() => {
       if (pointer(dir, "current") === null) setPointer(dir, "current", baselineId);
     });
@@ -572,14 +634,17 @@ export const stage = Effect.fn("ReleaseUpdate.stage")(function* (
         ),
     );
     const store = yield* io(() => storeOptions(repo));
-    yield* run(
-      "vp",
+    const vpRoots = [checkout, repo, NodePath.dirname(commonDir)];
+    yield* runVp(
       ["i", "--frozen-lockfile", "--offline", "--prefer-offline", "--", "--yes", ...store],
       checkout,
+      vpRoots,
     ).pipe(
-      Effect.catch(() => run("vp", ["i", "--frozen-lockfile", "--", "--yes", ...store], checkout)),
+      Effect.catch(() =>
+        runVp(["i", "--frozen-lockfile", "--", "--yes", ...store], checkout, vpRoots),
+      ),
     );
-    yield* run("vp", ["run", "build"], checkout);
+    yield* runVp(["run", "build"], checkout, vpRoots);
     const app = NodePath.join(checkout, "apps/server");
     const metadata = (yield* io(() => readBuildMetadata(NodePath.join(app, "dist")))) ?? {
       commitSha: sha,
@@ -589,7 +654,7 @@ export const stage = Effect.fn("ReleaseUpdate.stage")(function* (
     };
     if (metadata.commitSha !== sha)
       return yield* failure("Build metadata does not match the detached commit.");
-    yield* stageArtifact(dir, app, metadata, sha, publish);
+    yield* stageArtifact(dir, app, metadata, sha, publish, [repo, NodePath.dirname(commonDir)]);
   }
   const retired = yield* fs.makeTempDirectoryScoped({ directory: dir, prefix: ".retired-" });
   yield* publish(() => {
