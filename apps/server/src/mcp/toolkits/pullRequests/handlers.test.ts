@@ -49,7 +49,11 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { listThreadPullRequests } from "./handlers.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
-import { CHILD_PULL_REQUEST_REPORT_NEXT, PullRequestsToolkit } from "./tools.ts";
+import {
+  CHILD_PULL_REQUEST_REPORT_NEXT,
+  NO_WATCH_ARMED_NEXT,
+  PullRequestsToolkit,
+} from "./tools.ts";
 
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
@@ -1348,6 +1352,7 @@ describe("source control tools", () => {
         watch: "checks",
       });
       expect(result).toMatchObject({ headSha: "created-head", watch: "checks", created: true });
+      expect(result).not.toHaveProperty("next");
       expect(watched).toEqual(["checks"]);
       expect(yield* Ref.get(harness.commands)).toMatchObject([
         { type: "thread.pull-request.link", number: 42 },
@@ -1673,6 +1678,9 @@ describe("source control tools", () => {
               }),
             ),
         },
+        watches: {
+          setWatching: () => Effect.die("no watch was asked for"),
+        },
       });
       const result = yield* harness.call("pull_request_create", {
         title: "Add tools",
@@ -1681,10 +1689,43 @@ describe("source control tools", () => {
         private: true,
       });
       expect(result).toMatchObject({ number: 43, created: true });
+      expect(result.next).toBe(NO_WATCH_ARMED_NEXT);
       expect(opened).toEqual([{ cwd: "/workspace/worktree", draft: true, private: true }]);
       expect(yield* Ref.get(harness.commands)).toMatchObject([
         { type: "thread.pull-request.link", number: 43, source: "created" },
       ]);
+    }),
+  );
+
+  it.effect("a subagent create with no watch reports only the child report line", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: {
+          ...makeThread([]),
+          lineage: {
+            rootThreadId: ThreadId.make("parent"),
+            parentThreadId: ThreadId.make("parent"),
+            relationshipToParent: "subagent",
+          },
+        },
+        git: {
+          createPullRequest: () =>
+            Effect.succeed({
+              status: "created",
+              url: "https://github.com/t3tools/t3code/pull/43",
+              number: 43,
+              baseBranch: "main",
+              headBranch: "tools",
+              title: "Add tools",
+            }),
+        },
+      });
+      const result = yield* harness.call("pull_request_create", {
+        title: "Add tools",
+        body: "Adds tools.",
+      });
+      expect(result).toMatchObject({ number: 43, created: true });
+      expect(result.next).toBe(CHILD_PULL_REQUEST_REPORT_NEXT);
     }),
   );
 

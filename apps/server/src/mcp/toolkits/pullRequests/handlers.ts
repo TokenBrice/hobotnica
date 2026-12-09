@@ -72,6 +72,7 @@ import {
   alreadyEndedWatchNext,
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
   CHILD_PULL_REQUEST_REPORT_NEXT,
+  NO_WATCH_ARMED_NEXT,
 } from "./tools.ts";
 
 const DiffCursor = Schema.Struct({
@@ -1373,6 +1374,9 @@ const make = Effect.gen(function* () {
           headSha: created.headSha ?? null,
           created: created.status === "created",
           ...(hooksSkipped ? { note: PUSH_HOOKS_SKIPPED } : {}),
+          ...(until === undefined && thread.lineage.relationshipToParent !== "subagent"
+            ? { next: NO_WATCH_ARMED_NEXT }
+            : {}),
           ...(thread.lineage.relationshipToParent === "subagent"
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {}),

@@ -196,6 +196,9 @@ const PullRequestIdentity = {
 export const CHILD_PULL_REQUEST_REPORT_NEXT =
   "End your reply with: PR <full URL>, head <SHA>, checks and reviews <state>.";
 
+export const NO_WATCH_ARMED_NEXT =
+  'This call armed no watch: pass watch: "checks", or call watch_pull_request, to be woken when CI finishes.';
+
 export const LinkPullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
   alreadyLinked: Schema.Boolean,
@@ -584,7 +587,12 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     title: TrimmedNonEmptyString,
     body: Schema.String,
     base: Schema.optional(TrimmedNonEmptyString),
-    watch: Schema.optionalKey(Schema.Literals(["checks", "merged"])),
+    watch: Schema.optionalKey(
+      Schema.Literals(["checks", "merged"]).annotate({
+        description:
+          "checks: wake this thread when CI finishes. merged: keep waking it on reviews and conflicts until the PR merges or closes. Omit: no watch.",
+      }),
+    ),
     draft: Schema.optional(Schema.Boolean),
     private: Schema.optional(Schema.Boolean).annotate({
       description: "Refused before any push.",
