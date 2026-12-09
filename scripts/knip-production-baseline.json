@@ -159,6 +159,7 @@
     "apps/server/src/mcp/McpHttpServer.ts:toolkitRegistration",
     "apps/server/src/mcp/McpSessionRegistry.ts:__testing",
     "apps/server/src/mcp/PreviewAutomationBroker.ts:make",
+    "apps/server/src/mcp/orchestrator/taskResults.ts:taskFailureSourceRun",
     "apps/server/src/mcp/toolkits/attachment/handlers.ts:resolveAttachmentReferences",
     "apps/server/src/mcp/toolkits/attachment/handlers.ts:stageLocalAttachment",
     "apps/server/src/mcp/toolkits/pullRequests/handlers.ts:listThreadPullRequests",

@@ -13,6 +13,8 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
 } from "@hobotnica/contracts";
@@ -39,8 +41,12 @@ import {
   makeContextTransfer,
   type SubagentInput,
 } from "./OrchestratorMcpService.testkit.ts";
+import { taskFailureSourceRun } from "./orchestrator/taskResults.ts";
 
-import { providerThreadFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import {
+  providerThreadFixture,
+  turnItemFixture,
+} from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const codex = ProviderDriverKind.make("codex");
 
@@ -1406,6 +1412,289 @@ describe("OrchestratorMcpService", () => {
         dispatched: [],
         stoppedBelow: false,
       });
+    }),
+  );
+
+  const failedTask = (
+    parentThreadId: ThreadId,
+    childThreadId: ThreadId,
+    id: NodeId,
+  ): SubagentInput => ({
+    id,
+    threadId: parentThreadId,
+    origin: "app_owned",
+    childThreadId,
+    driver: codex,
+    model: "gpt-5.6-terra",
+    status: "failed",
+    result: "The agent stopped.",
+    completionDelivery: { state: "acknowledged" },
+  });
+
+  const rootError = (
+    childThreadId: ThreadId,
+    run: { readonly id: RunId; readonly rootNodeId: NodeId },
+    failure: OrchestrationV2ProviderFailure,
+    at: DateTime.Utc,
+  ) =>
+    turnItemFixture({
+      id: TurnItemId.make(`item:${run.id}:error`),
+      threadId: childThreadId,
+      runId: run.id,
+      nodeId: run.rootNodeId,
+      ordinal: 1,
+      status: "failed",
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+      type: "error",
+      failure,
+    });
+
+  it.effect("reports a failure only for the task that owns its result transfer", () =>
+    Effect.gen(function* () {
+      const parentThreadId = ThreadId.make("thread:mcp-failure-orphan-parent");
+      const childThreadId = ThreadId.make("thread:mcp-failure-orphan-child");
+      const originalTaskId = NodeId.make("node:mcp-failure-orphan-original");
+      const followupTaskId = NodeId.make("node:mcp-failure-orphan-followup");
+      const spawnRun = {
+        id: RunId.make("run:mcp-failure-orphan-spawn"),
+        rootNodeId: NodeId.make("node:mcp-failure-orphan-spawn-root"),
+      };
+      const at = DateTime.makeUnsafe("2026-10-03T10:00:00Z");
+      const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }));
+      const parentProjection = makeThreadProjection({
+        thread: { id: parentThreadId },
+        subagents: [
+          failedTask(parentThreadId, childThreadId, originalTaskId),
+          failedTask(parentThreadId, childThreadId, followupTaskId),
+        ],
+      });
+      // The follow-up's own run is missing; only the original's untagged spawn run survives.
+      const childProjection = makeThreadProjection({
+        thread: {
+          id: childThreadId,
+          title: "Child",
+          forkedFrom: { type: "node", nodeId: originalTaskId },
+        },
+        runs: [{ ...spawnRun, ordinal: 1, status: "failed", startedAt: at, completedAt: at }],
+        turnItems: [
+          rootError(
+            childThreadId,
+            spawnRun,
+            {
+              class: "usage_limit",
+              code: "1308",
+              message: "Plan limit reached.",
+              retryable: false,
+              resetAt,
+            },
+            at,
+          ),
+        ],
+        contextTransfers: [
+          makeContextTransfer({
+            id: ContextTransferId.make("transfer:mcp-failure-orphan-original"),
+            type: "subagent_result",
+            sourceThreadId: childThreadId,
+            targetThreadId: parentThreadId,
+            sourcePoint: { runId: spawnRun.id },
+          }),
+          // Names a run the child projection no longer holds.
+          makeContextTransfer({
+            id: ContextTransferId.make("transfer:mcp-failure-orphan-followup"),
+            type: "subagent_result",
+            sourceThreadId: childThreadId,
+            targetThreadId: parentThreadId,
+            sourcePoint: { runId: RunId.make("run:mcp-failure-orphan-followup") },
+          }),
+        ],
+      });
+      // Ownership comes first: a follow-up with no run of its own has no source.
+      const [original, followup] = parentProjection.subagents;
+      assert.isUndefined(taskFailureSourceRun(parentThreadId, childProjection, followup!));
+      assert.equal(
+        taskFailureSourceRun(parentThreadId, childProjection, original!)?.id,
+        spawnRun.id,
+      );
+      const layerService = layerOrchestratorWithDefaultMocks({
+        getThreadRecords: (threadId) =>
+          Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
+      });
+      const scope = makeScope({
+        environmentId: EnvironmentId.make("environment:mcp-failure-orphan"),
+        requestNamespace: "provider-session:mcp-failure-orphan",
+        thread: {
+          threadId: parentThreadId,
+          providerSessionId: "provider-session:mcp-failure-orphan",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        // The orphaned follow-up never takes the original's failure.
+        const followup = yield* service.taskStatus(scope, { taskId: followupTaskId });
+        assert.equal(followup.status, "failed");
+        assert.notProperty(followup, "failure");
+        const original = yield* service.taskStatus(scope, { taskId: originalTaskId });
+        assert.equal(original.status, "failed");
+        assert.deepEqual(original.failure, {
+          class: "usage_limit",
+          code: "1308",
+          retryable: false,
+        });
+      }).pipe(Effect.provide(layerService));
+    }),
+  );
+
+  it.effect("reads a follow-up's failure from its own wake run and keeps the original's own", () =>
+    Effect.gen(function* () {
+      const parentThreadId = ThreadId.make("thread:mcp-failure-wake-parent");
+      const childThreadId = ThreadId.make("thread:mcp-failure-wake-child");
+      const originalTaskId = NodeId.make("node:mcp-failure-wake-original");
+      const followupTaskId = NodeId.make("node:mcp-failure-wake-followup");
+      const grandchildTaskId = NodeId.make("node:mcp-failure-wake-grandchild");
+      const spawnRun = {
+        id: RunId.make("run:mcp-failure-wake-spawn"),
+        rootNodeId: NodeId.make("node:mcp-failure-wake-spawn-root"),
+      };
+      const followupRun = {
+        id: RunId.make("run:mcp-failure-wake-followup"),
+        rootNodeId: NodeId.make("node:mcp-failure-wake-followup-root"),
+      };
+      // The completion wake of the child's own subagent: untagged, and linked to the follow-up.
+      const wakeRun = {
+        id: RunId.make("run:mcp-failure-wake-wake"),
+        rootNodeId: NodeId.make("node:mcp-failure-wake-wake-root"),
+      };
+      const at = DateTime.makeUnsafe("2026-10-03T10:00:00Z");
+      const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }));
+      const parentProjection = makeThreadProjection({
+        thread: { id: parentThreadId },
+        subagents: [
+          failedTask(parentThreadId, childThreadId, originalTaskId),
+          failedTask(parentThreadId, childThreadId, followupTaskId),
+        ],
+      });
+      const childProjection = makeThreadProjection({
+        thread: {
+          id: childThreadId,
+          title: "Child",
+          forkedFrom: { type: "node", nodeId: originalTaskId },
+        },
+        runs: [
+          { ...spawnRun, ordinal: 1, status: "failed", startedAt: at, completedAt: at },
+          {
+            ...followupRun,
+            ordinal: 2,
+            status: "completed",
+            delegatedTaskId: followupTaskId,
+            startedAt: at,
+            completedAt: at,
+          },
+          { ...wakeRun, ordinal: 3, status: "failed", startedAt: at, completedAt: at },
+        ],
+        turnItems: [
+          rootError(
+            childThreadId,
+            spawnRun,
+            {
+              class: "transport_error",
+              code: "connection_lost",
+              message: "Connection lost. Send a message to continue.",
+              retryable: true,
+            },
+            at,
+          ),
+          rootError(
+            childThreadId,
+            wakeRun,
+            {
+              class: "usage_limit",
+              code: "1308",
+              message: "Plan limit reached.",
+              retryable: false,
+              resetAt,
+            },
+            at,
+          ),
+        ],
+        messages: [
+          {
+            id: MessageId.make("message:mcp-failure-wake"),
+            runId: wakeRun.id,
+            text: "Delegated task finished.",
+            createdBy: "agent",
+            creationSource: "server",
+            delegatedCompletion: {
+              parentRunId: followupRun.id,
+              generation: 1,
+              taskIds: [grandchildTaskId],
+            },
+            createdAt: at,
+          },
+        ],
+        contextTransfers: [
+          // The finalizer records the wake run that produced the follow-up's result. It is listed
+          // first so the original only reads its own transfer if the wake is kept out of its runs.
+          makeContextTransfer({
+            id: ContextTransferId.make("transfer:mcp-failure-wake-followup"),
+            type: "subagent_result",
+            sourceThreadId: childThreadId,
+            targetThreadId: parentThreadId,
+            sourcePoint: { runId: wakeRun.id },
+          }),
+          makeContextTransfer({
+            id: ContextTransferId.make("transfer:mcp-failure-wake-original"),
+            type: "subagent_result",
+            sourceThreadId: childThreadId,
+            targetThreadId: parentThreadId,
+            sourcePoint: { runId: spawnRun.id },
+          }),
+        ],
+      });
+      // Each task reads its own transfer: the wake run is the follow-up's, never the original's.
+      const [original, followup] = parentProjection.subagents;
+      assert.equal(
+        taskFailureSourceRun(parentThreadId, childProjection, original!)?.id,
+        spawnRun.id,
+      );
+      assert.equal(
+        taskFailureSourceRun(parentThreadId, childProjection, followup!)?.id,
+        wakeRun.id,
+      );
+      const layerService = layerOrchestratorWithDefaultMocks({
+        getThreadRecords: (threadId) =>
+          Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
+      });
+      const scope = makeScope({
+        environmentId: EnvironmentId.make("environment:mcp-failure-wake"),
+        requestNamespace: "provider-session:mcp-failure-wake",
+        thread: {
+          threadId: parentThreadId,
+          providerSessionId: "provider-session:mcp-failure-wake",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const original = yield* service.taskStatus(scope, { taskId: originalTaskId });
+        assert.equal(original.status, "failed");
+        assert.deepEqual(original.failure, {
+          class: "transport_error",
+          code: "connection_lost",
+          retryable: true,
+        });
+        const followup = yield* service.taskStatus(scope, { taskId: followupTaskId });
+        assert.equal(followup.status, "failed");
+        assert.deepEqual(followup.failure, {
+          class: "usage_limit",
+          code: "1308",
+          retryable: false,
+        });
+      }).pipe(Effect.provide(layerService));
     }),
   );
 });

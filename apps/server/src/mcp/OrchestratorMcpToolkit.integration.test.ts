@@ -1,24 +1,31 @@
-import { layerTestSubagentActivity } from "./McpToolAccess.testkit.ts";
+import { layerTestSubagentActivity, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as NodeURL from "node:url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
+  ContextTransferId,
   EnvironmentId,
   isProviderNativeSubagentThread,
   MessageId,
   type ModelSelection,
+  NodeId,
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadReadResult,
+  type OrchestrationV2ProviderFailure,
+  type OrchestrationV2ThreadProjection,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderOptionDescriptor,
+  RunId,
   type ServerProvider,
   ThreadId,
+  TurnItemId,
 } from "@hobotnica/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -34,6 +41,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { turnItemFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
@@ -49,6 +57,12 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import {
+  layerOrchestratorMcpDependencies,
+  makeContextTransfer,
+  makeThreadProjection,
+  type SubagentInput,
+} from "./OrchestratorMcpService.testkit.ts";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(layerTestSubagentActivity),
@@ -80,6 +94,165 @@ const longFollowupResult = "Long delegated follow-up line. ".repeat(1_500);
 
 const decodeDelegateTaskResult = Schema.decodeUnknownEffect(OrchestratorMcpDelegateTaskResult);
 const decodeThreadSendResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendResult);
+
+const failureParentThreadId = ThreadId.make("thread:mcp-failure-parent");
+const failureChildThreadId = ThreadId.make("thread:mcp-failure-child");
+const failureOriginalTaskId = NodeId.make("node:mcp-failure-original");
+const failureFollowupTaskId = NodeId.make("node:mcp-failure-followup");
+const failureSpawnRunId = RunId.make("run:mcp-failure-spawn");
+const failureLaterRunId = RunId.make("run:mcp-failure-later");
+const failureFollowupRunId = RunId.make("run:mcp-failure-followup");
+const failureAt = DateTime.makeUnsafe("2026-10-03T10:00:00Z");
+const usageLimitFacts = { class: "usage_limit", code: "1308", retryable: false } as const;
+
+const usageLimitFailure = (resetAt: string): OrchestrationV2ProviderFailure => ({
+  class: "usage_limit",
+  code: "1308",
+  message: "Plan limit reached.",
+  retryable: false,
+  resetAt,
+});
+
+const connectionLostFailure: OrchestrationV2ProviderFailure = {
+  class: "transport_error",
+  code: "connection_lost",
+  message: "Connection lost. Send a message to continue.",
+  retryable: true,
+};
+
+const failureParentTask = (
+  id: NodeId,
+  status: "failed" | "completed" | "running",
+): SubagentInput => ({
+  id,
+  threadId: failureParentThreadId,
+  origin: "app_owned",
+  childThreadId: failureChildThreadId,
+  driver: ProviderDriverKind.make("codex"),
+  model: codexModel,
+  status,
+  result: status === "running" ? null : "The agent stopped.",
+  completedAt: status === "running" ? null : failureAt,
+  completionDelivery: { state: status === "running" ? "pending" : "acknowledged" },
+});
+
+/** The child of `failureOriginalTaskId`: each run's root error, and the results it sent back. */
+const failureChildProjection = (input: {
+  readonly runs: ReadonlyArray<{
+    readonly id: RunId;
+    readonly ordinal: number;
+    readonly status: "failed" | "completed" | "running";
+    readonly delegatedTaskId?: NodeId;
+    readonly failure?: OrchestrationV2ProviderFailure;
+  }>;
+  readonly transfers: ReadonlyArray<{ readonly id: string; readonly runId?: RunId }>;
+}): OrchestrationV2ThreadProjection =>
+  makeThreadProjection({
+    thread: {
+      id: failureChildThreadId,
+      title: "Child",
+      forkedFrom: { type: "node", nodeId: failureOriginalTaskId },
+    },
+    runs: input.runs.map((run) => ({
+      id: run.id,
+      ordinal: run.ordinal,
+      status: run.status,
+      rootNodeId: NodeId.make(`node:${run.id}`),
+      startedAt: failureAt,
+      completedAt: run.status === "running" ? null : failureAt,
+      ...(run.delegatedTaskId === undefined ? {} : { delegatedTaskId: run.delegatedTaskId }),
+    })),
+    turnItems: input.runs.flatMap((run) =>
+      run.failure === undefined
+        ? []
+        : [
+            turnItemFixture({
+              id: TurnItemId.make(`item:${run.id}:error`),
+              threadId: failureChildThreadId,
+              runId: run.id,
+              nodeId: NodeId.make(`node:${run.id}`),
+              ordinal: 1,
+              status: "failed",
+              startedAt: failureAt,
+              completedAt: failureAt,
+              updatedAt: failureAt,
+              type: "error",
+              failure: run.failure,
+            }),
+          ],
+    ),
+    contextTransfers: input.transfers.map((transfer) =>
+      makeContextTransfer({
+        id: ContextTransferId.make(transfer.id),
+        type: "subagent_result",
+        sourceThreadId: failureChildThreadId,
+        targetThreadId: failureParentThreadId,
+        ...(transfer.runId === undefined ? {} : { sourcePoint: { runId: transfer.runId } }),
+      }),
+    ),
+  });
+
+/** Reads each task through `task_status` against a mocked parent and child projection. */
+const readTasksWithChild = (
+  tasks: ReadonlyArray<SubagentInput>,
+  child: OrchestrationV2ThreadProjection,
+): Effect.Effect<ReadonlyArray<OrchestratorMcpDelegateTaskResult>> => {
+  const parent = makeThreadProjection({
+    thread: { id: failureParentThreadId },
+    subagents: tasks,
+  });
+  const invocation: McpInvocationContext.McpInvocationScope = {
+    environmentId: EnvironmentId.make("environment:mcp-failure"),
+    requestNamespace: "mcp-failure-parent",
+    thread: {
+      threadId: failureParentThreadId,
+      providerSessionId: "mcp-failure-parent",
+      providerInstanceId: codexInstanceId,
+    },
+    client: undefined,
+    capabilities: new Set(["orchestration"]),
+    issuedAt: 1,
+  };
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    return yield* Effect.forEach(tasks, (task) =>
+      server.callTool({ name: "task_status", arguments: { taskId: task.id } }).pipe(
+        Effect.provideService(McpSchema.McpServerClient, client),
+        Effect.flatMap((result) => decodeDelegateTaskResult(result.structuredContent)),
+        Effect.orDie,
+      ),
+    );
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+    Effect.provide(
+      layerOrchestratorToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(
+          layerOrchestratorMcpDependencies({
+            getThreadRecords: (threadId, _fields, filter) => {
+              const turnItemRunIds = filter?.turnItemRunIds;
+              return Effect.succeed(
+                threadId === failureParentThreadId
+                  ? parent
+                  : {
+                      ...child,
+                      // The store returns only the turn items of the runs a read names.
+                      turnItems:
+                        turnItemRunIds === undefined
+                          ? child.turnItems
+                          : child.turnItems.filter(
+                              (item) => item.runId !== null && turnItemRunIds.includes(item.runId),
+                            ),
+                    },
+              );
+            },
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+          }),
+        ),
+      ),
+    ),
+  );
+};
 
 const codexSelection = {
   instanceId: codexInstanceId,
@@ -802,6 +975,137 @@ describe("orchestrator MCP toolkit", () => {
             .map(({ threadId }) => threadId),
         ).toEqual([delegated.childThreadId]);
       }).pipe(Effect.provide(layerTest));
+    }),
+  );
+
+  it.effect("reports a failed task's failure from the run its result transfer names", () =>
+    Effect.gen(function* () {
+      const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }));
+      const [result] = yield* readTasksWithChild(
+        [failureParentTask(failureOriginalTaskId, "failed")],
+        failureChildProjection({
+          runs: [
+            {
+              id: failureSpawnRunId,
+              ordinal: 1,
+              status: "failed",
+              failure: usageLimitFailure(resetAt),
+            },
+            // A later turn of the child's own ends with another class.
+            {
+              id: failureLaterRunId,
+              ordinal: 2,
+              status: "failed",
+              failure: connectionLostFailure,
+            },
+          ],
+          transfers: [{ id: "transfer:mcp-failure-original", runId: failureSpawnRunId }],
+        }),
+      );
+      expect(result).toMatchObject({
+        taskId: failureOriginalTaskId,
+        status: "failed",
+        failure: usageLimitFacts,
+      });
+    }),
+  );
+
+  it.effect(
+    "carries no failure when the result transfer names a run the child no longer holds",
+    () =>
+      Effect.gen(function* () {
+        const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }));
+        const [result] = yield* readTasksWithChild(
+          [failureParentTask(failureOriginalTaskId, "failed")],
+          failureChildProjection({
+            runs: [
+              {
+                id: failureSpawnRunId,
+                ordinal: 1,
+                status: "failed",
+                failure: usageLimitFailure(resetAt),
+              },
+            ],
+            transfers: [{ id: "transfer:mcp-failure-original", runId: RunId.make("run:gone") }],
+          }),
+        );
+        expect(result).toMatchObject({ taskId: failureOriginalTaskId, status: "failed" });
+        expect(result).not.toHaveProperty("failure");
+      }),
+  );
+
+  it.effect.each([
+    { label: "is the child's latest run", laterRun: false },
+    { label: "precedes a later child run", laterRun: true },
+  ])(
+    "carries no failure for a legacy result transfer without a run id when the spawn run $label",
+    ({ laterRun }) =>
+      Effect.gen(function* () {
+        const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }));
+        const [result] = yield* readTasksWithChild(
+          [failureParentTask(failureOriginalTaskId, "failed")],
+          failureChildProjection({
+            runs: [
+              {
+                id: failureSpawnRunId,
+                ordinal: 1,
+                status: "failed",
+                failure: usageLimitFailure(resetAt),
+              },
+              ...(laterRun
+                ? [{ id: failureLaterRunId, ordinal: 2, status: "completed" as const }]
+                : []),
+            ],
+            transfers: [{ id: "transfer:mcp-failure-original" }],
+          }),
+        );
+        expect(result).toMatchObject({ taskId: failureOriginalTaskId, status: "failed" });
+        expect(result).not.toHaveProperty("failure");
+      }),
+  );
+
+  it.effect(
+    "carries no failure for an original whose spawn run is gone when only a follow-up's run failed",
+    () =>
+      Effect.gen(function* () {
+        const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }));
+        const [result] = yield* readTasksWithChild(
+          [
+            failureParentTask(failureOriginalTaskId, "failed"),
+            failureParentTask(failureFollowupTaskId, "failed"),
+          ],
+          failureChildProjection({
+            runs: [
+              {
+                id: failureFollowupRunId,
+                ordinal: 2,
+                status: "failed",
+                delegatedTaskId: failureFollowupTaskId,
+                failure: usageLimitFailure(resetAt),
+              },
+            ],
+            transfers: [{ id: "transfer:mcp-failure-original" }],
+          }),
+        );
+        expect(result).toMatchObject({ taskId: failureOriginalTaskId, status: "failed" });
+        expect(result).not.toHaveProperty("failure");
+      }),
+  );
+
+  it.effect.each(["completed", "running"] as const)("carries no failure on a %s task", (status) =>
+    Effect.gen(function* () {
+      const [result] = yield* readTasksWithChild(
+        [failureParentTask(failureOriginalTaskId, status)],
+        failureChildProjection({
+          runs: [{ id: failureSpawnRunId, ordinal: 1, status }],
+          transfers:
+            status === "completed"
+              ? [{ id: "transfer:mcp-failure-original", runId: failureSpawnRunId }]
+              : [],
+        }),
+      );
+      expect(result).toMatchObject({ taskId: failureOriginalTaskId, status });
+      expect(result).not.toHaveProperty("failure");
     }),
   );
 });

@@ -244,6 +244,55 @@ export function taskResultTransfer(
   );
 }
 
+/**
+ * The run whose root failure a settled task's result reports: the source of the task's own result
+ * transfer. Ownership is settled before the transfer is chosen, so a task never reports another
+ * task's failure; a transfer that records no run, or names one the child lacks, yields no source.
+ */
+export function taskFailureSourceRun(
+  parentThreadId: ThreadId,
+  child: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "contextTransfers" | "messages">,
+  task: OrchestrationV2Subagent,
+): OrchestrationV2Run | undefined {
+  const forkedFrom = child.thread.forkedFrom;
+  if (forkedFrom?.type !== "node") return undefined;
+  const taskRuns = delegatedTaskRuns(child, task.id);
+  let owned: ReadonlyArray<OrchestrationV2Run>;
+  if (taskRuns.length > 0) {
+    owned = taskRuns;
+  } else if (task.id === forkedFrom.nodeId) {
+    // The untagged original owns the child's untagged runs, minus the completion wakes of work
+    // its follow-ups started.
+    const followupTaskIds = new Set(
+      child.runs.flatMap((run) =>
+        run.delegatedTaskId === undefined || run.delegatedTaskId === task.id
+          ? []
+          : [run.delegatedTaskId],
+      ),
+    );
+    const followupRunIds = new Set(
+      [...followupTaskIds].flatMap((taskId) =>
+        delegatedTaskRuns(child, taskId).map((run) => run.id),
+      ),
+    );
+    owned = child.runs.filter(
+      (run) => run.delegatedTaskId === undefined && !followupRunIds.has(run.id),
+    );
+  } else {
+    return undefined;
+  }
+  const ownedRunIds = new Set(owned.map((run) => run.id));
+  const transfer = child.contextTransfers.find(
+    (transfer) =>
+      transfer.type === "subagent_result" &&
+      transfer.sourceThreadId === task.childThreadId &&
+      transfer.targetThreadId === parentThreadId &&
+      transfer.sourcePoint.runId !== undefined &&
+      ownedRunIds.has(transfer.sourcePoint.runId),
+  );
+  return owned.find((run) => run.id === transfer?.sourcePoint.runId);
+}
+
 export function pageIncludesTerminalTaskResult(input: {
   readonly parentThreadId: ThreadId;
   readonly items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
@@ -497,11 +546,17 @@ export const makeTaskResults = (
       !settledTask && taskResultRun !== undefined
         ? delegatedTaskReportRuns(childControls, taskResultRun)
         : [];
+    const failureRun = settledTask
+      ? taskFailureSourceRun(scope.thread.threadId, childControls, task)
+      : undefined;
     const resultRunIds = [
       ...new Set(
-        [taskResultRun?.id, terminalCandidate?.id, ...reportRuns.map((run) => run.id)].filter(
-          (id): id is RunId => id !== undefined,
-        ),
+        [
+          taskResultRun?.id,
+          terminalCandidate?.id,
+          failureRun?.id,
+          ...reportRuns.map((run) => run.id),
+        ].filter((id): id is RunId => id !== undefined),
       ),
     ];
     const resultRecords = yield* threadManagement
@@ -567,6 +622,10 @@ export const makeTaskResults = (
         transfer.sourceThreadId === task.childThreadId &&
         transfer.targetThreadId === scope.thread.threadId,
     );
+    const failure =
+      settledTask && status === "failed" && failureRun !== undefined
+        ? latestRootProviderFailure(failureRun, resultRecords.turnItems)
+        : null;
     const resultTransferForRun = (run: OrchestrationV2Run | undefined) =>
       !canExposeTaskRunResult(run)
         ? null
@@ -626,6 +685,9 @@ export const makeTaskResults = (
       ...(pause?.partialSummaryTruncated !== undefined
         ? { summaryTruncated: pause.partialSummaryTruncated }
         : {}),
+      ...(failure === null
+        ? {}
+        : { failure: { class: failure.class, code: failure.code, retryable: failure.retryable } }),
       ...(waitingForStructuredResult
         ? {}
         : {

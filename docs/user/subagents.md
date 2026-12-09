@@ -12,6 +12,7 @@ Hobotnica is built for parallel multi-agent orchestration—both subagents deleg
 - **Permissions ceiling**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
 - **Stopping**: Stopping a parent run also stops its active delegated subagents.
 - **PR watching**: Subagents cannot watch pull requests—the parent thread owns PR watches.
+- **Failed tasks**: A failed task result carries `failure` with the provider's failure class, code and whether it is retryable, read from the run that produced the result; it does not recommend a next step.
 
 ## Waves and team rosters
 

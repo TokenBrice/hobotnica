@@ -1540,7 +1540,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       for (const index of [0, 1, 3]) {
         // The parent reads the adapter's own diagnostic, never a bare "Internal error".
         assert.equal(tasks[index]?.summary, cases[index]!.message);
+        const { class: failureClass, code, retryable } = cases[index]!;
+        assert.deepEqual(tasks[index]?.failure, { class: failureClass, code, retryable });
       }
+      // A paused seat reports no failure.
+      assert.notProperty(tasks[2]!, "failure");
       assert.include(tasks[1]?.summary ?? "", "ACP_GLM_MAX_TOKENS");
       assert.deepEqual(
         tasks[2]?.pause && {

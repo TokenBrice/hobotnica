@@ -42,25 +42,26 @@ export const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
 );
 
-export const layerOrchestratorWithDefaultMocks = (
+/** The services `OrchestratorMcpService.layer` reads, with the thread service replaced by `threads`. */
+export const layerOrchestratorMcpDependencies = (
   threads: Partial<ThreadManagementService.ThreadManagementService["Service"]>,
 ) =>
-  layerOrchestratorService.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        Layer.mock(ThreadManagementService.ThreadManagementService)(threads),
-        ServerSettings.layerTest(),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-          list: () => Effect.succeed([]),
-        }),
-        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-      ),
-    ),
+  Layer.mergeAll(
+    NodeServices.layer,
+    NodeCrypto.layer,
+    Layer.mock(ThreadManagementService.ThreadManagementService)(threads),
+    ServerSettings.layerTest(),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+    Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+      list: () => Effect.succeed([]),
+    }),
+    Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+    Layer.mock(SecretRequests.SecretRequests)({}),
   );
+
+export const layerOrchestratorWithDefaultMocks = (
+  threads: Partial<ThreadManagementService.ThreadManagementService["Service"]>,
+) => layerOrchestratorService.pipe(Layer.provide(layerOrchestratorMcpDependencies(threads)));
 
 export const makeScope = (
   input: Pick<McpInvocationScope, "environmentId" | "requestNamespace" | "thread"> &
