@@ -1115,6 +1115,50 @@ it.effect("rejects cleanup across caller and child ownership boundaries", () => 
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("carries a process-quiescence kept reason verbatim", () => {
+  const checkoutPath = "/managed/worktree";
+  const childId = ThreadId.make("thread-worktree-quiescence-child");
+  const harness = makeHarness({
+    thread: { worktreePath: checkoutPath, branch: "feature" },
+    cleanupChild: () => ({
+      ...makeProjection({ branch: "feature", worktreePath: checkoutPath }),
+      thread: {
+        ...makeProjection({ branch: "feature", worktreePath: checkoutPath }).thread,
+        id: childId,
+        projectId,
+        lineage: {
+          parentThreadId: threadId,
+          rootThreadId: threadId,
+          relationshipToParent: "subagent",
+        },
+        forkedFrom: { type: "node", nodeId: NodeId.make("node:quiescence-child") },
+      },
+    }),
+    taskFolders: {
+      cleanupMerged: () =>
+        Effect.succeed({
+          checkouts: [
+            {
+              path: checkoutPath,
+              status: "kept",
+              reason: "A process or terminal is still in the workspace: pid 42 (bash)",
+            },
+          ],
+          branches: [],
+        }),
+    },
+  });
+  return Effect.gen(function* () {
+    const service = yield* WorktreeMcpService.WorktreeMcpService;
+    const result = yield* service.cleanup(harness.scope, { threadId: childId });
+    expect(result.checkouts[0]).toEqual({
+      path: checkoutPath,
+      status: "kept",
+      reason: "A process or terminal is still in the workspace: pid 42 (bash)",
+    });
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.live.each(["fresh", "same", "new"] as const)(
   "replays terminal cleanup receipts for a real Git worktree (%s request)",
   (retry) => {

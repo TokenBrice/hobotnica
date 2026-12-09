@@ -961,12 +961,13 @@ const make = Effect.gen(function* () {
           }
         });
         const processInspectionFailed = fail("remove", "Could not verify process quiescence");
-        const ignoreVanished = <A>(effect: Effect.Effect<A, PlatformError.PlatformError>) =>
+        const skipUnavailable = <A>(effect: Effect.Effect<A, PlatformError.PlatformError>) =>
           effect.pipe(
             Effect.asSome,
             Effect.catchIf(
               (error) =>
                 error.reason._tag === "NotFound" ||
+                error.reason._tag === "PermissionDenied" ||
                 (typeof error.reason.cause === "object" &&
                   error.reason.cause !== null &&
                   "code" in error.reason.cause &&
@@ -989,19 +990,28 @@ const make = Effect.gen(function* () {
           for (const pid of pids) {
             if (!/^\d+$/u.test(pid)) continue;
             const proc = path.join("/proc", pid);
-            const info = yield* ignoreVanished(fileSystem.stat(proc));
+            const info = yield* skipUnavailable(fileSystem.stat(proc));
             if (Option.isNone(info)) continue;
             if (Option.isNone(info.value.uid))
               return yield* refuse(
                 "Could not verify process quiescence: process UID is unavailable.",
               );
             if (info.value.uid.value !== uid) continue;
-            const cwd = yield* ignoreVanished(fileSystem.readLink(path.join(proc, "cwd")));
+            const cwd = yield* skipUnavailable(fileSystem.readLink(path.join(proc, "cwd")));
             if (
               Option.isSome(cwd) &&
               isWithinRoot(path, cwd.value.replace(/ \(deleted\)$/u, ""), canonicalRoot)
-            )
-              return yield* refuse("A process or terminal is still in the workspace.");
+            ) {
+              const comm = (yield* fileSystem
+                .readFileString(path.join(proc, "comm"))
+                .pipe(Effect.orElseSucceed(() => "")))
+                .replace(/\s+/gu, " ")
+                .trim()
+                .slice(0, 32);
+              return yield* refuse(
+                `A process or terminal is still in the workspace: pid ${pid}${comm === "" ? "" : ` (${comm})`}.`,
+              );
+            }
           }
         });
         yield* checkBindings;

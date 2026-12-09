@@ -70,7 +70,11 @@ worktree capability and an app-owned child. Cleanup requires an exclusive manage
 checkout, an idle child, and clean, unlocked Git worktrees with verified administrative
 back-pointers. A paused or active task on the parent prevents cleanup of that child.
 Cleanup checks same-UID process working directories through Linux `/proc` and keeps
-the checkout when process quiescence is unavailable or cannot be verified.
+the checkout when process quiescence is unavailable or cannot be verified. A `/proc`
+entry the server cannot inspect (an unreadable entry, or a same-UID entry whose `cwd`
+is unreadable: a non-dumpable daemon or privileged helper) counts as not ours, because
+every process Hobotnica spawns is a plain dumpable child whose entry and working
+directory the server can read. Every other probe error still keeps the checkout.
 It resolves each repository's independent integration ref and checks ancestry before
 any removal. Squash and rebase merges can leave the checkout in place.
 Cleanup skips project teardown commands. Optional branch deletion requires a recorded

@@ -527,83 +527,165 @@ it.live(
     ),
 );
 
-it.live.each(["unreadable cwd", "another UID", "vanished", "non-Linux"] as const)(
-  "verifies process quiescence before removal (%s)",
-  (scenario) =>
-    withState(
-      (state) =>
-        Effect.gen(function* () {
-          const { fileSystem, repository } = yield* fixture;
-          const folders = yield* TaskFolders.TaskFolders;
-          state.workspaceRoot = yield* repository("project");
-          const plan = (yield* folders.plan({ projectId, forceTaskFolder: true }))!;
-          const {
-            taskFolder: { projectPath: worktreePath },
-          } = yield* folders.create({
-            plan,
+it.live.each([
+  "unreadable cwd",
+  "stat permission denied",
+  "still in the workspace",
+  "listing denied",
+  "stat unknown",
+  "readlink busy",
+  "another UID",
+  "vanished",
+  "non-Linux",
+] as const)("verifies process quiescence before removal (%s)", (scenario) => {
+  let cwdOverride: string | null = null;
+  return withState(
+    (state) =>
+      Effect.gen(function* () {
+        const { fileSystem, repository } = yield* fixture;
+        const folders = yield* TaskFolders.TaskFolders;
+        state.workspaceRoot = yield* repository("project");
+        const plan = (yield* folders.plan({ projectId, forceTaskFolder: true }))!;
+        const {
+          taskFolder: { projectPath: worktreePath },
+        } = yield* folders.create({
+          plan,
+          branch: "merged",
+          projectStart: { refName: "main", baseRefName: "main" },
+        });
+        state.thread = { worktreePath, branch: "merged" };
+        cwdOverride = worktreePath;
+        const cleanup = yield* folders
+          .cleanupMerged({
+            threadId,
+            projectId,
+            worktreePath,
             branch: "merged",
-            projectStart: { refName: "main", baseRefName: "main" },
-          });
-          state.thread = { worktreePath, branch: "merged" };
-          const cleanup = yield* folders
-            .cleanupMerged({
-              threadId,
-              projectId,
-              worktreePath,
-              branch: "merged",
-              deleteBranch: false,
-              authorize: Effect.void,
-              record: (worktreeCleanupState) =>
-                Effect.sync(() => {
-                  state.thread = { ...state.thread!, worktreeCleanupState };
-                }),
-            })
-            .pipe(Effect.provideService(HostProcess.UserId, 123));
-          if (scenario === "unreadable cwd" || scenario === "non-Linux") {
-            assert.equal(cleanup.checkouts[0]?.status, "kept");
-            assert.include(
-              cleanup.checkouts[0]?.reason ?? "",
-              scenario === "non-Linux"
-                ? "unavailable on this platform"
-                : "Could not verify process quiescence",
+            deleteBranch: false,
+            authorize: Effect.void,
+            record: (worktreeCleanupState) =>
+              Effect.sync(() => {
+                state.thread = { ...state.thread!, worktreeCleanupState };
+              }),
+          })
+          .pipe(Effect.provideService(HostProcess.UserId, 123));
+        switch (scenario) {
+          case "unreadable cwd":
+          case "stat permission denied":
+          case "another UID":
+          case "vanished":
+            assert.equal(cleanup.checkouts[0]?.status, "removed", JSON.stringify(cleanup));
+            assert.isFalse(yield* fileSystem.exists(worktreePath));
+            break;
+          case "still in the workspace":
+            assert.equal(cleanup.checkouts[0]?.status, "kept", JSON.stringify(cleanup));
+            assert.equal(
+              cleanup.checkouts[0]?.reason,
+              "A process or terminal is still in the workspace: pid 42 (bash).",
             );
             assert.isUndefined(state.thread.worktreeCleanupState);
             assert.isTrue(yield* fileSystem.exists(worktreePath));
-          } else {
-            assert.equal(cleanup.checkouts[0]?.status, "removed", JSON.stringify(cleanup));
-          }
-        }),
-      {
-        platform: scenario === "non-Linux" ? "darwin" : "linux",
-        fileSystem: (fs) =>
-          FileSystem.FileSystem.of({
-            ...fs,
-            readDirectory: (target, options) =>
-              target === "/proc" ? Effect.succeed(["42"]) : fs.readDirectory(target, options),
-            stat: (target) =>
-              target === "/proc/42"
-                ? fs.stat("/proc").pipe(
-                    Effect.map((info) => ({
-                      ...info,
-                      uid: Option.some(scenario === "another UID" ? 456 : 123),
-                    })),
-                  )
-                : fs.stat(target),
-            readLink: (target) =>
-              target === "/proc/42/cwd"
+            break;
+          case "listing denied":
+          case "stat unknown":
+          case "readlink busy":
+            assert.equal(cleanup.checkouts[0]?.status, "kept", JSON.stringify(cleanup));
+            assert.include(
+              cleanup.checkouts[0]?.reason ?? "",
+              "Could not verify process quiescence",
+            );
+            assert.isUndefined(state.thread.worktreeCleanupState);
+            assert.isTrue(yield* fileSystem.exists(worktreePath));
+            break;
+          case "non-Linux":
+            assert.equal(cleanup.checkouts[0]?.status, "kept");
+            assert.include(cleanup.checkouts[0]?.reason ?? "", "unavailable on this platform");
+            assert.isUndefined(state.thread.worktreeCleanupState);
+            assert.isTrue(yield* fileSystem.exists(worktreePath));
+            break;
+        }
+      }),
+    {
+      platform: scenario === "non-Linux" ? "darwin" : "linux",
+      fileSystem: (fs) =>
+        FileSystem.FileSystem.of({
+          ...fs,
+          readDirectory: (target, options) =>
+            target === "/proc"
+              ? scenario === "listing denied"
                 ? Effect.fail(
                     PlatformError.systemError({
-                      _tag: scenario === "vanished" ? "Unknown" : "PermissionDenied",
+                      _tag: "PermissionDenied",
                       module: "FileSystem",
-                      method: "readLink",
-                      ...(scenario === "vanished" ? { cause: { code: "ESRCH" } } : {}),
+                      method: "readDirectory",
                     }),
                   )
-                : fs.readLink(target),
-          }),
-      },
-    ),
-);
+                : Effect.succeed(["42"])
+              : fs.readDirectory(target, options),
+          stat: (target) =>
+            target === "/proc/42"
+              ? scenario === "stat permission denied"
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "stat",
+                    }),
+                  )
+                : scenario === "stat unknown"
+                  ? Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "Unknown",
+                        module: "FileSystem",
+                        method: "stat",
+                      }),
+                    )
+                  : fs.stat("/proc").pipe(
+                      Effect.map((info) => ({
+                        ...info,
+                        uid: Option.some(scenario === "another UID" ? 456 : 123),
+                      })),
+                    )
+              : fs.stat(target),
+          readLink: (target) =>
+            target === "/proc/42/cwd"
+              ? scenario === "unreadable cwd"
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "readLink",
+                    }),
+                  )
+                : scenario === "readlink busy"
+                  ? Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "Busy",
+                        module: "FileSystem",
+                        method: "readLink",
+                      }),
+                    )
+                  : scenario === "vanished"
+                    ? Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "Unknown",
+                          module: "FileSystem",
+                          method: "readLink",
+                          cause: { code: "ESRCH" },
+                        }),
+                      )
+                    : scenario === "still in the workspace"
+                      ? Effect.succeed(cwdOverride ?? "")
+                      : fs.readLink(target)
+              : fs.readLink(target),
+          readFileString: (target, encoding) =>
+            target === "/proc/42/comm" && scenario === "still in the workspace"
+              ? Effect.succeed("bash\n")
+              : fs.readFileString(target, encoding),
+        }),
+    },
+  );
+});
 
 it.live(
   "preserves checkout proofs through restore and resumes partial cleanup after reopening SQLite",
