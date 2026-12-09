@@ -35,3 +35,9 @@ it("does not register create_threads and describes delegate_task for Fleet child
     "spawn, test, or delegate work",
   );
 });
+
+it("advertises that task_resume resumes a paused task only", () => {
+  expect(OrchestratorToolkit.tools.task_resume.description).toBe(
+    "Continue your paused child in its original session. Resumes a paused task only.",
+  );
+});

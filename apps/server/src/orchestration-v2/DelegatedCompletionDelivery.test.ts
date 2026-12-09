@@ -1571,6 +1571,22 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
         "disposed",
       );
       assert.equal(afterLateResult.thread.settledOverride, "settled");
+      // A disposed delivery alone is not Stop evidence: the durable outcome names the refusal.
+      const siblingRun = (yield* orchestrator.getThreadProjection(sibling.childThreadId!)).runs[0]!;
+      const refused = yield* orchestrator
+        .dispatch({
+          type: "thread.delegatedTask.resume",
+          commandId: CommandId.make("sibling-settle-resume"),
+          threadId,
+          taskId: sibling.id,
+          expectedSourceRunId: siblingRun.id,
+        })
+        .pipe(Effect.flip);
+      assert.propertyVal(
+        refused,
+        "cause",
+        "This task completed and is not paused, so it cannot be resumed.",
+      );
     }),
   );
 });

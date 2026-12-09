@@ -4,9 +4,11 @@ import {
   CommandId,
   EventId,
   MessageId,
+  NodeId,
   type OrchestrationV2DomainEvent,
   RunId,
   RuntimeRequestId,
+  type ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
@@ -22,6 +24,7 @@ import * as WakeGroups from "./WakeGroups.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { restartStopRequested } from "./RestartContinuation.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import type { OrchestratorV2Shape } from "./Orchestrator.ts";
 import {
   commands,
   events as testEvents,
@@ -1767,6 +1770,204 @@ describe("ad hoc wake groups and execution timeouts", () => {
         .pipe(Effect.flip);
       assert.propertyVal(rejected, "cause", "The owning wave is stopping or has already settled.");
       assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  const resumeRefusal = (
+    orchestrator: Pick<OrchestratorV2Shape, "dispatch">,
+    commandId: string,
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    expectedSourceRunId: RunId,
+  ) =>
+    orchestrator
+      .dispatch({
+        type: "thread.delegatedTask.resume",
+        commandId: CommandId.make(commandId),
+        threadId: parentThreadId,
+        taskId,
+        expectedSourceRunId,
+      })
+      .pipe(Effect.flip);
+
+  it.effect("names the settled outcome when thread.delegatedTask.resume is refused", () =>
+    Effect.gen(function* () {
+      const { orchestrator, parentThreadId, request, delegate, setChildRun, settle } = yield* setup;
+      const task = yield* delegate(request("resume-refused-settled"));
+      const child = task.childThreadId!;
+      const runId = yield* setChildRun(child, "running");
+      assert.propertyVal(
+        yield* resumeRefusal(
+          orchestrator,
+          "command:resume-refused-settled:running",
+          parentThreadId,
+          task.id,
+          runId,
+        ),
+        "cause",
+        "This task is running, not paused. Check it with task_status.",
+      );
+      assert.propertyVal(
+        yield* resumeRefusal(
+          orchestrator,
+          "command:resume-refused-settled:unknown",
+          parentThreadId,
+          NodeId.make("node:resume-refused-settled:unknown"),
+          runId,
+        ),
+        "cause",
+        "This task is not a delegated task of this thread.",
+      );
+      yield* settle(child, yield* setChildRun(child, "failed", runId));
+      const command = {
+        type: "thread.delegatedTask.resume" as const,
+        commandId: CommandId.make("command:resume-refused-settled:failed"),
+        threadId: parentThreadId,
+        taskId: task.id,
+        expectedSourceRunId: runId,
+      };
+      const reason = "This task failed and is not paused, so it cannot be resumed.";
+      assert.propertyVal(yield* orchestrator.dispatch(command).pipe(Effect.flip), "cause", reason);
+      // The rejected receipt keeps the reason for a retry that reuses the command id.
+      const replay = yield* orchestrator.dispatch(command).pipe(Effect.flip);
+      assert.equal(replay._tag, "OrchestratorCommandPreviouslyRejectedError");
+      assert.propertyVal(replay, "detail", reason);
+      assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("names an explicit Stop when it settles a task as interrupted", () =>
+    Effect.gen(function* () {
+      const { orchestrator, parentThreadId, request, delegate, setChildRun } = yield* setup;
+      const task = yield* delegate(request("resume-refused-stopped"));
+      const child = task.childThreadId!;
+      const runId = yield* setChildRun(child, "running");
+      yield* orchestrator.cancelDelegatedTask({
+        parentThreadId,
+        taskId: task.id,
+        command: {
+          type: "thread.stop",
+          commandId: CommandId.make("command:resume-refused-stopped:cancel"),
+          threadId: child,
+          stopDelegatedTasks: false,
+        },
+        stopDescendants: () => Effect.void,
+      });
+      const settled = (yield* orchestrator.getThreadRecords(parentThreadId, [
+        "subagents",
+      ])).subagents.find((row) => row.id === task.id)!;
+      assert.equal(settled.status, "interrupted");
+      assert.equal(settled.cancelledRunId, runId);
+      assert.propertyVal(
+        yield* resumeRefusal(
+          orchestrator,
+          "command:resume-refused-stopped:stopped",
+          parentThreadId,
+          task.id,
+          runId,
+        ),
+        "cause",
+        "This task was stopped and is not paused, so it cannot be resumed.",
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("names the current pause run and a pause that already continued", () =>
+    Effect.gen(function* () {
+      const { orchestrator, sink, parentThreadId, request, delegate, setChildRun, settle } =
+        yield* setup;
+      const task = yield* delegate(request("resume-refused-stale", "Batch", 1_000));
+      yield* orchestrator.startTaskTimeouts;
+      const child = task.childThreadId!;
+      const run1 = yield* setChildRun(child, "running");
+      const { runs, attempts, providerThreads } = yield* orchestrator.getThreadRecords(child, [
+        "runs",
+        "attempts",
+        "providerThreads",
+      ]);
+      const session = providerThreads.find((row) => row.id === runs[0]!.providerThreadId)!;
+      const attempt1 = attempts.find((row) => row.id === runs[0]!.activeAttemptId)!;
+      yield* sink.write({
+        events: [
+          testEvents.providerThreadUpdated({
+            id: "event:resume-refused-stale:provider",
+            threadId: child,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...session,
+              nativeThreadRef: {
+                driver,
+                nativeId: "native:resume-refused-stale",
+                strength: "strong",
+              },
+            },
+          }),
+          {
+            type: "run-attempt.updated",
+            id: EventId.make("event:resume-refused-stale:started-modes"),
+            threadId: child,
+            runId: run1,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...attempt1,
+              startedModes: { runtimeMode: "full-access", interactionMode: "default" },
+            },
+          },
+        ],
+      });
+      const beforeTimeout = yield* sink.latestSequence({ threadId: parentThreadId });
+      yield* TestClock.adjust(1_000);
+      yield* sink
+        .stream({
+          afterSequence: beforeTimeout,
+          threadId: parentThreadId,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === task.id &&
+              event.payload.cancellationReason === "execution_timeout",
+          ),
+          Stream.runHead,
+        );
+      yield* settle(child, yield* setChildRun(child, "interrupted", run1));
+      const paused = (yield* orchestrator.getThreadRecords(parentThreadId, [
+        "subagents",
+      ])).subagents.find((row) => row.id === task.id)!;
+      assert.equal(paused.workState, "paused");
+
+      const stale = RunId.make("run:resume-refused-stale");
+      assert.propertyVal(
+        yield* resumeRefusal(
+          orchestrator,
+          "command:resume-refused-stale:stale",
+          parentThreadId,
+          task.id,
+          stale,
+        ),
+        "cause",
+        `This task is paused at run ${run1}, not ${stale}. Check it with task_status, then pass expectedSourceRunId ${run1}.`,
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.delegatedTask.resume",
+        commandId: CommandId.make("command:resume-refused-stale:current"),
+        threadId: parentThreadId,
+        taskId: task.id,
+        expectedSourceRunId: run1,
+      });
+      assert.propertyVal(
+        yield* resumeRefusal(
+          orchestrator,
+          "command:resume-refused-stale:continued",
+          parentThreadId,
+          task.id,
+          run1,
+        ),
+        "cause",
+        "This task already continued from that pause and is running. Check it with task_status.",
+      );
     }).pipe(Effect.provide(layerTest)),
   );
 

@@ -418,6 +418,59 @@ describe("delegated task lifecycle race decisions", () => {
       }),
     ).toEqual({ _tag: "Unchanged" });
   });
+
+  it("names why a Resume is refused, and a closed wave still wins", () => {
+    const paused = decode(historical[0].row);
+    const resume = (row: OrchestrationV2Subagent, automatic = false, guards?: Guards) =>
+      transitionDelegatedTask(
+        decodeDelegatedTaskRow(row),
+        { _tag: "Resume", sourceRunId: child, automatic },
+        guards,
+      );
+    const noSession = { ...paused, pause: { ...turnPause, canContinueInSession: false } };
+    const exhausted = { ...paused, pause: { ...turnPause, remainingContinuations: 0 } };
+    const closedWave = {
+      _tag: "Rejected",
+      reason: "The owning wave is stopping or has already settled.",
+    };
+    expect(resume(noSession)).toEqual({
+      _tag: "Rejected",
+      reason: "This pause left no resumable provider session.",
+    });
+    expect(resume({ ...paused, pause: { ...turnPause, requiredNativeSessionId: null } })).toEqual({
+      _tag: "Rejected",
+      reason: "This pause left no resumable provider session.",
+    });
+    expect(resume(exhausted)).toEqual({
+      _tag: "Rejected",
+      reason: "This task has used all 3 continuations.",
+    });
+    expect(
+      resume({
+        ...noSession,
+        pause: { ...turnPause, canContinueInSession: false, remainingContinuations: 0 },
+      }),
+    ).toEqual({
+      _tag: "Rejected",
+      reason: "This pause left no resumable provider session.",
+    });
+    expect(resume(noSession, false, { waveClosed: true })).toEqual(closedWave);
+    expect(resume(exhausted, false, { waveClosed: true })).toEqual(closedWave);
+    const oldText = {
+      _tag: "Rejected",
+      reason: "This paused task cannot continue in its original session.",
+    };
+    expect(resume({ ...paused, autoResumePending: false }, true)).toEqual(oldText);
+    expect(
+      resume({ ...paused, autoResumePending: true, remainingAutoContinuations: 0 }, true),
+    ).toEqual(oldText);
+    expect(resume({ ...paused, pause: timeoutPause, autoResumePending: true }, true)).toEqual(
+      oldText,
+    );
+    expect(
+      resume({ ...paused, autoResumePending: true, remainingAutoContinuations: 2 }, true)._tag,
+    ).toBe("Next");
+  });
 });
 
 type Model = {

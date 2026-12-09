@@ -110,7 +110,7 @@ const TaskStatusTool = Tool.make("task_status", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const TaskResumeTool = Tool.make("task_resume", {
-  description: "Continue your paused child in its original session.",
+  description: "Continue your paused child in its original session. Resumes a paused task only.",
   parameters: OrchestratorMcpTaskResumeInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,

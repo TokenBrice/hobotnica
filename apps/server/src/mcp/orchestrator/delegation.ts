@@ -7,6 +7,7 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpDelegateWaveInput,
   type OrchestrationV2ServerCommand,
+  type OrchestratorMcpTaskResumeInput,
   type ThreadId,
   MAX_EACH_WAKE_SEATS,
   MAX_WAVE_SEATS,
@@ -24,12 +25,13 @@ import { resolvedWorkspaceAccess } from "../../orchestration-v2/DelegatedAdmissi
 import type * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import { formatSeatList, waveSeatsWarning } from "../../git/sharedCheckoutGuard.ts";
-import { requireThreadScope } from "../McpInvocationContext.ts";
+import { requireThreadScope, type McpThreadInvocationScope } from "../McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode, taskPrompt } from "../delegatedTaskModes.ts";
 import { outputRequestProblem } from "../../orchestration-v2/runOutput.ts";
 import {
   errorMessage,
   failure,
+  isThreadManagementError,
   stableCommandId,
   stablePart,
   threadManagementFailure,
@@ -79,8 +81,14 @@ export const makeDelegation = (
   taskResults: ReturnType<typeof makeTaskResults>,
   taskStatus: ReturnType<typeof makeTaskStatus>,
 ) => {
-  const { backgroundSubagentRun, loadThreadCaller, loadThreadRecords, requestKey, requireProject } =
-    access;
+  const {
+    backgroundSubagentRun,
+    loadTasks,
+    loadThreadCaller,
+    loadThreadRecords,
+    requestKey,
+    requireProject,
+  } = access;
 
   const {
     loadProviders,
@@ -675,6 +683,32 @@ export const makeDelegation = (
     );
   });
 
+  // Reasons stay tool-neutral in the orchestrator because the cockpit shows them too.
+  const resumeFailure = Effect.fnUntraced(function* (
+    scope: McpThreadInvocationScope,
+    input: OrchestratorMcpTaskResumeInput,
+    error: Effect.Error<ReturnType<typeof threadManagement.dispatch>>,
+  ): Effect.fn.Return<never, OrchestratorMcpFailure> {
+    if (isThreadManagementError(error)) return yield* threadManagementFailure(error);
+    const replayed = error._tag === "OrchestratorCommandPreviouslyRejectedError";
+    const detail =
+      userFacingDispatchErrorMessage(replayed ? error.detail : error) ??
+      (replayed ? "The earlier call was refused." : errorMessage(error));
+    const message = replayed
+      ? `task_resume was refused earlier for this clientRequestId: ${detail} Use a new clientRequestId to try again.`
+      : `task_resume refused: ${detail}`;
+    const rows = yield* loadTasks(scope.thread.threadId, [input.taskId]).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (rows !== undefined && !rows.some((row) => row.id === input.taskId))
+      return yield* failure("task_not_found", message);
+    const refused =
+      replayed ||
+      error._tag === "OrchestratorThreadAboveModeLimitError" ||
+      (error._tag === "OrchestratorDispatchError" && typeof error.cause === "string");
+    return yield* failure(refused ? "invalid_request" : "orchestration_error", message);
+  });
+
   const resumeTask: OrchestratorMcpServiceShape["resumeTask"] = Effect.fn(
     "OrchestratorMcpService.resumeTask",
   )(function* (callerScope, input) {
@@ -692,7 +726,7 @@ export const makeDelegation = (
         expectedSourceRunId: input.expectedSourceRunId,
         ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
       })
-      .pipe(Effect.mapError(threadManagementFailure));
+      .pipe(Effect.catch((error) => resumeFailure(scope, input, error)));
     return yield* readTask(scope, input.taskId);
   });
 

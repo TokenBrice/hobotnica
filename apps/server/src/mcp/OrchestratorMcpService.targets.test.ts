@@ -44,7 +44,10 @@ import * as TestClock from "effect/testing/TestClock";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/codexIdentity.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import { OrchestratorCommandPreviouslyRejectedError } from "../orchestration-v2/orchestrator/errors.ts";
+import {
+  OrchestratorCommandPreviouslyRejectedError,
+  OrchestratorProjectionError,
+} from "../orchestration-v2/orchestrator/errors.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
@@ -3592,6 +3595,115 @@ describe("OrchestratorMcpService provider resolution", () => {
           `Unable to interrupt thread ${parentThreadId}: refused by the orchestrator`,
         );
       }),
+  );
+
+  it.effect("reports why task_resume was refused and replays the stored reason", () =>
+    Effect.gen(function* () {
+      const failed: SubagentInput = {
+        id: taskId,
+        threadId: parentThreadId,
+        origin: "app_owned",
+        childThreadId,
+        providerInstanceId: codexInstanceId,
+        model: "gpt-5.4",
+        status: "failed",
+        result: "Child failed",
+      };
+      const command = {
+        commandId: CommandId.make("command:mcp:resume-refused"),
+        commandType: "thread.delegatedTask.resume",
+      };
+      const reason = "This task failed and is not paused, so it cannot be resumed.";
+      const cases = [
+        {
+          name: "string cause",
+          error: new OrchestratorDispatchError({ ...command, cause: reason }),
+          rows: [failed],
+          code: "invalid_request",
+          message: `task_resume refused: ${reason}`,
+        },
+        {
+          name: "replayed reason",
+          error: new OrchestratorCommandPreviouslyRejectedError({ ...command, detail: reason }),
+          rows: [failed],
+          code: "invalid_request",
+          message: `task_resume was refused earlier for this clientRequestId: ${reason} Use a new clientRequestId to try again.`,
+        },
+        {
+          name: "replayed v0.3.4 receipt",
+          error: new OrchestratorCommandPreviouslyRejectedError({
+            ...command,
+            detail: `Failed to dispatch orchestration command ${command.commandType} (${command.commandId}).`,
+          }),
+          rows: [failed],
+          code: "invalid_request",
+          message:
+            "task_resume was refused earlier for this clientRequestId: The earlier call was refused. Use a new clientRequestId to try again.",
+        },
+        {
+          name: "missing task",
+          error: new OrchestratorDispatchError({ ...command, cause: reason }),
+          rows: [],
+          code: "task_not_found",
+          message: `task_resume refused: ${reason}`,
+        },
+        {
+          name: "failed read",
+          error: new OrchestratorDispatchError({ ...command, cause: reason }),
+          rows: [failed],
+          readFails: true,
+          code: "invalid_request",
+          message: `task_resume refused: ${reason}`,
+        },
+        {
+          name: "non-string cause",
+          error: new OrchestratorDispatchError({
+            ...command,
+            cause: new Error("refused by the orchestrator"),
+          }),
+          rows: [failed],
+          code: "orchestration_error",
+          message: "task_resume refused: refused by the orchestrator",
+        },
+      ];
+      for (const testCase of cases) {
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: () =>
+              testCase.readFails === true
+                ? Effect.fail(
+                    new OrchestratorProjectionError({
+                      threadId: parentThreadId,
+                      cause: new Error("projection unavailable"),
+                    }),
+                  )
+                : Effect.succeed(parentProjection(testCase.rows)),
+            dispatch: () => Effect.fail(testCase.error as never),
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+        const error = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service
+            .resumeTask(scope, {
+              taskId,
+              expectedSourceRunId: RunId.make("run:mcp-resume-refused"),
+              clientRequestId: "resume-refused",
+            })
+            .pipe(Effect.flip);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+        assert.equal(error.code, testCase.code, testCase.name);
+        assert.equal(error.message, testCase.message, testCase.name);
+      }
+    }),
   );
 
   describe("resolveRuntimeMode", () => {

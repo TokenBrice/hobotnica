@@ -1373,9 +1373,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 cause._tag === "OrchestratorDispatchError" &&
                 cause.cause === wakeGroupAdmissionError
                   ? wakeGroupAdmissionError
-                  : cause instanceof Error
-                    ? cause.message
-                    : String(cause),
+                  : command.type === "thread.delegatedTask.resume" &&
+                      cause._tag === "OrchestratorDispatchError" &&
+                      typeof cause.cause === "string"
+                    ? cause.cause
+                    : cause instanceof Error
+                      ? cause.message
+                      : String(cause),
             })
             .pipe(
               Effect.mapError(

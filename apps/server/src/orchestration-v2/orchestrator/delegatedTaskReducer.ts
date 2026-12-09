@@ -370,12 +370,13 @@ export function transitionDelegatedTask(
       if (guards.waveClosed) return reject("The owning wave is stopping or has already settled.");
       const { pause } = state;
       const auto = budget.remainingAutoContinuations ?? 0;
+      if (!pause.canContinueInSession || pause.requiredNativeSessionId === null)
+        return reject("This pause left no resumable provider session.");
+      if (pause.remainingContinuations <= 0)
+        return reject(`This task has used all ${MAX_DELEGATED_TASK_CONTINUATIONS} continuations.`);
       if (
-        !pause.canContinueInSession ||
-        pause.requiredNativeSessionId === null ||
-        pause.remainingContinuations <= 0 ||
-        (signal.automatic &&
-          (pause.reason !== "turn_limit" || !budget.autoResumePending || auto <= 0))
+        signal.automatic &&
+        (pause.reason !== "turn_limit" || !budget.autoResumePending || auto <= 0)
       )
         return reject("This paused task cannot continue in its original session.");
       if (guards.childActive) return reject("The delegated child already has active work.");

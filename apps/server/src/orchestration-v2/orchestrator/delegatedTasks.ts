@@ -708,19 +708,42 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           subagentIds: [command.taskId],
         })
         .pipe(mapDispatchError(command));
-      const task = parent.subagents.find(
-        (task) => task.id === command.taskId && task.origin === "app_owned",
-      );
+      const row = parent.subagents.find((task) => task.id === command.taskId);
+      const task = row?.origin === "app_owned" ? row : undefined;
       const lifecycle = task === undefined ? undefined : decodeDelegatedTaskRow(task);
-      if (
-        parent.thread.archivedAt !== null ||
-        parent.thread.deletedAt !== null ||
-        task?.childThreadId == null ||
-        task.childThreadId === command.threadId ||
-        lifecycle?._tag !== "Paused" ||
-        lifecycle.pause.sourceRunId !== command.expectedSourceRunId
-      )
+      if (parent.thread.archivedAt !== null || parent.thread.deletedAt !== null)
         return yield* reject("This thread no longer owns the requested paused task run.");
+      if (task === undefined)
+        return yield* reject("This task is not a delegated task of this thread.");
+      if (task.childThreadId == null || task.childThreadId === command.threadId)
+        return yield* reject("This task has no child thread here to continue.");
+      const { expectedSourceRunId } = command;
+      if (lifecycle?._tag === "Settled") {
+        // The durable outcome decides; a disposed delivery alone is not Stop evidence.
+        const state = {
+          cancelled: "was cancelled",
+          rolled_back: "was rolled back",
+          interrupted: lifecycle.cancelledRunId !== null ? "was stopped" : "was interrupted",
+          completed: "completed",
+          failed: "failed",
+        }[lifecycle.outcome];
+        return yield* reject(`This task ${state} and is not paused, so it cannot be resumed.`);
+      }
+      if (lifecycle?._tag === "Active" || lifecycle?._tag === "StoppingForTimeout") {
+        return yield* reject(
+          lifecycle.lastPause?.sourceRunId === expectedSourceRunId
+            ? "This task already continued from that pause and is running. Check it with task_status."
+            : "This task is running, not paused. Check it with task_status.",
+        );
+      }
+      if (lifecycle?._tag === "Cancelling") return yield* reject("This task is being cancelled.");
+      if (lifecycle?._tag === "Paused") {
+        if (lifecycle.pause.sourceRunId !== expectedSourceRunId) {
+          return yield* reject(
+            `This task is paused at run ${lifecycle.pause.sourceRunId}, not ${expectedSourceRunId}. Check it with task_status, then pass expectedSourceRunId ${lifecycle.pause.sourceRunId}.`,
+          );
+        }
+      } else return yield* reject("This thread no longer owns the requested paused task run.");
       const { pause } = lifecycle;
 
       if (task.runId !== null && (yield* stopReachedRun(command, command.threadId, task.runId))) {
