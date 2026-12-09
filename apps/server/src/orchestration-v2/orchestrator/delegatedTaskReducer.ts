@@ -569,7 +569,10 @@ export function transitionDelegatedTask(
       return state._tag === "Paused" ? changed(state, pauseWake(state)) : unchanged;
     case "AutoResumeFailed":
       return state._tag === "Paused" && state.budget.autoResumePending
-        ? changed(state, { _tag: "OfferPauseWake" })
+        ? changed(
+            { ...state, budget: { ...state.budget, autoResumePending: false } },
+            { _tag: "OfferPauseWake" },
+          )
         : unchanged;
   }
 }

@@ -123,12 +123,16 @@ export function isTerminalTaskStatus(
   );
 }
 
-export function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
+export function taskReadIsActionable(prepared: {
+  readonly result: OrchestratorMcpDelegateTaskResult;
+  /** The server still owes an automatic continuation for this pause. */
+  readonly autoContinuing: boolean;
+}): boolean {
   return (
-    result.status === "paused" ||
-    result.hasPendingQuestion ||
-    result.pendingApproval !== null ||
-    isTerminalTaskStatus(result.status)
+    isTerminalTaskStatus(prepared.result.status) ||
+    prepared.result.hasPendingQuestion ||
+    prepared.result.pendingApproval !== null ||
+    (prepared.result.status === "paused" && !prepared.autoContinuing)
   );
 }
 
@@ -455,12 +459,15 @@ export const makeTaskResults = (
       const response = remoteTaskResult(task, waitTimedOut);
       return {
         result: response,
+        autoContinuing: false,
         canWake: true,
         cancellableWhileBound: false,
         acknowledge: acknowledgeTaskResult(scope, task, response.status),
       };
     }
     const durable = decodeDelegatedTaskRow(task);
+    // Internal only: a pending pause reads as paused, but the server, not the caller, owns its next step.
+    const autoContinuing = durable._tag === "Paused" && durable.budget.autoResumePending === true;
     const settledTask = durable._tag === "Settled";
     const childControls = yield* threadManagement
       .getThreadRecords(
@@ -734,6 +741,7 @@ export const makeTaskResults = (
     } satisfies OrchestratorMcpDelegateTaskResult;
     return {
       result,
+      autoContinuing,
       canWake: durable.delivery._tag !== "Disposed",
       cancellableWhileBound,
       acknowledge: acknowledgeTaskResult(scope, task, status),
@@ -794,7 +802,7 @@ export const makeTaskResults = (
   ): OrchestratorMcpDelegateTaskResult =>
     wakes &&
     prepared.canWake &&
-    !endsTaskWait(prepared.result) &&
+    !taskReadIsActionable(prepared) &&
     prepared.result.childThreadId !== null
       ? { ...prepared.result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT }
       : prepared.result;

@@ -345,9 +345,28 @@ describe("delegated task lifecycle race decisions", () => {
       autoResumePending: true,
     };
     expect(decide(paused, { _tag: "PauseReady" }).intents).toEqual([{ _tag: "TryAutoResume" }]);
-    expect(decide(paused, { _tag: "AutoResumeFailed" }).intents).toEqual([
-      { _tag: "OfferPauseWake" },
-    ]);
+    const failed = decide(paused, { _tag: "AutoResumeFailed" });
+    expect(failed.intents).toEqual([{ _tag: "OfferPauseWake" }]);
+    expect(failed.next).toMatchObject({
+      _tag: "Paused",
+      reason: "turn_limit",
+      pause: { sourceRunId: child, occurrenceRunId: continuation },
+      budget: { remainingAutoContinuations: 2, autoResumePending: false },
+    });
+    const recorded = encodeDelegatedTaskLifecycle(failed.next, paused);
+    expect(recorded).toMatchObject({
+      status: "waiting",
+      workState: "paused",
+      pause: { sourceRunId: child, occurrenceRunId: continuation, remainingContinuations: 3 },
+      remainingAutoContinuations: 2,
+      autoResumePending: false,
+    });
+    expect(decodeDelegatedTaskRow(recorded)).toStrictEqual(failed.next);
+    // A persisted failure is final for the automatic path: recovery only offers the wake.
+    expect(decide(recorded, { _tag: "PauseReady" }).intents).toEqual([{ _tag: "OfferPauseWake" }]);
+    expect(
+      transitionDelegatedTask(decodeDelegatedTaskRow(recorded), { _tag: "AutoResumeFailed" }),
+    ).toEqual({ _tag: "Unchanged" });
     const release = {
       _tag: "PauseObservation",
       occurrenceRunId: continuation,

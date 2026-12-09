@@ -74,6 +74,9 @@ interface LimitedTargetGroup {
 // `toolResultBytes` bounds the `members` roster; agents page the rest with task_status.
 const MAX_DELEGATE_WAVE_MEMBERS_BYTES = 16_000;
 
+// Applied after the wave fingerprint, so stored seats and replayed manifests keep their budget.
+const DEFAULT_MCP_AUTO_CONTINUATIONS = 1;
+
 const quotedScriptName = (script: ProjectScript) => `"${script.name.replaceAll('"', "'")}"`;
 
 const taskSetupScriptWarning = (script: ProjectScript, skipped: boolean): string =>
@@ -539,9 +542,7 @@ export const makeDelegation = (
           ...(task.executionTimeoutMs === undefined
             ? {}
             : { executionTimeoutMs: task.executionTimeoutMs }),
-          ...(input.maxAutoContinuations === undefined
-            ? {}
-            : { maxAutoContinuations: input.maxAutoContinuations }),
+          maxAutoContinuations: input.maxAutoContinuations ?? DEFAULT_MCP_AUTO_CONTINUATIONS,
           ...(task.title === undefined ? {} : { label: task.title }),
           modelSelection: target.modelSelection,
           runtimeMode,
@@ -822,9 +823,7 @@ export const makeDelegation = (
               ? {}
               : { executionTimeoutMs: input.executionTimeoutMs }),
             ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-            ...(input.maxAutoContinuations === undefined
-              ? {}
-              : { maxAutoContinuations: input.maxAutoContinuations }),
+            maxAutoContinuations: input.maxAutoContinuations ?? DEFAULT_MCP_AUTO_CONTINUATIONS,
             ...(input.title === undefined ? {} : { title: input.title }),
             modelSelection: target.modelSelection,
             runtimeMode,

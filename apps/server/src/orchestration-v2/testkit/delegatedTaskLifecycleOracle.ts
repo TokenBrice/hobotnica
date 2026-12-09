@@ -88,7 +88,11 @@ function legalEdge(
         matches(
           { _tag: "ChildPaused", cause: current.reason, pause: current.pause },
           { madeProgress: current.budget.autoResumePending === true },
-        )
+        ) ||
+        // A failed automatic attempt is persisted as no longer pending (recordAutoResumeFailure).
+        (previous._tag === "Paused" &&
+          previous.budget.autoResumePending === true &&
+          matches({ _tag: "AutoResumeFailed" }))
       );
     case "Settled":
       if (

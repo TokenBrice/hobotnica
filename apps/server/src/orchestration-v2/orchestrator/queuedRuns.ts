@@ -230,10 +230,16 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       `message:delegated-task-pause:${encodeURIComponent(taskId)}:${encodeURIComponent(occurrenceRunId)}`,
     );
 
+  // Ids inside the primary are URI-encoded, so the suffix cannot collide with another occurrence.
+  const pauseWakeReplacementId = (taskId: NodeId, occurrenceRunId: RunId) =>
+    MessageId.make(`${pauseWakeId(taskId, occurrenceRunId)}:reoffer`);
+
   const pauseWakeIsCurrent = Effect.fnUntraced(function* (task: OrchestrationV2Subagent) {
     const lifecycle = decodeDelegatedTaskRow(task);
     if (
       lifecycle._tag !== "Paused" ||
+      // The server still owns a pending automatic resume; its outcome decides the wake.
+      lifecycle.budget.autoResumePending === true ||
       (lifecycle.pause.occurrenceRunId ?? lifecycle.pause.sourceRunId) ===
         task.observedPauseRunId ||
       lifecycle.delivery._tag === "Disposed"
@@ -263,11 +269,17 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         .subagents[0];
     if (pauseWake) {
       const lifecycle = task === undefined ? undefined : decodeDelegatedTaskRow(task);
+      const occurrence =
+        lifecycle?._tag === "Paused"
+          ? (lifecycle.pause.occurrenceRunId ?? lifecycle.pause.sourceRunId)
+          : undefined;
       return (
         task === undefined ||
-        lifecycle?._tag !== "Paused" ||
-        messageId !==
-          pauseWakeId(task.id, lifecycle.pause.occurrenceRunId ?? lifecycle.pause.sourceRunId) ||
+        occurrence === undefined ||
+        !(
+          messageId === pauseWakeId(task.id, occurrence) ||
+          messageId === pauseWakeReplacementId(task.id, occurrence)
+        ) ||
         !(yield* pauseWakeIsCurrent(task).pipe(
           Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
         ))
@@ -1505,6 +1517,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
 
   return {
     pauseWakeId,
+    pauseWakeReplacementId,
     pauseWakeIsCurrent,
     isStaleTaskWake,
     cancelStaleTaskWakes,

@@ -58,7 +58,7 @@ import {
   stableCommandId,
   threadManagementFailure,
 } from "./access.ts";
-import { endsTaskWait, isTerminalTaskStatus } from "./taskResults.ts";
+import { isTerminalTaskStatus, taskReadIsActionable } from "./taskResults.ts";
 import type { makeTaskResults } from "./taskResults.ts";
 import type { makeAccess } from "./access.ts";
 import type { OrchestratorMcpServiceShape } from "../OrchestratorMcpService.ts";
@@ -386,7 +386,9 @@ export const makeTaskStatus = (
       yield* restore(Effect.void);
       yield* prepared.acknowledge(undefined, restore);
       if (isTerminalTaskStatus(prepared.result.status)) return prepared.result;
-      const pause = Option.isSome(waited) ? prepared.result.pause : undefined;
+      // A pause the server is about to continue is not recorded as observed by this caller.
+      const pause =
+        Option.isSome(waited) && !prepared.autoContinuing ? prepared.result.pause : undefined;
       observedPauseRunId = pause?.occurrenceRunId ?? pause?.sourceRunId;
       const wakes = yield* upgradeWake(observedPauseRunId);
       yield* restore(Effect.void);
@@ -410,7 +412,7 @@ export const makeTaskStatus = (
         .getThreadEventSequence(scope.thread.threadId)
         .pipe(Effect.mapError(streamError));
       const initial = yield* prepareTaskRead(scope, taskId);
-      if (endsTaskWait(initial.result)) {
+      if (taskReadIsActionable(initial)) {
         return Option.some(initial);
       }
       // One stream per event type, so transcript events never fill a buffer.
@@ -444,7 +446,7 @@ export const makeTaskStatus = (
       ).pipe(
         Stream.mapError(streamError),
         Stream.mapEffect(() => prepareTaskRead(scope, taskId)),
-        Stream.filter(({ result }) => endsTaskWait(result)),
+        Stream.filter(taskReadIsActionable),
         Stream.runHead,
       );
     },

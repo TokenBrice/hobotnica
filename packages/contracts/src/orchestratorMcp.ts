@@ -224,7 +224,7 @@ const DelegateWakeGroup = DelegatedWakeGroup.annotate({
 });
 const DelegateMaxAutoContinuations = MaxAutoContinuations.annotate({
   description:
-    "0 to 2 automatic continuations after a child stops at its provider turn limit, when resumable. Default 0: it pauses until task_resume.",
+    "0 to 2 automatic continuations after a child stops at its provider turn limit, when resumable. Default 1; 0 disables request-limit continuations.",
 });
 const DelegateRole = OrchestratorMcpTaskRole.annotate({
   description:

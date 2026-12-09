@@ -525,6 +525,380 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  // A pause the server is about to continue is not actionable: the wait runs on to the continued
+  // run's result or its timeout, and the pause occurrence is not recorded as observed.
+  it.effect.each([
+    "continued to completion",
+    "automatic continuation failed",
+    "pending until the timeout",
+    "pending with a live question",
+  ] as const)(
+    "a task wait does not end on a pause with an automatic continuation pending: %s",
+    (wake) =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+        const subscribed = yield* Deferred.make<void>();
+        const sawActive = yield* Deferred.make<void>();
+        const upgrades: Array<RunId | undefined> = [];
+        const released: RunId[] = [];
+        let phase: "pending" | "active" | "completed" | "failed" = "pending";
+        const childRunId = RunId.make("run:mcp-auto-child");
+        const continuationId = RunId.make("run:mcp-auto-continuation");
+        const childRootId = NodeId.make("node:mcp-auto-child-root");
+        const pause = {
+          sourceRunId: childRunId,
+          reason: "turn_limit" as const,
+          partialSummary: "Partial report",
+          requiredNativeSessionId: "native:auto",
+          canContinueInSession: true,
+          remainingContinuations: phase === "pending" || phase === "failed" ? 3 : 2,
+        };
+        const task = (): SubagentInput => ({
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          origin: "app_owned",
+          providerInstanceId: codexInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          childThreadId,
+          model: "gpt-5.4",
+          status:
+            phase === "completed"
+              ? "completed"
+              : phase === "pending" || phase === "failed"
+                ? "waiting"
+                : "running",
+          ...(phase === "pending" || phase === "failed"
+            ? {
+                workState: "paused" as const,
+                completedAt: null,
+                pause,
+                remainingAutoContinuations: 1,
+                autoResumePending: phase === "pending",
+              }
+            : phase === "active"
+              ? { pause, remainingAutoContinuations: 0, autoResumePending: false }
+              : {}),
+          result: phase === "completed" ? "done" : null,
+        });
+        const child = () =>
+          makeThreadProjection({
+            ...childProjection,
+            runs: [
+              {
+                id: childRunId,
+                ordinal: 1,
+                rootNodeId: childRootId,
+                status: "failed",
+                startedAt: DateTime.makeUnsafe(0),
+                completedAt: DateTime.makeUnsafe(1),
+              },
+              ...(phase === "active" || phase === "completed"
+                ? [
+                    {
+                      id: continuationId,
+                      ordinal: 2,
+                      rootNodeId: childRootId,
+                      status: phase === "completed" ? ("completed" as const) : ("running" as const),
+                      startedAt: DateTime.makeUnsafe(2),
+                      completedAt: phase === "completed" ? DateTime.makeUnsafe(3) : null,
+                    },
+                  ]
+                : []),
+            ],
+            nodes: [
+              {
+                id: childRootId,
+                threadId: childThreadId,
+                runId: childRunId,
+                rootNodeId: childRootId,
+                parentNodeId: null,
+                kind: "root_turn",
+                status: "running",
+                countsForRun: true,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: null,
+                completedAt: null,
+              },
+            ],
+            turnItems: [
+              turnItemFixture({
+                type: "error",
+                id: TurnItemId.make("item:mcp-auto-cap"),
+                threadId: childThreadId,
+                runId: childRunId,
+                nodeId: childRootId,
+                ordinal: 1,
+                status: "failed",
+                startedAt: null,
+                completedAt: null,
+                updatedAt: DateTime.makeUnsafe(0),
+                failure: {
+                  class: "turn_limit_reached",
+                  message: "Reached the turn cap",
+                  code: null,
+                  retryable: null,
+                },
+              }),
+            ],
+            runtimeRequests:
+              wake === "pending with a live question"
+                ? [
+                    {
+                      id: RuntimeRequestId.make("request:mcp-auto-answer"),
+                      nodeId: childRootId,
+                      kind: "user_input",
+                      status: "pending",
+                      providerTurnId: null,
+                      nativeRequestRef: null,
+                      responseCapability: {
+                        type: "live",
+                        providerSessionId: ProviderSessionId.make("mcp-auto-child"),
+                      },
+                      resolvedAt: null,
+                      createdAt: DateTime.makeUnsafe(0),
+                    },
+                  ]
+                : [],
+          });
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getUsageLimitObservations: () => Effect.succeed([]),
+            getThreadRecords: (threadId) =>
+              Effect.suspend(() => {
+                if (threadId !== parentThreadId) return Effect.succeed(child());
+                // The Active row is read at least once before the task completes.
+                return (
+                  phase === "active" ? Deferred.succeed(sawActive, undefined) : Effect.void
+                ).pipe(Effect.as(parentProjection([task()])));
+              }),
+            getThreadEventSequence: () => Effect.succeed(0),
+            isTaskTimeoutClaimed: () => Effect.succeed(false),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            streamStoredEventsFrom: (input) =>
+              input?.threadId === parentThreadId && input.eventType === "subagent.updated"
+                ? Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
+                    Stream.drain,
+                    Stream.concat(Stream.fromQueue(events)),
+                  )
+                : Stream.never,
+            dispatch: (command) =>
+              Effect.sync(() => {
+                if (command.type === "delegated_task.wake-policy") {
+                  if (command.releasePauseObservation && command.observedPauseRunId !== undefined) {
+                    released.push(command.observedPauseRunId);
+                  } else {
+                    upgrades.push(command.observedPauseRunId);
+                  }
+                }
+                return {
+                  sequence: 1,
+                  storedEvents: [{ event: { type: "subagent.updated", payload: task() } }],
+                } as never;
+              }),
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const waiting = yield* service
+            .delegateTask(scope, { task: "Review the change.", mode: "wait", timeoutMs: 45_000 })
+            .pipe(Effect.forkChild);
+          const commit = () =>
+            Queue.offer(events, {
+              sequence: 1,
+              event: { type: "subagent.updated", threadId: parentThreadId, payload: task() },
+            } as unknown as OrchestrationV2StoredEvent);
+          switch (wake) {
+            case "continued to completion":
+              yield* Deferred.await(subscribed);
+              phase = "active";
+              yield* commit();
+              yield* Deferred.await(sawActive);
+              phase = "completed";
+              yield* commit();
+              break;
+            case "automatic continuation failed":
+              yield* Deferred.await(subscribed);
+              phase = "failed";
+              yield* commit();
+              break;
+            case "pending until the timeout":
+              yield* Deferred.await(subscribed);
+              yield* TestClock.adjust(Duration.millis(45_000));
+              break;
+            case "pending with a live question":
+              break;
+          }
+          const result = yield* Fiber.join(waiting);
+          assert.deepEqual(released, []);
+          switch (wake) {
+            case "continued to completion":
+              assert.equal(result.status, "completed");
+              assert.isFalse(result.waitTimedOut);
+              // A settled result records no pause and upgrades no wake.
+              assert.deepEqual(upgrades, []);
+              break;
+            case "automatic continuation failed":
+              assert.equal(result.status, "paused");
+              assert.equal(result.pause?.reason, "turn_limit");
+              assert.isFalse(result.waitTimedOut);
+              assert.deepEqual(upgrades, [childRunId]);
+              break;
+            case "pending until the timeout":
+              assert.equal(result.status, "paused");
+              assert.isTrue(result.waitTimedOut);
+              assert.equal(result.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+              assert.deepEqual(upgrades, [undefined]);
+              break;
+            case "pending with a live question":
+              assert.isTrue(result.hasPendingQuestion);
+              assert.equal(result.status, "paused");
+              assert.isUndefined(result.next);
+              assert.deepEqual(upgrades, [undefined]);
+              break;
+          }
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+  );
+
+  it.effect(
+    "defaults an omitted continuation budget to one at dispatch, after the wave fingerprint",
+    () =>
+      Effect.gen(function* () {
+        type Dispatched = {
+          readonly type: string;
+          readonly fingerprint?: string;
+          readonly maxAutoContinuations?: number;
+          readonly manifest?: {
+            readonly seats: ReadonlyArray<{ readonly maxAutoContinuations?: number }>;
+          };
+        };
+        const dispatched = yield* Ref.make<ReadonlyArray<Dispatched>>([]);
+        const task: SubagentInput = {
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          origin: "app_owned",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: codexInstanceId,
+          childThreadId,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+        };
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getUsageLimitObservations: () => Effect.succeed([]),
+            getWave: () => Effect.undefined,
+            getThreadRecords: (threadId) =>
+              Effect.sync(() =>
+                threadId === parentThreadId ? parentProjection([task]) : childProjection,
+              ),
+            dispatch: (command) =>
+              Ref.update(dispatched, (commands) => [...commands, command as Dispatched]).pipe(
+                Effect.as(
+                  command.type === "wave.request" && command.manifest !== undefined
+                    ? ({
+                        sequence: 1,
+                        storedEvents: [],
+                        wave: { waveId: "wave-budget", memberCount: command.manifest.seats.length },
+                      } as never)
+                    : ({
+                        sequence: 1,
+                        storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                      } as never),
+                ),
+              ),
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const brief = { task: "Review the change.", mode: "async" as const };
+          yield* service.delegateTask(scope, { ...brief, clientRequestId: "budget-omitted" });
+          yield* service.delegateTask(scope, {
+            ...brief,
+            clientRequestId: "budget-zero",
+            maxAutoContinuations: 0,
+          });
+          yield* service.delegateTask(scope, {
+            ...brief,
+            clientRequestId: "budget-two",
+            maxAutoContinuations: 2,
+          });
+          const wave = (clientRequestId: string, budget?: number) =>
+            service.delegateWave(scope, {
+              clientRequestId,
+              tasks: [{ task: "Seat 0" }],
+              ...(budget === undefined ? {} : { maxAutoContinuations: budget }),
+            });
+          yield* wave("wave-budget-omitted");
+          yield* wave("wave-budget-zero", 0);
+          yield* wave("wave-budget-one", 1);
+          // The same input sent again dispatches the same manifest under the same fingerprint.
+          yield* wave("wave-budget-omitted");
+          const commands = yield* Ref.get(dispatched);
+          assert.deepEqual(
+            commands
+              .filter((command) => command.type === "delegated_task.request")
+              .map((command) => command.maxAutoContinuations),
+            [1, 0, 2],
+          );
+          const waves = commands.filter(
+            (command) => command.type === "wave.request" && command.manifest !== undefined,
+          );
+          const fingerprints = waves.map((command) => command.fingerprint);
+          assert.deepEqual(
+            waves.map((command) =>
+              command.manifest?.seats.map((seat) => seat.maxAutoContinuations),
+            ),
+            [[1], [0], [1], [1]],
+          );
+          assert.equal(fingerprints[0], fingerprints[3]);
+          assert.notEqual(fingerprints[0], fingerprints[1]);
+          // The default is applied after the fingerprint, so an omitted budget still hashes as omitted.
+          assert.notEqual(fingerprints[0], fingerprints[2]);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+  );
+
   it.effect.each([
     { name: "default", timeoutMs: undefined, budgetMs: 30_000 },
     { name: "capped", timeoutMs: 3_600_000, budgetMs: 45_000 },

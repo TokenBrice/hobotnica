@@ -67,7 +67,8 @@ lossless codec keeps historical and unrecognized payloads readable without a mig
 task retains its last pause. A cancelling task distinguishes that history from a current pause.
 Once completion delivery exists, transitions keep it explicit so SQLite's carry-forward agrees
 with replay. Acknowledgement and disposal may precede settlement. Claim and delivery require a
-settled task, and a cancelled delivery run may immediately reserve a successor.
+settled task, and a cancelled delivery run may immediately reserve a successor. MCP delegations
+default to one automatic continuation; 0 disables it; stored tasks and wave seats keep their budget.
 
 - **R1–R3.** Explicit cancellation can supersede an in-flight timeout even after the child run
   ends. A natural result projected before a timeout claim wins. A committed timeout claim holds
@@ -84,11 +85,16 @@ settled task, and a cancelled delivery run may immediately reserve a successor.
   independently. An undelivered continuation refunds one manual continuation within the cap.
   A child interrupt request suppresses the refund.
 - **R9–R10.** MCP holds provisional results while pause or descendant work still needs to settle.
-  The Cockpit gives durable settlement and pause precedence over stale telemetry.
+  The Cockpit gives durable settlement and pause precedence over stale telemetry. MCP waits do
+  not end on a pause with a pending automatic resume.
 - **I11–I12.** Explicit resume from an execution-timeout pause grants one fresh budget in the
   timeout projection. A manual Resume of the child while the task is paused runs without attaching
   to that timer. Pause wakes and observation releases match the pause occurrence. An unsuccessful
-  automatic resume leaves the pause wake eligible.
+  automatic resume is recorded as no longer pending, only after confirming the resume did not
+  commit, and leaves the pause wake eligible; it is not retried after a mode change or restart. An
+  automatic resume is refused once Stop reached the paused run. No pause wake is offered, and no
+  queued pause wake is kept, while an automatic resume is pending; a wake cancelled for that reason
+  is re-offered once under a replacement id.
 - **I13–I14.** Settlement with an owed wake plans delivery, including when the same event
   reserves it. Entering a timeout pause clears the timeout marker and SQL claim. Explicit
   cancellation also clears a live claim.

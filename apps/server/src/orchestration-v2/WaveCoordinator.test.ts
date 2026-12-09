@@ -107,6 +107,10 @@ import { GLM_PRODUCTION_FAILURES } from "./testkit/glmFailureFixtures.ts";
 const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
 afterAll(lifecycleOracle.assertLegal);
 
+// The agent-facing text of an automatic continuation, pinned here rather than imported.
+const AUTO_CONTINUATION_PROMPT =
+  "You reached the request limit for one turn. Finish the remaining work with as few tool calls as you can, then reply with your final report. If you cannot finish, report what is done and what remains.";
+
 const encodeCapabilities = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -161,35 +165,76 @@ const nestedAdapter = {
 
 const database = SqlitePersistence.layerMemory;
 const settingsLayer = ServerSettings.layerTest({ continueThreadsAfterServerUpdate: false });
-const harness = ProviderReplayHarness.layerWithRegistry(
-  { name: "durable-wave" },
-  ProviderAdapterRegistry.layerFromAdapters([
-    adapter,
-    altAdapter,
-    readOnlyAdapter,
-    admissionAdapter,
-    nestedAdapter,
-  ]),
-  {
-    databaseLayer: database,
-    runEffectWorker: false,
-    serverSettingsLayer: settingsLayer,
-    wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
-  },
-);
-const storage = Layer.mergeAll(
-  SubagentActivityHub.layer.pipe(Layer.provideMerge(harness)),
-  Layer.mergeAll(CommandReceiptStore.layer, ProjectionMaintenance.layer).pipe(
-    Layer.provide(database),
-  ),
-  database,
-);
-const layerTest = ProviderRuntimeRecoveryService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(storage, settingsLayer, IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))),
-  ),
-  Layer.provideMerge(Layer.merge(storage, settingsLayer)),
-);
+const adapters = ProviderAdapterRegistry.layerFromAdapters([
+  adapter,
+  altAdapter,
+  readOnlyAdapter,
+  admissionAdapter,
+  nestedAdapter,
+]);
+const harness = ProviderReplayHarness.layerWithRegistry({ name: "durable-wave" }, adapters, {
+  databaseLayer: database,
+  runEffectWorker: false,
+  serverSettingsLayer: settingsLayer,
+  wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
+});
+
+/** A fresh runtime over the live stores, with one armed projection read failing like a storage error. */
+const makeReadFault = () => {
+  type Read = Parameters<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>;
+  let armed: ((read: Readonly<Read>) => boolean) | undefined;
+  let fired = 0;
+  const wrap = (
+    store: ProjectionStore.ProjectionStoreV2Shape,
+  ): ProjectionStore.ProjectionStoreV2Shape => ({
+    ...store,
+    getThreadRecords: (threadId, fields, filter) =>
+      Effect.suspend(() => {
+        if (armed === undefined || !armed([threadId, fields, filter]))
+          return store.getThreadRecords(threadId, fields, filter);
+        armed = undefined;
+        fired++;
+        return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+      }),
+  });
+  return {
+    get fired() {
+      return fired;
+    },
+    arm: (matches: (read: Readonly<Read>) => boolean) => {
+      armed = matches;
+      fired = 0;
+    },
+    runtime: (name: string) =>
+      ProviderReplayHarness.layerWithRegistry({ name }, adapters, {
+        databaseLayer: database,
+        runEffectWorker: false,
+        serverSettingsLayer: settingsLayer,
+        wrapProjectionStore: (store) => lifecycleOracle.wrapProjectionStore(wrap(store)),
+      }),
+  };
+};
+
+const layerOver = (runtime: typeof harness) => {
+  const storage = Layer.mergeAll(
+    SubagentActivityHub.layer.pipe(Layer.provideMerge(runtime)),
+    Layer.mergeAll(CommandReceiptStore.layer, ProjectionMaintenance.layer).pipe(
+      Layer.provide(database),
+    ),
+    database,
+  );
+  return ProviderRuntimeRecoveryService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        storage,
+        settingsLayer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
+      ),
+    ),
+    Layer.provideMerge(Layer.merge(storage, settingsLayer)),
+  );
+};
+const layerTest = layerOver(harness);
 
 const seed = Effect.fn("WaveTest.seed")(function* (name: string) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -818,6 +863,111 @@ const childId = (result: Orchestrator.OrchestratorV2DispatchResult) => {
   return event.payload.childThreadId;
 };
 
+/** Delegates one task with the given automatic budget and returns its child thread. */
+const delegatedChild = Effect.fn("WaveTest.delegatedChild")(function* (
+  parent: Effect.Success<ReturnType<typeof seed>>,
+  name: string,
+  maxAutoContinuations: number,
+  completionWake: "settled_only" | "always" = "settled_only",
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const task = `Review the change (${name})`;
+  yield* orchestrator.dispatch({
+    type: "delegated_task.request",
+    commandId: CommandId.make(`command:${parent.threadId}:${name}`),
+    parentThreadId: parent.threadId,
+    parentRunId: parent.runId,
+    parentNodeId: parent.rootNodeId,
+    task,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    completionWake,
+    createdBy: "agent",
+    creationSource: "mcp",
+    maxAutoContinuations,
+  });
+  const { subagents } = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
+  return subagents.find((candidate) => candidate.prompt === task)!.childThreadId!;
+});
+
+const taskOfChild = (parentThreadId: ThreadId, childThreadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { subagents } = yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"]);
+    return subagents.find((task) => task.childThreadId === childThreadId)!;
+  });
+
+const pauseNotices = (parentThreadId: ThreadId, taskId: NodeId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { messages } = yield* orchestrator.getThreadRecords(parentThreadId, ["messages"]);
+    return messages.filter((message) =>
+      message.id.startsWith(`message:delegated-task-pause:${encodeURIComponent(taskId)}:`),
+    );
+  });
+
+const runsOf = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    return (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs;
+  });
+
+/** Ends a thread's first run like its provider would, which lets the run-end reaction run. */
+const endFirstRun = Effect.fn("WaveTest.endFirstRun")(function* (threadId: ThreadId) {
+  const sink = yield* EventSink.EventSinkV2;
+  const run = (yield* runsOf(threadId))[0]!;
+  const now = yield* DateTime.now;
+  yield* sink.write({
+    events: [
+      events.runUpdated({
+        id: EventId.make(`event:${threadId}:ended`),
+        threadId,
+        runId: run.id,
+        occurredAt: now,
+        payload: { ...run, status: "completed", completedAt: now },
+      }),
+    ],
+  });
+});
+
+/** Resolves once the run-end reaction has started the given queued run. */
+const runStarted = (runId: RunId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    return yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === runId &&
+          event.payload.status !== "queued",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped,
+    );
+  });
+
+/**
+ * The automatic attempt reads the parent's task row twice before the failure record re-reads it,
+ * so the third such read is the one that must fail.
+ */
+const recordReadMatcher = (parentThreadId: ThreadId, taskId: NodeId) => {
+  let reads = 0;
+  return ([threadId, fields, filter]: Readonly<
+    Parameters<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>
+  >) => {
+    if (
+      threadId !== parentThreadId ||
+      fields.length !== 1 ||
+      fields[0] !== "subagents" ||
+      filter?.subagentIds?.[0] !== taskId
+    )
+      return false;
+    return ++reads === 3;
+  };
+};
+
 const deliver = Effect.fn("WaveTest.deliver")(function* (run: OrchestrationV2Run, accept = true) {
   const { generation, messageId, taskIds } = run.delegatedCompletion!.delivery!;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1218,6 +1368,277 @@ it.effect(
         ),
       );
     }),
+);
+
+it.effect(
+  "keeps a committed automatic continuation when the cleanup after its commit fails once",
+  () => {
+    const fault = makeReadFault();
+    const layer = layerOver(fault.runtime("auto-resume-cleanup"));
+    return Effect.gen(function* () {
+      const parent = yield* seed("auto-resume-cleanup");
+      const child = yield* delegatedChild(parent, "cleanup", 1);
+      // A resume's commit is followed by one read of the parent's command projection.
+      fault.arm(
+        ([threadId, fields]) => threadId === parent.threadId && fields.includes("providerSessions"),
+      );
+      const source = yield* capRun(child, "Partial report");
+      assert.equal(fault.fired, 1);
+      const task = yield* taskOfChild(parent.threadId, child);
+      assert.equal(task.status, "running");
+      assert.isFalse(task.autoResumePending);
+      assert.equal(task.remainingAutoContinuations, 0);
+      assert.equal(task.pause?.remainingContinuations, 2);
+      const runs = yield* runsOf(child);
+      assert.lengthOf(runs, 2);
+      assert.notEqual(runs[1]!.id, source.id);
+      assert.isEmpty(yield* pauseNotices(parent.threadId, task.id));
+      yield* finish(child);
+      assert.equal((yield* taskOfChild(parent.threadId, child)).status, "completed");
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect.each([true, false])(
+  "leaves an automatic resume pending while its failure cannot be confirmed, then settles it once (stopped=%s)",
+  (stopped) => {
+    const fault = makeReadFault();
+    const layer = layerOver(fault.runtime(`auto-resume-unconfirmed-${stopped}`));
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const name = `unconfirmed-${stopped}`;
+      const parent = yield* seed(`auto-resume-${name}`);
+      const child = yield* delegatedChild(parent, name, 1);
+      const task = yield* taskOfChild(parent.threadId, child);
+      const { thread: parentThread } = yield* orchestrator.getThreadRecords(parent.threadId, []);
+      const projectProvider = (enabled: boolean) =>
+        settings.updateSettings({
+          projectSettingsOverrides: {
+            [parentThread.projectId]: { providerInstances: { [instanceId]: { enabled } } },
+          },
+        });
+      const notices = () => pauseNotices(parent.threadId, task.id);
+      // The attempt is refused for the disabled provider, and its record read fails.
+      const source = yield* capRun(child, "Partial report", { deferPause: true });
+      yield* projectProvider(false);
+      fault.arm(recordReadMatcher(parent.threadId, task.id));
+      yield* orchestrator.recoverDelegatedTask(child, { completedRunId: source.id });
+      assert.equal(fault.fired, 1);
+      const pending = yield* taskOfChild(parent.threadId, child);
+      assert.equal(pending.workState, "paused");
+      assert.isTrue(pending.autoResumePending);
+      assert.isEmpty(yield* notices());
+      // While the resume is pending, a wake upgrade offers nothing.
+      yield* orchestrator.dispatch({
+        type: "delegated_task.wake-policy",
+        commandId: CommandId.make(`command:${name}:wake-policy`),
+        parentThreadId: parent.threadId,
+        taskId: task.id,
+        completionWake: "always",
+      });
+      assert.isEmpty(yield* notices());
+      // Nothing retries a pending resume on its own, so the provider can come back first:
+      // a disabled one would hold the parent's queue and hide the reaction's progress.
+      yield* projectProvider(true);
+      // So does the parent run's end. A queued agent message is released and started by that
+      // reaction after its pause-wake offer, which makes the offer observable.
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make(`command:${name}:barrier`),
+          messageId: MessageId.make(`message:${name}:barrier`),
+          threadId: parent.threadId,
+          text: "Continue",
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        }),
+      );
+      const barrier = (yield* runsOf(parent.threadId)).at(-1)!;
+      assert.equal(barrier.status, "queued");
+      const barrierStarted = yield* runStarted(barrier.id);
+      yield* endFirstRun(parent.threadId);
+      yield* Fiber.join(barrierStarted);
+      assert.isEmpty(yield* notices());
+      if (stopped)
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make(`command:${name}:child-stop`),
+          threadId: child,
+        });
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverDelegatedTasks;
+      const after = yield* taskOfChild(parent.threadId, child);
+      const runs = yield* runsOf(child);
+      const recorded = yield* notices();
+      assert.equal(after.remainingAutoContinuations, stopped ? 1 : 0);
+      assert.equal(after.pause?.remainingContinuations, stopped ? 3 : 2);
+      assert.isFalse(after.autoResumePending);
+      if (stopped) {
+        // A Stop that reached the capped run ends automatic eligibility for good.
+        assert.lengthOf(runs, 1);
+        assert.equal(after.workState, "paused");
+        assert.lengthOf(recorded, 1);
+        // The primary was never cancelled, so the second offer kept its id and replayed.
+        assert.equal(
+          recorded[0]!.id,
+          `message:delegated-task-pause:${encodeURIComponent(task.id)}:${encodeURIComponent(source.id)}`,
+        );
+      } else {
+        assert.lengthOf(runs, 2);
+        assert.equal(after.status, "running");
+        const { messages } = yield* orchestrator.getThreadRecords(child, ["messages"], {
+          messageRoles: ["user"],
+          messageRunIds: [runs[1]!.id],
+        });
+        assert.lengthOf(messages, 1);
+        assert.equal(messages[0]!.text, AUTO_CONTINUATION_PROMPT);
+        assert.isEmpty(recorded);
+      }
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "delivers one pause wake after an upgrade from a pending v0.3.4 pause whose notice was cancelled",
+  () => {
+    const fault = makeReadFault();
+    const layer = layerOver(fault.runtime("auto-resume-reoffer"));
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const parent = yield* seed("auto-resume-reoffer");
+      // An upgraded wake policy is what lets a pause notice queue behind a live parent run.
+      const child = yield* delegatedChild(parent, "reoffer", 1, "always");
+      const task = yield* taskOfChild(parent.threadId, child);
+      const { thread: parentThread } = yield* orchestrator.getThreadRecords(parent.threadId, []);
+      const projectProvider = (enabled: boolean) =>
+        settings.updateSettings({
+          projectSettingsOverrides: {
+            [parentThread.projectId]: { providerInstances: { [instanceId]: { enabled } } },
+          },
+        });
+      // A cancelled notice's message stays in the transcript, so only a live notice counts.
+      const notices = () =>
+        Effect.gen(function* () {
+          const { messages, runs } = yield* orchestrator.getThreadRecords(parent.threadId, [
+            "messages",
+            "runs",
+          ]);
+          const cancelled = new Set(
+            runs.filter((run) => run.status === "cancelled").map((run) => run.id),
+          );
+          return messages.filter(
+            (message) =>
+              message.id.startsWith(
+                `message:delegated-task-pause:${encodeURIComponent(task.id)}:`,
+              ) && !(message.runId !== null && cancelled.has(message.runId)),
+          );
+        });
+      // v0.3.4 recorded no failure: the row stayed pending and its notice was queued.
+      const source = yield* capRun(child, "Partial report", { deferPause: true });
+      yield* projectProvider(false);
+      fault.arm(recordReadMatcher(parent.threadId, task.id));
+      yield* orchestrator.recoverDelegatedTask(child, { completedRunId: source.id });
+      assert.isTrue((yield* taskOfChild(parent.threadId, child)).autoResumePending);
+      const primary = MessageId.make(
+        `message:delegated-task-pause:${encodeURIComponent(task.id)}:${encodeURIComponent(source.id)}`,
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("command:reoffer:primary"),
+          messageId: primary,
+          threadId: parent.threadId,
+          text: "A delegated task paused.",
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        }),
+      );
+      // This build drops a notice for a pending pause, so the queued message gains v0.3.4's notice.
+      const { messages: queuedMessages } = yield* orchestrator.getThreadRecords(
+        parent.threadId,
+        ["messages"],
+        { messageIds: [primary] },
+      );
+      const notice = queuedMessages.find((message) => message.id === primary)!;
+      const noticedAt = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:reoffer:primary-notice"),
+            type: "message.updated" as const,
+            threadId: parent.threadId,
+            occurredAt: noticedAt,
+            payload: {
+              ...notice,
+              notification: {
+                source: {
+                  kind: "delegated_task" as const,
+                  taskIds: [task.id],
+                  childThreadId: child,
+                },
+                outcome: "updated" as const,
+                summary: "Delegated task paused",
+              },
+            },
+          },
+        ],
+      });
+      // Pass 1: the record read fails again, so the row stays pending and the sweep cancels the notice.
+      fault.arm(recordReadMatcher(parent.threadId, task.id));
+      yield* orchestrator.recoverDelegatedTasks;
+      assert.equal(fault.fired, 1);
+      assert.isTrue((yield* taskOfChild(parent.threadId, child)).autoResumePending);
+      assert.equal(
+        (yield* runsOf(parent.threadId)).find((run) => run.userMessageId === primary)!.status,
+        "cancelled",
+      );
+      assert.isEmpty(yield* notices());
+      // Pass 2: the refusal is recorded and one notice is queued under the replacement id.
+      yield* orchestrator.recoverDelegatedTasks;
+      const replacement = MessageId.make(`${primary}:reoffer`);
+      const recorded = yield* taskOfChild(parent.threadId, child);
+      assert.equal(recorded.workState, "paused");
+      assert.isFalse(recorded.autoResumePending);
+      const afterRecord = yield* notices();
+      assert.lengthOf(afterRecord, 1);
+      assert.equal(afterRecord[0]!.id, replacement);
+      // A third pass and a wake upgrade neither add a notice nor cancel the queued replacement.
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.wake-policy",
+        commandId: CommandId.make("command:reoffer:wake-policy"),
+        parentThreadId: parent.threadId,
+        taskId: task.id,
+        completionWake: "always",
+      });
+      const replacementRun = (yield* runsOf(parent.threadId)).find(
+        (run) => run.userMessageId === replacement,
+      )!;
+      assert.equal(replacementRun.status, "queued");
+      assert.lengthOf(yield* notices(), 1);
+      // Ending the parent run offers once more: the receipt replays and the replacement starts.
+      // A disabled provider would hold the queue, so it comes back first.
+      yield* projectProvider(true);
+      const replacementStarted = yield* runStarted(replacementRun.id);
+      yield* endFirstRun(parent.threadId);
+      yield* Fiber.join(replacementStarted);
+      const runs = yield* runsOf(parent.threadId);
+      const delivered = runs.filter(
+        (run) =>
+          run.userMessageId?.startsWith("message:delegated-task-pause:") &&
+          run.status !== "cancelled",
+      );
+      assert.lengthOf(delivered, 1);
+      assert.equal(delivered[0]!.id, replacementRun.id);
+      assert.equal(delivered[0]!.userMessageId, replacement);
+      assert.notEqual(delivered[0]!.status, "queued");
+      assert.equal(runs.find((run) => run.userMessageId === primary)!.status, "cancelled");
+      assert.lengthOf(yield* notices(), 1);
+    }).pipe(Effect.provide(layer));
+  },
 );
 
 it.layer(layerTest)("durable wave coordinator", (it) => {
@@ -2100,110 +2521,129 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
-  it.effect.each(["runtime", "interaction"] as const)(
-    "rechecks %s authority for auto and manual continuation, then stops on repeated output after recovery",
-    (mode) =>
+  it.effect(
+    "continues a capped seat once with the built-in prompt and leaves every other pause to the parent",
+    () =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const parent = yield* seed(`turn-cap-${mode}`);
-        const waveCommand = request(parent, "auto", "all_settled", 1);
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const parent = yield* seed("auto-continuation");
+        const waveCommand = request(parent, "auto", "all_settled", 4);
+        const budgets = [1, 1, 0, 1];
         const { wave } = yield* orchestrator.dispatch({
           ...waveCommand,
           manifest: {
             ...waveCommand.manifest,
-            seats: waveCommand.manifest.seats.map((seat) => ({ ...seat, maxAutoContinuations: 2 })),
+            seats: waveCommand.manifest.seats.map((seat, index) => ({
+              ...seat,
+              maxAutoContinuations: budgets[index]!,
+            })),
           },
         });
-        const child = childId(yield* launch(parent.threadId, wave!.waveId, 0));
-        const narrowed =
-          mode === "runtime"
-            ? ({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" } as const)
-            : ({ type: "thread.interaction-mode.set", interactionMode: "plan" } as const);
-        yield* orchestrator.dispatch({
-          ...narrowed,
-          commandId: CommandId.make(`command:turn-cap-${mode}:parent-mode`),
-          threadId: parent.threadId,
+        const waveId = wave!.waveId;
+        const seat = (index: number) =>
+          launch(parent.threadId, waveId, index).pipe(Effect.map(childId));
+        const resumable = yield* seat(0);
+        const unresumable = yield* seat(1);
+        const noBudget = yield* seat(2);
+        const disabled = yield* seat(3);
+        const taskOf = (childThreadId: ThreadId) =>
+          orchestrator
+            .getThreadRecords(parent.threadId, ["subagents"])
+            .pipe(
+              Effect.map(({ subagents }) =>
+                subagents.find((task) => task.childThreadId === childThreadId)!,
+              ),
+            );
+        const runsOf = (childThreadId: ThreadId) =>
+          orchestrator
+            .getThreadRecords(childThreadId, ["runs"])
+            .pipe(Effect.map(({ runs }) => runs));
+        const pauseMessages = (taskId: NodeId) =>
+          orchestrator
+            .getThreadRecords(parent.threadId, ["messages"])
+            .pipe(
+              Effect.map(({ messages }) =>
+                messages.filter((message) =>
+                  message.id.startsWith(
+                    `message:delegated-task-pause:${encodeURIComponent(taskId)}:`,
+                  ),
+                ),
+              ),
+            );
+
+        // A resumable first cap continues once, with the built-in prompt and no pause wake.
+        const source = yield* capRun(resumable, "Partial report");
+        const continued = yield* taskOf(resumable);
+        assert.equal(continued.status, "running");
+        assert.isFalse(continued.autoResumePending);
+        assert.equal(continued.remainingAutoContinuations, 0);
+        assert.equal(continued.pause?.remainingContinuations, 2);
+        const runs = yield* runsOf(resumable);
+        assert.lengthOf(runs, 2);
+        const continuation = runs.find((run) => run.id !== source.id)!;
+        const { messages } = yield* orchestrator.getThreadRecords(resumable, ["messages"], {
+          messageRoles: ["user"],
+          messageRunIds: [continuation.id],
         });
-        const first = yield* capRun(child, "Same partial report");
-        const getTask = orchestrator
-          .getThreadRecords(parent.threadId, ["subagents"])
-          .pipe(Effect.map(({ subagents }) => subagents[0]!));
-        const task = yield* getTask;
-        assert.equal(task.workState, "paused");
-        assert.equal(task.remainingAutoContinuations, 2);
-        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
-        yield* orchestrator.recoverDelegatedTask(child);
-        const pauses = (yield* orchestrator.getThreadRecords(parent.threadId, [
-          "messages",
-        ])).messages.filter((message) => message.id.startsWith("message:delegated-task-pause:"));
-        assert.lengthOf(pauses, 1);
-        assert.include(pauses[0]!.text, "Same partial report");
-        assert.equal((yield* getTask).pause?.sourceRunId, first.id);
-        yield* orchestrator.dispatch({
-          ...narrowed,
-          threadId: child,
-          commandId: CommandId.make(`command:turn-cap-${mode}:child-narrow-before-elevation`),
+        assert.lengthOf(messages, 1);
+        assert.equal(messages[0]!.text, AUTO_CONTINUATION_PROMPT);
+        assert.isEmpty(yield* pauseMessages(continued.id));
+
+        // A cap the session cannot resume from is the parent's to handle.
+        yield* capRun(unresumable, "Partial report", {
+          failure: GLM_PRODUCTION_FAILURES.turnLimit,
         });
-        const elevated =
-          mode === "runtime"
-            ? ({ type: "thread.runtime-mode.set", runtimeMode: "full-access" } as const)
-            : ({ type: "thread.interaction-mode.set", interactionMode: "default" } as const);
-        yield* orchestrator.dispatch({
-          ...elevated,
-          threadId: child,
-          commandId: CommandId.make(`command:turn-cap-${mode}:child-elevated-while-paused`),
-        });
+        const stuck = yield* taskOf(unresumable);
+        assert.equal(stuck.workState, "paused");
+        assert.isFalse(stuck.autoResumePending);
+        assert.equal(stuck.remainingAutoContinuations, 1);
+        assert.lengthOf(yield* runsOf(unresumable), 1);
+        assert.lengthOf(yield* pauseMessages(stuck.id), 1);
+
+        // So is a cap on a seat without an automatic budget.
+        yield* capRun(noBudget, "Partial report");
+        const manual = yield* taskOf(noBudget);
+        assert.equal(manual.workState, "paused");
+        assert.isFalse(manual.autoResumePending);
+        assert.isUndefined(manual.remainingAutoContinuations);
+        assert.lengthOf(yield* runsOf(noBudget), 1);
+        assert.lengthOf(yield* pauseMessages(manual.id), 1);
+
+        // An attempt refused for a disabled provider is recorded, and is not retried later.
+        const capped = yield* capRun(disabled, "Partial report", { deferPause: true });
+        const { thread: parentThread } = yield* orchestrator.getThreadRecords(parent.threadId, []);
+        const projectProvider = (enabled: boolean) =>
+          settings.updateSettings({
+            projectSettingsOverrides: {
+              [parentThread.projectId]: { providerInstances: { [instanceId]: { enabled } } },
+            },
+          });
+        yield* projectProvider(false);
+        yield* orchestrator.recoverDelegatedTask(disabled, { completedRunId: capped.id });
+        const refused = yield* taskOf(disabled);
+        assert.equal(refused.workState, "paused");
+        assert.isFalse(refused.autoResumePending);
+        assert.equal(refused.remainingAutoContinuations, 1);
+        assert.equal(refused.pause?.remainingContinuations, 3);
+        assert.lengthOf(yield* runsOf(disabled), 1);
+        assert.lengthOf(yield* pauseMessages(refused.id), 1);
+        yield* projectProvider(true);
         yield* orchestrator.recoverDelegatedTasks;
-        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 1);
-        const rejected = yield* orchestrator
-          .dispatch({
-            type: "thread.delegatedTask.resume",
-            commandId: CommandId.make(`command:turn-cap-${mode}:manual`),
-            threadId: parent.threadId,
-            taskId: task.id,
-            expectedSourceRunId: first.id,
-          })
-          .pipe(Effect.flip);
-        assert.equal(rejected._tag, "OrchestratorThreadAboveModeLimitError");
-        yield* orchestrator.dispatch({
-          ...narrowed,
-          commandId: CommandId.make(`command:turn-cap-${mode}:child-mode`),
-          threadId: child,
-        });
-        yield* orchestrator.recoverDelegatedTasks;
-        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 2);
-        const second = yield* capRun(child, "Same partial report", {
-          toolStatus: mode === "runtime" ? "failed" : "cancelled",
-          evidence: { turnLimit: 9 },
-        });
-        yield* orchestrator.recoverDelegatedTasks;
-        const stopped = yield* getTask;
-        assert.equal(stopped.workState, "paused");
-        assert.equal(stopped.remainingAutoContinuations, 1);
-        assert.equal(stopped.pause?.sourceRunId, second.id);
-        assert.equal(stopped.pause?.turnLimit, 9);
-        assert.isUndefined(stopped.pause?.turnCount);
-        assert.isFalse(stopped.autoResumePending);
-        assert.lengthOf((yield* orchestrator.getThreadRecords(child, ["runs"])).runs, 2);
-        yield* orchestrator.dispatch({
-          type: "subagent.stop",
-          commandId: CommandId.make(`command:turn-cap-${mode}:cancel`),
-          threadId: parent.threadId,
-          runId: parent.runId,
-          subagentId: task.id,
-        });
-        assert.equal((yield* getTask).status, "cancelled");
-        assert.equal(
-          (yield* orchestrator.getThreadSnapshot(parent.threadId)).projection.waveRunLedgers?.[
-            wave!.waveId
-          ]?.pausedCount,
-          0,
-        );
-        const sink = yield* EventSink.EventSinkV2;
-        assert.equal(
-          (yield* sink.waves!.find(parent.threadId, { waveId: wave!.waveId }))?.status,
-          "settled",
-        );
+        assert.lengthOf(yield* runsOf(disabled), 1);
+        assert.isFalse((yield* taskOf(disabled)).autoResumePending);
+        assert.lengthOf(yield* pauseMessages(refused.id), 1);
+
+        // The continued run's own cap is final: one wake, and nothing more runs.
+        yield* capRun(resumable, "More of the report");
+        const final = yield* taskOf(resumable);
+        assert.equal(final.workState, "paused");
+        assert.isFalse(final.autoResumePending);
+        assert.equal(final.pause?.sourceRunId, continuation.id);
+        assert.equal(final.pause?.remainingContinuations, 2);
+        assert.equal(final.remainingAutoContinuations, 0);
+        assert.lengthOf(yield* runsOf(resumable), 2);
+        assert.lengthOf(yield* pauseMessages(final.id), 1);
       }),
   );
 

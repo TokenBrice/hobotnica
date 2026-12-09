@@ -63,7 +63,12 @@ it("describes delegate wake, continuation, role, task and roster options on the 
     descriptionAt(wave, ["properties", "maxAutoContinuations"]),
   ];
   for (const description of continuations) {
-    for (const token of ["0 to 2", "when resumable", "Default 0", "task_resume"]) {
+    for (const token of [
+      "0 to 2",
+      "when resumable",
+      "Default 1",
+      "0 disables request-limit continuations",
+    ]) {
       expect(description, token).toContain(token);
     }
   }

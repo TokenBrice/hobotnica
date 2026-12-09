@@ -39,6 +39,7 @@ import { isActiveRun } from "../CommandPolicy.ts";
 import { pinDelegatedFork } from "../ContextHandoffService.ts";
 import {
   cohortWasStopped,
+  cancelledBeforeStart,
   delegatedTaskAwaitsWork,
   isUndeliveredCapContinuationFailure,
   delegatedTaskResultRun,
@@ -113,6 +114,12 @@ type DelegatedTasksDeps = OrchestratorServices &
   MessageDispatch &
   ThreadCommands;
 
+const AUTO_CONTINUATION_PROMPT =
+  "You reached the request limit for one turn. Finish the remaining work with as few tool calls as you can, then reply with your final report. If you cannot finish, report what is done and what remains.";
+
+const autoResumeCommandId = (taskId: NodeId, sourceRunId: RunId) =>
+  CommandId.make(`command:system:delegated-task-resume:${taskId}:${sourceRunId}`);
+
 /** Delegated tasks, waves, remote children and app-owned subagent finalization. */
 export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
   const {
@@ -137,6 +144,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     nextTurnItemOrdinal,
     offerDelegatedCompletionDelivery,
     pauseWakeId,
+    pauseWakeReplacementId,
     pauseWakeIsCurrent,
     planDelegatedCompletionDelivery,
     planWakeGroupSettlement,
@@ -775,6 +783,13 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         return yield* reject("This thread no longer owns the delegated child.");
       if (child.thread.worktreeCleanupState !== undefined)
         return yield* reject("The delegated child workspace is fenced for cleanup.");
+      // Automatic recovery must not undo a Stop that reached the capped run; the parent's own
+      // task_resume stays its decision.
+      if (
+        command.automatic === true &&
+        (yield* stopReachedRun(command, task.childThreadId, pause.sourceRunId))
+      )
+        return yield* reject("Stop reached the paused run, so it does not continue automatically.");
 
       const source = child.runs.find((run) => run.id === pause.sourceRunId);
       const startedModes =
@@ -1869,12 +1884,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     const { pause } = lifecycle;
     return yield* resumeDelegatedTaskUnderParentLock({
       type: "thread.delegatedTask.resume",
-      commandId: CommandId.make(
-        `command:system:delegated-task-resume:${task.id}:${pause.sourceRunId}`,
-      ),
+      commandId: autoResumeCommandId(task.id, pause.sourceRunId),
       threadId: task.threadId,
       taskId: task.id,
       expectedSourceRunId: pause.sourceRunId,
+      prompt: AUTO_CONTINUATION_PROMPT,
       automatic: true,
     }).pipe(
       Effect.as(true),
@@ -1887,6 +1901,64 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           }).pipe(Effect.as(false)),
       ),
     );
+  });
+
+  /**
+   * Callers hold the parent thread's dispatch lock. A failure is persisted only when the resume
+   * provably did not commit and the same occurrence is still pending; any doubt leaves it pending,
+   * so the next finalize or restart recovery retries and a committed resume replays from its receipt.
+   */
+  const recordAutoResumeFailure = Effect.fn("Orchestrator.recordAutoResumeFailure")(function* (
+    task: OrchestrationV2Subagent,
+  ) {
+    const lifecycle = decodeDelegatedTaskRow(task);
+    if (lifecycle._tag !== "Paused") return undefined;
+    const { threadId } = task;
+    const occurrence = lifecycle.pause.occurrenceRunId ?? lifecycle.pause.sourceRunId;
+    const recorded = yield* Effect.gen(function* () {
+      // Automatic refusals write no receipt, so any receipt means the resume committed.
+      const receipt = yield* commandReceipts.getByCommandId(
+        autoResumeCommandId(task.id, lifecycle.pause.sourceRunId),
+      );
+      if (Option.isSome(receipt)) return undefined;
+      const { subagents } = yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
+        subagentIds: [task.id],
+      });
+      const fresh = subagents.find((row) => row.id === task.id && row.origin === "app_owned");
+      const current = fresh === undefined ? undefined : decodeDelegatedTaskRow(fresh);
+      if (
+        fresh === undefined ||
+        current?._tag !== "Paused" ||
+        current.budget.autoResumePending !== true ||
+        (current.pause.occurrenceRunId ?? current.pause.sourceRunId) !== occurrence
+      )
+        return undefined;
+      const failed = transitionDelegatedTask(current, { _tag: "AutoResumeFailed" });
+      if (failed._tag !== "Next") return undefined;
+      const now = yield* DateTime.now;
+      const row = encodeDelegatedTaskLifecycle(failed.next, { ...fresh, updatedAt: now });
+      yield* writeSystemEvents([
+        {
+          type: "subagent.updated",
+          threadId,
+          ...(task.runId === null ? {} : { runId: task.runId }),
+          nodeId: task.id,
+          occurredAt: now,
+          payload: row,
+        },
+      ]);
+      return row;
+    }).pipe(
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterruptsOnly(cause),
+        (cause) =>
+          Effect.logWarning("Could not confirm an automatic delegated continuation failed", {
+            taskId: task.id,
+            cause,
+          }).pipe(Effect.as(undefined)),
+      ),
+    );
+    return recorded;
   });
 
   const offerPausedTaskWake = Effect.fn("Orchestrator.offerPausedTaskWake")(function* (
@@ -1934,7 +2006,24 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     const excerptNote = partialSummaryTruncated
       ? ` The summary is truncated. Use hobotnica_thread_read on childThreadId for the full output from run ${partialSummarySourceRunId ?? sourceRunId}.`
       : "";
-    const messageId = pauseWakeId(task.id, pause.occurrenceRunId ?? sourceRunId);
+    const occurrence = pause.occurrenceRunId ?? sourceRunId;
+    const primary = pauseWakeId(task.id, occurrence);
+    const projectionError = (cause: unknown) =>
+      new OrchestratorProjectionError({ threadId, cause });
+    // A primary cancelled before it started (stale while the resume was pending, or by a person)
+    // replays its own receipt, so one re-offer goes out under a replacement id.
+    let messageId = primary;
+    const { messages } = yield* projectionStore
+      .getThreadRecords(threadId, ["messages"], { messageIds: [primary] })
+      .pipe(Effect.mapError(projectionError));
+    const queued = messages.find((message) => message.id === primary);
+    if (queued !== undefined && queued.runId !== null) {
+      const { runs } = yield* projectionStore
+        .getThreadRecords(threadId, ["runs"], { runIds: [queued.runId] })
+        .pipe(Effect.mapError(projectionError));
+      if (runs.some((run) => run.id === queued.runId && cancelledBeforeStart(run)))
+        messageId = pauseWakeReplacementId(task.id, occurrence);
+    }
     yield* dispatchWithReceiptEffect({
       type: "message.dispatch",
       commandId: CommandId.make(`command:system:${messageId}`),
@@ -1960,12 +2049,13 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     const decision =
       paused ?? transitionDelegatedTask(decodeDelegatedTaskRow(task), { _tag: "PauseReady" });
     if (decision._tag !== "Next") return;
-    const wake = decision.intents.some((intent) => intent._tag === "TryAutoResume")
-      ? (yield* tryAutoResume(task))
-        ? undefined
-        : transitionDelegatedTask(decision.next, { _tag: "AutoResumeFailed" })
-      : decision;
-    if (wake?._tag === "Next" && wake.intents.some((intent) => intent._tag === "OfferPauseWake"))
+    if (decision.intents.some((intent) => intent._tag === "TryAutoResume")) {
+      if (yield* tryAutoResume(task)) return;
+      const failed = yield* recordAutoResumeFailure(task);
+      if (failed !== undefined) yield* offerPausedTaskWake(failed);
+      return;
+    }
+    if (decision.intents.some((intent) => intent._tag === "OfferPauseWake"))
       yield* offerPausedTaskWake(task);
   });
 
