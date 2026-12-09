@@ -281,7 +281,12 @@ const WaveTask = Schema.Struct({
 
 export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   contextMode: DelegateContextMode,
-  sharedContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8_000))),
+  sharedContext: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(32_000)).annotate({
+      description:
+        "Text appended to every seat brief. Max 32,000 characters; all seat briefs together max 2,000,000 bytes.",
+    }),
+  ),
   maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
   clientRequestId: OrchestratorMcpClientRequestId,
   title: Schema.optional(OrchestratorMcpTitle),

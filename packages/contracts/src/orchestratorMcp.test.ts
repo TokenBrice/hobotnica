@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import {
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpDelegateWaveInput,
   OrchestratorMcpTaskStatusInput,
   OrchestratorMcpTaskCancelInput,
   OrchestratorMcpThreadWaitResult,
@@ -11,6 +12,7 @@ import {
 
 const decodeDelegateTaskInput = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskInput);
 const decodeDelegateTaskResult = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskResult);
+const decodeDelegateWaveInput = Schema.decodeUnknownSync(OrchestratorMcpDelegateWaveInput);
 const decodeThreadWaitResult = Schema.decodeUnknownSync(OrchestratorMcpThreadWaitResult);
 
 describe("orchestrator MCP contracts", () => {
@@ -87,6 +89,23 @@ describe("orchestrator MCP contracts", () => {
       expect(() => status(input)).toThrow();
       expect(() => cancel(input)).toThrow();
     }
+  });
+
+  it("bounds delegate_wave sharedContext at 32,000 characters", () => {
+    expect(
+      decodeDelegateWaveInput({
+        clientRequestId: "wave",
+        tasks: [{ task: "Inspect" }],
+        sharedContext: "x".repeat(32_000),
+      }).sharedContext,
+    ).toBe("x".repeat(32_000));
+    expect(() =>
+      decodeDelegateWaveInput({
+        clientRequestId: "wave",
+        tasks: [{ task: "Inspect" }],
+        sharedContext: "x".repeat(32_001),
+      }),
+    ).toThrow(/at most 32000/);
   });
 
   it("decodes a running-task next written by another version", () => {

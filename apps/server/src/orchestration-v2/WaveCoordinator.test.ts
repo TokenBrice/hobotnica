@@ -2790,6 +2790,26 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           assert.isUndefined(
             yield* sink.waves!.find(parent.threadId, { clientRequestId: "heavy-briefs" }),
           );
+          const sharedContext = "s".repeat(20_000);
+          const sharedContextWave = yield* mcp.delegateWave(scope, {
+            clientRequestId: "shared-context",
+            tasks: [{ task: "Inspect" }],
+            sharedContext,
+          });
+          const sharedContextMembers = yield* sink.waves!.memberDetails(sharedContextWave.waveId);
+          assert.include(
+            sharedContextMembers[0]?.resolved_brief,
+            `Shared wave context:\n${sharedContext}`,
+          );
+          const sharedContextTooHeavy = yield* mcp
+            .delegateWave(scope, {
+              clientRequestId: "shared-context-too-heavy",
+              tasks: Array.from({ length: 100 }, () => ({ task: "Inspect" })),
+              sharedContext: "x".repeat(32_000),
+            })
+            .pipe(Effect.flip);
+          assert.equal(sharedContextTooHeavy.code, "invalid_request");
+          assert.include(sharedContextTooHeavy.message, "2000000 UTF-8 bytes");
           const mixed = yield* mcp.delegateWave(scope, {
             clientRequestId: "mixed-roles",
             tasks: [

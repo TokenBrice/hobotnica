@@ -15,7 +15,7 @@ const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
     message: Schema.String.check(
       Schema.isMinLength(1),
       Schema.isMaxLength(SEND_TO_USER_MAX_LENGTH),
-    ).annotate({ description: "Markdown, shown verbatim." }),
+    ).annotate({ description: "Markdown, shown verbatim. Max 4,000 characters." }),
   }),
   success: Schema.Struct({
     sentMessage: Schema.String,
