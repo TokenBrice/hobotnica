@@ -4285,7 +4285,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         });
         assert.deepEqual(
           seatLines.map((line) => JSON.parse(line)),
-          taskIds.map((taskId, seatIndex) => ({ seatIndex, taskId, status: "completed" })),
+          Array.from({ length: seats }, (_, seatIndex) => ({
+            seatIndex,
+            label: `Reviewer ${seatIndex + 1}`,
+            status: "completed",
+          })),
         );
       }),
   );
@@ -5553,11 +5557,65 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       );
       yield* finish(childId(yield* launch(parent.threadId, waveId, 1)));
       const { runs } = yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]);
-      assert.include(
-        runs[0]?.delegatedCompletion?.delivery?.waveNotice?.text,
-        '"label":"Reviewer 1","status":"failed"',
+      const notice = runs[0]?.delegatedCompletion?.delivery?.waveNotice?.text ?? "";
+      assert.include(notice, '"label":"Reviewer 1","status":"failed"');
+      const [rejectedSeat] = notice
+        .split("\n")
+        .slice(1)
+        .map((line) => JSON.parse(line));
+      assert.deepEqual(
+        {
+          seatIndex: rejectedSeat.seatIndex,
+          taskId: rejectedSeat.taskId,
+          status: rejectedSeat.status,
+          summary: rejectedSeat.summary,
+        },
+        { seatIndex: 0, taskId: null, status: "failed", summary: "Seat did not launch." },
       );
       assert.equal((yield* sink.waves!.find(parent.threadId, { waveId }))?.settled_members, 2);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("leaves the label key out of the final notice of a wave whose seats have none", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("unlabelled-wave");
+      const command = request(parent, "unlabelled", "all_settled", 2);
+      const { wave } = yield* orchestrator.dispatch({
+        ...command,
+        manifest: {
+          ...command.manifest,
+          seats: command.manifest.seats.map(
+            ({ brief, modelSelection, runtimeMode, interactionMode }) => ({
+              brief,
+              modelSelection,
+              runtimeMode,
+              interactionMode,
+            }),
+          ),
+        },
+      });
+      const waveId = wave!.waveId;
+      for (const seatIndex of [0, 1]) {
+        yield* finish(childId(yield* launch(parent.threadId, waveId, seatIndex)));
+      }
+      const { runs } = yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]);
+      const notice = runs[0]?.delegatedCompletion?.delivery?.waveNotice?.text ?? "";
+      const rows = notice
+        .split("\n")
+        .slice(1)
+        .map((line) => JSON.parse(line));
+      assert.deepEqual(
+        rows.map(({ seatIndex, status }) => [seatIndex, status]),
+        [
+          [0, "completed"],
+          [1, "completed"],
+        ],
+      );
+      for (const row of rows) {
+        assert.isString(row.taskId);
+        assert.notProperty(row, "label");
+      }
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 

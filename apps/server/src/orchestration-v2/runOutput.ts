@@ -182,10 +182,44 @@ interface DelegatedWakeResult {
   readonly workspace?: OrchestrationV2Subagent["workspace"];
 }
 
+/** A seat's row in a wave too wide for excerpts. */
+interface PointerRow {
+  readonly seatIndex: number | undefined;
+  readonly label: string | undefined;
+  readonly taskId: string | null;
+  readonly status: string;
+  readonly cancellationReason: DelegatedWakeResult["cancellationReason"];
+  readonly workspace:
+    | { readonly status: NonNullable<DelegatedWakeResult["workspace"]>["status"] }
+    | undefined;
+  /** The first non-empty line of a failed seat's result. */
+  readonly failureLine: string | undefined;
+}
+
 const MAX_SUMMARY_EXCERPT_UNITS = 1_500;
 // Below this even share per seat, excerpts stop being useful and a wave wake lists pointers only.
 const MIN_USEFUL_EXCERPT_BYTES = 256;
 export const WAVE_PAGE_HINT = "Page full outcomes with task_status({ waveId, cursor }).";
+export const WAVE_POINTER_LABEL_BYTES = 48;
+export const WAVE_POINTER_REASON_UNITS = 160;
+
+const firstNonEmptyLine = (text: string) =>
+  text
+    .split("\n")
+    .find((line) => line.trim() !== "")
+    ?.trim();
+
+/** Pointer-row keys in their wire order; JSON drops the keys whose value is `undefined`. */
+const pointerLine = (row: PointerRow, taskId: string | undefined, reason: string | undefined) =>
+  JSON.stringify({
+    seatIndex: row.seatIndex,
+    label: row.label,
+    taskId,
+    status: row.status,
+    cancellationReason: row.cancellationReason,
+    workspace: row.workspace,
+    reason,
+  });
 
 /** The longest prefix of `text`, at most `maxUnits` UTF-16 units and never splitting a pair, that `fits`. */
 export function longestExcerpt(
@@ -251,13 +285,10 @@ export function delegatedWakeDetail(
   return { text, summaryTruncated };
 }
 
-const summaryExcerpt = (summary: string) =>
-  summary.slice(
-    0,
-    splitsSurrogatePair(summary, MAX_SUMMARY_EXCERPT_UNITS)
-      ? MAX_SUMMARY_EXCERPT_UNITS - 1
-      : MAX_SUMMARY_EXCERPT_UNITS,
-  );
+/** The head of `text`, at most `maxUnits` UTF-16 units, never splitting a surrogate pair. */
+const headExcerpt = (text: string, maxUnits: number) =>
+  text.slice(0, splitsSurrogatePair(text, maxUnits) ? maxUnits - 1 : maxUnits);
+const summaryExcerpt = (summary: string) => headExcerpt(summary, MAX_SUMMARY_EXCERPT_UNITS);
 
 function formatDelegatedWake(
   heading: string,
@@ -300,6 +331,16 @@ function formatDelegatedWake(
               : { status: workspace.status },
       };
       const line = JSON.stringify(core);
+      const pointerRow: PointerRow = {
+        seatIndex,
+        label:
+          label === undefined ? undefined : truncateUtf8Head(label, WAVE_POINTER_LABEL_BYTES, "…"),
+        taskId: result.taskId,
+        status: result.status,
+        cancellationReason: result.cancellationReason,
+        workspace: workspace === undefined ? undefined : { status: workspace.status },
+        failureLine: result.status === "failed" ? firstNonEmptyLine(summary ?? "") : undefined,
+      };
       return {
         core,
         base,
@@ -311,53 +352,100 @@ function formatDelegatedWake(
         workspace,
         line,
         bytes: Buffer.byteLength(line) + 1,
+        pointerRow,
+        pointerBytes: Buffer.byteLength(pointerLine(pointerRow, undefined, undefined)) + 1,
       };
     },
   );
   const overflowNotice = (count: number) => `\n...and ${count} more seats`;
-  const coreBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
-  /** Fits the heading and as many core lines as `reserved` bytes leave room for. */
-  const layout = (reserved: number) => {
-    const overflowing = coreBytes + reserved > MAX_DELEGATED_RESULT_BYTES;
+  /** Fits the heading and as many `rows`, by their `bytes`, as `reserved` bytes leave room for. */
+  const layout = (reserved: number, rows: ReadonlyArray<{ readonly bytes: number }>) => {
+    const rowsBytes = rows.reduce((sum, { bytes }) => sum + bytes, 0);
+    const overflowing = rowsBytes + reserved > MAX_DELEGATED_RESULT_BYTES;
     const reserve =
       reserved + (overflowing ? Buffer.byteLength(overflowNotice(results.length)) : 0);
     const boundedHeading = truncateUtf8Head(
       heading,
-      MAX_DELEGATED_RESULT_BYTES - (overflowing ? reserve : coreBytes + reserve),
+      MAX_DELEGATED_RESULT_BYTES - (overflowing ? reserve : rowsBytes + reserve),
       "",
     );
     let remaining = MAX_DELEGATED_RESULT_BYTES - reserve - Buffer.byteLength(boundedHeading);
     let count = 0;
-    for (const entry of entries) {
-      if (entry.bytes > remaining) break;
+    for (const { bytes } of rows) {
+      if (bytes > remaining) break;
       count += 1;
-      remaining -= entry.bytes;
+      remaining -= bytes;
     }
     const text = (prefix: ReadonlyArray<string>, lines: ReadonlyArray<string>) =>
       [boundedHeading, ...prefix, ...lines].join("\n") +
       (count < results.length ? overflowNotice(results.length - count) : "");
     return { boundedHeading, remaining, count, text };
   };
+  type Entry = (typeof entries)[number];
+  type Fitted = {
+    readonly entry: Entry;
+    taskId: string | undefined;
+    reason: string | undefined;
+  };
+  const fittedBytes = (fitted: Fitted, taskId = fitted.taskId, reason = fitted.reason) =>
+    Buffer.byteLength(pointerLine(fitted.entry.pointerRow, taskId, reason));
   const pointer = () => {
     const countsLine = JSON.stringify({
       waveId: wave?.waveId,
       counts: statusCounts(results.map(({ status }) => status)),
     });
-    const { count, text } = layout(Buffer.byteLength(countsLine) + 1);
+    const { count, remaining, text } = layout(
+      Buffer.byteLength(countsLine) + 1,
+      entries.map(({ pointerBytes }) => ({ bytes: pointerBytes })),
+    );
+    const rows: Array<Fitted> = entries
+      .slice(0, count)
+      .map((entry) => ({ entry, taskId: undefined, reason: undefined }));
+    // A reason says what went wrong; a task id only says where to look, so it takes what is left.
+    const failed = rows.flatMap((row) => {
+      const { failureLine } = row.entry.pointerRow;
+      return failureLine === undefined ? [] : [{ failureLine, row }];
+    });
+    const reasonBytes = (row: Fitted, reason: string) =>
+      fittedBytes(row, undefined, reason) - fittedBytes(row);
+    let left = shareBytesEvenly(
+      failed,
+      remaining,
+      ({ failureLine, row }) =>
+        reasonBytes(row, headExcerpt(failureLine, WAVE_POINTER_REASON_UNITS)),
+      ({ failureLine, row }, share) => {
+        const reason = longestExcerpt(
+          failureLine,
+          WAVE_POINTER_REASON_UNITS,
+          (candidate) => reasonBytes(row, candidate) <= share,
+        );
+        if (reason === undefined) return 0;
+        const extra = reasonBytes(row, reason);
+        row.reason = reason;
+        return extra;
+      },
+    );
+    for (const row of rows) {
+      const { status, taskId } = row.entry.pointerRow;
+      if (status === "completed" || taskId === null) continue;
+      const extra = fittedBytes(row, taskId, row.reason) - fittedBytes(row);
+      if (extra > left) continue;
+      left -= extra;
+      row.taskId = taskId;
+    }
     return {
       text: text(
         [countsLine],
-        entries.slice(0, count).map(({ line }) => line),
+        rows.map((row) => pointerLine(row.entry.pointerRow, row.taskId, row.reason)),
       ),
       summaryTruncated: true,
       pointerOnly: true,
     };
   };
   if (mode === "pointer" && wave !== undefined) return pointer();
-  const { boundedHeading, count, text, ...fitted } = layout(0);
+  const { boundedHeading, count, text, ...fitted } = layout(0, entries);
   let remaining = fitted.remaining;
   let summaryTruncated = count < results.length || boundedHeading !== heading;
-  type Entry = (typeof entries)[number];
   type Detail = { readonly [key: string]: unknown };
   const included: Array<Entry & { detail: Detail }> = entries
     .slice(0, count)

@@ -232,6 +232,8 @@
     "apps/server/src/orchestration-v2/providerSession/sessionRuntime.ts:PROVIDER_INTERRUPT_TIMEOUT_MS",
     "apps/server/src/orchestration-v2/pullRequestWatch.ts:PULL_REQUEST_WATCH_WAKE_LIMIT",
     "apps/server/src/orchestration-v2/runOutput.ts:WAVE_PAGE_HINT",
+    "apps/server/src/orchestration-v2/runOutput.ts:WAVE_POINTER_LABEL_BYTES",
+    "apps/server/src/orchestration-v2/runOutput.ts:WAVE_POINTER_REASON_UNITS",
     "apps/server/src/orchestration-v2/runOutput.ts:longestExcerpt",
     "apps/server/src/orchestration-v2/runtimeLayer.ts:layer",
     "apps/server/src/orchestration-v2/runtimeLayer.ts:layerEventInfrastructure",

@@ -165,6 +165,9 @@ export function reserveNotices(
   };
 }
 
+/** The row of a seat that failed before it had a task; why it was refused stays in the log. */
+const WAVE_SEAT_NOT_LAUNCHED = "Seat did not launch.";
+
 export function settledMembers(
   wave: WaveRow,
   members: ReadonlyArray<MemberRow>,
@@ -185,16 +188,20 @@ export function settledMembers(
   const name = wave.title ?? wave.roster_name ?? wave.wave_id;
   const report = (member: MemberRow) => {
     const task = tasks.find((candidate) => candidate.id === member.task_id);
+    const status = statuses.get(member.seat_index) ?? member.status;
     return {
       seatIndex: member.seat_index,
       taskId: member.task_id,
       childThreadId: member.thread_id,
-      label: member.label ?? `Seat ${member.seat_index + 1}`,
-      status: statuses.get(member.seat_index) ?? member.status,
+      ...(member.label === null ? {} : { label: member.label }),
+      status,
       ...(task?.cancellationReason === undefined
         ? {}
         : { cancellationReason: task.cancellationReason }),
-      summary: task?.result?.trim() ?? null,
+      summary:
+        member.task_id === null && status === "failed"
+          ? WAVE_SEAT_NOT_LAUNCHED
+          : (task?.result?.trim() ?? null),
       ...(task?.workspace === undefined ? {} : { workspace: task.workspace }),
       ...(task?.structuredResult === undefined ? {} : { structuredResult: task.structuredResult }),
     };

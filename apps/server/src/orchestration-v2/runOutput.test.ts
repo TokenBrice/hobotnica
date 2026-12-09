@@ -14,6 +14,8 @@ import {
   outputRequestProblem,
   rejectionText,
   WAVE_PAGE_HINT,
+  WAVE_POINTER_LABEL_BYTES,
+  WAVE_POINTER_REASON_UNITS,
 } from "./runOutput.ts";
 import { waveSeatCommandId } from "./WaveCoordinator.ts";
 import { runFixture } from "./testkit/OrchestrationBuilders.ts";
@@ -268,7 +270,7 @@ it("lists only pointers and counts when a wide wave leaves no useful excerpt", (
     taskId: `task-${index}`,
     childThreadId: ThreadId.make(`thread-child-${index}`),
     label: `Reviewer ${index + 1}`,
-    status: index % 10 === 0 ? "failed" : "completed",
+    status: index % 10 === 0 ? ("failed" as const) : ("completed" as const),
     summary: `Finding ${index}: ${"y".repeat(2_000)}`,
   }));
   const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, { waveId });
@@ -282,8 +284,188 @@ it("lists only pointers and counts when a wide wave leaves no useful excerpt", (
   });
   assert.deepEqual(
     lines.map((line) => JSON.parse(line)),
-    seats.map(({ seatIndex, taskId, status }) => ({ seatIndex, taskId, status })),
+    seats.map(({ seatIndex, label, taskId, status }, index) =>
+      status === "completed"
+        ? { seatIndex, label, status }
+        : {
+            seatIndex,
+            label,
+            taskId,
+            status,
+            reason: `Finding ${index}: ${"y".repeat(WAVE_POINTER_REASON_UNITS - `Finding ${index}: `.length)}`,
+          },
+    ),
   );
+  assert.deepEqual(Object.keys(JSON.parse(lines[0]!)), [
+    "seatIndex",
+    "label",
+    "taskId",
+    "status",
+    "reason",
+  ]);
+});
+
+it("gives every failed seat a one-line reason ahead of any task id", () => {
+  const seats = Array.from({ length: 100 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `node:delegated-task:command%3Awave%3Acommand%3Amcp%3Awave%3Athread-e68b8fa2-dd78-485a-b790-9df0920a10b2%3Av035-impl-round-1%3A${index}`,
+    childThreadId: null,
+    label: "界".repeat(512),
+    status: index < 93 ? ("completed" as const) : ("failed" as const),
+    summary:
+      index < 93
+        ? `Finding ${index}: ${"y".repeat(2_000)}`
+        : `Usage limit reached. Resets at 14:00.\n\nLast assistant message before the run failed:\n\n${"z".repeat(2_000)}`,
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, {
+    waveId: "wave:reasons",
+  });
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  assert.isTrue(summaryTruncated);
+  assert.notInclude(text, "more seats");
+  const [heading, counts, ...lines] = text.split("\n");
+  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+  assert.deepEqual(JSON.parse(counts!), {
+    waveId: "wave:reasons",
+    counts: { total: 100, failed: 7, completed: 93 },
+  });
+  const rows = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(
+    rows.map(({ seatIndex }) => seatIndex),
+    Array.from({ length: 100 }, (_, index) => index),
+  );
+  for (const row of rows) {
+    assert.equal(row.label, `${"界".repeat(15)}…`);
+    if (row.status !== "failed") {
+      assert.notProperty(row, "taskId");
+      continue;
+    }
+    assert.isNotEmpty(row.reason);
+    assert.equal(row.reason, "Usage limit reached. Resets at 14:00.");
+    assert.isFalse(row.reason.includes("\n"));
+  }
+});
+
+it.each([60, 90])(
+  "shares reason bytes evenly across %i failed rows of a wide labelled wave",
+  (failedSeats) => {
+    const seats = Array.from({ length: 100 }, (_, index) => ({
+      seatIndex: index,
+      taskId: `task-${index}`,
+      childThreadId: null,
+      label: "界".repeat(WAVE_POINTER_LABEL_BYTES),
+      status: index < failedSeats ? ("failed" as const) : ("completed" as const),
+      summary: `Finding ${index}: ${"y".repeat(2_000)}`,
+    }));
+    const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, {
+      waveId: "wave:even-reasons",
+    });
+    assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+    assert.isTrue(summaryTruncated);
+    const [heading, counts, ...lines] = text.split("\n");
+    assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+    assert.deepEqual(JSON.parse(counts!), {
+      waveId: "wave:even-reasons",
+      counts: { total: 100, failed: failedSeats, completed: 100 - failedSeats },
+    });
+    const rows = lines.map((line) => JSON.parse(line));
+    assert.deepEqual(
+      rows.map(({ status }) => status),
+      seats.map(({ status }) => status),
+    );
+    const reasons = rows
+      .filter(({ status }) => status === "failed")
+      .map(({ reason }) => reason as string);
+    assert.lengthOf(reasons, failedSeats);
+    for (const reason of reasons) {
+      assert.include(reason, "Finding ");
+      assert.isFalse(reason.includes("\n"));
+    }
+    const lengths = reasons.map((reason) => reason.length);
+    assert.isAtMost(Math.max(...lengths) - Math.min(...lengths), 2);
+  },
+);
+
+it("leaves labels out of an unlabelled wave and keeps task ids on its failed rows", () => {
+  const seats = Array.from({ length: 100 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}`,
+    childThreadId: null,
+    status: index < 3 ? ("failed" as const) : ("completed" as const),
+    summary: index < 3 ? `Finding ${index}: rejected` : `Finding ${index}: ${"y".repeat(2_000)}`,
+  }));
+  const { text } = delegatedWakeDetail("Wave settled.", seats, { waveId: "wave:unlabelled" });
+  const [heading, counts, ...lines] = text.split("\n");
+  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+  assert.deepEqual(JSON.parse(counts!), {
+    waveId: "wave:unlabelled",
+    counts: { total: 100, failed: 3, completed: 97 },
+  });
+  assert.notMatch(text, /"label":"Seat \d+"/);
+  const rows = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(
+    rows
+      .slice(0, 3)
+      .map(({ seatIndex, taskId, status, reason }) => [seatIndex, taskId, status, reason]),
+    seats
+      .slice(0, 3)
+      .map(({ seatIndex, taskId, status, summary }) => [seatIndex, taskId, status, summary]),
+  );
+  for (const [index, row] of rows.entries()) {
+    assert.deepEqual(
+      Object.keys(row),
+      index < 3 ? ["seatIndex", "taskId", "status", "reason"] : ["seatIndex", "status"],
+    );
+  }
+});
+
+it("keeps the heading and counts when the rows of a wide wave overflow the budget", () => {
+  const seats = Array.from({ length: 100 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `node:delegated-task:command%3Awave%3Acommand%3Amcp%3Awave%3Athread-e68b8fa2-dd78-485a-b790-9df0920a10b2%3Av035-impl-round-1%3A${index}`,
+    childThreadId: null,
+    label: "界".repeat(WAVE_POINTER_LABEL_BYTES),
+    status: "cancelled" as const,
+    cancellationReason: "execution_timeout" as const,
+    workspace: {
+      status: "ready" as const,
+      branch: "main",
+      worktreePath: `/worktrees/seat-${index}`,
+      baseCommitSha: "a".repeat(40),
+      headCommitSha: "b".repeat(40),
+      commitCount: 1,
+      dirtyFileCount: 0,
+      diffStat: "x".repeat(1024),
+    },
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, {
+    waveId: "wave:overflow",
+  });
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  assert.isTrue(summaryTruncated);
+  const [heading, counts, ...lines] = text.split("\n");
+  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+  assert.deepEqual(JSON.parse(counts!), {
+    waveId: "wave:overflow",
+    counts: { total: 100, cancelled: 100 },
+  });
+  const more = lines.pop()!;
+  const rows = lines.map((line) => JSON.parse(line));
+  assert.equal(more, `...and ${100 - rows.length} more seats`);
+  assert.isAbove(100 - rows.length, 0);
+  assert.deepEqual(
+    rows.map(({ seatIndex }) => seatIndex),
+    Array.from({ length: rows.length }, (_, index) => index),
+  );
+  for (const [index, row] of rows.entries()) {
+    assert.deepEqual(row, {
+      seatIndex: index,
+      label: `${"界".repeat(15)}…`,
+      status: "cancelled",
+      cancellationReason: "execution_timeout",
+      workspace: { status: "ready" },
+    });
+  }
 });
 
 it("keeps excerpts and omits the counts line for a wave that fits", () => {
