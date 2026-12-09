@@ -360,18 +360,21 @@ describe("GitHubIssueTracker", () => {
         yield* Effect.flip(api.update({ ...target, title: "Dropped", labels: ["bug", "p1"] })),
       ).toMatchObject({ operation: "update", reason: "failed" });
       yield* api.update({ ...target, title: "Dropped", labels: ["bug"], assignees: [] });
-      expect(yield* Effect.flip(api.setState({ ...target, state: "closed" }))).toMatchObject({
-        operation: "setState",
-        reason: "failed",
-      });
-      yield* api.setState({ ...target, state: "Not planned" });
+      yield* api.setState({ ...target, state: "closed" });
       // GitHub ignores a new reason on a closed issue, so it is refused instead of sent.
       expect(
-        yield* api.setState({ ...target, state: "Completed" }).pipe(Effect.result),
+        yield* api.setState({ ...target, state: "Not planned" }).pipe(Effect.result),
       ).toMatchObject({ _tag: "Failure", failure: { operation: "setState", reason: "failed" } });
+      yield* api.setState({ ...target, state: "Completed" });
       yield* api.setState({ ...target, state: "Open" });
       yield* api.setState({ ...target, state: "Duplicate" });
       yield* api.setState({ ...target, state: "Open" });
+      expect(yield* Effect.flip(api.setState({ ...target, state: "Reopened" }))).toMatchObject({
+        operation: "setState",
+        reason: "failed",
+        detail:
+          'A GitHub issue has no "Reopened" state. Pass one of: Open, Completed, Not planned, Duplicate.',
+      });
 
       const pullRequest = { ...target, key: "50" };
       expect(
@@ -412,7 +415,12 @@ describe("GitHubIssueTracker", () => {
         [
           "PATCH",
           "https://api.github.com/repos/acme/web/issues/42",
-          { state: "closed", state_reason: "not_planned" },
+          { state: "closed", state_reason: "completed" },
+        ],
+        [
+          "PATCH",
+          "https://api.github.com/repos/acme/web/issues/42",
+          { state: "closed", state_reason: "completed" },
         ],
         ["PATCH", "https://api.github.com/repos/acme/web/issues/42", { state: "open" }],
         [
@@ -432,7 +440,7 @@ describe("GitHubIssueTracker", () => {
         name,
         category: { key, state: stateReason === null ? "OPEN" : "CLOSED", stateReason },
       });
-      const planningStatuses = {
+      let planningStatuses = {
         nodes: [
           status("IS_1", "Backlog", "backlog", null),
           status("IS_2", "In review", "started", null),
@@ -507,14 +515,31 @@ describe("GitHubIssueTracker", () => {
       ]);
       expect(issue.viewerPermissions.setState).toBe(false);
 
-      yield* api.setState({ ...target, state: "Backlog" });
+      yield* api.setState({ ...target, state: "closed" });
+      yield* api.setState({ ...target, state: "open" });
       // Closing as a duplicate through a status needs the original issue, so it closes over REST.
       yield* api.setState({ ...target, state: "Duplicate" });
       expect(yield* Effect.flip(api.setState({ ...target, state: "Open" }))).toMatchObject({
         operation: "setState",
         reason: "failed",
+        detail:
+          'This repository has no "Open" issue status. Pass one of: Backlog, In review, Done, Duplicate.',
       });
+
+      planningStatuses = {
+        nodes: [
+          status("IS_1", "Backlog", "backlog", null),
+          status("IS_4", "Duplicate", "duplicate", "DUPLICATE"),
+        ],
+      };
+      expect(yield* Effect.flip(api.setState({ ...target, state: "closed" }))).toMatchObject({
+        operation: "setState",
+        reason: "failed",
+        detail: 'This repository has no "closed" issue status. Pass one of: Backlog, Duplicate.',
+      });
+
       expect(writes).toEqual([
+        ["SetIssueStatus", { issueId: "I_42", statusId: "IS_3" }],
         ["SetIssueStatus", { issueId: "I_42", statusId: "IS_1" }],
         [
           "PATCH",

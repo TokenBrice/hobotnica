@@ -500,23 +500,26 @@ export const make = Effect.gen(function* () {
       const statuses = planningStatusesOf(
         (yield* issueStatuses(input, owner, name, number, "setState"))?.planningStatuses,
       );
-      const status = statuses.find((candidate) => candidate.name === input.state);
+      const listed = statuses.length > 0 ? statuses.map(toPlanningState) : ISSUE_STATES;
+      const wanted =
+        listed.find((candidate) => candidate.name === input.state) ??
+        listed.find(
+          (candidate) =>
+            candidate.category === input.state && candidate.closeReason !== "duplicate",
+        );
+      if (wanted === undefined) {
+        return yield* invalid(
+          "setState",
+          `${statuses.length > 0 ? `This repository has no "${input.state}" issue status.` : `A GitHub issue has no "${input.state}" state.`} Pass one of: ${listed.map((candidate) => candidate.name).join(", ")}.`,
+        );
+      }
+      const status = statuses.find((candidate) => candidate.name === wanted.name);
       // Closing as a duplicate through a status needs the original issue, which nothing here
       // names; closing it over REST leaves GitHub to pick the duplicate status.
       if (status !== undefined && status.category.key !== "duplicate") {
         return yield* client
           .SetIssueStatus({ issueId: id, statusId: status.id })
           .pipe(graphql(input.host, "setState"), Effect.asVoid);
-      }
-      if (status === undefined && statuses.length > 0) {
-        return yield* invalid("setState", `This repository has no "${input.state}" issue status.`);
-      }
-      const wanted =
-        status === undefined
-          ? ISSUE_STATES.find((candidate) => candidate.name === input.state)
-          : toPlanningState(status);
-      if (wanted === undefined) {
-        return yield* invalid("setState", `A GitHub issue has no "${input.state}" state.`);
       }
       const reason = wanted.closeReason?.replace("-", "_");
       // GitHub ignores `state_reason` unless the state changes, and would answer with success.

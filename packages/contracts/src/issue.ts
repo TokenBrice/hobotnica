@@ -38,8 +38,8 @@ export type IssueLabel = typeof IssueLabel.Type;
 /**
  * Where an issue stands: the tracker's own name for the state ("In Review", "Closed as not
  * planned"), which is what people read and what a move is asked for by, and the category every
- * tracker has, which only filters and colours key off. Nothing moves an issue to "open" or
- * "closed": it moves to one of the states its `IssueDetail.states` lists.
+ * tracker has, which only filters and colours key off. A move by category picks the first state
+ * of that category, except that "closed" skips the duplicate state.
  */
 export const IssueStateCategory = Schema.Literals(["open", "closed"]);
 export type IssueStateCategory = typeof IssueStateCategory.Type;
@@ -382,7 +382,7 @@ export type IssueUpdateInput = typeof IssueUpdateInput.Type;
 /** Moves the issue to one of the states the tracker declared in `capabilities.states`. */
 export const IssueSetStateInput = Schema.Struct({
   ...IssueRef.fields,
-  /** The name of one of the issue's `states`. */
+  /** The name of one of the issue's `states`, or its `open`/`closed` category. */
   state: TrimmedNonEmptyString,
 });
 export type IssueSetStateInput = typeof IssueSetStateInput.Type;

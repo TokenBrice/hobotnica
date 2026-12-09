@@ -79,7 +79,7 @@ export interface TrackerIssueDetail extends TrackerIssueSummary {
   readonly body: string;
   readonly viewer: string | null;
   readonly viewerPermissions: IssueViewerPermissions;
-  /** Every state the issue can be in, in workflow order; `setState` is asked for one by name. */
+  /** Every state the issue can be in, in workflow order; `setState` is asked for one by name or category. */
   readonly states: ReadonlyArray<IssueState>;
   readonly reactions?: ReadonlyArray<IssueReaction>;
   readonly comments: ReadonlyArray<IssueComment>;
@@ -168,8 +168,9 @@ export interface IssueTrackerApi {
   ) => Effect.Effect<void, IssueTrackerError>;
 
   /**
-   * Moves the issue to the state `getIssue` listed under that name, and refuses any other: the
-   * name comes from a client, so the tracker is what proves it.
+   * Moves the issue to the state `getIssue` listed under that name, or, for an `open`/`closed`
+   * category, to the first state of that category (skipping the duplicate state for `closed`),
+   * and refuses any other: the name comes from a client, so the tracker is what proves it.
    */
   readonly setState?: (
     input: IssueTarget & { readonly state: string },
