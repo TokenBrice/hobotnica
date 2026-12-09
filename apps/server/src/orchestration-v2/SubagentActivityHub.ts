@@ -215,7 +215,18 @@ function basenameOf(filePath: string): string {
   return index === -1 ? normalized : normalized.slice(index + 1);
 }
 
-function subagentStatusRank(status: OrchestrationV2Subagent["status"]): number {
+function isSettledNativeIdle(
+  status: OrchestrationV2Subagent["status"],
+  origin: OrchestrationV2Subagent["origin"] | undefined,
+): boolean {
+  return status === "idle" && origin === "provider_native";
+}
+
+function subagentStatusRank(
+  status: OrchestrationV2Subagent["status"],
+  origin?: OrchestrationV2Subagent["origin"],
+): number {
+  if (isSettledNativeIdle(status, origin)) return 2;
   switch (status) {
     case "idle":
     case "pending":
@@ -253,7 +264,9 @@ function runStatusRank(status: OrchestrationV2Run["status"]): number {
 function mapSubagentStatusToPhase(
   status: OrchestrationV2Subagent["status"],
   hasPendingActions: boolean,
+  origin?: OrchestrationV2Subagent["origin"],
 ): SubagentActivityPhase {
+  if (isSettledNativeIdle(status, origin)) return "completed";
   if (hasPendingActions && (status === "pending" || status === "running" || status === "waiting")) {
     return "awaiting_approval";
   }
@@ -780,7 +793,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       // An acknowledgement for an earlier task cannot retake the shared child entry.
       return;
     }
-    const nextRank = subagentStatusRank(subagent.status);
+    const nextRank = subagentStatusRank(subagent.status, subagent.origin);
     const prevVersion = subagentVersions.get(ownerKey);
     if (prevVersion !== undefined) {
       if (eventUpdatedAtMs < prevVersion.updatedAtMs) return;
@@ -867,7 +880,11 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       subagent.waveId ??
       base.waveId ??
       assignWaveId(subagent.threadId, subagent.runId, subagent.id);
-    const phase = mapSubagentStatusToPhase(subagent.status, mergedPendingActions.length > 0);
+    const phase = mapSubagentStatusToPhase(
+      subagent.status,
+      mergedPendingActions.length > 0,
+      subagent.origin,
+    );
     const isTerminal = !isSubagentActivityPhaseActive(phase);
     const startedAtMs =
       subagent.startedAt !== null ? DateTime.toEpochMillis(subagent.startedAt) : base.startedAtMs;
@@ -885,18 +902,18 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       priorEntry?.toolCallCount ?? 0,
       seenToolItemIdsByKey.get(targetKey)?.size ?? 0,
     );
-    const failureSummary =
-      subagent.status === "completed"
-        ? null
-        : subagent.status === "failed"
-          ? (base.failureSummary ??
-            priorEntry?.failureSummary ??
-            truncateText(subagent.result ?? subagent.progress, SUBAGENT_FAILURE_SUMMARY_MAX_CHARS))
-          : (base.failureSummary ?? priorEntry?.failureSummary ?? null);
-    const failureClass =
-      subagent.status === "completed"
-        ? null
-        : (base.failureClass ?? priorEntry?.failureClass ?? null);
+    const clearedFailure =
+      subagent.status === "completed" || isSettledNativeIdle(subagent.status, subagent.origin);
+    const failureSummary = clearedFailure
+      ? null
+      : subagent.status === "failed"
+        ? (base.failureSummary ??
+          priorEntry?.failureSummary ??
+          truncateText(subagent.result ?? subagent.progress, SUBAGENT_FAILURE_SUMMARY_MAX_CHARS))
+        : (base.failureSummary ?? priorEntry?.failureSummary ?? null);
+    const failureClass = clearedFailure
+      ? null
+      : (base.failureClass ?? priorEntry?.failureClass ?? null);
     const label =
       truncateText(subagent.progress, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
       truncateText(subagent.title, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??

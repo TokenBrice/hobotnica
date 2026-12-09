@@ -1451,4 +1451,69 @@ it.layer(NodeServices.layer)("Antigravity batch model attribution", (it) => {
       expect(disagreed.executedModel).toBeNull();
     }),
   );
+
+  it.effect(
+    "reports settled on readAntigravitySubagentTranscript once every detached child finishes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-settled-" });
+        const writeJson = (segments: ReadonlyArray<string>, value: unknown) => {
+          const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+          return fs
+            .makeDirectory(path.dirname(file), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(file, JSON.stringify(value))));
+        };
+
+        yield* writeWorker(profile, 0, "gemini-4-hydrogen-tiered-high");
+        // An unrelated message without a sender must not break inbox sender inspection.
+        yield* writeJson([ROOT, ".system_generated", "messages", "system.json"], {
+          content: "system notice",
+        });
+
+        // Only 1 of 2 expected workers exists so far -> not settled even after it reports.
+        yield* writeJson([ROOT, ".system_generated", "messages", "report-1.json"], {
+          sender: workerOne,
+        });
+        expect((yield* readBatch(profile)).settled).toBeUndefined();
+
+        // Once the second worker exists, it is still working until killed or reported.
+        yield* writeWorker(profile, 1, "gemini-4-hydrogen-tiered-high");
+        expect((yield* readBatch(profile)).settled).toBeUndefined();
+        expect(
+          yield* readAntigravityChildrenAtWork({
+            profileDirectory: profile,
+            rootSessionId: ROOT,
+            toolCallIds: ["call_batch"],
+          }),
+        ).toEqual(["call_batch"]);
+
+        // Killing the remaining worker settles the batch.
+        yield* writeJson([ROOT, ".system_generated", "subagents", `${workerTwo}.json`], {
+          conversationId: workerTwo,
+          subagentDescriptor: { typeName: "self", role: "Swarm Worker (shard-2)" },
+          state: "SUBAGENT_STATE_KILLED",
+        });
+        expect((yield* readBatch(profile)).settled).toBe(true);
+        expect(
+          yield* readAntigravityChildrenAtWork({
+            profileDirectory: profile,
+            rootSessionId: ROOT,
+            toolCallIds: ["call_batch"],
+          }),
+        ).toEqual([]);
+
+        // finalize: true skips the live settled probe.
+        const finalized = yield* readAntigravitySubagentTranscript({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          nativeTaskId: "call_batch",
+          launch: { title: null, prompt: "Inspect" },
+          siblings: [],
+          finalize: true,
+        });
+        expect(finalized.settled).toBeUndefined();
+      }),
+  );
 });

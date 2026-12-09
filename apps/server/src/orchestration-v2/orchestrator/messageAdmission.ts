@@ -8,7 +8,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
-  isTerminalDelegatedTaskStatus,
+  isOrchestrationV2WorkActive,
   ThreadId,
 } from "@hobotnica/contracts";
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
@@ -139,7 +139,7 @@ export const makeMessageAdmission = (ctx: OrchestratorServices & OrchestratorCor
       ) ||
       runtimeRequests.some((request) => request.status === "pending") ||
       projection.subagents.some(
-        (task) => task.origin === "provider_native" && !isTerminalDelegatedTaskStatus(task.status),
+        (task) => task.origin === "provider_native" && isOrchestrationV2WorkActive(task.status),
       ) ||
       providerThreads.some(
         (providerThread) => (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,

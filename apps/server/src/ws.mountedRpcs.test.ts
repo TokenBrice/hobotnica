@@ -654,6 +654,98 @@ describe("server.refreshProviders", () => {
       }).pipe(Effect.scoped),
   );
 
+  it.effect(
+    "maps provider_native idle subagents to completed phase and app_owned idle subagents to starting in getThreadSubagents",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make();
+        const threadId = ThreadId.make("parent-idle-page");
+        const completedAt = DateTime.makeUnsafe("2026-12-09T01:02:00.000Z");
+        const nativeIdle = {
+          ...subagentFixture({
+            id: NodeId.make("task-native-idle"),
+            threadId,
+            runId: RunId.make("parent-run"),
+            parentNodeId: NodeId.make("parent-node"),
+            origin: "provider_native",
+            createdBy: "agent",
+            driver: ProviderDriverKind.make("antigravity"),
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+            childThreadId: ThreadId.make("child-native-idle"),
+            title: "Portrait Gen Claude Opus B",
+            prompt: "Generate portrait.",
+            result: "Generated portrait and sent path to parent.",
+            status: "idle",
+            completedAt,
+            updatedAt: completedAt,
+          }),
+          executedModel: "gemini-4-hydrogen",
+          waveId: null,
+        };
+        const appHeldIdle = {
+          ...subagentFixture({
+            id: NodeId.make("task-app-held-idle"),
+            threadId,
+            runId: RunId.make("parent-run"),
+            parentNodeId: NodeId.make("parent-node"),
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            childThreadId: ThreadId.make("child-app-held-idle"),
+            title: "Held follow-up",
+            prompt: "Follow up.",
+            status: "idle",
+            completedAt: null,
+            updatedAt: completedAt,
+          }),
+          waveId: null,
+        };
+        const services = Layer.mergeAll(
+          makeUnusedWsServices({
+            providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            listThreadSubagentsPage: () =>
+              Effect.succeed({ subagents: [nativeIdle, appHeldIdle], nextCursor: null }),
+          }),
+          Layer.succeed(SubagentActivityHub.SubagentActivityHub, hub),
+        );
+        const client = yield* RpcTest.makeClient(
+          RpcGroup.make(WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.getThreadSubagents)!),
+        ).pipe(
+          Effect.provide(
+            layerWsRpc(
+              {
+                sessionId: AuthSessionId.make("page-native-idle"),
+                subject: "local-owner",
+                method: "browser-session-cookie",
+                scopes: [],
+              },
+              { secretReferences: true },
+            ).pipe(Layer.provide(services)),
+          ),
+        );
+        const page = yield* client[ORCHESTRATION_V2_WS_METHODS.getThreadSubagents]({ threadId });
+        expect(page.entries[0]).toMatchObject({
+          subagentId: "task-native-idle",
+          origin: "provider_native",
+          model: "gemini-4-hydrogen",
+          status: "idle",
+          phase: "completed",
+          completedAtMs: DateTime.toEpochMillis(completedAt),
+        });
+        expect(page.entries[1]).toMatchObject({
+          subagentId: "task-app-held-idle",
+          origin: "app_owned",
+          status: "idle",
+          phase: "starting",
+          completedAtMs: null,
+        });
+      }).pipe(Effect.scoped),
+  );
+
   it.effect.each(["local-owner", "limited"] as const)(
     "holds Cockpit window presence for the UI command stream's lifetime (%s)",
     (subject) =>

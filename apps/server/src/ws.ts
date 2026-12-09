@@ -436,9 +436,13 @@ function truncateSummaryText(text: string | null | undefined, maxChars: number):
   return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
-function phaseFromSubagentStatus(status: OrchestrationV2Subagent["status"]): SubagentActivityPhase {
+function phaseFromSubagentStatus(
+  status: OrchestrationV2Subagent["status"],
+  origin?: OrchestrationV2Subagent["origin"],
+): SubagentActivityPhase {
   switch (status) {
     case "idle":
+      return origin === "provider_native" ? "completed" : "starting";
     case "pending":
       return "starting";
     case "running":
@@ -534,7 +538,9 @@ function summarizeSubagentWithOverlay(
       null,
     effort,
     status: subagent.status,
-    phase: isPaused ? "interrupted" : (overlay?.phase ?? phaseFromSubagentStatus(subagent.status)),
+    phase: isPaused
+      ? "interrupted"
+      : (overlay?.phase ?? phaseFromSubagentStatus(subagent.status, subagent.origin)),
     ...(observation === undefined ? {} : { lifecycle: observation }),
     ...(isPaused && pause != null ? { workState: "paused" as const, pause } : {}),
     ...(cancellationReason == null ? {} : { cancellationReason }),

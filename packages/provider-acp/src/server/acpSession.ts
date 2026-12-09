@@ -487,7 +487,7 @@ export interface AcpOps {
   readonly drainSubagentTranscript: (
     subagent: ActiveAcpSubagent,
     finalize: boolean,
-  ) => Effect.Effect<boolean>;
+  ) => Effect.Effect<{ readonly changed: boolean; readonly settled: boolean }>;
   readonly stopSubagentTranscriptFollower: (subagent: ActiveAcpSubagent) => Effect.Effect<void>;
   readonly startSubagentTrailingTranscriptDrain: (
     subagent: ActiveAcpSubagent,

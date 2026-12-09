@@ -157,9 +157,20 @@ export function isShellRuntimeRequestOperatorTargeted(
   return parentPendingCount === 0;
 }
 
-function phaseFromStatus(status: WireOrchestrationV2SubagentStatus): WireSubagentActivityPhase {
+function isTerminalStatus(
+  status: WireOrchestrationV2SubagentStatus,
+  origin: "app_owned" | "provider_native",
+): boolean {
+  return TERMINAL_STATUSES.has(status) || (origin === "provider_native" && status === "idle");
+}
+
+function phaseFromStatus(
+  status: WireOrchestrationV2SubagentStatus,
+  origin?: "app_owned" | "provider_native",
+): WireSubagentActivityPhase {
   switch (status) {
     case "idle":
+      return origin === "provider_native" ? "completed" : "starting";
     case "pending":
       return "starting";
     case "running":
@@ -700,8 +711,8 @@ function deriveFleetAgents(
         const observedStatus = "status" in source ? source.status : statusFromPhase(source.phase);
         status =
           lifecycle.outcome ??
-          (TERMINAL_STATUSES.has(observedStatus) ? observedStatus : "interrupted");
-        phase = phaseFromStatus(status);
+          (isTerminalStatus(observedStatus, origin) ? observedStatus : "interrupted");
+        phase = phaseFromStatus(status, origin);
       } else if (lifecycle.phase === "paused") {
         status = "waiting";
         phase = "interrupted";
@@ -712,49 +723,49 @@ function deriveFleetAgents(
         phase =
           activityPhase !== undefined && ACTIVE_PHASES.has(activityPhase)
             ? activityPhase
-            : phaseFromStatus(status);
+            : phaseFromStatus(status, origin);
       }
     } else if (durableStatus === "rolled_back") {
       status = durableStatus;
-      phase = phaseFromStatus(status);
+      phase = phaseFromStatus(status, origin);
       statusSource = durableSource;
     } else if (telemetry !== null) {
       if (
         durableStatus !== null &&
         durableUpdatedAtMs > telemetry.updatedAtMs &&
-        (TERMINAL_STATUSES.has(durableStatus)
+        (isTerminalStatus(durableStatus, origin)
           ? !TERMINAL_PHASES.has(telemetry.phase) || telemetry.workState === "paused"
           : TERMINAL_PHASES.has(telemetry.phase) ||
             telemetry.workState === "paused" ||
             pauseSourcePaused)
       ) {
         status = durableStatus;
-        phase = phaseFromStatus(durableStatus);
+        phase = phaseFromStatus(durableStatus, origin);
         statusSource = durableSource;
       } else if (
         pauseSourcePaused &&
         (durableStatus === null ||
-          !TERMINAL_STATUSES.has(durableStatus) ||
+          !isTerminalStatus(durableStatus, origin) ||
           durableUpdatedAtMs < telemetry.updatedAtMs)
       ) {
         // Paused telemetry carries phase="interrupted" while the task remains resumable; keep status non-terminal so pause metadata is preserved.
         phase = telemetry.phase;
         status =
-          durableStatus !== null && !TERMINAL_STATUSES.has(durableStatus)
+          durableStatus !== null && !isTerminalStatus(durableStatus, origin)
             ? durableStatus
             : "waiting";
         statusSource = pauseSource;
       } else {
         phase = telemetry.phase;
         if (durableStatus !== null && !TERMINAL_PHASES.has(telemetry.phase)) {
-          const telemetryWins = TERMINAL_STATUSES.has(durableStatus);
+          const telemetryWins = isTerminalStatus(durableStatus, origin);
           status = telemetryWins ? statusFromPhase(telemetry.phase) : durableStatus;
           statusSource =
             telemetryWins || telemetry.updatedAtMs > durableUpdatedAtMs ? telemetry : durableSource;
         } else if (
           durableStatus !== null &&
           TERMINAL_PHASES.has(telemetry.phase) &&
-          TERMINAL_STATUSES.has(durableStatus)
+          isTerminalStatus(durableStatus, origin)
         ) {
           status = durableStatus;
           statusSource = durableUpdatedAtMs >= telemetry.updatedAtMs ? durableSource : telemetry;
@@ -767,33 +778,37 @@ function deriveFleetAgents(
       status = durableStatus ?? summary.status;
       phase =
         proj !== null && (projUpdatedMs ?? 0) > summary.updatedAtMs
-          ? phaseFromStatus(proj.status)
-          : summary.phase;
+          ? phaseFromStatus(proj.status, origin)
+          : isTerminalStatus(status, origin) && !TERMINAL_PHASES.has(summary.phase)
+            ? phaseFromStatus(status, origin)
+            : summary.phase;
       statusSource = durableSource;
     } else if (proj !== null) {
       status = proj.status;
-      phase = phaseFromStatus(proj.status);
+      phase = phaseFromStatus(proj.status, origin);
       statusSource = proj;
     } else if (turnItem !== null) {
       status =
         turnItem.status === "completed"
           ? "completed"
-          : turnItem.status === "failed"
-            ? "failed"
-            : turnItem.status === "interrupted"
-              ? "interrupted"
-              : turnItem.status === "waiting"
-                ? "waiting"
-                : turnItem.status === "running"
-                  ? "running"
-                  : "pending";
-      phase = phaseFromStatus(status);
+          : turnItem.status === "idle"
+            ? "idle"
+            : turnItem.status === "failed"
+              ? "failed"
+              : turnItem.status === "interrupted"
+                ? "interrupted"
+                : turnItem.status === "waiting"
+                  ? "waiting"
+                  : turnItem.status === "running"
+                    ? "running"
+                    : "pending";
+      phase = phaseFromStatus(status, origin);
     } else {
       status = "pending";
       phase = "starting";
     }
 
-    if (observation === null && pauseSourcePaused && !TERMINAL_STATUSES.has(status)) {
+    if (observation === null && pauseSourcePaused && !isTerminalStatus(status, origin)) {
       pause = pauseSource.pause;
     }
     const isPaused =
@@ -1081,7 +1096,9 @@ export function groupFleetAgentsByWave(
           stoppedCount += 1;
         } else if (
           !agent.isActive &&
-          (agent.phase === "completed" || agent.status === "completed")
+          (agent.phase === "completed" ||
+            agent.status === "completed" ||
+            (agent.origin === "provider_native" && agent.status === "idle"))
         ) {
           completedCount += 1;
         }

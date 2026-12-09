@@ -2158,6 +2158,7 @@ layer("ProviderEventIngestorV2", (it) => {
           origin: "provider_native",
           model: last.model,
           effort: last.level,
+          phase: "completed",
         });
         const { subagents } = yield* projectionStore.listThreadSubagentsPage({
           threadId: rootEvent.threadId,

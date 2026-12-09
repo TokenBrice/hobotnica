@@ -3091,6 +3091,256 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect(
+    "idles a detached subagent live when it reports while the parent prompt and siblings are still running",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-antigravity-subagent-live-idle-",
+        });
+        const records = (conversationId: string, kind: string) =>
+          path.join(profile, "antigravity-acp", "brain", conversationId, ".system_generated", kind);
+        const writeJson = (directory: string, name: string, value: unknown) =>
+          fileSystem
+            .makeDirectory(directory, { recursive: true })
+            .pipe(
+              Effect.andThen(
+                fileSystem.writeFileString(path.join(directory, name), JSON.stringify(value)),
+              ),
+            );
+        const writeTranscript = (childId: string, lines: ReadonlyArray<unknown>) => {
+          const directory = records(childId, "logs");
+          return fileSystem
+            .makeDirectory(directory, { recursive: true })
+            .pipe(
+              Effect.andThen(
+                fileSystem.writeFileString(
+                  path.join(directory, "transcript.jsonl"),
+                  `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+                ),
+              ),
+            );
+        };
+        const registerChild = (childId: string, callId: string, role: string, promptText: string) =>
+          Effect.all([
+            writeJson(records("mock-session-1", "subagents"), `${childId}.json`, {
+              conversationId: childId,
+              subagentDescriptor: { typeName: "image-generator", role },
+              state: "SUBAGENT_STATE_ALIVE",
+            }),
+            writeJson(records(childId, "messages"), "launch.json", {
+              sender: "mock-session-1",
+              content: promptText,
+              sourceMetadata: {
+                tool: {
+                  conversationId: "mock-session-1",
+                  toolCall: { id: callId, name: "invoke_subagent" },
+                },
+              },
+            }),
+          ]);
+
+        yield* registerChild("child-a", "call_portrait_a", "Portrait Gen A", "Draw portrait A");
+        yield* registerChild("child-b", "call_portrait_b", "Portrait Gen B", "Draw portrait B");
+        yield* writeTranscript("child-a", [
+          { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: "Draw portrait A" },
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            model: "gemini-test-high-tiered-high",
+            tool_calls: [{ name: "generate_image", args: { Prompt: '"portrait A"' } }],
+          },
+        ]);
+        yield* writeTranscript("child-b", [
+          { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: "Draw portrait B" },
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            model: "gemini-test-high-tiered-high",
+            tool_calls: [{ name: "generate_image", args: { Prompt: '"portrait B"' } }],
+          },
+        ]);
+
+        const {
+          startTurn,
+          until,
+          throughPromptSettled,
+          scheduledFinalizes,
+          session,
+          providerThread,
+        } = yield* openSessionWithRunningCommand({}, profile, undefined, {
+          profileDirectory: profile,
+          thoughtLevel: "xhigh",
+          initialToolCalls: [
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_portrait_a",
+              kind: "other",
+              title: "Run invoke_subagent",
+              status: "completed",
+              rawInput: {
+                TypeName: "image-generator",
+                Role: "Portrait Gen A",
+                Prompt: "Draw portrait A",
+              },
+            },
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_portrait_b",
+              kind: "other",
+              title: "Run invoke_subagent",
+              status: "completed",
+              rawInput: {
+                TypeName: "image-generator",
+                Role: "Portrait Gen B",
+                Prompt: "Draw portrait B",
+              },
+            },
+          ],
+        });
+        yield* startTurn(1, false);
+        const observed: Array<ProviderAdapter.ProviderAdapterV2Event> = [
+          ...(yield* throughPromptSettled),
+        ];
+        const hasExecutedModel = (callId: string) =>
+          observed.some(
+            (event) =>
+              event.type === "subagent.updated" &&
+              event.subagent.nativeTaskRef?.nativeId === callId &&
+              event.subagent.executedModel === "gemini-test-high",
+          );
+        while (!hasExecutedModel("call_portrait_a") || !hasExecutedModel("call_portrait_b")) {
+          observed.push(
+            ...(yield* until(
+              (event) =>
+                event.type === "subagent.updated" &&
+                event.subagent.executedModel === "gemini-test-high",
+            )),
+          );
+        }
+
+        // First child finishes and writes to parent's inbox while sibling is still running and no usage_update arrives.
+        yield* writeTranscript("child-a", [
+          { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: "Draw portrait A" },
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            model: "gemini-test-high-tiered-high",
+            tool_calls: [{ name: "generate_image", args: { Prompt: '"portrait A"' } }],
+          },
+          { step_index: 2, type: "GENERIC", status: "DONE", content: "Saved portrait_a.png" },
+          {
+            step_index: 3,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            model: "gemini-test-high-tiered-high",
+            content: "Generated portrait_a.png and sent path to parent.",
+          },
+        ]);
+        yield* writeJson(records("mock-session-1", "messages"), "report-a.json", {
+          sender: "child-a",
+          priority: "MESSAGE_PRIORITY_HIGH",
+        });
+        yield* writeTranscript("child-b", [
+          { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: "Draw portrait B" },
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            model: "gemini-test-high-tiered-high",
+            tool_calls: [{ name: "generate_image", args: { Prompt: '"portrait B"' } }],
+          },
+          { step_index: 2, type: "GENERIC", status: "DONE", content: "Rendering portrait B" },
+        ]);
+
+        yield* TestClock.adjust("1 second");
+        const poll1Events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const hasChildAIdle = () =>
+          poll1Events.some(
+            (event) =>
+              event.type === "subagent.updated" &&
+              event.subagent.nativeTaskRef?.nativeId === "call_portrait_a" &&
+              event.subagent.status === "idle",
+          );
+        const hasChildBProgress = () =>
+          poll1Events.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              JSON.stringify(event.turnItem).includes("Rendering portrait B"),
+          );
+        while (!hasChildAIdle() || !hasChildBProgress()) {
+          poll1Events.push(
+            ...(yield* until(
+              (event) =>
+                (event.type === "subagent.updated" &&
+                  event.subagent.nativeTaskRef?.nativeId === "call_portrait_a" &&
+                  event.subagent.status === "idle") ||
+                (event.type === "turn_item.updated" &&
+                  JSON.stringify(event.turnItem).includes("Rendering portrait B")),
+            )),
+          );
+        }
+        const childA = poll1Events.findLast(
+          (event) =>
+            event.type === "subagent.updated" &&
+            event.subagent.nativeTaskRef?.nativeId === "call_portrait_a",
+        );
+        assert.equal(childA?.type === "subagent.updated" ? childA.subagent.status : null, "idle");
+        assert.equal(
+          childA?.type === "subagent.updated" ? childA.subagent.executedModel : null,
+          "gemini-test-high",
+        );
+        assert.equal(
+          childA?.type === "subagent.updated" ? childA.subagent.result : null,
+          "Generated portrait_a.png and sent path to parent.",
+        );
+        // Sibling child-b is still running, so the parent run stays open without a turn.terminal.
+        assert.isFalse(
+          poll1Events.some(
+            (event) =>
+              event.type === "subagent.updated" &&
+              event.subagent.nativeTaskRef?.nativeId === "call_portrait_b" &&
+              event.subagent.status === "idle",
+          ),
+        );
+        assert.isFalse(poll1Events.some((event) => event.type === "turn.terminal"));
+        assert.isFalse(yield* session.hasPendingBackgroundWorkForThread!(providerThread));
+        assert.equal(yield* Queue.size(scheduledFinalizes), 0);
+
+        // Killing the sibling settles it live too, and lets deferred finalize close the turn.
+        yield* writeJson(records("mock-session-1", "subagents"), "child-b.json", {
+          conversationId: "child-b",
+          subagentDescriptor: { typeName: "image-generator", role: "Portrait Gen B" },
+          state: "SUBAGENT_STATE_KILLED",
+        });
+        yield* writeJson(records("mock-session-1", "messages"), "read.json", { "report-a": true });
+        yield* TestClock.adjust("1 second");
+        const childBIdleEvents = yield* until(
+          (event) =>
+            event.type === "subagent.updated" &&
+            event.subagent.nativeTaskRef?.nativeId === "call_portrait_b" &&
+            event.subagent.status === "idle",
+        );
+        assert.isTrue(
+          childBIdleEvents.some(
+            (event) =>
+              event.type === "subagent.updated" &&
+              event.subagent.nativeTaskRef?.nativeId === "call_portrait_b" &&
+              event.subagent.status === "idle",
+          ),
+        );
+        yield* Queue.take(scheduledFinalizes);
+        yield* TestClock.adjust("3 seconds");
+        const tailEvents = yield* until((event) => event.type === "turn.terminal");
+        assert.equal(tailEvents.at(-1)?.type, "turn.terminal");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("ends a continuation run whose replayed reply launched a subagent", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

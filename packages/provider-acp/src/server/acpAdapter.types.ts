@@ -447,6 +447,11 @@ export interface AcpSubagentTranscript {
    * null once its children are known to disagree, which returns it to its launch selection.
    */
   readonly executedModel?: AcpSubagentExecutedModel | null | undefined;
+  /**
+   * True when local records positively prove every detached child launched by this subagent has
+   * finished (reported to its parent, been killed, or parked), so it can go `idle` mid-turn.
+   */
+  readonly settled?: boolean | undefined;
 }
 
 export type AcpSubagentTranscriptEntry = (

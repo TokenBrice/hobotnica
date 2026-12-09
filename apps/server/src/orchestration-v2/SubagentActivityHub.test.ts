@@ -2490,4 +2490,173 @@ describe("SubagentActivityHub", () => {
         assert.equal(followup.lifecycle?.phase, "working");
       }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "marks provider_native idle subagents completed while keeping app_owned held-idle subagents starting",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make();
+        const parentId = ThreadId.make("thread-native-idle-parent");
+        const nativeChildId = ThreadId.make("thread-native-idle-child");
+        const appChildId = ThreadId.make("thread-app-idle-child");
+        const nativeSubId = NodeId.make("sub-native-hydrogen");
+        const appSubId = NodeId.make("sub-app-held");
+        const antigravityDriver = ProviderDriverKind.make("antigravity");
+        const antigravityInstance = ProviderInstanceId.make("antigravity");
+        const t0 = DateTime.makeUnsafe("2026-12-09T01:00:00.000Z");
+        const t1 = DateTime.makeUnsafe("2026-12-09T01:01:00.000Z");
+        const t2 = DateTime.makeUnsafe("2026-12-09T01:01:02.000Z");
+
+        const nativeBase = {
+          ...makeSubagentRecord({
+            id: nativeSubId,
+            threadId: parentId,
+            origin: "provider_native",
+            driver: antigravityDriver,
+            providerInstanceId: antigravityInstance,
+            childThreadId: nativeChildId,
+            title: "Portrait Gen Claude Opus B",
+            startedAt: t0,
+            updatedAt: t0,
+          }),
+          executedModel: "gemini-4-hydrogen",
+          modelSelection: {
+            instanceId: antigravityInstance,
+            model: "gemini-4-hydrogen",
+            options: [{ id: "thought_level", value: "high" }],
+          },
+        };
+
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: antigravityInstance,
+          threadId: parentId,
+          event: { type: "subagent.updated", driver: antigravityDriver, subagent: nativeBase },
+        });
+        // Active tool runs on the child before it finishes.
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: antigravityInstance,
+          threadId: nativeChildId,
+          event: {
+            type: "turn_item.updated",
+            driver: antigravityDriver,
+            turnItem: {
+              id: TurnItemId.make("item-gen-img"),
+              threadId: nativeChildId,
+              runId: null,
+              nodeId: NodeId.make("node-child-root"),
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 101,
+              status: "running",
+              title: "generate_image",
+              startedAt: t0,
+              completedAt: null,
+              updatedAt: t0,
+              type: "dynamic_tool",
+              toolName: "generate_image",
+              input: {},
+              output: null,
+            },
+          },
+        });
+        assert.deepInclude(
+          (yield* hub.getSnapshot()).find((entry) => entry.key === nativeChildId),
+          { phase: "tool_running", activeToolName: "generate_image" },
+        );
+
+        // Even with the same updatedAt timestamp as running, provider_native idle outranks running.
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: antigravityInstance,
+          threadId: parentId,
+          event: {
+            type: "subagent.updated",
+            driver: antigravityDriver,
+            subagent: {
+              ...nativeBase,
+              status: "idle",
+              result: "Generated portrait.png and sent path to parent.",
+              completedAt: t0,
+              updatedAt: t0,
+            },
+          },
+        });
+        assert.deepInclude(
+          (yield* hub.getSnapshot()).find((entry) => entry.key === nativeChildId),
+          {
+            phase: "completed",
+            activeToolName: null,
+            completedAtMs: DateTime.toEpochMillis(t0),
+            model: "gemini-4-hydrogen",
+            effort: "high",
+          },
+        );
+
+        // A trailing assistant message or lagging sink running event must not reopen phase to active.
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: antigravityInstance,
+          threadId: nativeChildId,
+          event: {
+            type: "message.updated",
+            driver: antigravityDriver,
+            message: messageFixture({
+              id: MessageId.make("msg-trailing-reply"),
+              threadId: nativeChildId,
+              runId: null,
+              nodeId: NodeId.make("node-child-root"),
+              role: "assistant",
+              text: "Image generated and saved path sent to the parent agent.",
+              createdBy: "agent",
+              creationSource: "provider",
+              createdAt: t1,
+              updatedAt: t1,
+            }),
+          },
+        });
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-lagging-running"),
+          type: "subagent.updated",
+          threadId: parentId,
+          occurredAt: t2,
+          payload: { ...nativeBase, status: "running", updatedAt: t2, completedAt: null },
+        });
+        assert.deepInclude(
+          (yield* hub.getSnapshot()).find((entry) => entry.key === nativeChildId),
+          {
+            phase: "completed",
+            activeToolName: null,
+            latestSnippet: "Image generated and saved path sent to the parent agent.",
+            completedAtMs: DateTime.toEpochMillis(t0),
+          },
+        );
+
+        // An app_owned queue-held follow-up with status "idle" stays starting.
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-app-idle"),
+          type: "subagent.updated",
+          threadId: parentId,
+          occurredAt: t0,
+          payload: makeSubagentRecord({
+            id: appSubId,
+            threadId: parentId,
+            origin: "app_owned",
+            childThreadId: appChildId,
+            title: "Held follow-up",
+            status: "idle",
+            startedAt: t0,
+            completedAt: null,
+            updatedAt: t0,
+          }),
+        });
+        assert.deepInclude(
+          (yield* hub.getSnapshot()).find((entry) => entry.key === appChildId),
+          { phase: "starting", completedAtMs: null },
+        );
+      }).pipe(Effect.scoped),
+  );
 });

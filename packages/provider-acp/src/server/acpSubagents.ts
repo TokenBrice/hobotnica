@@ -97,6 +97,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
   const { driver, flavor, idAllocator } = ctx.adapter;
   const {
     sessionScope,
+    runtimeCallbackPermit,
     textEmissionPermit,
     activeSessionId,
     activeTurn,
@@ -626,7 +627,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
     finalize: boolean,
   ) {
     const readTranscript = flavor.readSubagentTranscript;
-    if (readTranscript === undefined) return false;
+    if (readTranscript === undefined) return { changed: false, settled: false };
     return yield* subagent.transcriptDrainPermit.withPermit(
       Effect.gen(function* () {
         const nativeTaskId = subagent.task.nativeTaskRef?.nativeId ?? String(subagent.task.id);
@@ -681,7 +682,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
             subagent.transcriptOpenEntries.delete(itemId);
           }
         }
-        return changed;
+        return { changed, settled: transcript.settled === true };
       }),
     );
   });
@@ -725,7 +726,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
         );
         if (stopped) break;
         if (subagent.task.status !== "idle" && subagent.task.status !== "completed") break;
-        const changed = yield* drainSubagentTranscript(subagent, true);
+        const { changed } = yield* drainSubagentTranscript(subagent, true);
         if (changed && subagent.task.result === null && subagent.assistantText.length > 0) {
           const now = yield* DateTime.now;
           subagent.task = {
@@ -760,7 +761,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
 
   const startSubagentTranscriptFollower = Effect.fnUntraced(function* (
     subagent: ActiveAcpSubagent,
-  ) {
+  ): Effect.fn.Return<void> {
     if (flavor.readSubagentTranscript === undefined || subagent.transcriptFollowerStarted) {
       return;
     }
@@ -770,7 +771,45 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
     yield* Effect.gen(function* () {
       let idleStep = 0;
       while (acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) {
-        const changed = yield* drainSubagentTranscript(subagent, false);
+        const { changed, settled } = yield* drainSubagentTranscript(subagent, false);
+        if (settled && acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) {
+          yield* runtimeCallbackPermit.withPermit(
+            Effect.gen(function* () {
+              if (!acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) return;
+              const nativeTaskId =
+                subagent.task.nativeTaskRef?.nativeId ?? String(subagent.task.id);
+              const context = yield* Ref.get(activeTurn);
+              if (
+                context !== null &&
+                !context.finalized &&
+                context.subagents.get(nativeTaskId) === subagent
+              ) {
+                yield* ctx.ops.emitSubagent(context, {
+                  nativeTaskId,
+                  prompt: subagent.task.prompt,
+                  title: subagent.task.title,
+                  model: subagent.task.model,
+                  status: "idle",
+                  childSessionId: subagent.childSessionId,
+                  result: null,
+                });
+                yield* ctx.ops.rearmDeferredFinalize(context);
+                return;
+              }
+              const carryover = yield* Ref.get(carryoverSubagents);
+              if (
+                carryover !== null &&
+                carryover.sessionId === (yield* Ref.get(activeSessionId)) &&
+                carryover.subagents.includes(subagent)
+              ) {
+                yield* ctx.ops.updateCarryoverSubagentStatus(nativeTaskId, "idle", null, {
+                  project: carryover.projectsLateTerminals,
+                });
+              }
+            }),
+          );
+          if (!acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) break;
+        }
         idleStep = changed ? 0 : Math.min(idleStep + 1, ACP_SUBAGENT_TRANSCRIPT_POLL_MS.length - 1);
         if (!acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) break;
         const pollMs = ACP_SUBAGENT_TRANSCRIPT_POLL_MS[idleStep] ?? 5_000;

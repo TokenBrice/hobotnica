@@ -2170,3 +2170,154 @@ it("propagates execution_timeout metadata and formats Timed out status across pa
     isActive: true,
   });
 });
+
+it("treats finished provider_native idle subagents as done across projection, stale telemetry, summaries, and turn items while keeping app_owned held idle active", () => {
+  const root = "thread-root-native-idle";
+  const completedAtIso = new Date(T0_MS + 65_000).toISOString();
+
+  const agents = selectFleetAgentsForThread({
+    threadId: root,
+    telemetryByKey: {
+      "child-stale-telemetry": makeTelemetry({
+        key: "child-stale-telemetry",
+        subagentId: "sub-stale-telemetry",
+        owningThreadId: root,
+        childThreadId: "child-stale-telemetry",
+        waveId: "run-1:wave-1",
+        origin: "provider_native",
+        providerDriver: "antigravity",
+        providerInstanceId: "antigravity",
+        model: "gemini-4-hydrogen",
+        effort: "high",
+        title: "Portrait Gen Codex Astra B",
+        phase: "tool_running",
+        activeToolName: "generate_image",
+        currentActivityLabel: "generate_image",
+        updatedAtMs: T0_MS + 30_000,
+        completedAtMs: null,
+      }),
+    },
+    summaries: [
+      makeSummary({
+        key: "child-summary-idle",
+        subagentId: "sub-summary-idle",
+        threadId: root,
+        childThreadId: "child-summary-idle",
+        waveId: "run-1:wave-1",
+        origin: "provider_native",
+        driver: "antigravity",
+        providerInstanceId: "antigravity",
+        model: "gemini-4-hydrogen",
+        effort: "high",
+        title: "Portrait Gen Claude Opus B",
+        status: "idle",
+        phase: "starting",
+        resultPreview: "Generated portrait and sent path to parent.",
+        updatedAtMs: T0_MS + 65_000,
+        completedAtMs: T0_MS + 65_000,
+      }),
+    ],
+    projection: makeFleetProjection(
+      root,
+      [
+        makeSubagentRecord({
+          id: "sub-proj-idle",
+          threadId: root,
+          runId: "run-1",
+          origin: "provider_native",
+          driver: "antigravity",
+          providerInstanceId: "antigravity",
+          childThreadId: "child-proj-idle",
+          title: "Portrait Gen Zai Flash",
+          model: "gemini-4-hydrogen",
+          status: "idle",
+          result: "Generated and sent the portrait path to the parent agent.",
+          completedAt: completedAtIso,
+          updatedAt: completedAtIso,
+        }),
+        makeSubagentRecord({
+          id: "sub-stale-telemetry",
+          threadId: root,
+          runId: "run-1",
+          origin: "provider_native",
+          driver: "antigravity",
+          providerInstanceId: "antigravity",
+          childThreadId: "child-stale-telemetry",
+          title: "Portrait Gen Codex Astra B",
+          model: "gemini-4-hydrogen",
+          status: "idle",
+          result: "Image generated and saved path sent to the parent agent.",
+          completedAt: completedAtIso,
+          updatedAt: completedAtIso,
+        }),
+        makeSubagentRecord({
+          id: "sub-app-held-idle",
+          threadId: root,
+          runId: "run-1",
+          origin: "app_owned",
+          childThreadId: "child-app-held-idle",
+          title: "Held app follow-up",
+          status: "idle",
+          result: null,
+          completedAt: null,
+          updatedAt: completedAtIso,
+        }),
+      ],
+      [
+        {
+          id: "item-turn-only-idle",
+          threadId: root,
+          runId: "run-1",
+          nodeId: "sub-turn-only-idle",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "idle",
+          title: "Portrait Gen Claude Haiku",
+          startedAt: T0,
+          completedAt: completedAtIso,
+          updatedAt: completedAtIso,
+          type: "subagent",
+          subagentId: "sub-turn-only-idle",
+          origin: "provider_native",
+          driver: "antigravity",
+          providerInstanceId: "antigravity",
+          childThreadId: "child-turn-only-idle",
+          prompt: "Generate portrait.",
+          result: "Generated portrait.",
+        },
+      ],
+    ),
+  });
+
+  for (const key of [
+    "child-proj-idle",
+    "child-stale-telemetry",
+    "child-summary-idle",
+    "child-turn-only-idle",
+  ]) {
+    const agent = agents.find((entry) => entry.key === key)!;
+    expect(agent).toBeDefined();
+    expect(agent.status).toBe("idle");
+    expect(agent.phase).toBe("completed");
+    expect(agent.isActive).toBe(false);
+    expect(describeAgentStatus(agent)).toMatchObject({
+      kind: "done",
+      isActive: false,
+      isTerminal: true,
+    });
+  }
+
+  const heldApp = agents.find((entry) => entry.key === "child-app-held-idle")!;
+  expect(heldApp.status).toBe("idle");
+  expect(heldApp.phase).toBe("starting");
+  expect(heldApp.isActive).toBe(true);
+
+  const waves = groupFleetAgentsByWave(agents);
+  expect(waves).toHaveLength(1);
+  expect(waves[0]?.completedCount).toBe(4);
+  expect(waves[0]?.activeCount).toBe(1);
+  expect(summarizeFleet(agents)).toMatchObject({ done: 4, running: 1, total: 5 });
+});
