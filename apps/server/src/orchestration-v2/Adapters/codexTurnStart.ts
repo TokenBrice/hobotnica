@@ -159,7 +159,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     const workspaceInstructions = buildWorkspaceInstructions({
       cwd: input.runtimePolicy.cwd,
       workspace: input.runtimePolicy.workspace,
-      ...((input.providerTurnOrdinal ?? 1) === 1 &&
+      ...(((input.providerTurnOrdinal ?? 1) === 1 ||
+        input.runtimePolicy.workspaceContext?.setupScript !== undefined) &&
       input.runtimePolicy.workspaceContext !== undefined
         ? { workspaceContext: input.runtimePolicy.workspaceContext }
         : {}),

@@ -33,6 +33,7 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  TrimmedNonEmptyString,
   TurnItemId,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
@@ -91,6 +92,7 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
       worktree: Schema.Boolean,
       defaultBranch: Schema.NullOr(Schema.String),
       scripts: Schema.Array(Schema.String),
+      setupScript: Schema.optionalKey(TrimmedNonEmptyString),
     }),
   ),
 });

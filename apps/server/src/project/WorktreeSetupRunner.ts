@@ -116,7 +116,7 @@ export class WorktreeSetupRunner extends Context.Service<
       input: WorktreeSetupRunnerInput,
     ) => Effect.Effect<WorktreeSetupRunnerResult, WorktreeSetupRunnerError>;
     readonly cancel: (threadId: string) => Effect.Effect<void>;
-    readonly isActive?: (threadId: string) => Effect.Effect<boolean>;
+    readonly isActive?: (threadId: string, trigger?: "setup" | "settle") => Effect.Effect<boolean>;
     readonly stopOnSettle?: (threadId: string) => Effect.Effect<void>;
   }
 >()("hobotnica/project/WorktreeSetupRunner") {}
@@ -235,6 +235,7 @@ function resolveShellInvocation(
 }
 
 interface ActiveScriptHandle {
+  readonly trigger: "setup" | "settle";
   readonly stopOnSettle: boolean;
   readonly stop: () => Effect.Effect<void>;
 }
@@ -474,6 +475,7 @@ const make = Effect.gen(function* () {
       });
 
     const unregister = registerActive(input.threadId, {
+      trigger,
       stopOnSettle: shouldStopOnSettle,
       stop: stopProcess,
     });
@@ -602,8 +604,12 @@ const make = Effect.gen(function* () {
     runForThread,
     cancel,
     stopOnSettle,
-    isActive: Effect.fn("WorktreeSetupRunner.isActive")((id) =>
-      Effect.sync(() => activeByThread.has(id)),
+    isActive: Effect.fn("WorktreeSetupRunner.isActive")((id, trigger) =>
+      Effect.sync(() => {
+        const handles = activeByThread.get(id);
+        if (handles === undefined) return false;
+        return trigger === undefined || [...handles].some((handle) => handle.trigger === trigger);
+      }),
     ),
   });
 });

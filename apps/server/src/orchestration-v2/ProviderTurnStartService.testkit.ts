@@ -39,6 +39,7 @@ export const layer = Layer.mergeAll(
   Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
     runForThread: () => Effect.succeed({ status: "no-script" }),
     cancel: () => Effect.void,
+    isActive: () => Effect.succeed(false),
   }),
   layerNoTaskFolders,
   Layer.mock(GitWorkflow.GitWorkflowService)({
@@ -69,7 +70,9 @@ export const layerRealGit = GitWorkflow.layer.pipe(
       }),
       Layer.mock(TextGeneration.TextGeneration)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-      Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({}),
+      Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
+        isActive: () => Effect.succeed(false),
+      }),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
       Layer.mock(ProjectStore.ProjectStoreV2)({}),
       Layer.mock(PullRequestService.PullRequestService)({}),

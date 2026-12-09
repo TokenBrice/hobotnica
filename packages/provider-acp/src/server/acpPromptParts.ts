@@ -184,21 +184,24 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext, supportsImagePromp
         turnInput.appThread.lineage.relationshipToParent === "subagent" ||
         turnInput.appThread.delegatedFrom != null,
     };
+    const workspaceContext = turnInput.runtimePolicy.workspaceContext;
+    const setupContext = workspaceContext?.setupScript === undefined ? undefined : workspaceContext;
     const steadyRuntimeInfo = buildRuntimeInstructions({
       ...baseRuntimeInfoInput,
       runtimePolicy: {
         cwd: turnInput.runtimePolicy.cwd,
         workspace: turnInput.runtimePolicy.workspace,
+        ...(setupContext === undefined ? {} : { workspaceContext: setupContext }),
       },
     });
     const runtimeInfo =
-      turnInput.providerTurnOrdinal === 1 && turnInput.runtimePolicy.workspaceContext !== undefined
+      turnInput.providerTurnOrdinal === 1 && workspaceContext !== undefined
         ? buildRuntimeInstructions({
             ...baseRuntimeInfoInput,
             runtimePolicy: {
               cwd: turnInput.runtimePolicy.cwd,
               workspace: turnInput.runtimePolicy.workspace,
-              workspaceContext: turnInput.runtimePolicy.workspaceContext,
+              workspaceContext,
             },
           })
         : steadyRuntimeInfo;

@@ -216,6 +216,9 @@ const ExecutionTimeout = Schema.optionalKey(DelegatedExecutionTimeoutMs).annotat
   description: "Optional execution cap in ms; omit unless bounded or requested.",
 });
 
+export const OrchestratorMcpIsolationDescription =
+  "Shared checkout or new worktree. A worktree child's file tools may be confined to that worktree: pass file contents or in-worktree paths. If the project has a setup script, the result warns and says whether it runs for this child; only then leave install steps out of briefs.";
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   wakeGroup: Schema.optionalKey(DelegatedWakeGroup).annotate({
     description: "Wake after this group settles.",
@@ -275,7 +278,11 @@ const WaveTask = Schema.Struct({
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
   target: Schema.optional(WaveTaskTarget),
-  isolation: Schema.optional(Schema.Literals(["shared", "worktree"])),
+  isolation: Schema.optional(
+    Schema.Literals(["shared", "worktree"]).annotate({
+      description: OrchestratorMcpIsolationDescription,
+    }),
+  ),
   runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
 });

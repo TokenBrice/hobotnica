@@ -24,6 +24,8 @@ import {
   ThreadId,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
+  type ProjectScript,
+  type RuntimeMode,
   type ServerProvider,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
@@ -74,6 +76,7 @@ import {
   layerOrchestratorService,
   makeScope,
   makeThreadProjection,
+  makeThreadShell,
   type SubagentInput,
 } from "./OrchestratorMcpService.testkit.ts";
 
@@ -1814,7 +1817,12 @@ describe("OrchestratorMcpService provider resolution", () => {
         adapterRegistryLayer([codexInstanceId]),
         Layer.mock(ProjectService.ProjectService)({
           getById: () =>
-            Effect.succeedSome({ id: projectId, title: "parent", workspaceRoot } as never),
+            Effect.succeedSome({
+              id: projectId,
+              title: "parent",
+              workspaceRoot,
+              scripts: [],
+            } as never),
         }),
         Layer.mock(SecretRequests.SecretRequests)({}),
       );
@@ -1859,6 +1867,236 @@ describe("OrchestratorMcpService provider resolution", () => {
           "worktree",
         );
       }).pipe(Effect.provide(layerService));
+    }),
+  );
+
+  it.effect("warns a worktree delegate about the project setup script, naming the case", () =>
+    Effect.gen(function* () {
+      const workspaceRoot = "/work/setup-script";
+      const siblingId = ThreadId.make("thread:mcp-providers-setup-sibling");
+      const checkoutWarning =
+        '1 thread is active in this checkout ("Other" (thread:mcp-providers-setup-sibling)). Use isolation: "worktree" to avoid concurrent edits.';
+      const seatsWarning =
+        '2 wave seats can share this checkout concurrently (seatIndex 0, seatIndex 1). Use isolation: "worktree" to avoid concurrent edits.';
+      const setupScript = (async: boolean): ProjectScript => ({
+        id: "setup",
+        name: "Setup Worktree",
+        command: "vp i",
+        runOnWorktreeCreate: true,
+        async,
+      });
+      interface Scene {
+        readonly scripts: ReadonlyArray<ProjectScript>;
+        readonly runtimeMode?: RuntimeMode;
+        readonly busySibling?: boolean;
+      }
+      // Each scene builds its own service so the parent's mode and the project's scripts vary.
+      const scene = (input: Scene) => {
+        const task: SubagentInput = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+        };
+        const base = parentProjection([]);
+        // The task exists on the parent only once dispatch has recorded it.
+        let dispatched = false;
+        const parent: OrchestrationV2ThreadProjection = {
+          ...base,
+          thread: {
+            ...base.thread,
+            worktreePath: null,
+            runtimeMode: input.runtimeMode ?? "full-access",
+          },
+        };
+        const sibling = {
+          ...makeThreadShell({ id: siblingId }),
+          title: "Other",
+          projectId,
+          worktreePath: null,
+          activityRunStatus: "running",
+        };
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            // delegate_wave reads the admitted wave back for its members; none recorded here.
+            getWave: () => Effect.undefined,
+            hasReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId
+                  ? ({
+                      ...parent,
+                      subagents: dispatched ? [task] : [],
+                    } as OrchestrationV2ThreadProjection)
+                  : childProjection,
+              ),
+            getShellSnapshot: () =>
+              Effect.succeed({
+                threads: input.busySibling === true ? [sibling] : [],
+                archivedThreads: [],
+              } as never),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched = true;
+                const storedEvents = [{ event: { type: "subagent.updated", payload: task } }];
+                return (
+                  command.type === "wave.request" && command.manifest !== undefined
+                    ? {
+                        sequence: 1,
+                        storedEvents,
+                        wave: {
+                          waveId: "wave-setup-script",
+                          memberCount: command.manifest.seats.length,
+                        },
+                      }
+                    : { sequence: 1, storedEvents }
+                ) as never;
+              }),
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: () =>
+              Effect.succeedSome({
+                id: projectId,
+                title: "parent",
+                workspaceRoot,
+                scripts: input.scripts,
+              } as never),
+            snapshot: Effect.succeed({ projects: [{ id: projectId, workspaceRoot }] } as never),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+        return OrchestratorMcpService.layer.pipe(
+          Layer.provide(layerTestSubagentActivity),
+          Layer.provide(
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              isNonGitProject: () => Effect.succeed(true),
+              worktreesDirectory: Effect.succeed("/worktrees"),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(GitVcsDriver.GitVcsDriver)({
+              execute: () =>
+                Effect.fail(
+                  new GitCommandError({
+                    operation: "test",
+                    command: "git rev-parse --show-toplevel",
+                    cwd: workspaceRoot,
+                    detail: "not a repository",
+                  }),
+                ),
+            }),
+          ),
+          Layer.provide(dependencies),
+        );
+      };
+      const runTask = (input: Scene, isolation: "shared" | "worktree") =>
+        Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.delegateTask(scope, {
+            task: "Add a line to README.md.",
+            isolation,
+            mode: "async",
+            clientRequestId: `setup-script-task-${isolation}`,
+          });
+          return result.warnings ?? [];
+        }).pipe(Effect.provide(scene(input)));
+      const runWave = (input: Scene, seats: ReadonlyArray<"shared" | "worktree">) =>
+        Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.delegateWave(scope, {
+            clientRequestId: "setup-script-wave",
+            tasks: seats.map((isolation, seatIndex) => ({
+              task: `Seat ${seatIndex}`,
+              isolation,
+            })),
+          });
+          return result.warnings ?? [];
+        }).pipe(Effect.provide(scene(input)));
+
+      // A task: one warning for a worktree, naming whether and when the script runs.
+      assert.deepEqual(yield* runTask({ scripts: [setupScript(true)] }, "worktree"), [
+        'The project setup script "Setup Worktree" is still running when this child starts. Leave install steps out of the brief; the child is told to wait for it while it runs.',
+      ]);
+      assert.deepEqual(yield* runTask({ scripts: [setupScript(false)] }, "worktree"), [
+        'The project setup script "Setup Worktree" runs before this child starts. Leave install and bootstrap steps out of the brief.',
+      ]);
+      assert.deepEqual(
+        yield* runTask(
+          { scripts: [setupScript(true)], runtimeMode: "approval-required" },
+          "worktree",
+        ),
+        [
+          'The project setup script "Setup Worktree" does not run for this child, because this thread is below Full access. Put what it does in the brief, or ask the user.',
+        ],
+      );
+      assert.deepEqual(yield* runTask({ scripts: [setupScript(true)] }, "shared"), []);
+      assert.deepEqual(yield* runTask({ scripts: [] }, "worktree"), []);
+
+      // A wave: one warning for all its worktree seats, still naming the case.
+      assert.deepEqual(
+        yield* runWave({ scripts: [setupScript(true)] }, ["worktree", "shared", "worktree"]),
+        [
+          'The project setup script "Setup Worktree" is still running when the 2 worktree seats start. Leave install steps out of the briefs; each child is told to wait for it while it runs.',
+        ],
+      );
+      assert.deepEqual(
+        yield* runWave({ scripts: [setupScript(false)] }, ["worktree", "worktree"]),
+        [
+          'The project setup script "Setup Worktree" runs before the 2 worktree seats start. Leave install and bootstrap steps out of the briefs.',
+        ],
+      );
+      assert.deepEqual(
+        yield* runWave({ scripts: [setupScript(true)], runtimeMode: "approval-required" }, [
+          "worktree",
+          "worktree",
+          "worktree",
+        ]),
+        [
+          'The project setup script "Setup Worktree" does not run for the 3 worktree seats, because this thread is below Full access. Put what it does in the briefs, or ask the user.',
+        ],
+      );
+      assert.deepEqual(yield* runWave({ scripts: [setupScript(true)] }, ["worktree"]), [
+        'The project setup script "Setup Worktree" is still running when the 1 worktree seat starts. Leave install steps out of the briefs; each child is told to wait for it while it runs.',
+      ]);
+      assert.deepEqual(yield* runWave({ scripts: [setupScript(true)] }, ["shared"]), []);
+      assert.deepEqual(yield* runWave({ scripts: [setupScript(true)] }, ["shared", "shared"]), [
+        seatsWarning,
+      ]);
+
+      // The setup warning is last, after the checkout lines C4 ordered.
+      const oneSeatWarning =
+        'The project setup script "Setup Worktree" is still running when the 1 worktree seat starts. Leave install steps out of the briefs; each child is told to wait for it while it runs.';
+      assert.deepEqual(
+        yield* runWave({ scripts: [setupScript(true)], busySibling: true }, [
+          "shared",
+          "shared",
+          "worktree",
+        ]),
+        [checkoutWarning, seatsWarning, oneSeatWarning],
+      );
+      const withoutScript = yield* runWave({ scripts: [], busySibling: true }, [
+        "shared",
+        "shared",
+        "worktree",
+      ]);
+      assert.equal(withoutScript[0], checkoutWarning);
+      assert.lengthOf(withoutScript, 2);
     }),
   );
 
@@ -1926,7 +2164,12 @@ describe("OrchestratorMcpService provider resolution", () => {
         adapterRegistryLayer([codexInstanceId]),
         Layer.mock(ProjectService.ProjectService)({
           getById: () =>
-            Effect.succeedSome({ id: projectId, title: "parent", workspaceRoot } as never),
+            Effect.succeedSome({
+              id: projectId,
+              title: "parent",
+              workspaceRoot,
+              scripts: [],
+            } as never),
         }),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({

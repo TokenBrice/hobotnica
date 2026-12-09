@@ -4,6 +4,7 @@ import {
   type ModelSelection,
   type OrchestrationV2AppThread,
   ProjectId,
+  type ProjectScript,
   ProviderInstanceId,
   type RuntimeMode,
   type ServerProvider,
@@ -81,6 +82,7 @@ const layerWorkspaceFoldersTest = Layer.mock(WorkspaceFolders.WorkspaceFolders)(
 
 const layerWithFolders = (
   layerWorkspaceFolders: Layer.Layer<WorkspaceFolders.WorkspaceFolders> = layerWorkspaceFoldersTest,
+  scripts: ReadonlyArray<ProjectScript> = [],
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
     Layer.provide(ServerSettings.layerTest()),
@@ -107,7 +109,7 @@ const layerWithFolders = (
             autoPull: false,
             faviconPath: null,
             projectIcon: null,
-            scripts: [],
+            scripts,
             trackedFolders: [],
             pinnedAt: null,
             archivedAt: null,
@@ -215,6 +217,55 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
     }),
   );
 });
+
+const setupScript: ProjectScript = {
+  id: "setup",
+  name: "Setup Worktree",
+  command: "vp i",
+  runOnWorktreeCreate: true,
+};
+
+it.layer(layerWithFolders(undefined, [setupScript]))(
+  "RuntimePolicyV2 with a setup script",
+  (it) => {
+    it.effect("names the setup script to the adapter only while it is reported running", () =>
+      Effect.gen(function* () {
+        const policy = yield* RuntimePolicy.RuntimePolicyV2;
+        const thread = makeThread({ now: yield* DateTime.now, worktreePath: "/work" });
+
+        const running = yield* policy.resolve({
+          thread,
+          modelSelection,
+          setupScriptRunning: true,
+        });
+        assert.equal(running.workspaceContext?.setupScript, "Setup Worktree");
+        assert.deepEqual(running.workspaceContext?.scripts, ["Setup Worktree"]);
+
+        const idle = yield* policy.resolve({ thread, modelSelection });
+        assert.notProperty(idle.workspaceContext ?? {}, "setupScript");
+        assert.deepEqual(idle.workspaceContext?.scripts, ["Setup Worktree"]);
+      }),
+    );
+  },
+);
+
+it.layer(layerWithFolders(undefined, [{ ...setupScript, stopOnSettle: true }]))(
+  "RuntimePolicyV2 with a setup server",
+  (it) => {
+    it.effect("omits a setup script that keeps running as a server", () =>
+      Effect.gen(function* () {
+        const policy = yield* RuntimePolicy.RuntimePolicyV2;
+        const resolved = yield* policy.resolve({
+          thread: makeThread({ now: yield* DateTime.now, worktreePath: "/work" }),
+          modelSelection,
+          setupScriptRunning: true,
+        });
+        assert.notProperty(resolved.workspaceContext ?? {}, "setupScript");
+        assert.deepEqual(resolved.workspaceContext?.scripts, ["Setup Worktree"]);
+      }),
+    );
+  },
+);
 
 it.layer(layerTaskFolderPolicy)("RuntimePolicyV2 in a task folder", (it) => {
   it.effect("reaches the task folder's worktrees, never the checkouts they were made from", () =>

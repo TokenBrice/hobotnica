@@ -3,6 +3,7 @@ import {
   invalidOptionSelections,
   withWorkspaceModels,
 } from "../../provider/modelSupport.ts";
+import { resolveProjectScripts, setupProjectScript } from "@hobotnica/shared/projectScripts";
 import { resolveRosters } from "@hobotnica/shared/rosterMatch";
 import type * as ProjectFileLoader from "../../project/ProjectFileLoader.ts";
 import * as NodePath from "@effect/platform-node/NodePath";
@@ -488,6 +489,20 @@ export const makeTargets = (
     },
   );
 
+  /** Resolved as a launch would, so a warning matches the script that runs. */
+  const worktreeSetupScript = Effect.fn("OrchestratorMcpService.worktreeSetupScript")(function* (
+    projectId: ProjectId,
+  ) {
+    const project = yield* projects
+      .getById(projectId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    const settings = yield* serverSettings.getSettings.pipe(Effect.option);
+    if (Option.isNone(project) || Option.isNone(settings)) return null;
+    const script = setupProjectScript(resolveProjectScripts(settings.value, project.value));
+    // A `stopOnSettle` setup script is a server: the child gets no notice for it, so neither does the caller.
+    return script == null || script.stopOnSettle === true ? null : script;
+  });
+
   const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string) =>
     projects
       .workspaceScanDirectory(cwd)
@@ -879,5 +894,6 @@ export const makeTargets = (
     resolveTargetRechecking,
     rostersFor,
     sharedCheckoutWarnings,
+    worktreeSetupScript,
   };
 };

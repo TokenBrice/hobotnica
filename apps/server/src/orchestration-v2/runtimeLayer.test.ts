@@ -117,6 +117,7 @@ const layerPlatformTest = Layer.mergeAll(
   DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
   Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
     runForThread: () => Effect.succeed({ status: "no-script" }),
+    isActive: () => Effect.succeed(false),
   }),
   Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({

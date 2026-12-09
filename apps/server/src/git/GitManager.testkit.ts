@@ -712,6 +712,7 @@ export function makeManager(input?: {
     Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
       runForThread: () => Effect.succeed({ status: "no-script" as const }),
       cancel: () => Effect.void,
+      isActive: () => Effect.succeed(false),
       ...input?.setupScriptRunner,
     }),
     layerServerSettings,

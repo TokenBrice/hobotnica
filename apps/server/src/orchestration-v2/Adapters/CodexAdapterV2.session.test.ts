@@ -298,6 +298,47 @@ describe("CodexAdapterV2 runtime policy", () => {
     }),
   );
 
+  it.effect("resends the workspace context on a later turn only while a setup script runs", () =>
+    Effect.gen(function* () {
+      const workspaceContext = {
+        projectId: "p",
+        threadId: "thread-codex-setup-script",
+        branch: "main",
+        worktree: true,
+        defaultBranch: "main",
+        scripts: ["Setup Worktree"],
+      };
+      const build = (providerTurnOrdinal: number, setupScript?: string) =>
+        buildCodexTurnStartParams({
+          nativeThreadId: "native-codex-setup-script",
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: "/work/app",
+            workspaceContext: {
+              ...workspaceContext,
+              ...(setupScript === undefined ? {} : { setupScript }),
+            },
+          },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasHobotnicaMcp: false,
+          providerTurnOrdinal,
+        });
+      const workspaceEntry = (turn: Effect.Success<ReturnType<typeof buildCodexTurnStartParams>>) =>
+        turn.additionalContext?.["hobotnica_workspace"]?.value;
+
+      assert.include(workspaceEntry(yield* build(1)), "</workspace_context>");
+      assert.notProperty(yield* build(2), "additionalContext");
+      assert.include(
+        workspaceEntry(yield* build(2, "Setup Worktree")),
+        "</workspace_context>\nA project setup script (Setup Worktree) is still running in this worktree: wait for it before installing dependencies or building; hobotnica_worktree_status setupActive reports when it has finished.",
+      );
+      assert.include(workspaceEntry(yield* build(3, "Setup Worktree")), "still running");
+      assert.notProperty(yield* build(4), "additionalContext");
+    }),
+  );
+
   it.effect("sends the chosen cyber access program, else the model's default", () =>
     Effect.gen(function* () {
       const build = (value?: string, cyberAccess?: { defaultProgram: string | undefined }) =>

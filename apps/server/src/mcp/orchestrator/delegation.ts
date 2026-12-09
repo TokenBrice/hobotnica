@@ -10,6 +10,7 @@ import {
   type OrchestratorMcpDelegateWaveResult,
   type OrchestrationV2ServerCommand,
   type OrchestratorMcpTaskResumeInput,
+  type ProjectScript,
   type ThreadId,
   MAX_EACH_WAKE_SEATS,
   MAX_WAVE_SEATS,
@@ -26,6 +27,7 @@ import type * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { resolvedWorkspaceAccess } from "../../orchestration-v2/DelegatedAdmission.ts";
 import type * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
+import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { formatSeatList, waveSeatsWarning } from "../../git/sharedCheckoutGuard.ts";
 import { requireThreadScope, type McpThreadInvocationScope } from "../McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode, taskPrompt } from "../delegatedTaskModes.ts";
@@ -55,6 +57,29 @@ const readOnlyRole = (role: string | undefined) => role === "research" || role =
 
 // `toolResultBytes` bounds the `members` roster; agents page the rest with task_status.
 const MAX_DELEGATE_WAVE_MEMBERS_BYTES = 16_000;
+
+const quotedScriptName = (script: ProjectScript) => `"${script.name.replaceAll('"', "'")}"`;
+
+const taskSetupScriptWarning = (script: ProjectScript, skipped: boolean): string =>
+  skipped
+    ? `The project setup script ${quotedScriptName(script)} does not run for this child, because this thread is below Full access. Put what it does in the brief, or ask the user.`
+    : script.async !== false
+      ? `The project setup script ${quotedScriptName(script)} is still running when this child starts. Leave install steps out of the brief; the child is told to wait for it while it runs.`
+      : `The project setup script ${quotedScriptName(script)} runs before this child starts. Leave install and bootstrap steps out of the brief.`;
+
+const waveSetupScriptWarning = (script: ProjectScript, seats: number, skipped: boolean): string => {
+  const seat = seats === 1 ? "the 1 worktree seat" : `the ${seats} worktree seats`;
+  if (skipped)
+    return `The project setup script ${quotedScriptName(script)} does not run for ${seat}, because this thread is below Full access. Put what it does in the briefs, or ask the user.`;
+  const starts = seats === 1 ? "starts" : "start";
+  return script.async !== false
+    ? `The project setup script ${quotedScriptName(script)} is still running when ${seat} ${starts}. Leave install steps out of the briefs; each child is told to wait for it while it runs.`
+    : `The project setup script ${quotedScriptName(script)} runs before ${seat} ${starts}. Leave install and bootstrap steps out of the briefs.`;
+};
+
+// Launch asks the same question with the asking thread, so the warning names the case that runs.
+const setupScriptSkippedFor = (parent: Pick<OrchestrationV2ThreadProjection, "thread">) =>
+  TaskFolders.projectCommandsForAgent(parent.thread.linkOrigin, parent.thread) !== "permitted";
 
 function waveRequestFingerprint(input: OrchestratorMcpDelegateWaveInput) {
   const json = JSON.stringify(input, (_, value: unknown) =>
@@ -107,6 +132,7 @@ export const makeDelegation = (
     resolveTargetRechecking,
     rostersFor,
     sharedCheckoutWarnings,
+    worktreeSetupScript,
   } = targets;
 
   const { readTask } = taskResults;
@@ -529,6 +555,13 @@ export const makeDelegation = (
     if (maxParallel > 1 && sharedSeats.length > 1) {
       warnings.push(waveSeatsWarning(sharedSeats));
     }
+    const worktreeSeats = seats.filter((seat) => seat.workspaceStrategy !== undefined).length;
+    if (worktreeSeats > 0) {
+      const script = yield* worktreeSetupScript(parent.thread.projectId);
+      if (script !== null) {
+        warnings.push(waveSetupScriptWarning(script, worktreeSeats, setupScriptSkippedFor(parent)));
+      }
+    }
     const result = yield* dispatch({
       parentRunId: parentRun.id,
       parentNodeId: parentRun.rootNodeId,
@@ -681,6 +714,12 @@ export const makeDelegation = (
       input.isolation === "worktree" || isRetryOfAcceptedDelegation
         ? []
         : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
+    if (workspaceStrategy !== undefined) {
+      const script = yield* worktreeSetupScript(parent.thread.projectId);
+      if (script !== null) {
+        warnings.push(taskSetupScriptWarning(script, setupScriptSkippedFor(parent)));
+      }
+    }
     const parentNodeId = parentRun.rootNodeId;
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {

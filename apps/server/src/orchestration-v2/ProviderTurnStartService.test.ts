@@ -548,6 +548,7 @@ function makeLocalCommandHarness(input: {
   readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
   readonly fileSystem?: FileSystem.FileSystem;
   readonly runSetup?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["runForThread"];
+  readonly isActive?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["isActive"];
   readonly recreatedBeforeDispatch?: boolean;
   readonly previousNativeSession?: boolean;
   readonly previousMessages?: ReadonlyArray<string>;
@@ -1441,6 +1442,7 @@ function makeLocalCommandHarness(input: {
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
           runForThread: input.runSetup ?? (() => Effect.succeed({ status: "no-script" })),
+          isActive: input.isActive ?? (() => Effect.succeed(false)),
         }),
         Layer.mock(ThreadWorktreeRestore)({
           takeRecreated: () =>
@@ -2218,6 +2220,12 @@ effectIt.effect.each([
             ),
           }),
         ),
+      // The runner reports the script active until it exits, so the provider hears about it.
+      isActive: (_threadId, trigger) =>
+        Effect.sync(() => expect(trigger).toBe("setup")).pipe(
+          Effect.andThen(Deferred.poll(setupDone)),
+          Effect.map((done) => Option.isNone(done)),
+        ),
     });
     harness.createWorktree.mockImplementation(() =>
       fileSystem
@@ -2236,6 +2244,11 @@ effectIt.effect.each([
     const failed = !input.async && input.exitCode !== 0;
     expect(harness.projection().runs.at(-1)?.status).toBe(failed ? "failed" : "running");
     expect(harness.open).toHaveBeenCalledTimes(failed ? 0 : 1);
+    const policyInputs = harness.resolveRuntimePolicy.mock.calls.map(([policyInput]) =>
+      Object.hasOwn(policyInput, "setupScriptRunning"),
+    );
+    if (!failed) expect(policyInputs.length).toBeGreaterThan(0);
+    expect(policyInputs).toEqual(policyInputs.map(() => input.async));
     if (failed) {
       expect(harness.projection().turnItems).toMatchObject([
         {

@@ -5,7 +5,7 @@ import {
   ProviderInstanceId,
   RuntimeMode,
 } from "@hobotnica/contracts";
-import { resolveProjectScripts } from "@hobotnica/shared/projectScripts";
+import { resolveProjectScripts, setupProjectScript } from "@hobotnica/shared/projectScripts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -47,6 +47,7 @@ export interface RuntimePolicyV2Shape {
   readonly resolve: (input: {
     readonly thread: OrchestrationV2AppThread;
     readonly modelSelection: ModelSelection;
+    readonly setupScriptRunning?: boolean;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterV2RuntimePolicy, RuntimePolicyV2Error>;
 }
 
@@ -139,6 +140,8 @@ export const layerFromProjectStore: Layer.Layer<
                 id: input.thread.projectId,
                 scripts: project.scripts,
               });
+        const setupScript =
+          input.setupScriptRunning === true ? (setupProjectScript(scripts) ?? null) : null;
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           workspaceContext: {
             projectId: input.thread.projectId,
@@ -147,6 +150,9 @@ export const layerFromProjectStore: Layer.Layer<
             worktree: input.thread.worktreePath !== null,
             defaultBranch,
             scripts: scripts.map(({ name }) => name),
+            ...(setupScript === null || setupScript.stopOnSettle === true
+              ? {}
+              : { setupScript: setupScript.name }),
           },
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,

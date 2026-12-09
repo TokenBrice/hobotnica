@@ -3,6 +3,7 @@ import { hobotnicaAcpPromptWithInstructions } from "@hobotnica/provider-core/ser
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
 import { MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
 import { Tool } from "effect/ai";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "vite-plus/test";
 
 import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
@@ -59,6 +60,28 @@ describe("AgentInstructionsSmoke", () => {
     expect(advertisedJsonSchema(OrchestratorToolkit.tools.task_resume).required).toContain(
       "clientRequestId",
     );
+  });
+
+  it("describes worktree isolation with one shared string on delegate_task and delegate_wave", () => {
+    const descriptionOf = (schema: unknown, path: ReadonlyArray<string>): unknown => {
+      let node: unknown = schema;
+      for (const key of path) node = Predicate.isObject(node) ? node[key] : undefined;
+      return Predicate.isObject(node) ? node.description : undefined;
+    };
+    const direct = descriptionOf(advertisedJsonSchema(OrchestratorToolkit.tools.delegate_task), [
+      "properties",
+      "isolation",
+    ]);
+    const wave = descriptionOf(advertisedJsonSchema(OrchestratorToolkit.tools.delegate_wave), [
+      "properties",
+      "tasks",
+      "items",
+      "properties",
+      "isolation",
+    ]);
+    expect(direct).toContain("in-worktree paths");
+    expect(direct).toContain("setup script");
+    expect(wave).toBe(direct);
   });
 
   it("advertises MCP project fields and no tool that routes to another environment", () => {

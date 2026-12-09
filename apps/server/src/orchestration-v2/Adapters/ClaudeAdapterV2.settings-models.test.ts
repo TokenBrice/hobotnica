@@ -1377,6 +1377,78 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     }).pipe(provideAdapterTestServices),
   );
 
+  it.effect("keeps the workspace context on later turns only while a setup script runs", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-setup-script-" });
+      const harness = yield* makeWakeHarnessWithOptions({
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: cwd },
+        freshQueueOnReopen: true,
+      });
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const runtimePolicyFor = (setupScript?: string) =>
+        ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          ...CLAUDE_TEST_RUNTIME_POLICY,
+          cwd,
+          workspaceContext: {
+            projectId: "project",
+            threadId: harness.threadId,
+            branch: "main",
+            worktree: true,
+            defaultBranch: "main",
+            scripts: ["Setup Worktree"],
+            ...(setupScript === undefined ? {} : { setupScript }),
+          },
+        });
+      // Each forge change opens a fresh Claude process, as a server restart does before a restored turn.
+      // A reused Claude process keeps the system prompt it opened with, so the setup line neither
+      // appears nor disappears mid-process; only a reopen picks up the current state.
+      for (const [index, [setupScript, forge]] of (
+        [
+          [undefined, true],
+          ["Setup Worktree", false],
+          [undefined, true],
+        ] as const
+      ).entries()) {
+        yield* sessions.set({
+          threadId: harness.threadId,
+          environmentId: EnvironmentId.make("environment-claude-setup-script"),
+          providerSessionId: "claude-setup-script",
+          providerInstanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer claude-setup-script-fixture",
+          browserToolsAvailable: false,
+          forge,
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`attempt-setup-script-${index}`),
+            providerTurnOrdinal: index + 1,
+            text: "Continue.",
+            attachments: [],
+            runtimePolicy: runtimePolicyFor(setupScript),
+          }),
+        );
+        assert.lengthOf(harness.processQueues, index + 1);
+        const prompt = harness.getOpenedOptions()?.systemPrompt;
+        const append = typeof prompt === "object" && "append" in prompt ? prompt.append : "";
+        const running = setupScript !== undefined;
+        assert.equal(append.includes("</workspace_context>"), index === 0 || running);
+        assert.equal(
+          append.includes("A project setup script (Setup Worktree) is still running"),
+          running,
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: `setup-script-result-${index}`, result: "Done." }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      }
+    }).pipe(provideAdapterTestServices),
+  );
+
   it.effect(
     "defers a steer model switch when the incoming context window changes ENABLE_TOOL_SEARCH",
     () =>

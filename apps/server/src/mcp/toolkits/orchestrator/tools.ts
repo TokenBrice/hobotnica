@@ -8,6 +8,7 @@ import {
   OrchestratorMcpRequestSecretInput,
   OrchestratorMcpRequestSecretResult,
   OrchestratorMcpFailure,
+  OrchestratorMcpIsolationDescription,
   OrchestratorMcpTaskCancelInput,
   OrchestratorMcpTaskCancelResult,
   OrchestratorMcpTaskResumeInput,
@@ -72,7 +73,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
   parameters: OrchestratorMcpDelegateTaskInput.mapFields((fields) => ({
     ...fields,
     isolation: fields.isolation.annotate({
-      description: "Shared checkout or new worktree.",
+      description: OrchestratorMcpIsolationDescription,
     }),
     mode: fields.mode.annotate({
       description: "Default async. Wait yields for user input.",

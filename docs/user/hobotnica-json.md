@@ -62,15 +62,15 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 
 ## Project actions (`scripts`)
 
-| Field                 | Description                                                                                                                  |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `name`                | Display name for the script.                                                                                                 |
-| `command`             | Shell command run at the project or worktree root.                                                                           |
-| `icon`                | Optional and deprecated. Accepted for compatibility with older project files.                                                |
-| `runOnWorktreeCreate` | Runs automatically when a new worktree is created. Skipped for agent-initiated worktrees below **Full access**.              |
-| `async`               | For `runOnWorktreeCreate` only: `true` (default) starts the agent immediately; `false` waits for the script to finish first. |
-| `stopOnSettle`        | Stops this action's child processes when its thread settles.                                                                 |
-| `runOnSettle`         | Runs in the thread's worktree whenever the thread settles (skipped in main checkouts).                                       |
+| Field                 | Description                                                                                                                                                                                                                                                              |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`                | Display name for the script.                                                                                                                                                                                                                                             |
+| `command`             | Shell command run at the project or worktree root.                                                                                                                                                                                                                       |
+| `icon`                | Optional and deprecated. Accepted for compatibility with older project files.                                                                                                                                                                                            |
+| `runOnWorktreeCreate` | Runs automatically when a new worktree is created. Skipped for agent-initiated worktrees below **Full access**.                                                                                                                                                          |
+| `async`               | For `runOnWorktreeCreate` only: `true` (default) starts the agent immediately; `false` waits for the script to finish first. With `true`, an agent asked to build or test at once is told the script is still running; set `false` when children must build immediately. |
+| `stopOnSettle`        | Stops this action's child processes when its thread settles.                                                                                                                                                                                                             |
+| `runOnSettle`         | Runs in the thread's worktree whenever the thread settles (skipped in main checkouts).                                                                                                                                                                                   |
 
 Hobotnica ignores the removed `previewUrl`, `autoOpenPreview`, `verifyGates`, and `worktreeLayout` fields when it reads older project files, so the rest of the file, including its scripts, still loads (your editor's `$schema` validation may still flag them).
 

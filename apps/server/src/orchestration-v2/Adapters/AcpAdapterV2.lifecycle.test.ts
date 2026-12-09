@@ -2135,6 +2135,93 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("keeps announcing a running setup script on later turns until it exits", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+      const instanceId = ProviderInstanceId.make("acp-test-setup-script");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeMockRuntime({ childProcessSpawner, mockAgentPath, protocolEvents }),
+        },
+        selfInvocation,
+      });
+      const threadId = ThreadId.make("thread-acp-setup-script");
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const { runtime, providerThread } = yield* openAcpTestSession(adapter, {
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-setup-script"),
+        events,
+      });
+      const runtimePolicyFor = (setupScript?: string) =>
+        ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+          workspaceContext: {
+            projectId: "project",
+            threadId,
+            branch: "main",
+            worktree: true,
+            defaultBranch: "main",
+            scripts: ["Setup Worktree"],
+            ...(setupScript === undefined ? {} : { setupScript }),
+          },
+        });
+      const runTurn = (
+        ordinal: number,
+        runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+      ) =>
+        Effect.gen(function* () {
+          yield* runtime.startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              runtimePolicy,
+              now: yield* DateTime.now,
+              ordinal,
+            }),
+          );
+          let event = yield* Queue.take(events);
+          while (event.type !== "turn.terminal") event = yield* Queue.take(events);
+          assert.equal(event.status, "completed");
+        });
+      // The first turn is ordinal 1 without a script; a restart's first turn is not ordinal 1.
+      yield* runTurn(1, runtimePolicyFor(undefined));
+      yield* runTurn(4, runtimePolicyFor("Setup Worktree"));
+      yield* runTurn(5, runtimePolicyFor(undefined));
+      yield* runTurn(6, runtimePolicyFor(undefined));
+      const prompts = Array.from(yield* Queue.takeAll(protocolEvents))
+        .filter(
+          (event) =>
+            event.direction === "outgoing" && rawProtocolMethod(event) === "session/prompt",
+        )
+        .map((event) =>
+          rawProtocolPromptTextBlocks(event)
+            .map((block) => block.text)
+            .join("\n"),
+        );
+      assert.lengthOf(prompts, 4);
+      assert.include(prompts[0] ?? "", "</workspace_context>");
+      assert.notInclude(prompts[0] ?? "", "setup script");
+      assert.include(
+        prompts[1] ?? "",
+        "</workspace_context>\nA project setup script (Setup Worktree) is still running in this worktree: wait for it before installing dependencies or building; hobotnica_worktree_status setupActive reports when it has finished.",
+      );
+      // The script's exit changes the steady text once, which resends the runtime block without it.
+      assert.include(prompts[2] ?? "", "<runtime_info>");
+      assert.notInclude(prompts[2] ?? "", "setup script");
+      assert.notInclude(prompts[2] ?? "", "<workspace_context>");
+      assert.notInclude(prompts[3] ?? "", "<runtime_info>");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("quarantines callbacks from a failed session replacement before retrying", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;

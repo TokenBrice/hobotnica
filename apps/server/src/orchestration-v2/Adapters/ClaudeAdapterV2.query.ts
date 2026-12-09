@@ -412,7 +412,9 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
       ...(turnInput.runtimePolicy.workspace === undefined
         ? {}
         : { workspace: turnInput.runtimePolicy.workspace }),
-      ...(turnInput.providerTurnOrdinal === 1
+      ...((turnInput.providerTurnOrdinal === 1 ||
+        turnInput.runtimePolicy.workspaceContext?.setupScript !== undefined) &&
+      turnInput.runtimePolicy.workspaceContext !== undefined
         ? { workspaceContext: turnInput.runtimePolicy.workspaceContext }
         : {}),
       attachmentsDir,

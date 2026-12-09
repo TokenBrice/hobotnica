@@ -641,7 +641,7 @@ const make = Effect.gen(function* () {
                 .pipe(asOperationFailed("Unable to read task folder")),
         scripts: resolveProjectScripts(saved, project),
         setupActive: yield* (
-          setupScriptRunner.isActive?.(projection.thread.id) ?? Effect.succeed(false)
+          setupScriptRunner.isActive?.(projection.thread.id, "setup") ?? Effect.succeed(false)
         ),
         pullRequests: visibleThreadPullRequests(threadPullRequestsOf(projection.thread)),
         issues: projection.thread.issues ?? [],

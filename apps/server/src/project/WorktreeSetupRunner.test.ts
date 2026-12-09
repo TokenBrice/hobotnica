@@ -402,6 +402,66 @@ describe("WorktreeSetupRunner", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("reports a settle-trigger script as active, but not as a setup script", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "hobotnica-setup-settle-active-",
+      });
+      const pidFile = path.join(dir, "server.pid");
+
+      yield* Effect.gen(function* () {
+        const runner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
+        const threadId = ThreadId.make("thread:setup-settle-active");
+        const started = yield* Deferred.make<void>();
+
+        const result = yield* runner.runForThread({
+          threadId,
+          worktreePath: dir,
+          trigger: "settle",
+          project: {
+            id: ProjectId.make("project:settle-active"),
+            workspaceRoot: dir,
+            scripts: [
+              {
+                id: "clean",
+                name: "Clean",
+                command: `sleep 30 & echo $! > "${pidFile}"; echo listening; wait`,
+                runOnWorktreeCreate: false,
+                runOnSettle: true,
+                async: true,
+              },
+            ],
+          },
+          observeCompletion: {
+            onOutputLine: (line) =>
+              line.includes("listening")
+                ? Deferred.succeed(started, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+          },
+        });
+
+        assert.equal(result.status, "started");
+        if (result.status !== "started") return;
+        yield* Deferred.await(started);
+
+        const serverPid = Number((yield* fileSystem.readFileString(pidFile)).trim());
+        assert.isDefined(runner.isActive);
+        assert.isTrue(yield* runner.isActive!(threadId));
+        assert.isTrue(yield* runner.isActive!(threadId, "settle"));
+        assert.isFalse(
+          yield* runner.isActive!(threadId, "setup"),
+          "a settle script must not read as a running setup script",
+        );
+
+        yield* runner.cancel(threadId);
+        assert.isFalse(yield* runner.isActive!(threadId));
+        assert.isFalse(isPidAlive(serverPid));
+      }).pipe(Effect.provide(makeRunnerLayer()));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("drops clipped quoted password fragments when a long line splits across chunks", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

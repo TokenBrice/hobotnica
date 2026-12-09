@@ -18,6 +18,8 @@ Hobotnica is built for parallel multi-agent orchestration—both subagents deleg
 
 An agent can delegate several tasks at once as a **wave** with `delegate_wave`. Each **seat** in a wave is one child run with its own provider, model, effort, permission mode, and isolation (shared checkout or its own worktree). A wave holds up to 100 seats. The wave's wake policy decides when the parent hears back: once every seat settles, at the first failure, or after each seat. The call returns each seat's index, label and status.
 
+A `runOnWorktreeCreate` script ([`hobotnica-json.md`](./hobotnica-json.md)) runs in each new worktree a delegate gets, so briefs should leave install steps out. Some providers confine a worktree child's file tools to its own worktree, so pass file contents or in-worktree paths.
+
 ### Team rosters
 
 A **team roster** is a saved wave layout. Create rosters in **Settings → Teams & Rosters**, or check them into [`hobotnica.json`](./hobotnica-json.md) under `teamRosters` to share them with everyone using the repository. Each roster has a name, a list of `keywords`, and its seats. When a message mentions one of the keywords, the orchestrating agent can delegate across that roster's seats. A repository roster appears under its project in the tab; **Override locally** saves your own copy under the same ID.

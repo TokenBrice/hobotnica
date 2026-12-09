@@ -65,15 +65,20 @@ const textEncoder = new TextEncoder();
 const byteLength = (value: string) => textEncoder.encode(value).length;
 
 /** Names come from users and disk; keep each one a short label that cannot close the block. */
-function folderLabel(name: string): string {
+function normaliseLabel(name: string): string {
   const label = Array.from(
     name.replaceAll(LINE_BREAKING, " ").replaceAll(/[<>`]/g, " ").replaceAll(/\s+/g, " ").trim(),
   );
-  if (label.length === 0) return "folder";
+  if (label.length === 0) return "";
   return label.length > FOLDER_NAME_MAX_LENGTH
     ? `${label.slice(0, FOLDER_NAME_MAX_LENGTH - 1).join("")}…`
     : label.join("");
 }
+
+const folderLabel = (name: string): string => normaliseLabel(name) || "folder";
+
+const setupScriptLine = (name: string) =>
+  `A project setup script (${normaliseLabel(name) || "project script"}) is still running in this worktree: wait for it before installing dependencies or building; hobotnica_worktree_status setupActive reports when it has finished.`;
 
 const folderPath = (value: string) =>
   value.replaceAll(LINE_BREAKING, "?").replaceAll("<", "‹").replaceAll(">", "›");
@@ -149,10 +154,17 @@ export function buildWorkspaceInstructions(
 ): string {
   const { workspaceContext } = runtimePolicy;
   const folders = runtimePolicy.workspace?.folders ?? [];
-  if (folders.length === 0) {
-    return workspaceContext === undefined
+  const setupLine =
+    workspaceContext?.setupScript === undefined
       ? ""
-      : workspaceContextLine(workspaceContext, WORKSPACE_INSTRUCTIONS_MAX_BYTES);
+      : setupScriptLine(workspaceContext.setupScript);
+  if (folders.length === 0) {
+    if (workspaceContext === undefined) return "";
+    const context = workspaceContextLine(
+      workspaceContext,
+      WORKSPACE_INSTRUCTIONS_MAX_BYTES - (setupLine === "" ? 0 : byteLength(setupLine) + 1),
+    );
+    return setupLine === "" ? context : `${context}\n${setupLine}`;
   }
   const cwdPrefix = "- Your working directory: ";
   const ellipsis = "…";
@@ -169,9 +181,11 @@ export function buildWorkspaceInstructions(
     byteLength([...head, omitted(folders.length), ...tail].join("\n")) -
     (cwd === null ? 0 : byteLength(cwdPrefix + ellipsis) + 1);
   if (workspaceContext !== undefined) {
+    if (setupLine !== "") budget -= byteLength(setupLine) + 1;
     const context = workspaceContextLine(workspaceContext, budget - 1);
     head.unshift(context);
     budget -= byteLength(context) + 1;
+    if (setupLine !== "") head.splice(1, 0, setupLine);
   }
   if (cwd !== null) {
     const bytes = textEncoder.encode(cwd);
