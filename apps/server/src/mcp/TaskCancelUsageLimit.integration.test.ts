@@ -13,6 +13,7 @@ import {
   ProviderTurnId,
   ThreadId,
   type OrchestrationV2DomainEvent,
+  type ServerProvider,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -50,6 +51,21 @@ import {
 const driver = ProviderDriverKind.make("claudeAgent");
 const instanceId = ProviderInstanceId.make("claudeAgent");
 const modelSelection = { instanceId, model: "claude-test" };
+const provider: ServerProvider = {
+  instanceId,
+  driver,
+  enabled: true,
+  installed: true,
+  version: "test",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-01-01T00:00:00.000Z",
+  models: [
+    { slug: modelSelection.model, name: modelSelection.model, isCustom: false, capabilities: null },
+  ],
+  slashCommands: [],
+  skills: [],
+};
 
 // A delegated child that fails on a usage limit is armed to continue at the reset.
 // Once its parent cancels the task, nothing is waiting for that continuation.
@@ -170,7 +186,10 @@ it.effect.each([
         Layer.provide(
           Layer.mergeAll(
             layerAdapters,
-            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([provider]),
+              refreshInstance: () => Effect.succeed([provider]),
+            }),
             Layer.mock(ProjectService.ProjectService)({}),
             Layer.mock(SecretRequests.SecretRequests)({}),
             ServerSettings.layerTest(),
@@ -219,30 +238,7 @@ it.effect.each([
         yield* worker.drain();
         yield* Fiber.join(parentRunning);
 
-        const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
         const childRunning = yield* turnRunning();
-        yield* orchestrator.dispatch({
-          type: "delegated_task.request",
-          commandId: CommandId.make("delegate"),
-          parentThreadId,
-          parentRunId: parentRun.id,
-          parentNodeId: parentRun.rootNodeId!,
-          task: "Review the change",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          completionWake: "always",
-          createdBy: "agent",
-          creationSource: "mcp",
-        });
-        yield* worker.drain();
-        yield* Fiber.join(childRunning);
-        const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
-        const childThreadId = task.childThreadId!;
-        const child = turns.find((entry) => entry.turn.threadId === childThreadId)!;
-        const childTurn = (yield* orchestrator.getThreadProjection(childThreadId))
-          .providerTurns[0]!;
-
         const scope: McpInvocationScope = {
           environmentId: EnvironmentId.make("environment:task-cancel-limit"),
           requestNamespace: "provider-session:task-cancel-limit",
@@ -255,6 +251,20 @@ it.effect.each([
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
         };
+        // Delegated through the MCP service so a retried call replays the same task.
+        const delegation = {
+          task: "Review the change",
+          mode: "async" as const,
+          clientRequestId: "delegate-limited",
+        };
+        yield* service.delegateTask(scope, delegation);
+        yield* worker.drain();
+        yield* Fiber.join(childRunning);
+        const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+        const childThreadId = task.childThreadId!;
+        const child = turns.find((entry) => entry.turn.threadId === childThreadId)!;
+        const childTurn = (yield* orchestrator.getThreadProjection(childThreadId))
+          .providerTurns[0]!;
         const cancelTask = Effect.gen(function* () {
           const result = yield* service.cancelTask(scope, {
             taskId: task.id,
@@ -314,6 +324,24 @@ it.effect.each([
         if (cancel === "after its limit") cancelled = yield* cancelTask;
         assert.equal(cancelled, cancelStatus);
 
+        const limitedUntil = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+        if (cancel === "never") {
+          // The failed seat states the reset its own run failed on; only a new launch is advised.
+          const failed = yield* service.taskStatus(scope, { taskId: task.id });
+          assert.deepEqual(failed.usageLimit, { limitedUntil });
+          const relaunched = yield* service.delegateTask(scope, {
+            ...delegation,
+            task: "Review the change again",
+            clientRequestId: "delegate-limited-again",
+          });
+          assert.deepEqual(relaunched.warnings, [
+            `${instanceId}/${modelSelection.model} hit its usage limit and resets at ${limitedUntil}. Delegations to it will likely fail before then; pick another target.`,
+          ]);
+          const retried = yield* service.delegateTask(scope, delegation);
+          assert.isUndefined(retried.warnings);
+          assert.deepEqual(retried.usageLimit, { limitedUntil });
+        }
+
         yield* TestClock.adjust("1 minute");
         yield* sweep;
         const childAfter = yield* orchestrator.getThreadProjection(childThreadId);
@@ -321,6 +349,9 @@ it.effect.each([
           childAfter.messages.flatMap((message) => (message.role === "user" ? [message.text] : [])),
           resumed ? ["Review the change", "Continue where you left off."] : ["Review the change"],
         );
+        if (cancel === "never") {
+          assert.notProperty(yield* service.taskStatus(scope, { taskId: task.id }), "usageLimit");
+        }
       }).pipe(Effect.provide(layerTest));
     }),
 );

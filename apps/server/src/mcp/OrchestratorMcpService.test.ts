@@ -1537,6 +1537,7 @@ describe("OrchestratorMcpService", () => {
         const followup = yield* service.taskStatus(scope, { taskId: followupTaskId });
         assert.equal(followup.status, "failed");
         assert.notProperty(followup, "failure");
+        assert.notProperty(followup, "usageLimit");
         const original = yield* service.taskStatus(scope, { taskId: originalTaskId });
         assert.equal(original.status, "failed");
         assert.deepEqual(original.failure, {
@@ -1544,6 +1545,7 @@ describe("OrchestratorMcpService", () => {
           code: "1308",
           retryable: false,
         });
+        assert.deepEqual(original.usageLimit, { limitedUntil: resetAt });
       }).pipe(Effect.provide(layerService));
     }),
   );
@@ -1687,6 +1689,7 @@ describe("OrchestratorMcpService", () => {
           code: "connection_lost",
           retryable: true,
         });
+        assert.notProperty(original, "usageLimit");
         const followup = yield* service.taskStatus(scope, { taskId: followupTaskId });
         assert.equal(followup.status, "failed");
         assert.deepEqual(followup.failure, {
@@ -1694,6 +1697,7 @@ describe("OrchestratorMcpService", () => {
           code: "1308",
           retryable: false,
         });
+        assert.deepEqual(followup.usageLimit, { limitedUntil: resetAt });
       }).pipe(Effect.provide(layerService));
     }),
   );

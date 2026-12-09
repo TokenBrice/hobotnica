@@ -355,6 +355,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
@@ -559,6 +560,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
@@ -673,6 +675,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
@@ -746,6 +749,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           getThreadEventSequence: () => Effect.succeed(0),
           streamStoredEventsFrom: () => Stream.never,
           getThreadRecords: () => Effect.succeed({ ...parentProjection([]), turnItems: [] }),
@@ -798,6 +802,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           getThreadEventSequence: () => Effect.succeed(0),
           streamStoredEventsFrom: () => Stream.never,
           getThreadRecords: () =>
@@ -919,6 +924,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             getThreadRecords: () => Effect.succeed(parentProjection([])),
           }),
           ServerSettings.layerTest({
@@ -1073,6 +1079,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           getThreadRecords: () => Effect.succeed(parentProjection([])),
         }),
         ServerSettings.layerTest({
@@ -1151,6 +1158,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             getThreadRecords: () => Effect.succeed(parentProjection([])),
           }),
           ServerSettings.layerTest(input.settings),
@@ -1234,6 +1242,64 @@ describe("OrchestratorMcpService provider resolution", () => {
     );
   });
 
+  it.effect("blocks an observed usage-limit reset in capabilities until it passes", () =>
+    Effect.gen(function* () {
+      const checkedAt = "2026-09-13T00:00:00.000Z";
+      const resetsAt = "2026-09-13T01:00:00.000Z";
+      const limitedInstanceId = ProviderInstanceId.make("glm");
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+          // The projection read returns only the resets still ahead of now.
+          getUsageLimitObservations: (now) =>
+            Effect.succeed(
+              DateTime.toEpochMillis(now) < Date.parse(resetsAt)
+                ? [
+                    {
+                      providerInstanceId: limitedInstanceId,
+                      model: "glm-5.4",
+                      limitedUntil: resetsAt,
+                    },
+                  ]
+                : [],
+            ),
+        }),
+        ServerSettings.layerTest({
+          providerInstances: {
+            [limitedInstanceId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          },
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            providerSnapshot({
+              instanceId: limitedInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "glm-5.4",
+            }),
+          ]),
+        }),
+        adapterRegistryLayer([limitedInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* TestClock.setTime(Date.parse(checkedAt));
+        const limited = yield* encodeCapabilities(yield* service.capabilities(scope));
+        // No quota snapshot exists: the block comes from a failed run alone.
+        assert.notProperty(limited.providers[0]!, "quotaBlockedUntil");
+        assert.deepEqual(limited.providers[0]?.modelBlocks, [
+          { model: "glm-5.4", blockedUntil: resetsAt },
+        ]);
+        yield* TestClock.adjust("1 hour");
+        const afterReset = yield* encodeCapabilities(yield* service.capabilities(scope));
+        assert.notProperty(afterReset.providers[0]!, "modelBlocks");
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
   describe("listed models", () => {
     const opencodeInstanceId = ProviderInstanceId.make("opencode");
     const model = (slug: string, extra: Partial<ServerProvider["models"][number]> = {}) => ({
@@ -1311,6 +1377,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 NodeServices.layer,
                 NodeCrypto.layer,
                 Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  getUsageLimitObservations: () => Effect.succeed([]),
                   getThreadRecords: () =>
                     Effect.succeed(
                       parentProjection([], { instanceId: codexInstanceId, model: "gpt-3" }),
@@ -1482,6 +1549,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                       NodeServices.layer,
                       NodeCrypto.layer,
                       Layer.mock(ThreadManagementService.ThreadManagementService)({
+                        getUsageLimitObservations: () => Effect.succeed([]),
                         getThreadRecords: () =>
                           Effect.succeed(
                             parentProjection([], { instanceId: codexInstanceId, model: "gpt-6" }),
@@ -1700,6 +1768,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             hasReceipt: () => Effect.succeed(false),
             getThreadRecords: (threadId) =>
               Effect.succeed(
@@ -1812,6 +1881,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           getThreadRecords: (threadId) =>
             Effect.succeed(
@@ -1892,6 +1962,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           getThreadRecords: (threadId) =>
             Effect.succeed(
@@ -2032,6 +2103,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             // delegate_wave reads the admitted wave back for its members; none recorded here.
             getWave: () => Effect.undefined,
             hasReceipt: () => Effect.succeed(false),
@@ -2239,6 +2311,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       };
       const dependencies = Layer.mergeAll(
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           getThreadRecords: (threadId) =>
             Effect.succeed(
@@ -2339,6 +2412,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           getThreadRecords: () => Effect.succeed(parentProjection([])),
         }),
@@ -2391,6 +2465,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           getThreadRecords: () => Effect.succeed(parentProjection([])),
           dispatch: (command) =>
@@ -2435,6 +2510,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           getThreadRecords: () => Effect.succeed(parentProjection([])),
         }),
         ServerSettings.layerTest(),
@@ -2473,6 +2549,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           getThreadRecords: () => Effect.succeed(parentProjection([])),
         }),
@@ -2591,6 +2668,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             hasReceipt: () => Effect.succeed(false),
             getThreadRecords: () => {
               const projection = parentProjection([], {
@@ -2700,6 +2778,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           getThreadRecords: (threadId) =>
             Effect.succeed(
@@ -2806,6 +2885,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             hasReceipt: () => Effect.succeed(false),
             getThreadRecords: (threadId) =>
               Effect.succeed(threadId === parentThreadId ? parentProjection([]) : childProjection),
@@ -2909,6 +2989,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             getThreadRecords: (threadId) =>
               Ref.get(accepted).pipe(
                 Effect.map((isAccepted) =>
@@ -3212,6 +3293,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getUsageLimitObservations: () => Effect.succeed([]),
               hasReceipt: () => Effect.succeed(false),
               assertProviderInstanceEnabled: () => Effect.void,
               isProviderInstanceEnabledForProject: () => Effect.succeed(true),
@@ -3371,6 +3453,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             getThreadRecords: (threadId) =>
               Effect.succeed(
                 threadId === parentThreadId
@@ -3541,6 +3624,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getUsageLimitObservations: () => Effect.succeed([]),
               hasReceipt: () => Effect.succeed(false),
               assertProviderInstanceEnabled: () => Effect.void,
               getThreadRecords: (threadId) =>
@@ -3680,6 +3764,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             hasReceipt: () => Effect.succeed(false),
             assertProviderInstanceEnabled: () => Effect.void,
             getThreadRecords: (threadId) =>
@@ -3791,6 +3876,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           assertProviderInstanceEnabled: () => Effect.void,
           getThreadRecords: (threadId) =>
@@ -3860,6 +3946,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
           assertProviderInstanceEnabled: () => Effect.void,
           getThreadRecords: (threadId) =>
@@ -3913,6 +4000,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             getThreadRecords: () => Effect.succeed(parentProjection([])),
             interruptThread: (input) =>
               Effect.fail(
@@ -4022,6 +4110,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
             getThreadRecords: () =>
               testCase.readFails === true
                 ? Effect.fail(

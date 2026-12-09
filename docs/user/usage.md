@@ -17,6 +17,7 @@ When a provider hits a rate or subscription limit mid-turn:
 
 - The thread displays a **Limited** status badge in the Navigation Rail along with the exhausted window and reset time when reported by the provider.
 - Once the limit resets, Hobotnica's usage-limit recovery worker can resume eligible waiting work automatically, or you can send a follow-up message once your allowance replenishes.
+- When a delegated child fails on a usage limit with a known reset, `orchestrator_capabilities` lists that model under `modelBlocks` until the reset, and new delegations to it carry a warning. Hobotnica does not hold or reroute them.
 - Token counts for active threads and subagents also appear in the **Fleet Rail** (`Alt+3`).
 
 ## Quotas and failover settings

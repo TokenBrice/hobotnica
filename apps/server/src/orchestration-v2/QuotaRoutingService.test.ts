@@ -104,11 +104,80 @@ it("reports only numeric headroom from quota telemetry", () => {
     },
   });
   assert.deepEqual(
-    capabilityQuotaHeadroom(providerWithQuota, ["model", "another-model"], Date.parse(start)),
+    capabilityQuotaHeadroom(providerWithQuota, ["model", "another-model"], Date.parse(start), []),
     {
       remainingPercent: 81,
       modelBlocks: [{ model: "model", blockedUntil: reset }],
     },
+  );
+});
+
+it("merges observed usage-limit resets into capability model blocks", () => {
+  const now = Date.parse(start);
+  const later = "2026-10-01T02:00:00.000Z";
+  const earlier = "2026-10-01T00:30:00.000Z";
+  const { usageLimits: _snapshot, ...withoutSnapshot } = provider(codex, 0);
+  // Without a snapshot the observation alone blocks, listed model or not.
+  assert.deepEqual(
+    capabilityQuotaHeadroom(withoutSnapshot, ["model", "listed"], now, [
+      { model: "model", limitedUntil: reset },
+      { model: "unlisted", limitedUntil: later },
+    ]),
+    {
+      modelBlocks: [
+        { model: "model", blockedUntil: reset },
+        { model: "unlisted", blockedUntil: later },
+      ],
+    },
+  );
+  const snapshotBlock = provider(codex, 0, {
+    usageLimits: {
+      checkedAt: start,
+      windows: [
+        {
+          id: "private-model-quota",
+          kind: "other",
+          label: "Private Account Name",
+          usedPercent: 100,
+          modelIds: ["model"],
+          resetsAt: reset,
+        },
+      ],
+    },
+  });
+  // With a snapshot block the later of the two times wins, from either side.
+  assert.deepEqual(
+    capabilityQuotaHeadroom(snapshotBlock, ["model"], now, [
+      { model: "model", limitedUntil: later },
+    ]),
+    { modelBlocks: [{ model: "model", blockedUntil: later }] },
+  );
+  assert.deepEqual(
+    capabilityQuotaHeadroom(snapshotBlock, ["model"], now, [
+      { model: "model", limitedUntil: earlier },
+    ]),
+    { modelBlocks: [{ model: "model", blockedUntil: reset }] },
+  );
+  // A snapshot that cannot say when keeps its null.
+  const unknownReset = provider(codex, 0, {
+    usageLimits: {
+      checkedAt: start,
+      windows: [
+        {
+          id: "private-model-quota",
+          kind: "other",
+          label: "Private Account Name",
+          usedPercent: 100,
+          modelIds: ["model"],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    capabilityQuotaHeadroom(unknownReset, ["model"], now, [
+      { model: "model", limitedUntil: later },
+    ]),
+    { modelBlocks: [{ model: "model", blockedUntil: null }] },
   );
 });
 

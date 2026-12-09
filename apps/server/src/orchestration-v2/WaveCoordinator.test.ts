@@ -869,6 +869,7 @@ const makeMcpLayer = (
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords,
+          getUsageLimitObservations: () => Effect.succeed([]),
           getWave: orchestrator.getWave,
           delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
           isTaskTimeoutClaimed: orchestrator.isTaskTimeoutClaimed,
@@ -979,6 +980,7 @@ it.effect(
                   NodeCrypto.layer,
                   Layer.mock(ThreadManagementService.ThreadManagementService)({
                     getThreadRecords: orchestrator.getThreadRecords,
+                    getUsageLimitObservations: () => Effect.succeed([]),
                     hasReceipt: (commandId) =>
                       receipts.getByCommandId(commandId).pipe(
                         Effect.map(Option.isSome),
@@ -2437,6 +2439,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         };
         const parentShell = (yield* orchestrator.getThreadShell(parent.threadId))!;
         let archivedBusy = false;
+        const usageLimitObservations: Array<ProjectionStore.ProjectionUsageLimitObservation> = [];
         const rosters = [
           {
             id: "review",
@@ -2526,6 +2529,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 hasReceipt: () => Effect.succeed(false),
                 assertProviderInstanceEnabled: () => Effect.void,
                 getWave: orchestrator.getWave,
+                getUsageLimitObservations: () => Effect.succeed(usageLimitObservations),
                 getShellSnapshot: () =>
                   Effect.sync(() => ({
                     schemaVersion: 2,
@@ -2759,6 +2763,55 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             "60 wave seats can share this checkout concurrently (seatIndex 0, seatIndex 1, seatIndex 2 and 57 more).",
           );
           assert.notInclude(wide.warnings?.[0], "seatIndex 3");
+
+          // An observed usage-limit reset warns once per instance and model, listing its seats.
+          const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+          usageLimitObservations.push({
+            providerInstanceId: instanceId,
+            model: modelSelection.model,
+            limitedUntil: resetAt,
+          });
+          const limitWarning = `${instanceId}/${modelSelection.model} hit its usage limit and resets at ${resetAt}. Delegations to it will likely fail before then; pick another target.`;
+          // One seat at a time shares no checkout, so the limit warning stands alone.
+          const fiveLimited = yield* mcp.delegateWave(scope, {
+            clientRequestId: "limited-five",
+            maxParallel: 1,
+            tasks: Array.from({ length: 5 }, (_, index) => ({ task: `Inspect area ${index + 1}` })),
+          });
+          assert.deepEqual(fiveLimited.warnings, [
+            `seatIndex 0, seatIndex 1, seatIndex 2 and 2 more: ${limitWarning}`,
+          ]);
+          const labelled = yield* mcp.delegateWave(scope, {
+            clientRequestId: "limited-labelled",
+            maxParallel: 1,
+            tasks: [{ task: "Review auth", title: "Review auth" }, { task: "Review B" }],
+          });
+          assert.deepEqual(labelled.warnings, [
+            `seatIndex 0 "Review auth", seatIndex 1: ${limitWarning}`,
+          ]);
+          // Only the seats on the limited model are listed.
+          const mixedLimited = yield* mcp.delegateWave(scope, {
+            clientRequestId: "limited-mixed",
+            maxParallel: 1,
+            tasks: [
+              { task: "Review A" },
+              {
+                task: "Review B",
+                target: { providerInstanceId: altInstanceId, model: "alt-model" },
+              },
+              { task: "Review C" },
+            ],
+          });
+          assert.deepEqual(mixedLimited.warnings, [`seatIndex 0, seatIndex 2: ${limitWarning}`]);
+          // A replay returns the admitted wave without computing a warning again.
+          const replayed = yield* mcp.delegateWave(scope, {
+            clientRequestId: "limited-five",
+            maxParallel: 1,
+            tasks: Array.from({ length: 5 }, (_, index) => ({ task: `Inspect area ${index + 1}` })),
+          });
+          assert.isUndefined(replayed.warnings);
+          assert.equal(replayed.waveId, fiveLimited.waveId);
+          usageLimitObservations.length = 0;
           const tooWide = yield* mcp
             .delegateWave(scope, {
               clientRequestId: "too-wide",

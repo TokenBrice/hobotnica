@@ -106,6 +106,9 @@ hold `quotaFailoverChains` or `quotaAccountPools`; they decode without error and
   never retried under another instance name.
 - `quotaFailoverMode: "manual"` stops automatic routing through configured chains (the legacy launch
   fallback still applies), and switches observe the 30 second `QUOTA_SWITCH_COOLDOWN_MS`.
+- `orchestrator_capabilities` also blocks a model from failed runs' root usage-limit errors whose
+  reset is still ahead; these observations are derived at read time, never stored
+  ([`ProjectionStore.test.ts`](../../apps/server/src/orchestration-v2/ProjectionStore.test.ts)).
 
 Enforced by [`QuotaRoutingService.test.ts`](../../apps/server/src/orchestration-v2/QuotaRoutingService.test.ts).
 

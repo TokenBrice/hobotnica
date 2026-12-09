@@ -17,9 +17,11 @@ import {
   MAX_WAVE_TOTAL_BRIEF_BYTES,
   waveBriefBytes,
 } from "@hobotnica/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { makeParentDigest } from "../../orchestration-v2/ContextHandoffService.ts";
 import type * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+import type { ProjectionUsageLimitObservation } from "../../orchestration-v2/projection/helpers.ts";
 import { subagentThreadTitle } from "@hobotnica/provider-core/server/subagentProjection";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
@@ -54,6 +56,20 @@ import type { OrchestratorMcpServiceShape } from "../OrchestratorMcpService.ts";
 
 // Requests read-only access; the orchestrator applies it only where the target driver opts in.
 const readOnlyRole = (role: string | undefined) => role === "research" || role === "review";
+
+function usageLimitWarning(instanceId: string, model: string, limitedUntil: string): string {
+  return `${instanceId}/${model} hit its usage limit and resets at ${limitedUntil}. Delegations to it will likely fail before then; pick another target.`;
+}
+
+const usageLimitObservationKey = (instanceId: string, model: string) =>
+  JSON.stringify([instanceId, model]);
+
+interface LimitedTargetGroup {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly limitedUntil: string;
+  readonly seats: Array<{ readonly seatIndex: number; readonly label?: string }>;
+}
 
 // `toolResultBytes` bounds the `members` roster; agents page the rest with task_status.
 const MAX_DELEGATE_WAVE_MEMBERS_BYTES = 16_000;
@@ -138,6 +154,13 @@ export const makeDelegation = (
   const { readTask } = taskResults;
 
   const { awaitTask } = taskStatus;
+
+  // One read per launch; an unreadable observation only drops the warning, never the delegation.
+  const usageLimitObservations = Effect.fnUntraced(function* () {
+    return yield* threadManagement
+      .getUsageLimitObservations(yield* DateTime.now)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectionUsageLimitObservation>));
+  });
 
   const delegatedWorkspaceStrategy = Effect.fn("OrchestratorMcpService.delegatedWorkspaceStrategy")(
     function* (
@@ -552,6 +575,47 @@ export const makeDelegation = (
     );
     const warnings =
       sharedSeats.length === 0 ? [] : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
+    const observations = yield* usageLimitObservations();
+    const observedResets = new Map(
+      observations.map((observation) => [
+        usageLimitObservationKey(observation.providerInstanceId, observation.model),
+        observation.limitedUntil,
+      ]),
+    );
+    // Seats are visited in order, so each group sorts by seatIndex and groups by their lowest seat.
+    const limitedTargets = new Map<string, LimitedTargetGroup>();
+    seats.forEach((seat, seatIndex) => {
+      const key = usageLimitObservationKey(
+        seat.modelSelection.instanceId,
+        seat.modelSelection.model,
+      );
+      const limitedUntil = observedResets.get(key);
+      if (limitedUntil === undefined) return;
+      let group = limitedTargets.get(key);
+      if (group === undefined) {
+        group = {
+          instanceId: seat.modelSelection.instanceId,
+          model: seat.modelSelection.model,
+          limitedUntil,
+          seats: [],
+        };
+        limitedTargets.set(key, group);
+      }
+      group.seats.push({
+        seatIndex,
+        ...(seat.label === undefined ? {} : { label: seat.label }),
+      });
+    });
+    for (const {
+      instanceId,
+      model,
+      limitedUntil,
+      seats: limitedSeats,
+    } of limitedTargets.values()) {
+      warnings.push(
+        `${formatSeatList(limitedSeats)}: ${usageLimitWarning(instanceId, model, limitedUntil)}`,
+      );
+    }
     if (maxParallel > 1 && sharedSeats.length > 1) {
       warnings.push(waveSeatsWarning(sharedSeats));
     }
@@ -718,6 +782,22 @@ export const makeDelegation = (
       const script = yield* worktreeSetupScript(parent.thread.projectId);
       if (script !== null) {
         warnings.push(taskSetupScriptWarning(script, setupScriptSkippedFor(parent)));
+      }
+    }
+    if (!isRetryOfAcceptedDelegation) {
+      const observed = (yield* usageLimitObservations()).find(
+        (observation) =>
+          observation.providerInstanceId === target.modelSelection.instanceId &&
+          observation.model === target.modelSelection.model,
+      );
+      if (observed !== undefined) {
+        warnings.push(
+          usageLimitWarning(
+            target.modelSelection.instanceId,
+            target.modelSelection.model,
+            observed.limitedUntil,
+          ),
+        );
       }
     }
     const parentNodeId = parentRun.rootNodeId;

@@ -105,6 +105,13 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   readonly nextEligibleSwitchAt?: number;
 };
 
+/** The latest still-ahead usage-limit reset of a provider instance and model, from failed runs. */
+export type ProjectionUsageLimitObservation = {
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly model: string;
+  readonly limitedUntil: string;
+};
+
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
   "id" | "projectId" | "lineage" | "settledOverride" | "settledAt" | "pullRequests"
@@ -569,6 +576,9 @@ export interface ProjectionStoreV2Shape {
     readonly autoResume: boolean;
     readonly autoSwitch?: boolean;
   }) => Effect.Effect<ReadonlyArray<ProjectionLimitRecoveryCandidate>, ProjectionStoreV2Error>;
+  readonly getUsageLimitObservations: (
+    now: DateTime.Utc,
+  ) => Effect.Effect<ReadonlyArray<ProjectionUsageLimitObservation>, ProjectionStoreV2Error>;
   /** Epoch ms of the next armed reset or quota-switch cooldown. */
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,

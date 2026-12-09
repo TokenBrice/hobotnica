@@ -14,6 +14,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadProjection,
@@ -10155,6 +10156,234 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.include(errorLookup, "(thread_id=? AND run_id=? AND node_id=?)");
         }
       }
+    }),
+  );
+
+  it.effect("derives usage-limit observations from failed runs' latest root errors", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = DateTime.makeUnsafe("2099-01-01T00:00:00.000Z");
+      yield* TestClock.setTime(DateTime.toEpochMillis(now));
+      const projectId = ProjectId.make("project:projection-usage-limit-observations");
+      const prefix = "projection-usage-limit-observations";
+      const otherInstance = ProviderInstanceId.make("codex-other");
+      const transportError: OrchestrationV2ProviderFailure = {
+        class: "transport_error",
+        message: "Connection lost. Send a message to continue.",
+        code: "connection_lost",
+        retryable: true,
+      };
+      const failedRun = Effect.fnUntraced(function* (options: {
+        readonly name: string;
+        readonly resetAt: string;
+        readonly instanceId?: ProviderInstanceId;
+        readonly model?: string;
+        readonly completedAt?: DateTime.Utc | null;
+        readonly status?: "failed" | "rolled_back" | "cancelled";
+        readonly rootItem?: boolean;
+        readonly laterFailure?: OrchestrationV2ProviderFailure;
+        readonly laterUpdatedAt?: DateTime.Utc;
+      }) {
+        const threadId = ThreadId.make(`thread:${prefix}:${options.name}`);
+        const runId = RunId.make(`run:${prefix}:${options.name}`);
+        const rootNodeId = NodeId.make(`node:${prefix}:${options.name}`);
+        const selection = {
+          instanceId: options.instanceId ?? providerInstanceId,
+          model: options.model ?? modelSelection.model,
+        };
+        const completedAt = options.completedAt === undefined ? now : options.completedAt;
+        yield* projectionStore.apply({
+          id: EventId.make(`event:${prefix}:${options.name}:thread`),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: threadFixture({
+            id: threadId,
+            projectId,
+            title: options.name,
+            providerInstanceId: selection.instanceId,
+            modelSelection: selection,
+            createdAt: now,
+          }),
+        });
+        yield* projectionStore.apply({
+          id: EventId.make(`event:${prefix}:${options.name}:run`),
+          type: "run.created",
+          threadId,
+          runId,
+          nodeId: rootNodeId,
+          driver,
+          providerInstanceId: selection.instanceId,
+          occurredAt: now,
+          payload: runFixture({
+            id: runId,
+            threadId,
+            providerInstanceId: selection.instanceId,
+            modelSelection: selection,
+            userMessageId: MessageId.make(`message:${prefix}:${options.name}`),
+            rootNodeId,
+            status: options.status ?? "failed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt,
+          }),
+        });
+        const rootError = (item: {
+          readonly id: string;
+          readonly ordinal: number;
+          readonly updatedAt: DateTime.Utc;
+          readonly failure: OrchestrationV2ProviderFailure;
+        }) =>
+          projectionStore.apply({
+            id: EventId.make(`event:${prefix}:${options.name}:${item.id}`),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: item.updatedAt,
+            payload: turnItemFixture({
+              id: TurnItemId.make(`${prefix}:${options.name}:${item.id}`),
+              threadId,
+              runId,
+              nodeId:
+                options.rootItem === false
+                  ? NodeId.make(`node:${prefix}:${options.name}:child`)
+                  : rootNodeId,
+              ordinal: item.ordinal,
+              status: "failed",
+              title: item.failure.message,
+              startedAt: now,
+              completedAt: completedAt ?? now,
+              updatedAt: item.updatedAt,
+              type: "error",
+              failure: item.failure,
+            }),
+          });
+        yield* rootError({
+          id: "error",
+          ordinal: 1,
+          updatedAt: now,
+          failure: {
+            class: "usage_limit",
+            message: "Usage limit reached",
+            resetAt: options.resetAt,
+            code: "usageLimitExceeded",
+            retryable: null,
+          },
+        });
+        if (options.laterFailure !== undefined) {
+          yield* rootError({
+            id: "later-error",
+            ordinal: 2,
+            updatedAt: options.laterUpdatedAt ?? DateTime.add(now, { seconds: 1 }),
+            failure: options.laterFailure,
+          });
+        }
+      });
+
+      // The +08:00 reset sorts later as text but is the earlier time.
+      yield* failedRun({ name: "offset", resetAt: "2099-01-01T20:00:00+08:00" });
+      yield* failedRun({ name: "latest", resetAt: "2099-01-01T13:00:00.000Z" });
+      yield* failedRun({
+        name: "other-instance",
+        resetAt: "2099-01-02T00:00:00.000Z",
+        instanceId: otherInstance,
+      });
+      yield* failedRun({
+        name: "other-model",
+        resetAt: "2099-01-03T00:00:00.000Z",
+        model: "other-model",
+      });
+      for (const excluded of [
+        { name: "non-root", rootItem: false },
+        { name: "rolled-back", status: "rolled_back" as const },
+        { name: "cancelled", status: "cancelled" as const },
+        { name: "expired", resetAt: "2000-01-01T00:00:00.000Z" },
+        // Later than now, but not later than the run's completion.
+        {
+          name: "at-completion",
+          resetAt: "2099-01-01T01:00:00.000Z",
+          completedAt: DateTime.add(now, { hours: 2 }),
+        },
+        { name: "never-completed", completedAt: null },
+        // A later root error of another class is the one the task result would report.
+        { name: "superseded", laterFailure: transportError },
+        // Within one instant the later ordinal wins, as latestRootProviderFailure reads it.
+        { name: "superseded-same-instant", laterFailure: transportError, laterUpdatedAt: now },
+      ]) {
+        yield* failedRun({
+          resetAt: "2099-06-01T00:00:00.000Z",
+          model: excluded.name,
+          ...excluded,
+        });
+      }
+      // Legacy rows without a model or with a malformed payload yield nothing and break nothing.
+      const legacyRuns: Array<{ readonly runId: RunId; readonly payloadJson: string }> = [];
+      for (const [name, payload] of [
+        ["no-model", "json_remove(payload_json, '$.modelSelection')"],
+        ["malformed-payload", "'{not json'"],
+      ] as const) {
+        yield* failedRun({ name, resetAt: "2099-06-01T00:00:00.000Z" });
+        const runId = RunId.make(`run:${prefix}:${name}`);
+        const [row] = yield* sql<{ readonly payload_json: string }>`
+          SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id = ${runId}
+        `;
+        legacyRuns.push({ runId, payloadJson: row!.payload_json });
+        yield* sql`
+          UPDATE orchestration_v2_projection_runs SET payload_json = ${sql.literal(payload)}
+          WHERE run_id = ${runId}
+        `;
+      }
+      // The file shares one database, so no row may stay unreadable to the tests after this one.
+      const restoreLegacyRuns = Effect.forEach(
+        legacyRuns,
+        ({ runId, payloadJson }) =>
+          sql`UPDATE orchestration_v2_projection_runs SET payload_json = ${payloadJson} WHERE run_id = ${runId}`,
+      );
+
+      const { statements, tracer } = traceSqlStatements();
+      const observations = yield* projectionStore
+        .getUsageLimitObservations(now)
+        .pipe(Effect.withTracer(tracer));
+      yield* restoreLegacyRuns;
+      const key = (observation: { readonly instance: string; readonly model: string }) =>
+        JSON.stringify([observation.instance, observation.model]);
+      assert.deepEqual(
+        [...observations]
+          .map(({ providerInstanceId: instance, model, limitedUntil }) => ({
+            instance,
+            model,
+            limitedUntil,
+          }))
+          .sort((left, right) => (key(left) < key(right) ? -1 : key(left) > key(right) ? 1 : 0)),
+        [
+          {
+            instance: providerInstanceId,
+            model: modelSelection.model,
+            limitedUntil: "2099-01-01T13:00:00.000Z",
+          },
+          {
+            instance: providerInstanceId,
+            model: "other-model",
+            limitedUntil: "2099-01-03T00:00:00.000Z",
+          },
+          {
+            instance: otherInstance,
+            model: modelSelection.model,
+            limitedUntil: "2099-01-02T00:00:00.000Z",
+          },
+        ],
+      );
+      const statement = statements.find((query) => query.includes("AS limited_until"));
+      assert.isDefined(statement);
+      const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${statement}`,
+      )).map((row) => row.detail);
+      assert.include(plan.join("\n"), "orchestration_v2_projection_turn_items_usage_limit_idx");
+      // The latest-root-error lookup is an index search, never a scan of a run's items.
+      assert.match(
+        plan.join("\n"),
+        /SEARCH later USING (?:COVERING )INDEX orchestration_v2_projection_turn_items_failed_error_idx/,
+      );
     }),
   );
 

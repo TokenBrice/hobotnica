@@ -740,6 +740,7 @@ describe("GoldenSchema", () => {
         yield* projectionStore.getShellSnapshot();
         yield* projectionStore.getSettlementCandidates();
         yield* projectionStore.listActiveShellIndex();
+        yield* projectionStore.getUsageLimitObservations(now);
 
         // 4. Local timeline window & history paging INDEXED BY queries.
         const snapshotWindow = yield* projectionStore.getThreadSnapshotWindow(threadId, {

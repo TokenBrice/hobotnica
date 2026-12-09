@@ -124,6 +124,54 @@ describe("limitRecoveryCommand arming", () => {
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
   });
 
+  describe("with a GLM zoneless reset read as UTC+8", () => {
+    // 2026-12-07 03:01:03 at UTC+8 is the stored reset of a run that failed at 16:40 UTC.
+    const resetAt = "2026-12-06T19:01:03.000Z";
+    const limited = (completedAt: string) => ({
+      ...failedThread(0, 0),
+      id: ThreadId.make("thread:glm-limited"),
+      latestRunId: RunId.make("run:glm-limited"),
+      usageLimitResetAt: resetAt,
+      latestRunCompletedAt: DateTime.makeUnsafe(completedAt),
+      updatedAt: DateTime.makeUnsafe(completedAt),
+    });
+
+    it("arms and resumes a GLM zoneless reset read as UTC+8", () => {
+      const candidate = limited("2026-12-06T16:40:00.000Z");
+      const failedAtMs = Date.parse("2026-12-06T16:40:05.000Z");
+      const arm = limitRecoveryCommand(candidate, true, failedAtMs);
+      assert.equal(arm?.type, "thread.metadata.update");
+      assert.deepEqual(arm?.type === "thread.metadata.update" ? arm.limitRecovery : null, {
+        runId: candidate.latestRunId,
+        resetAt,
+        autoResume: true,
+      });
+      assert.isNull(limitRecoveryCommand(candidate, false, failedAtMs));
+      const armed = {
+        ...candidate,
+        limitRecovery: {
+          runId: candidate.latestRunId!,
+          resetAt,
+          autoResume: true,
+          requestId: CommandId.make("arm:glm-zoneless"),
+        },
+      };
+      assert.isNull(limitRecoveryCommand(armed, true, Date.parse("2026-12-06T19:01:02.999Z")));
+      const resume = limitRecoveryCommand(armed, true, Date.parse(resetAt));
+      assert.equal(resume?.type, "message.dispatch");
+      assert.equal(
+        resume?.type === "message.dispatch" ? resume.text : null,
+        "Continue where you left off.",
+      );
+    });
+
+    it("does not re-arm a continuation that fails again before an inferred reset", () => {
+      // The continuation ran at the reset and failed with the same recorded reset, 7s after it.
+      const again = limited("2026-12-06T19:01:10.000Z");
+      assert.isNull(limitRecoveryCommand(again, true, Date.parse("2026-12-06T19:01:15.000Z")));
+    });
+  });
+
   it("resumes an armed thread that still carries a snooze from before snoozing was removed", () => {
     const source = failedThread(6 * HOUR_MS, HOUR_MS);
     const legacy = {

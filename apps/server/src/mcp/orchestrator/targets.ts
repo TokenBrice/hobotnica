@@ -27,6 +27,7 @@ import {
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@hobotnica/shared/model";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import {
@@ -34,6 +35,7 @@ import {
   providerQuotaBlockedUntil,
 } from "../../orchestration-v2/QuotaRoutingService.ts";
 import type * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import type { ProjectionUsageLimitObservation } from "../../orchestration-v2/projection/helpers.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import {
@@ -768,6 +770,10 @@ export const makeTargets = (
     const projectGuidance = projectFile?.delegationGuidance ?? "";
     const inherited = parent?.thread.modelSelection;
     const now = yield* Clock.currentTimeMillis;
+    // An unreadable observation never fails the listing: blocks fall back to snapshots alone.
+    const usageLimitObservations = yield* threadManagement
+      .getUsageLimitObservations(DateTime.makeUnsafe(now))
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectionUsageLimitObservation>));
     const searchTerms = parseCapabilitySearchTerms(input.search);
     const listForProvider = (
       provider: ServerProvider,
@@ -863,6 +869,9 @@ export const makeTargets = (
                 provider,
                 listed.map(({ slug }) => slug),
                 now,
+                usageLimitObservations.filter(
+                  (observation) => observation.providerInstanceId === provider.instanceId,
+                ),
               )
             : {}),
           models: listed.map((model) => {

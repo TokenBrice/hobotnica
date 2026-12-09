@@ -389,6 +389,7 @@ const orchestratorReads = [
   "getWave",
   "listAppOwnedChildThreadIds",
   "getQuotaSwitchOffer",
+  "getUsageLimitObservations",
   "getThreadEventSequence",
   "isTaskTimeoutClaimed",
   "delegatedTaskResultPending",

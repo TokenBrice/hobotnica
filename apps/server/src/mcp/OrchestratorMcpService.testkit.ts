@@ -49,7 +49,10 @@ export const layerOrchestratorMcpDependencies = (
   Layer.mergeAll(
     NodeServices.layer,
     NodeCrypto.layer,
-    Layer.mock(ThreadManagementService.ThreadManagementService)(threads),
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getUsageLimitObservations: () => Effect.succeed([]),
+      ...threads,
+    }),
     ServerSettings.layerTest(),
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
     Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({

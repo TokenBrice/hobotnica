@@ -137,6 +137,7 @@ function layerProjectionStore(
       findDelegatedTaskByChildThread: () => Effect.succeed(null),
       getLimitRecoveryCandidates: () => Effect.die("unused getLimitRecoveryCandidates"),
       getLimitRecoveryWakeAt: () => Effect.die("unused getLimitRecoveryWakeAt"),
+      getUsageLimitObservations: () => Effect.die("unused getUsageLimitObservations"),
       getShellSnapshot: () => Effect.die("unused getShellSnapshot"),
       listActiveSubagentThreadIds: () => Effect.die("unused listActiveSubagentThreadIds"),
       listActiveShellIndex: () => Effect.die("unused listActiveShellIndex"),

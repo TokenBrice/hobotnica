@@ -17,6 +17,7 @@ import {
   runRanAfter,
 } from "@hobotnica/shared/orchestrationV2ThreadError";
 import { formatThreadLink } from "@hobotnica/shared/threadLinks";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -626,6 +627,13 @@ export const makeTaskResults = (
       settledTask && status === "failed" && failureRun !== undefined
         ? latestRootProviderFailure(failureRun, resultRecords.turnItems)
         : null;
+    const usageLimitResetAt =
+      failure?.class === "usage_limit" && failure.resetAt != null ? failure.resetAt : undefined;
+    const usageLimit =
+      usageLimitResetAt !== undefined &&
+      Date.parse(usageLimitResetAt) > (yield* Clock.currentTimeMillis)
+        ? { limitedUntil: usageLimitResetAt }
+        : undefined;
     const resultTransferForRun = (run: OrchestrationV2Run | undefined) =>
       !canExposeTaskRunResult(run)
         ? null
@@ -688,6 +696,7 @@ export const makeTaskResults = (
       ...(failure === null
         ? {}
         : { failure: { class: failure.class, code: failure.code, retryable: failure.retryable } }),
+      ...(usageLimit === undefined ? {} : { usageLimit }),
       ...(waitingForStructuredResult
         ? {}
         : {

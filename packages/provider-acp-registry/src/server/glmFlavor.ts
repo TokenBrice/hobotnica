@@ -260,6 +260,12 @@ const GLM_STREAM_IDLE = /\bModelStreamIdleTimeoutError\b|\bNo provider stream da
 // Only a time the text calls a reset, with a zone on the same line and a clean end.
 const RESET_TIMESTAMP =
   /(?:\breset(?:s)?\s+(?:(?:at|on|time)\s*)?[:=]?\s*|"resetAt"\s*:\s*"?)(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(?:(Z)(?![A-Za-z0-9._:])|[ \t]*(?:(?:UTC|GMT)(?:[ \t]*([+-])(\d{1,2})(?::?(\d{2}))?)?|([+-])(\d{2}):?(\d{2}))(?![\w:+-]|\.\d))/iu;
+// Z.AI states its 5-hour window without a zone; the time is China Standard Time.
+const GLM_FIVE_HOUR_WINDOW = /\bfor\s+(?:5|five)\s+hours?\b/iu;
+// The time must end its segment: any other trailing token (a detached zone, a fraction,
+// a newline) rejects it instead of reading its prefix.
+const ZONELESS_RESET_TIMESTAMP =
+  /\bresets?\s+(?:at|on)\s+(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2}:\d{2})(?=[ \t]*(?:$|"|\.(?:\s|$)))/iu;
 
 // `Date.parse` rolls 2026-02-31 over into March instead of rejecting it.
 function isCalendarDate(year: number, month: number, day: number): boolean {
@@ -268,7 +274,24 @@ function isCalendarDate(year: number, month: number, day: number): boolean {
   return days !== undefined && day >= 1 && day <= days;
 }
 
-/** An ISO-8601 reset time, only when the text states its zone; a zoneless time stays unknown. */
+/**
+ * A zoneless reset time of the 5-hour window, read as UTC+8 (a failure at 16:40 UTC resets at
+ * 03:01, which only fits a +08:00 clock); a zoneless time without that wording stays unknown.
+ */
+function zonelessFiveHourResetAt(segment: string): string | undefined {
+  if (!GLM_FIVE_HOUR_WINDOW.test(segment)) return undefined;
+  const match = ZONELESS_RESET_TIMESTAMP.exec(segment);
+  if (match === null) return undefined;
+  const [, year = "", month = "", day = "", time = ""] = match;
+  if (!isCalendarDate(Number(year), Number(month), Number(day))) return undefined;
+  const iso = `${year}-${month}-${day}T${time}+08:00`;
+  return Number.isFinite(Date.parse(iso)) ? iso : undefined;
+}
+
+/**
+ * An ISO-8601 reset time, only when the text states its zone; a zoneless 5-hour reset is read as
+ * UTC+8 by `zonelessFiveHourResetAt`, and every other zoneless time stays unknown.
+ */
 function explicitResetAt(text: string): string | undefined {
   const match = RESET_TIMESTAMP.exec(text);
   if (match === null) return undefined;
@@ -303,7 +326,10 @@ export function classifyAcpProviderErrorText(
   const glmMatches = (pattern: RegExp) => glm && pattern.test(glmText);
   const quotaStatus = status === undefined || status === "429";
   const usageLimit = (code: string): AcpProviderErrorClassification => {
-    const resetAt = explicitResetAt(glmText);
+    const resetAt =
+      explicitResetAt(glmText) ??
+      zonelessFiveHourResetAt(text) ??
+      (detail === undefined ? undefined : zonelessFiveHourResetAt(detail));
     return {
       class: "usage_limit",
       code,

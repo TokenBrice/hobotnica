@@ -8739,9 +8739,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect.each(["the reset passes", "the user resumes"] as const)(
+  it.effect.each([
+    ["the reset passes", "known"],
+    ["the user resumes", "known"],
+    ["an unknown reset lifts the hold", "unknown"],
+  ] as const)(
     "holds a limited provider's queue through another provider's turn until %s",
-    (release) =>
+    ([release, knownReset]) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
@@ -8804,7 +8808,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                   message: "Usage limit reached",
                   code: "usage_limit",
                   retryable: null,
-                  resetAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+                  // A GLM failure recorded before its zoneless reset was read carries no time.
+                  ...(knownReset === "known"
+                    ? { resetAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })) }
+                    : {}),
                 },
               }),
             }),
@@ -8841,7 +8848,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
 
         yield* orchestrator.resumeQueuedRuns;
         const held = yield* orchestrator.getThreadProjection(threadId);
-        assert.equal(held.runs.find((run) => run.id === queued.id)?.status, "queued");
+        const heldStatus = held.runs.find((run) => run.id === queued.id)?.status;
+        if (knownReset === "unknown") {
+          // Nothing is ahead to wait for, so the automatic start goes out without moving the clock.
+          assert.equal(heldStatus, "starting");
+          return;
+        }
+        assert.equal(heldStatus, "queued");
 
         if (release === "the reset passes") {
           yield* TestClock.adjust("61 minutes");

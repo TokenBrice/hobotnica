@@ -89,10 +89,18 @@ export const resolveQuotaBucketKeys = Effect.fn("QuotaRoutingService.resolveBuck
   );
 });
 
+const laterIso = (left: string, right: string) =>
+  Date.parse(left) >= Date.parse(right) ? left : right;
+
+/**
+ * `observed` are resets derived from failed runs (`getUsageLimitObservations`). They block a model
+ * whether or not a quota snapshot lists it; a snapshot's `null` (reset unknown) still wins.
+ */
 export function capabilityQuotaHeadroom(
   provider: ServerProvider,
   models: ReadonlyArray<string>,
   now: number,
+  observed: ReadonlyArray<{ readonly model: string; readonly limitedUntil: string }>,
 ) {
   const limits = provider.usageLimits;
   const currentWindows = (model?: string) =>
@@ -107,7 +115,10 @@ export function capabilityQuotaHeadroom(
     : general.length === 0
       ? undefined
       : Math.min(...general.map(({ usedPercent }) => 100 - usedPercent));
-  const modelBlocks =
+  const observedByModel = new Map(
+    observed.map(({ model, limitedUntil }) => [model, limitedUntil] as const),
+  );
+  const snapshotBlocks =
     limits === undefined || limits.unavailable || limits.lastProbeFailed || limits.zeroSpendCap
       ? []
       : models.flatMap((model) => {
@@ -124,6 +135,19 @@ export function capabilityQuotaHeadroom(
               );
           return [{ model, blockedUntil }];
         });
+  const modelBlocks = [
+    ...snapshotBlocks.map((block) => {
+      const limitedUntil = observedByModel.get(block.model);
+      if (limitedUntil === undefined) return block;
+      observedByModel.delete(block.model);
+      return {
+        model: block.model,
+        blockedUntil:
+          block.blockedUntil === null ? null : laterIso(block.blockedUntil, limitedUntil),
+      };
+    }),
+    ...[...observedByModel].map(([model, limitedUntil]) => ({ model, blockedUntil: limitedUntil })),
+  ];
   return {
     ...(remainingPercent === undefined ? {} : { remainingPercent }),
     ...(modelBlocks.length === 0 ? {} : { modelBlocks }),

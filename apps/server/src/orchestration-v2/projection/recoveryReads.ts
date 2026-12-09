@@ -1,5 +1,5 @@
 import { threadErrorSummary } from "@hobotnica/shared/orchestrationV2ThreadError";
-import { RunId, type SubagentTokenUsage, ThreadId } from "@hobotnica/contracts";
+import { ProviderInstanceId, RunId, type SubagentTokenUsage, ThreadId } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -187,6 +187,56 @@ export const makeRecoveryReads = (ctx: Deps) => {
         });
       }
       return candidates;
+    },
+    Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+  );
+
+  // Derived from stored failed runs at read time and never stored itself: it blocks nothing.
+  const getUsageLimitObservations = Effect.fn("ProjectionStore.getUsageLimitObservations")(
+    function* (now: DateTime.Utc) {
+      const resetAt = displayJsonField("item.payload_json", "$.failure.resetAt");
+      const model = displayJsonField("r.payload_json", "$.modelSelection.model");
+      const rows = yield* sql<{
+        readonly provider_instance_id: string;
+        readonly model: string;
+        readonly limited_until: string;
+      }>`
+        SELECT r.provider_instance_id,
+          ${model} AS model,
+          strftime('%Y-%m-%dT%H:%M:%fZ', MAX(julianday(${resetAt}))) AS limited_until
+        FROM orchestration_v2_projection_turn_items item
+          INDEXED BY orchestration_v2_projection_turn_items_usage_limit_idx
+        JOIN orchestration_v2_projection_runs r ON r.run_id = item.run_id
+        WHERE item.type = 'error' AND item.status = 'failed'
+          -- Spelled as the partial index's own WHERE, which the index hint requires.
+          AND CASE WHEN json_valid(item.payload_json) THEN
+            json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
+            ELSE 0 END
+          AND r.status = 'failed'
+          AND item.node_id IS ${displayJsonField("r.payload_json", "$.rootNodeId")}
+          AND r.provider_instance_id IS NOT NULL
+          AND ${model} IS NOT NULL
+          -- Only the run's latest root error counts, ordered as latestRootProviderFailure reads it.
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items later
+            WHERE later.thread_id = item.thread_id AND later.run_id = item.run_id
+              AND later.type = 'error' AND later.status = 'failed'
+              AND later.node_id IS item.node_id
+              AND (later.updated_at > item.updated_at
+                OR (later.updated_at = item.updated_at AND later.ordinal > item.ordinal)
+                OR (later.updated_at = item.updated_at AND later.ordinal = item.ordinal
+                  AND later.turn_item_id > item.turn_item_id))
+          )
+          -- A reset must still be ahead, and later than the run it failed (NULL completed_at drops out).
+          AND julianday(${resetAt}) > julianday(${DateTime.formatIso(now)})
+          AND julianday(${resetAt}) > julianday(r.completed_at)
+        GROUP BY r.provider_instance_id, ${model}
+      `;
+      return rows.map((row) => ({
+        providerInstanceId: ProviderInstanceId.make(row.provider_instance_id),
+        model: row.model,
+        limitedUntil: DateTime.formatIso(DateTime.makeUnsafe(row.limited_until)),
+      }));
     },
     Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
   );
@@ -1131,6 +1181,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
 
   return {
     getLimitRecoveryCandidates,
+    getUsageLimitObservations,
     getLimitRecoveryWakeAt,
     getRecoveryThreadIds,
     getUnreadableThreadIds,

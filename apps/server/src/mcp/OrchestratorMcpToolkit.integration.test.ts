@@ -954,9 +954,10 @@ describe("orchestrator MCP toolkit", () => {
         );
         expect(capabilities.isError).not.toBe(true);
         expect(messageReads).toHaveLength(messageReadsBeforeCapabilities);
-        // The caller check reads only the thread row, never its history.
+        // The caller check reads only the thread row, never its history; the usage-limit
+        // observation read scans the failed-error index alone.
         expect(new Set(projectionTableReads.slice(tableReadsBeforeCapabilities))).toEqual(
-          new Set(["threads"]),
+          new Set(["threads", "turn_items"]),
         );
         const runReadsBeforeStatus = runReads.length;
         const transferReadsBeforeStatus = transferReads.length;
@@ -1006,6 +1007,7 @@ describe("orchestrator MCP toolkit", () => {
         taskId: failureOriginalTaskId,
         status: "failed",
         failure: usageLimitFacts,
+        usageLimit: { limitedUntil: resetAt },
       });
     }),
   );
@@ -1031,6 +1033,7 @@ describe("orchestrator MCP toolkit", () => {
         );
         expect(result).toMatchObject({ taskId: failureOriginalTaskId, status: "failed" });
         expect(result).not.toHaveProperty("failure");
+        expect(result).not.toHaveProperty("usageLimit");
       }),
   );
 
@@ -1061,6 +1064,7 @@ describe("orchestrator MCP toolkit", () => {
         );
         expect(result).toMatchObject({ taskId: failureOriginalTaskId, status: "failed" });
         expect(result).not.toHaveProperty("failure");
+        expect(result).not.toHaveProperty("usageLimit");
       }),
   );
 
@@ -1089,6 +1093,7 @@ describe("orchestrator MCP toolkit", () => {
         );
         expect(result).toMatchObject({ taskId: failureOriginalTaskId, status: "failed" });
         expect(result).not.toHaveProperty("failure");
+        expect(result).not.toHaveProperty("usageLimit");
       }),
   );
 
@@ -1106,6 +1111,35 @@ describe("orchestrator MCP toolkit", () => {
       );
       expect(result).toMatchObject({ taskId: failureOriginalTaskId, status });
       expect(result).not.toHaveProperty("failure");
+      expect(result).not.toHaveProperty("usageLimit");
     }),
+  );
+
+  it.effect(
+    "carries no usage limit on a running task whose untagged restart failed on the limit",
+    () =>
+      Effect.gen(function* () {
+        const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 }));
+        const restartRunId = RunId.make("run:mcp-failure-restart");
+        const [result] = yield* readTasksWithChild(
+          [failureParentTask(failureOriginalTaskId, "running")],
+          failureChildProjection({
+            runs: [
+              { id: failureSpawnRunId, ordinal: 1, status: "running" },
+              // An untagged restart of the original run; the task has not settled.
+              {
+                id: restartRunId,
+                ordinal: 2,
+                status: "failed",
+                failure: usageLimitFailure(resetAt),
+              },
+            ],
+            transfers: [{ id: "transfer:mcp-failure-restart", runId: restartRunId }],
+          }),
+        );
+        expect(result).toMatchObject({ taskId: failureOriginalTaskId });
+        expect(result).not.toHaveProperty("failure");
+        expect(result).not.toHaveProperty("usageLimit");
+      }),
   );
 });

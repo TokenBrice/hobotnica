@@ -1,4 +1,5 @@
 import { type ProviderInstanceEnvironment, SecretProviderId } from "@hobotnica/contracts";
+import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -251,7 +252,12 @@ describe("glmFlavor", () => {
           '429 {"code":"1308","message":"Usage limit reached for 5 hour. Your limit will reset at 2026-12-05 18:13:41"}',
           true,
         ),
-      ).toEqual({ class: "usage_limit", code: "1308", retryable: false });
+      ).toEqual({
+        class: "usage_limit",
+        code: "1308",
+        retryable: false,
+        resetAt: "2026-12-05T18:13:41+08:00",
+      });
       expect(
         classifyAcpProviderErrorText(
           "429 Usage limit reached for 5 hour. Your limit will reset at 2026-12-05T18:13:41+08:00",
@@ -342,6 +348,81 @@ describe("glmFlavor", () => {
       expect(resetAt("2026-02-31 18:13:41 UTC")).toBeUndefined();
       expect(resetAt("2028-02-29T18:13:41Z")).toBe("2028-02-29T18:13:41Z");
       expect(resetAt("2026-12-05 18:13:41 UTC+14")).toBe("2026-12-05T18:13:41+14:00");
+    });
+
+    it("reads a zoneless 5-hour reset as UTC+8 and stores it as UTC", () => {
+      const recorded =
+        "429 Usage limit reached for 5 hour. Your limit will reset at 2026-12-07 03:01:03";
+      const classified = classifyAcpProviderErrorText(recorded, true);
+      expect(classified).toEqual({
+        class: "usage_limit",
+        code: "429",
+        retryable: false,
+        resetAt: "2026-12-07T03:01:03+08:00",
+      });
+      expect(
+        makeProviderFailure({
+          class: "usage_limit",
+          message: recorded,
+          retryable: false,
+          resetAt: classified?.resetAt ?? null,
+        }).resetAt,
+      ).toBe("2026-12-06T19:01:03.000Z");
+    });
+
+    it("reads a zoneless 5-hour reset only at the end of its own segment", () => {
+      const resetAt = (text: string, detail?: string) =>
+        classifyAcpProviderErrorText(text, true, detail)?.resetAt;
+      // A valid explicit zone keeps its own zone.
+      expect(resetAt("Usage limit reached for 5 hour. Resets at 2026-12-05 18:13:41 UTC")).toBe(
+        "2026-12-05T18:13:41Z",
+      );
+      expect(resetAt("Usage limit reached for 5 hour. Resets at 2026-12-05 18:13:41. Done")).toBe(
+        "2026-12-05T18:13:41+08:00",
+      );
+      expect(resetAt("Usage limit reached for 5 hour. Resets at 2026-12-05 18:13:41.")).toBe(
+        "2026-12-05T18:13:41+08:00",
+      );
+      expect(
+        resetAt(
+          '{"code":"1308","message":"Usage limit reached for 5 hour. Resets at 2026-12-05 18:13:41"}',
+        ),
+      ).toBe("2026-12-05T18:13:41+08:00");
+      for (const suffix of [
+        " Z.AI support",
+        "Z.AI",
+        "\nZ.AI",
+        "\nUTC+8",
+        " UTC+12345",
+        " UTC+15",
+        " +08:60",
+        ".5",
+        "\nPlease retry",
+        " 2026-12-06",
+      ]) {
+        expect(
+          resetAt(`Usage limit reached for 5 hour. Resets at 2026-12-05 18:13:41${suffix}`),
+        ).toBeUndefined();
+      }
+      expect(
+        resetAt("Usage limit reached for 5 hour. Resets at 2026-02-31 18:13:41"),
+      ).toBeUndefined();
+      // The weekly wording keeps the reset unknown.
+      expect(resetAt("Weekly limit reached. Resets at 2026-12-12 18:13:41")).toBeUndefined();
+      expect(
+        resetAt(
+          "429 Too Many Requests",
+          "Usage limit reached for 5 hour. Resets at 2026-12-05 18:13:41",
+        ),
+      ).toBe("2026-12-05T18:13:41+08:00");
+      // The wording and the time must share a segment.
+      expect(
+        resetAt("Usage limit reached for 5 hour", "Resets at 2026-12-05 18:13:41"),
+      ).toBeUndefined();
+      // A reset ending the text is read from the text alone while a detail is present.
+      expect(
+        resetAt("Usage limit reached for 5 hour. Resets at 2026-12-05 18:13:41", "code 1308"),
+      ).toBe("2026-12-05T18:13:41+08:00");
     });
 
     it("puts Z.AI business codes before quota wording", () => {

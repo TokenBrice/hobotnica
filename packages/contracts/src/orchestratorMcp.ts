@@ -452,6 +452,11 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
       retryable: Schema.NullOr(Schema.Boolean),
     }),
   ),
+  usageLimit: Schema.optionalKey(
+    Schema.Struct({
+      limitedUntil: IsoDateTime,
+    }),
+  ),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:

@@ -83,6 +83,7 @@ import {
   type ProjectionTimelinePageOptions,
   type ProjectionRecordFilter,
   type ProjectionLimitRecoveryCandidate,
+  type ProjectionUsageLimitObservation,
   type ProjectionRecords,
   type ProjectionCheckpointContext,
   type OlderSettledThreadsListing,
@@ -200,6 +201,9 @@ export interface OrchestratorV2Shape {
   readonly getQuotaSwitchOffer: (
     threadId: ThreadId,
   ) => Effect.Effect<QuotaSwitchOffer, OrchestratorV2Error>;
+  readonly getUsageLimitObservations: (
+    now: DateTime.Utc,
+  ) => Effect.Effect<ReadonlyArray<ProjectionUsageLimitObservation>, OrchestratorV2Error>;
   readonly switchQuotaAndContinue: (
     input: QuotaSwitchInput & ObservedQuotaFailure,
   ) => Effect.Effect<QuotaSwitchResult, OrchestratorV2Error>;
@@ -2501,6 +2505,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })),
       };
     }),
+    getUsageLimitObservations: Effect.fn("OrchestratorV2.getUsageLimitObservations")(
+      function* (now) {
+        return yield* projectionStore
+          .getUsageLimitObservations(now)
+          .pipe(Effect.mapError(shellProjectionError));
+      },
+    ),
     switchQuotaAndContinue,
     autoSwitchLimitRecovery: Effect.fn("OrchestratorV2.autoSwitchLimitRecovery")(
       function* (thread) {
