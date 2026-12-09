@@ -1701,4 +1701,32 @@ describe("OrchestratorMcpService", () => {
       }).pipe(Effect.provide(layerService));
     }),
   );
+
+  it.effect("refuses seatIndex without waveId and with cursor", () =>
+    Effect.gen(function* () {
+      const parentThreadId = ThreadId.make("thread:mcp-seat-guard");
+      const layerService = layerOrchestratorWithDefaultMocks({});
+      const scope = makeScope({
+        environmentId: EnvironmentId.make("environment:mcp-seat-guard"),
+        requestNamespace: "provider-session:mcp-seat-guard",
+        thread: {
+          threadId: parentThreadId,
+          providerSessionId: "provider-session:mcp-seat-guard",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        for (const input of [
+          { seatIndex: 0, waveId: "wave", cursor: "0.abcdef12" },
+          { seatIndex: 0 },
+        ]) {
+          const error = yield* service.taskStatus(scope, input).pipe(Effect.flip);
+          assert.equal(error.code, "invalid_request");
+          assert.equal(error.message, "Pass seatIndex only with waveId, and not with cursor.");
+        }
+      }).pipe(Effect.provide(layerService));
+    }),
+  );
 });

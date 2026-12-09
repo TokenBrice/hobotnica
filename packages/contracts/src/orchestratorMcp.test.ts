@@ -94,6 +94,18 @@ describe("orchestrator MCP contracts", () => {
     }
   });
 
+  it("rejects seatIndex misuse with one message and accepts it with waveId alone", () => {
+    const status = Schema.decodeUnknownSync(OrchestratorMcpTaskStatusInput);
+    const message = "Pass seatIndex only with waveId, and not with cursor.";
+    for (const input of [
+      { seatIndex: 0, waveId: "wave", cursor: "0.abcdef12" },
+      { seatIndex: 0 },
+    ]) {
+      expect(() => status(input)).toThrow(message);
+    }
+    expect(status({ waveId: "wave", seatIndex: 0 })).toEqual({ waveId: "wave", seatIndex: 0 });
+  });
+
   it("bounds delegate_wave sharedContext at 32,000 characters", () => {
     expect(
       decodeDelegateWaveInput({

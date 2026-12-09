@@ -56,7 +56,12 @@ import { McpSchema, McpServer } from "effect/ai";
 import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
-import { callToolResultBytes, toolResultBytes } from "../mcp/orchestrator/resultFormat.ts";
+import {
+  callToolResultBytes,
+  toolResultBytes,
+  WAVE_SEAT_NEXT_TRUNCATED,
+} from "../mcp/orchestrator/resultFormat.ts";
+import { stableCommandId } from "../mcp/orchestrator/access.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as OrchestratorHandlers from "../mcp/toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
@@ -4186,6 +4191,226 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
     }),
   );
 
+  it.effect("reads a wave by its clientRequestId and returns the canonical id", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("wave-alias-read");
+      const { wave } = yield* orchestrator.dispatch(
+        request(parent, "alias-read", "all_settled", 3, 1),
+      );
+      const waveId = wave!.waveId;
+      const first = childId(yield* launch(parent.threadId, waveId, 0));
+      yield* finish(first);
+      const second = childId(yield* launch(parent.threadId, waveId, 1));
+      yield* finish(second);
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const byAlias = yield* mcp.taskStatus(scope, { waveId: "alias-read" });
+      const byId = yield* mcp.taskStatus(scope, { waveId });
+      if (!("members" in byAlias) || !("members" in byId)) throw new Error("Expected wave pages");
+      assert.equal(byAlias.waveId, waveId);
+      assert.deepEqual(byAlias.members, byId.members);
+    }),
+  );
+
+  it.effect("pages an alias-issued cursor with both the alias and the canonical id", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("wave-alias-cursor");
+      const { wave } = yield* orchestrator.dispatch(
+        request(parent, "alias-cursor", "all_settled", 9),
+      );
+      const waveId = wave!.waveId;
+      for (let seatIndex = 0; seatIndex < 9; seatIndex++) {
+        const child = childId(yield* launch(parent.threadId, waveId, seatIndex));
+        yield* finish(child);
+      }
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const first = yield* mcp.taskStatus(scope, { waveId: "alias-cursor" });
+      if (!("members" in first) || first.members.length !== 8)
+        throw new Error("Expected first page");
+      const cursor = "nextCursor" in first ? first.nextCursor : null;
+      assert.isString(cursor);
+      const byAlias = yield* mcp.taskStatus(scope, { waveId: "alias-cursor", cursor: cursor! });
+      const byId = yield* mcp.taskStatus(scope, { waveId, cursor: cursor! });
+      assert.deepEqual(byAlias, byId);
+      if (!("members" in byId) || byId.members.length !== 1) throw new Error("Expected final page");
+    }),
+  );
+
+  it.effect("prefers an exact wave id over a matching clientRequestId", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("wave-alias-precedence");
+      const { wave: waveA } = yield* orchestrator.dispatch(
+        request(parent, "precedence-a", "all_settled", 1),
+      );
+      const waveAId = waveA!.waveId;
+      const { wave: waveB } = yield* orchestrator.dispatch({
+        ...request(parent, "precedence-b", "all_settled", 1),
+        clientRequestId: waveAId,
+      });
+      assert.notEqual(waveAId, waveB!.waveId);
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const read = yield* mcp.taskStatus(scope, { waveId: waveAId });
+      if (!("members" in read)) throw new Error("Expected a wave page");
+      assert.equal(read.waveId, waveAId);
+    }),
+  );
+
+  it.effect("scopes a clientRequestId read to the caller's thread", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parentA = yield* seed("wave-alias-scope-a");
+      const parentB = yield* seed("wave-alias-scope-b");
+      yield* orchestrator.dispatch(request(parentB, "other-thread-key", "all_settled", 1));
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const error = yield* mcp
+        .taskStatus(mcpScope(parentA.threadId), { waveId: "other-thread-key" })
+        .pipe(Effect.flip);
+      assert.equal(error.code, "task_not_found");
+      assert.equal(
+        error.message,
+        "No accessible wave with id or clientRequestId other-thread-key.",
+      );
+    }),
+  );
+
+  it.effect("reads one seat losslessly when it fits the cap", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("wave-seat-lossless");
+      const command = request(parent, "seat-lossless", "all_settled", 1);
+      const { wave } = yield* orchestrator.dispatch({
+        ...command,
+        manifest: {
+          ...command.manifest,
+          seats: command.manifest.seats.map((seat) => ({
+            ...seat,
+            outputSchema: { type: "object" },
+          })),
+        },
+      });
+      const waveId = wave!.waveId;
+      const child = childId(yield* launch(parent.threadId, waveId, 0));
+      const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+      yield* orchestrator.dispatch({
+        type: "run.output.submit",
+        commandId: CommandId.make("command:seat-lossless:submit"),
+        threadId: child,
+        runId: runs[0]!.id,
+        value: { findings: "f".repeat(2_000) },
+      });
+      yield* finishWithOutput(child, "s".repeat(4_000));
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const seat = yield* mcp.taskStatus(scope, { waveId, seatIndex: 0 });
+      if (!("members" in seat)) throw new Error("Expected a wave page");
+      const task = fullTask(seat.members[0]);
+      assert.isDefined(task);
+      const single = yield* mcp.taskStatus(scope, { taskId: task!.taskId });
+      const { next: _, ...withoutNext } = single;
+      assert.deepEqual(task, withoutNext);
+      assert.isUndefined(task?.summaryTruncated);
+      assert.deepInclude(task?.structuredResult, {
+        status: "accepted",
+        value: { findings: "f".repeat(2_000) },
+      });
+    }),
+  );
+
+  it.effect("excerpts an over-cap seat read with the seat hint", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("wave-seat-over-cap");
+      const { wave } = yield* orchestrator.dispatch(
+        request(parent, "seat-over-cap", "all_settled", 1),
+      );
+      const waveId = wave!.waveId;
+      const child = childId(yield* launch(parent.threadId, waveId, 0));
+      yield* finishWithOutput(child, "s".repeat(16_000));
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const seat = yield* mcp.taskStatus(scope, { waveId, seatIndex: 0 });
+      if (!("members" in seat)) throw new Error("Expected a wave page");
+      assert.equal(seat.members[0]!.task?.summaryTruncated, true);
+      assert.equal("next" in seat ? seat.next : undefined, WAVE_SEAT_NEXT_TRUNCATED);
+      assert.isAtMost(callToolResultBytes(seat), 30_000);
+    }),
+  );
+
+  it.effect("reads queued, out-of-range, and purged seats", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const parent = yield* seed("wave-seat-edges");
+      const { wave } = yield* orchestrator.dispatch(
+        request(parent, "seat-edges", "all_settled", 2, 1),
+      );
+      const waveId = wave!.waveId;
+      const child = childId(yield* launch(parent.threadId, waveId, 0));
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const queued = yield* mcp.taskStatus(scope, { waveId, seatIndex: 1 });
+      if (!("members" in queued)) throw new Error("Expected a wave page");
+      assert.isNull(queued.members[0]!.task);
+      assert.equal(queued.members[0]!.status, "queued");
+      const past = yield* mcp.taskStatus(scope, { waveId, seatIndex: 7 }).pipe(Effect.flip);
+      assert.equal(past.code, "invalid_request");
+      assert.equal(past.message, `Wave ${waveId} has seatIndex 0 to 1.`);
+      yield* finish(child);
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("command:seat-edges:delete"),
+        threadId: child,
+      });
+      yield* maintenance.purgeDeletedThread(child);
+      const purged = yield* mcp.taskStatus(scope, { waveId, seatIndex: 0 }).pipe(Effect.flip);
+      assert.equal(purged.code, "task_not_found");
+      assert.equal(purged.message, `seatIndex 0 of wave ${waveId} was deleted with its thread.`);
+    }),
+  );
+
+  it.effect("does not claim completion delivery when reading one seat", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("wave-seat-delivery");
+      const { wave } = yield* orchestrator.dispatch(
+        request(parent, "seat-delivery", "all_settled", 1),
+      );
+      const waveId = wave!.waveId;
+      const child = childId(yield* launch(parent.threadId, waveId, 0));
+      yield* finish(child);
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const records = orchestrator.getThreadRecords(parent.threadId, ["runs", "subagents"]);
+      const before = yield* records;
+      const seat = yield* mcp.taskStatus(scope, { waveId, seatIndex: 0 });
+      if (!("members" in seat) || seat.members[0]!.task === null) {
+        throw new Error("Expected a launched seat");
+      }
+      assert.deepEqual(yield* records, before);
+    }),
+  );
+
   it.effect.each(["active", "queued", "nested"] as const)(
     "checks all wave stop authority before mutation (%s)",
     (scenario) =>
@@ -4260,7 +4485,9 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         const scope = mcpScope(parent.threadId);
         const read = orchestrator.getWave(parent.threadId, waveId);
         const before = yield* read;
-        const denied = yield* mcp.cancelTask(scope, { waveId }).pipe(Effect.flip);
+        const denied = yield* mcp
+          .cancelTask(scope, { waveId: "stop-authority", clientRequestId: "stop-c1" })
+          .pipe(Effect.flip);
         assert.equal(
           denied.code,
           scenario === "nested"
@@ -4275,10 +4502,29 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           commandId: CommandId.make(`command:wave-cancel-${scenario}:restore-parent`),
           threadId: parent.threadId,
         });
-        assert.deepEqual(yield* mcp.cancelTask(scope, { waveId }), {
+        assert.deepEqual(
+          yield* mcp.cancelTask(scope, { waveId: "stop-authority", clientRequestId: "stop-c1" }),
+          { waveId, status: "cancel_requested" },
+        );
+        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        const canonicalStop = stableCommandId({
+          scope,
+          requestKey: "stop-c1",
+          operation: `cancel-wave:${waveId}`,
+        });
+        const aliasStop = stableCommandId({
+          scope,
+          requestKey: "stop-c1",
+          operation: "cancel-wave:stop-authority",
+        });
+        assert.isTrue(Option.isSome(yield* receipts.getByCommandId(canonicalStop)));
+        assert.isTrue(Option.isNone(yield* receipts.getByCommandId(aliasStop)));
+        // The canonical id reuses the same wave.stop command id when the request key matches.
+        assert.deepEqual(yield* mcp.cancelTask(scope, { waveId, clientRequestId: "stop-c1" }), {
           waveId,
           status: "cancel_requested",
         });
+        assert.isTrue(Option.isSome(yield* receipts.getByCommandId(canonicalStop)));
         const after = yield* read;
         assert.equal(after?.wave.status, "stopping");
         if (scenario === "queued")

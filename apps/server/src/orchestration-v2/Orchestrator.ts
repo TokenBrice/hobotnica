@@ -259,7 +259,7 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<ProjectionRecords<K>, OrchestratorV2Error>;
   readonly getWave: (
     threadId: ThreadId,
-    waveId: string,
+    key: string | { readonly clientRequestId: string },
   ) => Effect.Effect<WaveLookup | undefined, OrchestratorProjectionError>;
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
@@ -2643,13 +2643,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       },
     ),
-    getWave: Effect.fn("OrchestratorV2.getWave")(function* (threadId, waveId) {
+    getWave: Effect.fn("OrchestratorV2.getWave")(function* (threadId, key) {
       const coordinator = eventSink.waves;
       if (coordinator === undefined) return undefined;
       return yield* Effect.gen(function* () {
-        const wave = yield* coordinator.find(threadId, { waveId });
+        const wave = yield* coordinator.find(
+          threadId,
+          typeof key === "string" ? { waveId: key } : key,
+        );
         if (wave === undefined) return undefined;
-        return { wave, members: yield* coordinator.members(waveId) };
+        return { wave, members: yield* coordinator.members(wave.wave_id) };
       }).pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
     }),
     listAppOwnedChildThreadIds: Effect.fn("OrchestratorV2.listAppOwnedChildThreadIds")(

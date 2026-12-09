@@ -39,6 +39,7 @@ import {
   WAVE_PAGE_MAX_MEMBERS,
   WAVE_PAGE_NEXT_PAGE,
   WAVE_PAGE_NEXT_TRUNCATED,
+  WAVE_SEAT_NEXT_TRUNCATED,
   type WaveStatusMember,
   callToolResultBytes,
   decodeWaveCursor,
@@ -88,7 +89,7 @@ export const makeTaskStatus = (
 ) => {
   const { isTaskOn, prepareTaskRead, prepareTaskResult, taskNotFound, taskResponse } = taskResults;
 
-  const { getWave, loadTasks, loadThreadRecords, requestKey, requireCapability, waveNotFound } =
+  const { findWave, loadTasks, loadThreadRecords, requestKey, requireCapability, waveNotFound } =
     access;
 
   const withTelemetry = Effect.fn("OrchestratorMcpService.withTelemetry")(function* (
@@ -163,12 +164,87 @@ export const makeTaskStatus = (
 
   const inspectWave = Effect.fn("OrchestratorMcpService.inspectWave")(function* (
     scope: McpThreadInvocationScope,
-    waveId: string,
+    selector: string,
     cursor: string | undefined,
+    seatIndex: number | undefined,
   ) {
-    const recorded = yield* getWave(scope.thread.threadId, waveId);
-    if (recorded === undefined) return yield* waveNotFound(waveId);
+    const recorded = yield* findWave(scope.thread.threadId, selector);
+    if (recorded === undefined) return yield* waveNotFound(selector);
     const { wave } = recorded;
+    const waveId = wave.wave_id;
+    // A deleted child clears its member's thread; it leaves the wave's pages and counts.
+    const members = recorded.members.filter(
+      (member) => member.task_id === null || member.thread_id !== null,
+    );
+    if (seatIndex !== undefined) {
+      const member = recorded.members.find((candidate) => candidate.seat_index === seatIndex);
+      if (member === undefined) {
+        return yield* failure(
+          "invalid_request",
+          `Wave ${waveId} has seatIndex 0 to ${wave.total_members - 1}.`,
+        );
+      }
+      if (member.task_id !== null && member.thread_id === null) {
+        return yield* failure(
+          "task_not_found",
+          `seatIndex ${seatIndex} of wave ${waveId} was deleted with its thread.`,
+        );
+      }
+      const envelope = {
+        waveId,
+        status: wave.status,
+        counts: waveCounts(members.map((member) => member.status)),
+      };
+      let task: OrchestratorMcpDelegateTaskResult | null = null;
+      if (member.task_id !== null) {
+        const [taskRecord] = (yield* loadTasks(wave.thread_id, [member.task_id])).filter(
+          (candidate) =>
+            candidate.id === member.task_id &&
+            isTaskOn(candidate, wave.thread_id) &&
+            candidate.waveId === waveId &&
+            candidate.childThreadId === member.thread_id,
+        );
+        if (taskRecord !== undefined) {
+          task = yield* withTelemetry(
+            (yield* prepareTaskResult(scope, taskRecord, false, wave.status)).result,
+            wave.thread_id,
+          );
+        }
+      }
+      const entry: WaveStatusMember = {
+        seatIndex: member.seat_index,
+        label: member.label,
+        status: member.status,
+        task,
+      };
+      if (
+        callToolResultBytes({ ...envelope, nextCursor: null, members: [entry] }) <=
+        THREAD_READ_RESULT_MAX_BYTES
+      ) {
+        return {
+          ...envelope,
+          nextCursor: null,
+          members: [entry],
+        } satisfies OrchestratorMcpWaveStatusResult;
+      }
+      const budget =
+        THREAD_READ_RESULT_MAX_BYTES -
+        callToolResultBytes({
+          ...envelope,
+          nextCursor: null,
+          next: WAVE_SEAT_NEXT_TRUNCATED,
+          members: [],
+        }) -
+        2;
+      const fitted = waveMemberWithin(entry, budget);
+      const truncated = fitted.task !== null && fitted.task.summaryTruncated === true;
+      return {
+        ...envelope,
+        nextCursor: null,
+        ...(truncated ? { next: WAVE_SEAT_NEXT_TRUNCATED } : {}),
+        members: [fitted],
+      } satisfies OrchestratorMcpWaveStatusResult;
+    }
     const start = cursor === undefined ? 0 : decodeWaveCursor(cursor, waveId);
     // Checked before purged seats drop out, so an issued cursor stays valid after a deletion.
     const last = recorded.members.at(-1)?.seat_index;
@@ -178,10 +254,6 @@ export const makeTaskStatus = (
         `The cursor does not belong to wave ${waveId}. Omit cursor to read its first page.`,
       );
     }
-    // A deleted child clears its member's thread; it leaves the wave's pages and counts.
-    const members = recorded.members.filter(
-      (member) => member.task_id === null || member.thread_id !== null,
-    );
     const remaining = members.filter((member) => member.seat_index >= start);
     const envelope = {
       waveId,
@@ -282,13 +354,23 @@ export const makeTaskStatus = (
     if (input.cursor !== undefined && input.waveId === undefined) {
       return yield* failure("invalid_request", "Pass cursor only with waveId.");
     }
+    if (
+      input.seatIndex !== undefined &&
+      (input.waveId === undefined || input.cursor !== undefined)
+    ) {
+      return yield* failure(
+        "invalid_request",
+        "Pass seatIndex only with waveId, and not with cursor.",
+      );
+    }
     if (!isTaskStatusInput(input)) {
       return yield* failure(
         "invalid_request",
-        "Pass exactly one of taskId, taskIds (1 to 20), or waveId.",
+        "Pass exactly one of taskId, taskIds (1 to 20), or waveId, optionally with seatIndex.",
       );
     }
-    if (input.waveId !== undefined) return yield* inspectWave(scope, input.waveId, input.cursor);
+    if (input.waveId !== undefined)
+      return yield* inspectWave(scope, input.waveId, input.cursor, input.seatIndex);
     if (input.taskIds !== undefined) {
       return { tasks: yield* inspectTasks(scope, input.taskIds, false) };
     }
@@ -470,9 +552,9 @@ export const makeTaskStatus = (
       interactionMode: parentProjection.thread.interactionMode,
     };
     if (input.waveId !== undefined) {
-      const waveId = input.waveId;
-      const recorded = yield* getWave(parentId, waveId);
-      if (recorded === undefined) return yield* waveNotFound(waveId);
+      const recorded = yield* findWave(parentId, input.waveId);
+      if (recorded === undefined) return yield* waveNotFound(input.waveId);
+      const waveId = recorded.wave.wave_id;
       if (recorded.wave.status === "settled") return { waveId, status: "settled" as const };
       const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
       yield* threadManagement

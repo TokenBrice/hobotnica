@@ -97,7 +97,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Inspect by taskId, taskIds (1–20), or waveId. Single own-task reads acknowledge individual results. Do not poll.",
+    "Inspect by taskId, taskIds (1–20), or waveId (its id or the clientRequestId you gave delegate_wave; seatIndex reads one seat). Single own-task reads acknowledge individual results. Do not poll.",
   parameters: OrchestratorMcpTaskStatusInput,
   success: OrchestratorMcpTaskStatusResult,
   failure: OrchestratorMcpFailure,
@@ -123,7 +123,7 @@ const TaskResumeTool = Tool.make("task_resume", {
 
 const TaskCancelTool = Tool.make("task_cancel", {
   description:
-    "Cancel by taskId or waveId, including active and queued delegates. Finished results stay.",
+    "Cancel by taskId or waveId (its id or the clientRequestId you gave delegate_wave), including active and queued delegates. Finished results stay.",
   parameters: OrchestratorMcpTaskCancelInput,
   success: OrchestratorMcpTaskCancelResult,
   failure: OrchestratorMcpFailure,

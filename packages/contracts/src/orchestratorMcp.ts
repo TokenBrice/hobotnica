@@ -491,11 +491,14 @@ export const OrchestratorMcpTaskStatusInput = Schema.Struct({
   ),
   waveId: Schema.optionalKey(WaveId),
   cursor: Schema.optionalKey(Schema.String),
+  seatIndex: Schema.optionalKey(NonNegativeInt),
 }).check(
-  Schema.makeFilter(({ taskId, taskIds, waveId, cursor }) =>
-    [taskId, taskIds, waveId].filter((selector) => selector !== undefined).length !== 1
-      ? "Pass exactly one of taskId, taskIds, or waveId."
-      : cursor === undefined || waveId !== undefined || "Pass cursor only with waveId.",
+  Schema.makeFilter(({ taskId, taskIds, waveId, cursor, seatIndex }) =>
+    seatIndex !== undefined && (waveId === undefined || cursor !== undefined)
+      ? "Pass seatIndex only with waveId, and not with cursor."
+      : [taskId, taskIds, waveId].filter((selector) => selector !== undefined).length !== 1
+        ? "Pass exactly one of taskId, taskIds, or waveId."
+        : cursor === undefined || waveId !== undefined || "Pass cursor only with waveId.",
   ),
 );
 export type OrchestratorMcpTaskStatusInput = typeof OrchestratorMcpTaskStatusInput.Type;

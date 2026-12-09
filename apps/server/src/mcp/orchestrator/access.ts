@@ -411,15 +411,24 @@ export const makeAccess = ({
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
     clientRequestId === undefined ? random.uuidV4() : Effect.succeed(clientRequestId);
 
-  const getWave = (threadId: ThreadId, waveId: string) =>
-    threadManagement.getWave(threadId, waveId).pipe(Effect.mapError(threadManagementFailure));
+  const getWave = (threadId: ThreadId, key: string | { readonly clientRequestId: string }) =>
+    threadManagement.getWave(threadId, key).pipe(Effect.mapError(threadManagementFailure));
+
+  const findWave = (threadId: ThreadId, selector: string) =>
+    getWave(threadId, selector).pipe(
+      Effect.filterOrElse(
+        (found): found is NonNullable<typeof found> => found !== undefined,
+        () => getWave(threadId, { clientRequestId: selector }),
+      ),
+    );
 
   const waveNotFound = (waveId: string) =>
-    failure("task_not_found", `No accessible wave with id ${waveId}.`);
+    failure("task_not_found", `No accessible wave with id or clientRequestId ${waveId}.`);
 
   return {
     assertLiveCallerForOtherThread,
     backgroundSubagentRun,
+    findWave,
     getWave,
     loadCaller,
     loadCallerRecords,
