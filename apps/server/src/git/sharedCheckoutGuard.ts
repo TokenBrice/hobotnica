@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { truncateUtf8Head } from "../orchestration-v2/storageCaps.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 
 type CheckoutThread = Pick<
@@ -87,3 +88,43 @@ export const findBusyCheckoutThreads = Effect.fn("sharedCheckoutGuard.findBusyCh
     return [...new Map(busy.map((thread) => [thread.id, thread])).values()];
   },
 );
+
+const MAX_NAMED_CHECKOUT_OCCUPANTS = 3;
+// Same cut as task_status wave member labels, so a name here matches the member there.
+const CHECKOUT_WARNING_NAME_BYTES = 96;
+const CHECKOUT_WARNING_TAIL = 'Use isolation: "worktree" to avoid concurrent edits.';
+
+const warningName = (text: string) =>
+  truncateUtf8Head(text, CHECKOUT_WARNING_NAME_BYTES, "…").replaceAll('"', "'");
+
+const namedFew = (names: ReadonlyArray<string>): string => {
+  const shown = names.slice(0, MAX_NAMED_CHECKOUT_OCCUPANTS);
+  const rest = names.length - shown.length;
+  return rest === 0 ? shown.join(", ") : `${shown.join(", ")} and ${rest} more`;
+};
+
+const quotedName = (text: string) => `"${warningName(text)}"`;
+
+/** `seatIndex 0 "label"` per seat, at most three, then `and N more`. Shared with B5, B6, D5 and wave refusals. */
+export const formatSeatList = (
+  seats: ReadonlyArray<{ readonly seatIndex: number; readonly label?: string | undefined }>,
+): string =>
+  namedFew(
+    seats.map(({ seatIndex, label }) =>
+      label === undefined
+        ? `seatIndex ${seatIndex}`
+        : `seatIndex ${seatIndex} ${quotedName(label)}`,
+    ),
+  );
+
+export const waveSeatsWarning = (
+  seats: ReadonlyArray<{ readonly seatIndex: number; readonly label?: string | undefined }>,
+): string =>
+  `${seats.length} wave seats can share this checkout concurrently (${formatSeatList(seats)}). ${CHECKOUT_WARNING_TAIL}`;
+
+export const busyCheckoutThreadsWarning = (
+  threads: ReadonlyArray<{ id: string; title: string }>,
+): string =>
+  `${threads.length} thread${threads.length === 1 ? " is" : "s are"} active in this checkout (${namedFew(
+    threads.map(({ id, title }) => `${quotedName(title)} (${id})`),
+  )}). ${CHECKOUT_WARNING_TAIL}`;

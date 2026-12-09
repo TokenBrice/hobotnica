@@ -23,6 +23,7 @@ import type * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { resolvedWorkspaceAccess } from "../../orchestration-v2/DelegatedAdmission.ts";
 import type * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
+import { formatSeatList, waveSeatsWarning } from "../../git/sharedCheckoutGuard.ts";
 import { requireThreadScope } from "../McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode, taskPrompt } from "../delegatedTaskModes.ts";
 import { outputRequestProblem } from "../../orchestration-v2/runOutput.ts";
@@ -345,13 +346,11 @@ export const makeDelegation = (
         readonly inheritParentOptions?: boolean;
       }
     > = primaryTasks;
-    const seatFailure = (seatIndex: number, error: OrchestratorMcpFailure) => {
-      const title = tasks[seatIndex]?.title;
-      return failure(
+    const seatFailure = (seatIndex: number, error: OrchestratorMcpFailure) =>
+      failure(
         error.code,
-        `Seat ${seatIndex + 1}${title === undefined ? "" : ` (${title})`}: ${error.message}`,
+        `${formatSeatList([{ seatIndex, label: tasks[seatIndex]?.title }])}: ${error.message}`,
       );
-    };
     const context = [
       input.sharedContext?.trim() ? `Shared wave context:\n${input.sharedContext.trim()}` : "",
       digest ? `Parent conversation digest:\n${digest}` : "",
@@ -464,15 +463,13 @@ export const makeDelegation = (
     );
     const sharedSeats = seats.flatMap((seat, index) =>
       seat.workspaceStrategy === undefined && !enforcedReadOnly[index]
-        ? [`Seat ${index + 1}${seat.label === undefined ? "" : ` (${seat.label})`}`]
+        ? [{ seatIndex: index, ...(seat.label === undefined ? {} : { label: seat.label }) }]
         : [],
     );
     const warnings =
       sharedSeats.length === 0 ? [] : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
     if (maxParallel > 1 && sharedSeats.length > 1) {
-      warnings.push(
-        `Wave seats ${sharedSeats.join(", ")} can share this checkout concurrently. Use isolation: "worktree" to avoid concurrent edits.`,
-      );
+      warnings.push(waveSeatsWarning(sharedSeats));
     }
     const result = yield* dispatch({
       parentRunId: parentRun.id,

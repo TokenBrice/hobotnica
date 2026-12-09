@@ -2609,7 +2609,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             })
             .pipe(Effect.flip);
           assert.equal(unavailable.code, "model_unavailable");
-          assert.include(unavailable.message, "Seat 2 (Unavailable)");
+          assert.include(unavailable.message, 'seatIndex 1 "Unavailable"');
+          assert.notInclude(unavailable.message, "Seat 2");
           assert.isUndefined(
             yield* sink.waves!.find(parent.threadId, { clientRequestId: "unavailable" }),
           );
@@ -2685,7 +2686,10 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ],
           });
           assert.lengthOf(glmReview.warnings ?? [], 1);
-          assert.include(glmReview.warnings?.[0], "Wave seats Seat 1, Seat 2 can share");
+          assert.include(
+            glmReview.warnings?.[0],
+            "2 wave seats can share this checkout concurrently (seatIndex 0, seatIndex 1).",
+          );
           const enforcedReview = yield* mcp.delegateWave(scope, {
             clientRequestId: "enforced-review",
             tasks: [
@@ -2728,8 +2732,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ],
           });
           assert.lengthOf(mixedThree.warnings ?? [], 1);
-          assert.include(mixedThree.warnings?.[0], "Wave seats Seat 2, Seat 3 can share");
-          assert.notInclude(mixedThree.warnings?.[0], "Seat 1");
+          assert.include(
+            mixedThree.warnings?.[0],
+            "2 wave seats can share this checkout concurrently (seatIndex 1, seatIndex 2).",
+          );
+          assert.notInclude(mixedThree.warnings?.[0], "seatIndex 0");
           const wide = yield* mcp.delegateWave(scope, {
             clientRequestId: "wide-research",
             tasks: Array.from({ length: 60 }, (_, index) => ({
@@ -2738,6 +2745,12 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             })),
           });
           assert.equal(wide.memberCount, 60);
+          assert.lengthOf(wide.warnings ?? [], 1);
+          assert.include(
+            wide.warnings?.[0],
+            "60 wave seats can share this checkout concurrently (seatIndex 0, seatIndex 1, seatIndex 2 and 57 more).",
+          );
+          assert.notInclude(wide.warnings?.[0], "seatIndex 3");
           const tooWide = yield* mcp
             .delegateWave(scope, {
               clientRequestId: "too-wide",
@@ -2840,7 +2853,10 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             })
             .pipe(Effect.flip);
           assert.equal(badSchema.code, "invalid_request");
-          assert.include(badSchema.message, "Seat 2");
+          assert.include(
+            badSchema.message,
+            "seatIndex 1: The output schema is larger than 32000 characters.",
+          );
           assert.include(badSchema.message, "32000");
           assert.isUndefined(
             yield* sink.waves!.find(parent.threadId, { clientRequestId: "bad-schema" }),
@@ -2858,7 +2874,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           assert.equal(unusableSchema.code, "invalid_request");
           assert.include(
             unusableSchema.message,
-            "Seat 2: The output schema is not a usable JSON Schema.",
+            "seatIndex 1: The output schema is not a usable JSON Schema.",
           );
           assert.isUndefined(
             yield* sink.waves!.find(parent.threadId, { clientRequestId: "unusable-schema" }),

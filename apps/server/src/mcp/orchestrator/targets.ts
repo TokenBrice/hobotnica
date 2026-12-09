@@ -35,7 +35,10 @@ import {
 import type * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
-import { findBusyCheckoutThreads } from "../../git/sharedCheckoutGuard.ts";
+import {
+  busyCheckoutThreadsWarning,
+  findBusyCheckoutThreads,
+} from "../../git/sharedCheckoutGuard.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import type * as ServerSettings from "../../serverSettings.ts";
@@ -480,12 +483,8 @@ export const makeTargets = (
           Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed([]),
         ),
       );
-      return busy
-        .filter(({ id }) => id !== parentThreadId)
-        .map(
-          ({ title, id }) =>
-            `Thread "${title}" (${id}) is active in this checkout. Use isolation: "worktree" to avoid concurrent edits.`,
-        );
+      const others = busy.filter(({ id }) => id !== parentThreadId);
+      return others.length === 0 ? [] : [busyCheckoutThreadsWarning(others)];
     },
   );
 
