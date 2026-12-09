@@ -5,6 +5,7 @@ import {
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpDelegateWaveInput,
+  OrchestratorMcpDelegateWaveResult,
   OrchestratorMcpTaskStatusInput,
   OrchestratorMcpTaskCancelInput,
   OrchestratorMcpThreadWaitResult,
@@ -13,6 +14,8 @@ import {
 const decodeDelegateTaskInput = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskInput);
 const decodeDelegateTaskResult = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskResult);
 const decodeDelegateWaveInput = Schema.decodeUnknownSync(OrchestratorMcpDelegateWaveInput);
+const decodeDelegateWaveResult = Schema.decodeUnknownSync(OrchestratorMcpDelegateWaveResult);
+const encodeDelegateWaveResult = Schema.encodeSync(OrchestratorMcpDelegateWaveResult);
 const decodeThreadWaitResult = Schema.decodeUnknownSync(OrchestratorMcpThreadWaitResult);
 
 describe("orchestrator MCP contracts", () => {
@@ -106,6 +109,54 @@ describe("orchestrator MCP contracts", () => {
         sharedContext: "x".repeat(32_001),
       }),
     ).toThrow(/at most 32000/);
+  });
+
+  it("decodes delegate_wave results with members and still accepts the bare shape", () => {
+    const full = decodeDelegateWaveResult({
+      waveId: "wave-1",
+      memberCount: 2,
+      members: [
+        {
+          seatIndex: 0,
+          label: "Auth review",
+          status: "running",
+          taskId: "node-1",
+          childThreadId: "thread-1",
+        },
+        { seatIndex: 1, status: "queued" },
+      ],
+      membersOmitted: 1,
+    });
+    expect(full.members).toEqual([
+      {
+        seatIndex: 0,
+        label: "Auth review",
+        status: "running",
+        taskId: "node-1",
+        childThreadId: "thread-1",
+      },
+      { seatIndex: 1, status: "queued" },
+    ]);
+    expect(full.membersOmitted).toBe(1);
+    expect(encodeDelegateWaveResult(full)).toEqual({
+      waveId: "wave-1",
+      memberCount: 2,
+      members: [
+        {
+          seatIndex: 0,
+          label: "Auth review",
+          status: "running",
+          taskId: "node-1",
+          childThreadId: "thread-1",
+        },
+        { seatIndex: 1, status: "queued" },
+      ],
+      membersOmitted: 1,
+    });
+    expect(decodeDelegateWaveResult({ waveId: "wave-1", memberCount: 2 })).toEqual({
+      waveId: "wave-1",
+      memberCount: 2,
+    });
   });
 
   it("decodes a running-task next written by another version", () => {

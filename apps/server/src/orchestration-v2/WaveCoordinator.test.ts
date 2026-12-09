@@ -56,7 +56,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
-import { callToolResultBytes } from "../mcp/orchestrator/resultFormat.ts";
+import { callToolResultBytes, toolResultBytes } from "../mcp/orchestrator/resultFormat.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as OrchestratorHandlers from "../mcp/toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
@@ -873,6 +873,8 @@ const makeMcpLayer = (
           delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
           isTaskTimeoutClaimed: orchestrator.isTaskTimeoutClaimed,
           dispatch: orchestrator.dispatch,
+          assertProviderInstanceEnabled: () => Effect.void,
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
           hasReceipt: () => Effect.succeed(false),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
@@ -984,6 +986,7 @@ it.effect(
                       ),
                     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
                     isTaskTimeoutClaimed: orchestrator.isTaskTimeoutClaimed,
+                    getWave: orchestrator.getWave,
                     dispatch: orchestrator.dispatch,
                     assertProviderInstanceEnabled: () => Effect.void,
                     isProviderInstanceEnabledForProject: () => Effect.succeed(true),
@@ -2518,6 +2521,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 dispatch: orchestrator.dispatch,
                 hasReceipt: () => Effect.succeed(false),
                 assertProviderInstanceEnabled: () => Effect.void,
+                getWave: orchestrator.getWave,
                 getShellSnapshot: () =>
                   Effect.sync(() => ({
                     schemaVersion: 2,
@@ -3177,13 +3181,26 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ],
           );
           yield* finish(parent.threadId);
+          const sharedReplayMembers = (yield* sink.waves!.members(shared.waveId)).map(
+            ({ seat_index, label, status, task_id, thread_id }) => ({
+              seatIndex: seat_index,
+              ...(label === null ? {} : { label }),
+              status,
+              ...(task_id === null ? {} : { taskId: task_id }),
+              ...(thread_id === null ? {} : { childThreadId: thread_id }),
+            }),
+          );
           assert.deepEqual(
             yield* mcp.delegateWave(scope, {
               clientRequestId: "shared",
               roster: "review",
               brief: "read the diff",
             }),
-            { waveId: shared.waveId, memberCount: shared.memberCount },
+            {
+              waveId: shared.waveId,
+              memberCount: shared.memberCount,
+              members: sharedReplayMembers,
+            },
           );
         }).pipe(Effect.provide(live));
       }),
@@ -4100,6 +4117,150 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       );
       assert.isTrue(Exit.isFailure(rejected));
     }),
+  );
+
+  it.effect("bounds delegate_wave members and counts the omitted rest", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("wave-members-capacity");
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const wave = yield* mcp.delegateWave(mcpScope(parent.threadId), {
+        clientRequestId: "members",
+        maxParallel: 1,
+        tasks: Array.from({ length: 100 }, (_, index) => ({
+          task: `Seat ${index + 1}`,
+          title: "x".repeat(512),
+        })),
+      });
+      assert.equal(wave.memberCount, 100);
+      const members = wave.members!;
+      assert.equal(members[0]?.status, "scheduled");
+      assert.equal(members[0]?.label, "x".repeat(45) + "…");
+      assert.deepEqual(
+        members.slice(1).map(({ status }) => status),
+        Array.from({ length: members.length - 1 }, () => "queued"),
+      );
+      for (const member of members) {
+        assert.isUndefined(member.taskId);
+        assert.isUndefined(member.childThreadId);
+        assert.isAtMost(Buffer.byteLength(member.label ?? "", "utf8"), 48);
+      }
+      assert.isAtMost(toolResultBytes(members), 16_000);
+      assert.isAbove(wave.membersOmitted ?? 0, 0);
+      assert.equal(members.length + (wave.membersOmitted ?? 0), 100);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("omits the label key of an unlabelled delegate_wave member", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("wave-member-unlabelled");
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const wave = yield* mcp.delegateWave(mcpScope(parent.threadId), {
+        clientRequestId: "unlabelled",
+        tasks: [{ task: "Inspect" }],
+      });
+      assert.deepEqual(wave.members, [{ seatIndex: 0, status: "scheduled" }]);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("replays delegate_wave members with a launched seat's live handles", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("wave-member-launched");
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const input = {
+        clientRequestId: "launched",
+        maxParallel: 1,
+        tasks: [{ task: "First", title: "first" }, { task: "Second" }],
+      };
+      const created = yield* mcp.delegateWave(scope, input);
+      const first = childId(yield* launch(parent.threadId, created.waveId, 0));
+      const taskId = (yield* orchestrator.getWave(parent.threadId, created.waveId))!.members[0]!
+        .task_id!;
+      const replayed = yield* mcp.delegateWave(scope, input);
+      assert.deepEqual(replayed.members, [
+        { seatIndex: 0, label: "first", status: "running", taskId, childThreadId: first },
+        { seatIndex: 1, status: "queued" },
+      ]);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("replays a delegate_wave member whose final launch was rejected without a taskId", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sql = yield* SqlClient.SqlClient;
+      const parent = yield* seed("wave-member-rejected");
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const input = {
+        clientRequestId: "rejected",
+        tasks: [{ task: "Inspect", title: "first" }],
+      };
+      const created = yield* mcp.delegateWave(scope, input);
+      const launchId = `effect:${created.waveId}:seat:0`;
+      yield* sql`
+        UPDATE orchestration_v2_effect_outbox
+        SET status = 'succeeded'
+        WHERE thread_id = ${parent.threadId} AND effect_id != ${launchId}
+      `;
+      yield* sql`UPDATE orchestration_v2_effect_outbox SET attempt_count = 4 WHERE effect_id = ${launchId}`;
+      yield* sink.commitRejectedCommand({
+        commandId: WaveCoordinator.waveSeatCommandId(created.waveId, 0),
+        threadId: parent.threadId,
+        commandType: "wave.member.launch",
+        rejectedAt: yield* DateTime.now,
+        error: "Simulated final launch rejection",
+      });
+      assert.isTrue(yield* worker.runOnce());
+      const replayed = yield* mcp.delegateWave(scope, input);
+      assert.deepEqual(replayed.members, [{ seatIndex: 0, label: "first", status: "failed" }]);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect("drops a purged seat from delegate_wave members without counting it omitted", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const parent = yield* seed("wave-member-purged");
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      const input = {
+        clientRequestId: "purged",
+        maxParallel: 1,
+        tasks: [
+          { task: "First", title: "first" },
+          { task: "Second", title: "second" },
+        ],
+      };
+      const created = yield* mcp.delegateWave(scope, input);
+      const first = childId(yield* launch(parent.threadId, created.waveId, 0));
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("command:wave-member-purged:delete"),
+        threadId: first,
+      });
+      yield* maintenance.purgeDeletedThread(first);
+      const replayed = yield* mcp.delegateWave(scope, input);
+      assert.deepEqual(
+        replayed.members?.map(({ seatIndex }) => seatIndex),
+        [1],
+      );
+      assert.isUndefined(replayed.membersOmitted);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect.each([

@@ -1,11 +1,13 @@
 import { wakeGroupAdmissionError } from "../../orchestration-v2/WakeGroups.ts";
 import {
   CommandId,
+  type DelegateWaveMember,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpDelegateWaveInput,
+  type OrchestratorMcpDelegateWaveResult,
   type OrchestrationV2ServerCommand,
   type OrchestratorMcpTaskResumeInput,
   type ThreadId,
@@ -27,7 +29,11 @@ import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacin
 import { formatSeatList, waveSeatsWarning } from "../../git/sharedCheckoutGuard.ts";
 import { requireThreadScope, type McpThreadInvocationScope } from "../McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode, taskPrompt } from "../delegatedTaskModes.ts";
-import { outputRequestProblem } from "../../orchestration-v2/runOutput.ts";
+import {
+  outputRequestProblem,
+  WAVE_POINTER_LABEL_BYTES,
+} from "../../orchestration-v2/runOutput.ts";
+import { truncateUtf8Head } from "../../orchestration-v2/storageCaps.ts";
 import {
   errorMessage,
   failure,
@@ -37,6 +43,7 @@ import {
   threadManagementFailure,
 } from "./access.ts";
 import { mergeRosterSeatTarget } from "./targets.ts";
+import { toolResultBytes } from "./resultFormat.ts";
 import type { makeAccess } from "./access.ts";
 import type { makeTargets } from "./targets.ts";
 import type { makeTaskResults } from "./taskResults.ts";
@@ -45,6 +52,9 @@ import type { OrchestratorMcpServiceShape } from "../OrchestratorMcpService.ts";
 
 // Requests read-only access; the orchestrator applies it only where the target driver opts in.
 const readOnlyRole = (role: string | undefined) => role === "research" || role === "review";
+
+// `toolResultBytes` bounds the `members` roster; agents page the rest with task_status.
+const MAX_DELEGATE_WAVE_MEMBERS_BYTES = 16_000;
 
 function waveRequestFingerprint(input: OrchestratorMcpDelegateWaveInput) {
   const json = JSON.stringify(input, (_, value: unknown) =>
@@ -83,6 +93,7 @@ export const makeDelegation = (
 ) => {
   const {
     backgroundSubagentRun,
+    getWave,
     loadTasks,
     loadThreadCaller,
     loadThreadRecords,
@@ -184,6 +195,45 @@ export const makeDelegation = (
     ),
   );
 
+  const withMembers = Effect.fn("OrchestratorMcpService.delegateWave.withMembers")(function* (
+    threadId: ThreadId,
+    wave: {
+      readonly waveId: string;
+      readonly memberCount: number;
+      readonly warnings?: readonly string[];
+    },
+  ) {
+    const base: OrchestratorMcpDelegateWaveResult = {
+      waveId: wave.waveId,
+      memberCount: wave.memberCount,
+      ...(wave.warnings === undefined ? {} : { warnings: [...wave.warnings] }),
+    };
+    // The wave is already admitted here: a failed read must not report it as an error.
+    const recorded = yield* getWave(threadId, wave.waveId).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (recorded === undefined) return base;
+    const rows = recorded.members
+      .filter((member) => member.task_id === null || member.thread_id !== null)
+      .map((member): DelegateWaveMember => ({
+        seatIndex: member.seat_index,
+        ...(member.label === null
+          ? {}
+          : { label: truncateUtf8Head(member.label, WAVE_POINTER_LABEL_BYTES, "…") }),
+        status: member.status,
+        ...(member.task_id === null ? {} : { taskId: member.task_id }),
+        ...(member.thread_id === null ? {} : { childThreadId: member.thread_id }),
+      }));
+    const members: Array<DelegateWaveMember> = [];
+    for (const row of rows) {
+      if (toolResultBytes([...members, row]) > MAX_DELEGATE_WAVE_MEMBERS_BYTES) break;
+      members.push(row);
+    }
+    return members.length === rows.length
+      ? { ...base, members }
+      : { ...base, members, membersOmitted: rows.length - members.length };
+  });
+
   const delegateWave: OrchestratorMcpServiceShape["delegateWave"] = Effect.fn(
     "OrchestratorMcpService.delegateWave",
   )(function* (callerScope, input) {
@@ -229,7 +279,7 @@ export const makeDelegation = (
           ),
         );
     const existing = yield* dispatch();
-    if (existing.wave !== undefined) return existing.wave;
+    if (existing.wave !== undefined) return yield* withMembers(parent.thread.id, existing.wave);
     const digest = yield* parentDigest(parent.thread.id, input.contextMode);
 
     const parentRun =
@@ -491,9 +541,10 @@ export const makeDelegation = (
     });
     if (result.wave === undefined)
       return yield* failure("orchestration_error", "Wave was not recorded.");
+    const wave = yield* withMembers(parent.thread.id, result.wave);
     return warnings.length === 0
-      ? result.wave
-      : { ...result.wave, warnings: [...(result.wave.warnings ?? []), ...warnings] };
+      ? wave
+      : { ...wave, warnings: [...(wave.warnings ?? []), ...warnings] };
   });
 
   const delegateTask: OrchestratorMcpServiceShape["delegateTask"] = Effect.fn(

@@ -315,10 +315,33 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
 );
 export type OrchestratorMcpDelegateWaveInput = typeof OrchestratorMcpDelegateWaveInput.Type;
 
+const OrchestratorMcpWaveMemberStatus = Schema.Literals([
+  "queued",
+  "scheduled",
+  "waiting",
+  "skipped",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+
+export const DelegateWaveMember = Schema.Struct({
+  seatIndex: NonNegativeInt,
+  label: Schema.optionalKey(Schema.String),
+  status: OrchestratorMcpWaveMemberStatus,
+  taskId: Schema.optionalKey(NodeId),
+  childThreadId: Schema.optionalKey(ThreadId),
+});
+export type DelegateWaveMember = typeof DelegateWaveMember.Type;
+
 export const OrchestratorMcpDelegateWaveResult = Schema.Struct({
   waveId: Schema.String,
   memberCount: PositiveInt,
   warnings: Schema.optional(Schema.Array(Schema.String)),
+  members: Schema.optionalKey(Schema.Array(DelegateWaveMember)),
+  membersOmitted: Schema.optionalKey(PositiveInt),
 });
 export type OrchestratorMcpDelegateWaveResult = typeof OrchestratorMcpDelegateWaveResult.Type;
 
@@ -455,17 +478,7 @@ export const OrchestratorMcpWaveStatusResult = Schema.Struct({
     Schema.Struct({
       seatIndex: NonNegativeInt,
       label: Schema.NullOr(Schema.String),
-      status: Schema.Literals([
-        "queued",
-        "scheduled",
-        "waiting",
-        "skipped",
-        "running",
-        "completed",
-        "failed",
-        "cancelled",
-        "interrupted",
-      ]),
+      status: OrchestratorMcpWaveMemberStatus,
       task: Schema.NullOr(
         Schema.Union([
           OrchestratorMcpDelegateTaskResult,
