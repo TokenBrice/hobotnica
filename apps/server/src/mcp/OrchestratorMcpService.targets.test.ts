@@ -532,6 +532,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     "automatic continuation failed",
     "pending until the timeout",
     "pending with a live question",
+    "pending with a live approval",
   ] as const)(
     "a task wait does not end on a pause with an automatic continuation pending: %s",
     (wake) =>
@@ -544,15 +545,19 @@ describe("OrchestratorMcpService provider resolution", () => {
         let phase: "pending" | "active" | "completed" | "failed" = "pending";
         const childRunId = RunId.make("run:mcp-auto-child");
         const continuationId = RunId.make("run:mcp-auto-continuation");
+        const approvalRunId = RunId.make("run:mcp-auto-approval");
         const childRootId = NodeId.make("node:mcp-auto-child-root");
-        const pause = {
+        const approvalRootId = NodeId.make("node:mcp-auto-approval-root");
+        const liveApproval = wake === "pending with a live approval";
+        // A resumed task keeps the pause with one continuation spent.
+        const pause = () => ({
           sourceRunId: childRunId,
           reason: "turn_limit" as const,
           partialSummary: "Partial report",
           requiredNativeSessionId: "native:auto",
           canContinueInSession: true,
           remainingContinuations: phase === "pending" || phase === "failed" ? 3 : 2,
-        };
+        });
         const task = (): SubagentInput => ({
           id: taskId,
           threadId: parentThreadId,
@@ -573,14 +578,31 @@ describe("OrchestratorMcpService provider resolution", () => {
             ? {
                 workState: "paused" as const,
                 completedAt: null,
-                pause,
+                pause: pause(),
                 remainingAutoContinuations: 1,
                 autoResumePending: phase === "pending",
               }
             : phase === "active"
-              ? { pause, remainingAutoContinuations: 0, autoResumePending: false }
+              ? { pause: pause(), remainingAutoContinuations: 0, autoResumePending: false }
               : {}),
           result: phase === "completed" ? "done" : null,
+        });
+        const rootTurn = (nodeId: NodeId, runId: RunId) => ({
+          id: nodeId,
+          threadId: childThreadId,
+          runId,
+          rootNodeId: nodeId,
+          parentNodeId: null,
+          kind: "root_turn" as const,
+          status: "running" as const,
+          countsForRun: true,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: null,
+          completedAt: null,
         });
         const child = () =>
           makeThreadProjection({
@@ -606,25 +628,24 @@ describe("OrchestratorMcpService provider resolution", () => {
                     },
                   ]
                 : []),
+              // A live approval belongs to a run of the task that has not ended.
+              ...(liveApproval
+                ? [
+                    {
+                      id: approvalRunId,
+                      ordinal: 2,
+                      rootNodeId: approvalRootId,
+                      status: "running" as const,
+                      delegatedTaskId: taskId,
+                      startedAt: DateTime.makeUnsafe(2),
+                      completedAt: null,
+                    },
+                  ]
+                : []),
             ],
             nodes: [
-              {
-                id: childRootId,
-                threadId: childThreadId,
-                runId: childRunId,
-                rootNodeId: childRootId,
-                parentNodeId: null,
-                kind: "root_turn",
-                status: "running",
-                countsForRun: true,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                runtimeRequestId: null,
-                checkpointScopeId: null,
-                startedAt: null,
-                completedAt: null,
-              },
+              rootTurn(childRootId, childRunId),
+              ...(liveApproval ? [rootTurn(approvalRootId, approvalRunId)] : []),
             ],
             turnItems: [
               turnItemFixture({
@@ -647,12 +668,12 @@ describe("OrchestratorMcpService provider resolution", () => {
               }),
             ],
             runtimeRequests:
-              wake === "pending with a live question"
+              wake === "pending with a live question" || liveApproval
                 ? [
                     {
                       id: RuntimeRequestId.make("request:mcp-auto-answer"),
-                      nodeId: childRootId,
-                      kind: "user_input",
+                      nodeId: liveApproval ? approvalRootId : childRootId,
+                      kind: liveApproval ? "command" : "user_input",
                       status: "pending",
                       providerTurnId: null,
                       nativeRequestRef: null,
@@ -748,6 +769,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               yield* TestClock.adjust(Duration.millis(45_000));
               break;
             case "pending with a live question":
+            case "pending with a live approval":
               break;
           }
           const result = yield* Fiber.join(waiting);
@@ -777,6 +799,19 @@ describe("OrchestratorMcpService provider resolution", () => {
               assert.isUndefined(result.next);
               assert.deepEqual(upgrades, [undefined]);
               break;
+            case "pending with a live approval":
+              // A live approval still ends the wait on a pause that is about to continue.
+              assert.deepEqual(result.pendingApproval, {
+                requestId: "request:mcp-auto-answer",
+                kind: "command",
+                runId: approvalRunId,
+              });
+              assert.equal(result.status, "paused");
+              assert.isFalse(result.waitTimedOut);
+              assert.isFalse(result.hasPendingQuestion);
+              assert.isUndefined(result.next);
+              assert.deepEqual(upgrades, [undefined]);
+              break;
           }
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }),
@@ -791,6 +826,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           readonly fingerprint?: string;
           readonly maxAutoContinuations?: number;
           readonly manifest?: {
+            readonly rosterId?: string;
             readonly seats: ReadonlyArray<{ readonly maxAutoContinuations?: number }>;
           };
         };
@@ -837,7 +873,17 @@ describe("OrchestratorMcpService provider resolution", () => {
                 ),
               ),
           }),
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest({
+            teamRosters: [
+              {
+                id: "budget-roster",
+                name: "Budget Roster",
+                keywords: ["budget"],
+                // One seat expanding to two shows the default reaching every expanded seat.
+                seats: [{ id: "single" }, { id: "pair", count: 2 }],
+              },
+            ],
+          }),
           providerRegistryLayer([
             providerSnapshot({
               instanceId: codexInstanceId,
@@ -874,6 +920,15 @@ describe("OrchestratorMcpService provider resolution", () => {
           yield* wave("wave-budget-one", 1);
           // The same input sent again dispatches the same manifest under the same fingerprint.
           yield* wave("wave-budget-omitted");
+          const roster = (clientRequestId: string, budget?: number) =>
+            service.delegateWave(scope, {
+              clientRequestId,
+              roster: "budget-roster",
+              brief: "Review the change.",
+              ...(budget === undefined ? {} : { maxAutoContinuations: budget }),
+            });
+          yield* roster("roster-budget-omitted");
+          yield* roster("roster-budget-zero", 0);
           const commands = yield* Ref.get(dispatched);
           assert.deepEqual(
             commands
@@ -882,7 +937,10 @@ describe("OrchestratorMcpService provider resolution", () => {
             [1, 0, 2],
           );
           const waves = commands.filter(
-            (command) => command.type === "wave.request" && command.manifest !== undefined,
+            (command) =>
+              command.type === "wave.request" &&
+              command.manifest !== undefined &&
+              command.manifest.rosterId === undefined,
           );
           const fingerprints = waves.map((command) => command.fingerprint);
           assert.deepEqual(
@@ -895,6 +953,16 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.notEqual(fingerprints[0], fingerprints[1]);
           // The default is applied after the fingerprint, so an omitted budget still hashes as omitted.
           assert.notEqual(fingerprints[0], fingerprints[2]);
+          // Every expanded roster seat takes the default, and an explicit 0 reaches each.
+          assert.deepEqual(
+            commands
+              .filter((command) => command.manifest?.rosterId === "budget-roster")
+              .map((command) => command.manifest?.seats.map((seat) => seat.maxAutoContinuations)),
+            [
+              [1, 1, 1],
+              [0, 0, 0],
+            ],
+          );
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }),
   );

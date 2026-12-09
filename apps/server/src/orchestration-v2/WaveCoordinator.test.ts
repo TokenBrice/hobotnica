@@ -1545,9 +1545,10 @@ it.effect(
       const primary = MessageId.make(
         `message:delegated-task-pause:${encodeURIComponent(task.id)}:${encodeURIComponent(source.id)}`,
       );
+      // v0.3.4 dispatched the notice as a system message under the primary id.
       yield* orchestrator.dispatch(
         commands.messageDispatch({
-          commandId: CommandId.make("command:reoffer:primary"),
+          commandId: CommandId.make(`command:system:${primary}`),
           messageId: primary,
           threadId: parent.threadId,
           text: "A delegated task paused.",
@@ -2518,6 +2519,149 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         });
         const update = Option.getOrThrow(yield* Fiber.join(lateLedger));
         assert.deepInclude(update.waveRunLedgers[waveId], { outputTokens: 42, pausedCount: 0 });
+      }),
+  );
+
+  it.effect.each(["runtime", "interaction"] as const)(
+    "rechecks %s authority for auto and manual continuation, then stops on repeated output after recovery",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* seed(`turn-cap-${mode}`);
+        const waveCommand = request(parent, "auto", "all_settled", 1);
+        const { wave } = yield* orchestrator.dispatch({
+          ...waveCommand,
+          manifest: {
+            ...waveCommand.manifest,
+            seats: waveCommand.manifest.seats.map((seat) => ({ ...seat, maxAutoContinuations: 2 })),
+          },
+        });
+        const child = childId(yield* launch(parent.threadId, wave!.waveId, 0));
+        const narrowed =
+          mode === "runtime"
+            ? ({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" } as const)
+            : ({ type: "thread.interaction-mode.set", interactionMode: "plan" } as const);
+        const elevated =
+          mode === "runtime"
+            ? ({ type: "thread.runtime-mode.set", runtimeMode: "full-access" } as const)
+            : ({ type: "thread.interaction-mode.set", interactionMode: "default" } as const);
+        yield* orchestrator.dispatch({
+          ...narrowed,
+          commandId: CommandId.make(`command:turn-cap-${mode}:parent-mode`),
+          threadId: parent.threadId,
+        });
+        const first = yield* capRun(child, "Same partial report");
+        const getTask = orchestrator
+          .getThreadRecords(parent.threadId, ["subagents"])
+          .pipe(Effect.map(({ subagents }) => subagents[0]!));
+        const getPauses = orchestrator
+          .getThreadRecords(parent.threadId, ["messages"])
+          .pipe(
+            Effect.map(({ messages }) =>
+              messages.filter((message) => message.id.startsWith("message:delegated-task-pause:")),
+            ),
+          );
+        const getRuns = orchestrator
+          .getThreadRecords(child, ["runs"])
+          .pipe(Effect.map(({ runs }) => runs));
+        const task = yield* getTask;
+        const resume = (key: string) =>
+          orchestrator.dispatch({
+            type: "thread.delegatedTask.resume",
+            commandId: CommandId.make(`command:turn-cap-${mode}:${key}`),
+            threadId: parent.threadId,
+            taskId: task.id,
+            expectedSourceRunId: first.id,
+          });
+        assert.equal(task.workState, "paused");
+        assert.equal(task.remainingAutoContinuations, 2);
+        // The narrowed parent refused the automatic attempt, and that one refusal is recorded.
+        assert.equal(task.autoResumePending, false);
+        assert.equal(task.pause?.sourceRunId, first.id);
+        assert.equal(task.pause?.turnLimit, 9);
+        assert.equal(task.pause?.turnCount, 9);
+        assert.lengthOf(yield* getRuns, 1);
+        assert.lengthOf(yield* getPauses, 1);
+        yield* orchestrator.recoverDelegatedTask(child);
+        assert.isFalse((yield* getTask).autoResumePending);
+        assert.lengthOf(yield* getPauses, 1);
+        // Restoring the modes does not revive the recorded refusal.
+        yield* orchestrator.dispatch({
+          ...elevated,
+          commandId: CommandId.make(`command:turn-cap-${mode}:parent-restored`),
+          threadId: parent.threadId,
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.lengthOf(yield* getRuns, 1);
+        assert.isFalse((yield* getTask).autoResumePending);
+        assert.lengthOf(yield* getPauses, 1);
+        // A manual resume still rechecks the parent's limit.
+        yield* orchestrator.dispatch({
+          ...narrowed,
+          commandId: CommandId.make(`command:turn-cap-${mode}:parent-narrowed-again`),
+          threadId: parent.threadId,
+        });
+        yield* orchestrator.dispatch({
+          ...narrowed,
+          threadId: child,
+          commandId: CommandId.make(`command:turn-cap-${mode}:child-narrow-before-elevation`),
+        });
+        yield* orchestrator.dispatch({
+          ...elevated,
+          threadId: child,
+          commandId: CommandId.make(`command:turn-cap-${mode}:child-elevated-while-paused`),
+        });
+        const rejected = yield* resume("manual").pipe(Effect.flip);
+        assert.equal(rejected._tag, "OrchestratorThreadAboveModeLimitError");
+        assert.lengthOf(yield* getRuns, 1);
+        yield* orchestrator.dispatch({
+          ...narrowed,
+          commandId: CommandId.make(`command:turn-cap-${mode}:child-mode`),
+          threadId: child,
+        });
+        yield* resume("manual-allowed");
+        const resumed = yield* getRuns;
+        assert.lengthOf(resumed, 2);
+        // A manual resume without a prompt keeps the earlier text.
+        const { messages } = yield* orchestrator.getThreadRecords(child, ["messages"], {
+          messageRoles: ["user"],
+          messageRunIds: [resumed[1]!.id],
+        });
+        assert.equal(messages[0]?.text, "Continue the delegated task from where you stopped.");
+        const second = yield* capRun(child, "Same partial report", {
+          toolStatus: mode === "runtime" ? "failed" : "cancelled",
+          evidence: { turnLimit: 9 },
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        const stopped = yield* getTask;
+        assert.equal(stopped.workState, "paused");
+        // Repeated output with an unfinished tool made no progress, so the budget left stays.
+        assert.equal(stopped.remainingAutoContinuations, 2);
+        assert.equal(stopped.pause?.sourceRunId, second.id);
+        assert.equal(stopped.pause?.turnLimit, 9);
+        assert.isUndefined(stopped.pause?.turnCount);
+        assert.isFalse(stopped.autoResumePending);
+        assert.lengthOf(yield* getRuns, 2);
+        assert.lengthOf(yield* getPauses, 2);
+        yield* orchestrator.dispatch({
+          type: "subagent.stop",
+          commandId: CommandId.make(`command:turn-cap-${mode}:cancel`),
+          threadId: parent.threadId,
+          runId: parent.runId,
+          subagentId: task.id,
+        });
+        assert.equal((yield* getTask).status, "cancelled");
+        assert.equal(
+          (yield* orchestrator.getThreadSnapshot(parent.threadId)).projection.waveRunLedgers?.[
+            wave!.waveId
+          ]?.pausedCount,
+          0,
+        );
+        const sink = yield* EventSink.EventSinkV2;
+        assert.equal(
+          (yield* sink.waves!.find(parent.threadId, { waveId: wave!.waveId }))?.status,
+          "settled",
+        );
       }),
   );
 
