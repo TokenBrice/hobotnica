@@ -135,14 +135,20 @@ const TaskCancelTool = Tool.make("task_cancel", {
 
 const BackgroundWaitTool = Tool.make("hobotnica_background_wait", {
   description:
-    "Keep thread Working by started task ID. Skip persistent servers/watchers. `waiting=false` clears without stopping tasks.",
+    "Keep thread Working by started background command or Monitor task IDs until they finish. Returns at once; call before ending your turn. `matched`: registered; this thread wakes when they finish. `unmatched`: not running as background work here (already finished: read its output now). With `waiting` unset or true, the call fails when no ID matches. Skip persistent servers/watchers. `waiting=false` clears without stopping tasks.",
   parameters: Schema.Struct({
-    taskIds: Schema.Array(TrimmedNonEmptyString).check(
-      Schema.isMinLength(1),
-      Schema.isMaxLength(20),
+    taskId: Schema.optionalKey(TrimmedNonEmptyString),
+    taskIds: Schema.optionalKey(
+      Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
     ),
     waiting: Schema.optional(Schema.Boolean),
-  }),
+  }).check(
+    Schema.makeFilter(
+      ({ taskId, taskIds }) =>
+        (taskId === undefined) !== (taskIds === undefined) ||
+        "Pass exactly one of taskId or taskIds.",
+    ),
+  ),
   success: Schema.Struct({
     matched: Schema.Array(Schema.String),
     unmatched: Schema.Array(Schema.String),

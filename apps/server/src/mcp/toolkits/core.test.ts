@@ -1122,6 +1122,102 @@ it.effect(
     ),
 );
 
+it.effect("hobotnica_background_wait accepts a singular taskId", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server
+      .callTool({ name: "hobotnica_background_wait", arguments: { taskId: "checks" } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...scope,
+          capabilities: new Set<McpInvocationContext.McpCapability>([
+            "orchestration",
+            "background-wait",
+          ]),
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
+  }).pipe(
+    Effect.provide(
+      layerOrchestratorToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) =>
+              Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null })),
+            awaitBackgroundTasks: ({ taskIds }) =>
+              Effect.succeed({ matched: taskIds, unmatched: [] }),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+      ),
+    ),
+  ),
+);
+
+it.effect("hobotnica_background_wait refuses both or neither selector", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const capabilities = new Set<McpInvocationContext.McpCapability>([
+      "orchestration",
+      "background-wait",
+    ]);
+    const neither = yield* server
+      .callTool({ name: "hobotnica_background_wait", arguments: {} })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...scope,
+          capabilities,
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+        Effect.flip,
+      );
+    expect(neither).toMatchObject({ _tag: "InvalidParams" });
+    expect(neither.message).toContain("Pass exactly one of taskId or taskIds.");
+    const both = yield* server
+      .callTool({
+        name: "hobotnica_background_wait",
+        arguments: { taskId: "a", taskIds: ["b"] },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...scope,
+          capabilities,
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+        Effect.flip,
+      );
+    expect(both).toMatchObject({ _tag: "InvalidParams" });
+    expect(both.message).toContain("Pass exactly one of taskId or taskIds.");
+  }).pipe(
+    Effect.provide(
+      layerOrchestratorToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) =>
+              Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null })),
+            awaitBackgroundTasks: ({ taskIds }) =>
+              Effect.succeed({ matched: taskIds, unmatched: [] }),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+      ),
+    ),
+  ),
+);
+
 it.effect("reads subagent activity items via hobotnica_thread_read", () => {
   const threadId = ThreadId.make("workflow-parent");
   const shell = McpToolAccessTestkit.liveThreadShell(threadId);

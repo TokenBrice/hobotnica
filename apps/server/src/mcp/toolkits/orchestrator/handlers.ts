@@ -49,7 +49,7 @@ const handlers = {
       return yield* threads
         .awaitBackgroundTasks({
           threadId: caller.thread.threadId,
-          taskIds: input.taskIds,
+          taskIds: input.taskIds ?? (input.taskId === undefined ? [] : [input.taskId]),
           awaited: input.waiting ?? true,
         })
         .pipe(
