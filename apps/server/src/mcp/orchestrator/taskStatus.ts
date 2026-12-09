@@ -9,6 +9,7 @@ import {
   type OrchestratorMcpTaskStatusResult,
   type OrchestratorMcpWaveStatusResult,
   type OrchestratorMcpTaskCancelResult,
+  type OrchestratorMcpTaskBatchStatusResult,
   type ThreadId,
 } from "@hobotnica/contracts";
 import * as Duration from "effect/Duration";
@@ -42,6 +43,8 @@ import {
   WAVE_SEAT_NEXT_TRUNCATED,
   type WaveStatusMember,
   callToolResultBytes,
+  compactTaskResult,
+  compactWaveMemberWithin,
   decodeWaveCursor,
   encodeWaveCursor,
   toolResultBytes,
@@ -146,20 +149,21 @@ export const makeTaskStatus = (
     };
   });
 
+  /** The full record; a compact row skips the telemetry overlay and is built by the caller. */
   const inspectTask = Effect.fn("OrchestratorMcpService.inspectTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
     own: ReadonlyArray<OrchestrationV2Subagent>,
     acknowledge: boolean,
+    detail: boolean,
   ) {
     const owner = scope.thread.threadId;
     const ownTask = own.find((task) => task.id === taskId && isTaskOn(task, owner));
-    if (ownTask !== undefined) {
-      const prepared = yield* prepareTaskResult(scope, ownTask);
-      if (acknowledge) yield* prepared.acknowledge();
-      return yield* withTelemetry(taskResponse(prepared, true), owner);
-    }
-    return yield* taskNotFound(scope, taskId);
+    if (ownTask === undefined) return yield* taskNotFound(scope, taskId);
+    const prepared = yield* prepareTaskResult(scope, ownTask);
+    if (acknowledge) yield* prepared.acknowledge();
+    const response = taskResponse(prepared, true);
+    return detail ? yield* withTelemetry(response, owner) : response;
   });
 
   const inspectWave = Effect.fn("OrchestratorMcpService.inspectWave")(function* (
@@ -167,6 +171,7 @@ export const makeTaskStatus = (
     selector: string,
     cursor: string | undefined,
     seatIndex: number | undefined,
+    detail: boolean,
   ) {
     const recorded = yield* findWave(scope.thread.threadId, selector);
     if (recorded === undefined) return yield* waveNotFound(selector);
@@ -280,18 +285,22 @@ export const makeTaskStatus = (
                 task.childThreadId === member.thread_id,
             );
       const budget = THREAD_READ_RESULT_MAX_BYTES - used - 2;
-      const entry = waveMemberWithin(
+      const record =
+        task === undefined
+          ? null
+          : (yield* prepareTaskResult(scope, task, false, wave.status)).result;
+      const row =
+        record === null
+          ? null
+          : detail
+            ? yield* withTelemetry(record, wave.thread_id)
+            : compactTaskResult(record);
+      const entry = (detail ? waveMemberWithin : compactWaveMemberWithin)(
         {
           seatIndex: member.seat_index,
           label: member.label,
           status: member.status,
-          task:
-            task === undefined
-              ? null
-              : yield* withTelemetry(
-                  (yield* prepareTaskResult(scope, task, false, wave.status)).result,
-                  wave.thread_id,
-                ),
+          task: row,
         },
         // Later members join only whole; one that needs cutting starts the next page.
         entries.length === 0 ? budget : Number.POSITIVE_INFINITY,
@@ -325,9 +334,12 @@ export const makeTaskStatus = (
     scope: McpThreadInvocationScope,
     taskIds: ReadonlyArray<NodeId>,
     acknowledge: boolean,
+    detail: boolean,
   ) {
     const tasks = yield* loadTasks(scope.thread.threadId, taskIds);
-    return yield* Effect.forEach(taskIds, (id) => inspectTask(scope, id, tasks, acknowledge));
+    return yield* Effect.forEach(taskIds, (id) =>
+      inspectTask(scope, id, tasks, acknowledge, detail),
+    );
   });
 
   function taskStatus(
@@ -369,12 +381,19 @@ export const makeTaskStatus = (
         "Pass exactly one of taskId, taskIds (1 to 20), or waveId, optionally with seatIndex.",
       );
     }
+    const detail = input.detail ?? false;
     if (input.waveId !== undefined)
-      return yield* inspectWave(scope, input.waveId, input.cursor, input.seatIndex);
+      return yield* inspectWave(scope, input.waveId, input.cursor, input.seatIndex, detail);
     if (input.taskIds !== undefined) {
-      return { tasks: yield* inspectTasks(scope, input.taskIds, false) };
+      const responses = yield* inspectTasks(scope, input.taskIds, false, detail);
+      // One envelope `next` replaces the per-row note a compact row cannot carry.
+      const next = responses.find((response) => response.next !== undefined)?.next;
+      return {
+        ...(detail || next === undefined ? {} : { next }),
+        tasks: detail ? responses : responses.map(compactTaskResult),
+      } satisfies OrchestratorMcpTaskBatchStatusResult;
     }
-    return (yield* inspectTasks(scope, [input.taskId!], true))[0]!;
+    return (yield* inspectTasks(scope, [input.taskId!], true, true))[0]!;
   });
 
   /**

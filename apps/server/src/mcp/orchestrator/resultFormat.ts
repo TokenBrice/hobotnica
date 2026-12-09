@@ -1,10 +1,14 @@
 import { conversationToolContent } from "@hobotnica/shared/toolOutput";
 import {
   idleCompactionOf,
+  type DelegatedStructuredResult,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
+  type OrchestratorMcpCompactTaskResult,
+  type OrchestratorMcpDelegateTaskResult,
+  type OrchestratorMcpStructuredResultHandle,
   type OrchestratorMcpWaveStatusResult,
   type OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadListItem,
@@ -12,6 +16,7 @@ import {
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadTimelineItem,
   type ThreadId,
+  isTerminalDelegatedTaskStatus,
   latestProviderTurnForAttempt,
 } from "@hobotnica/contracts";
 import { backgroundWorkHoldsCompletion } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
@@ -437,6 +442,8 @@ export function timelineItemsWithinBudget(
 // Each page reads at most this many members, plus the first member of the next page.
 export const WAVE_PAGE_MAX_MEMBERS = 8;
 const WAVE_EXCERPT_BYTES = 1_500;
+// A compact row's summary. An accepted structured value above the excerpt size becomes a handle.
+const COMPACT_SUMMARY_BYTES = 600;
 const WAVE_LABEL_BYTES = 96;
 // A shorter excerpt than this drops the member's other detail before cutting the summary further.
 const WAVE_MIN_EXCERPT_BYTES = 256;
@@ -444,11 +451,11 @@ const WAVE_EXCERPT_MARKER = "...";
 export const WAVE_PAGE_NEXT_PAGE =
   "More members remain: call task_status({ waveId, cursor: nextCursor }).";
 export const WAVE_PAGE_NEXT_TRUNCATED =
-  "Members with summaryTruncated show excerpts and may omit detail such as structuredResult; read one in full with task_status({ taskId }).";
+  "Members with summaryTruncated show excerpts and may omit detail such as structuredResult; read one in full with task_status({ taskId }) or task_status({ waveId, seatIndex }).";
 export const WAVE_SEAT_NEXT_TRUNCATED =
   "This seat's task is over the 30,000-byte read cap and shows an excerpt; read it in full with task_status({ taskId }).";
 export const wavePageUnlisted = (seatIndex: number) =>
-  `Seat ${seatIndex} has a task ID too long for any page, so its task is not listed.`;
+  `seatIndex ${seatIndex} has a task ID too long for any page, so its task is not listed.`;
 
 export type WaveStatusMember = OrchestratorMcpWaveStatusResult["members"][number];
 
@@ -506,15 +513,15 @@ function longestSummaryWithin(
 }
 
 /**
- * The member cut to excerpts, then shrunk until it adds at most `maxBytes` to the tool result:
- * first the repeated terminal summary, then the summary, then optional detail. It always keeps
- * the task handle task_status({ taskId }) reads.
+ * A full (`detail: true`) member cut to excerpts, then shrunk until it adds at most `maxBytes` to
+ * the tool result: first the repeated terminal summary, then the summary, then optional detail.
+ * It always keeps the task handle task_status({ taskId }) reads.
  */
 export function waveMemberWithin(entry: WaveStatusMember, maxBytes: number): WaveStatusMember {
   const label = entry.label === null ? null : truncateUtf8Head(entry.label, WAVE_LABEL_BYTES, "…");
   const member = { ...entry, label };
   const { task } = member;
-  if (task === null || !("childThreadId" in task)) return member;
+  if (task === null || !("childNodeId" in task)) return member;
   const summary = waveExcerpt(task.summary);
   const latestTerminalSummary = waveExcerpt(task.latestTerminalSummary);
   const partialSummary = task.pause === undefined ? null : waveExcerpt(task.pause.partialSummary);
@@ -560,6 +567,15 @@ export function waveMemberWithin(entry: WaveStatusMember, maxBytes: number): Wav
   const { link: _link, remoteChild: _remoteChild, ...minimal } = bare(null).task;
   const smallest = { ...member, task: minimal };
   if (toolResultBytes(smallest) <= maxBytes) return smallest;
+  return waveHandleTail(member, task, maxBytes);
+}
+
+/** The member reduced to its task handle, then without its label, then without its task. */
+function waveHandleTail(
+  member: WaveStatusMember,
+  task: Pick<OrchestratorMcpDelegateTaskResult, "taskId" | "status">,
+  maxBytes: number,
+): WaveStatusMember {
   const handle = {
     ...member,
     task: { taskId: task.taskId, status: task.status, summaryTruncated: true as const },
@@ -567,6 +583,114 @@ export function waveMemberWithin(entry: WaveStatusMember, maxBytes: number): Wav
   if (toolResultBytes(handle) <= maxBytes) return handle;
   const unlabeled = { ...handle, label: null };
   return toolResultBytes(unlabeled) <= maxBytes ? unlabeled : { ...unlabeled, task: null };
+}
+
+/** The full record's allowlisted keys, for a batch or wave row the agent may only skim. */
+export function compactTaskResult(
+  result: OrchestratorMcpDelegateTaskResult,
+): OrchestratorMcpCompactTaskResult {
+  const summary =
+    result.summary === null
+      ? null
+      : truncateUtf8Head(result.summary, COMPACT_SUMMARY_BYTES, WAVE_EXCERPT_MARKER);
+  const { structuredResult, pause } = result;
+  const accepted =
+    structuredResult !== undefined && structuredResult.status === "accepted"
+      ? structuredResult
+      : undefined;
+  const inline = accepted !== undefined && jsonBytes(accepted) <= WAVE_EXCERPT_BYTES;
+  const truncated =
+    summary !== result.summary ||
+    (accepted !== undefined && !inline) ||
+    (pause?.partialSummary ?? null) !== null ||
+    result.summaryTruncated === true;
+  return {
+    taskId: result.taskId,
+    childThreadId: result.childThreadId,
+    ...(result.remoteChild === undefined ? {} : { remoteChild: result.remoteChild }),
+    ...(result.link === undefined ? {} : { link: result.link }),
+    status: result.status,
+    workState: result.workState,
+    ...(result.cancellationReason === undefined
+      ? {}
+      : { cancellationReason: result.cancellationReason }),
+    ...(isTerminalDelegatedTaskStatus(result.status) || result.latestTerminalStatus === null
+      ? {}
+      : { latestTerminalStatus: result.latestTerminalStatus }),
+    summary,
+    ...(truncated ? { summaryTruncated: true } : {}),
+    ...(structuredResult === undefined || structuredResult.status === "not_requested"
+      ? {}
+      : {
+          structuredResult:
+            accepted === undefined || inline ? structuredResult : acceptedHandle(accepted),
+        }),
+    ...(pause === undefined
+      ? {}
+      : {
+          pause: {
+            sourceRunId: pause.sourceRunId,
+            reason: pause.reason,
+            canContinueInSession: pause.canContinueInSession,
+            remainingContinuations: pause.remainingContinuations,
+          },
+        }),
+    ...(result.hasPendingQuestion ? { hasPendingQuestion: true as const } : {}),
+    ...(result.pendingApproval === null ? {} : { pendingApproval: result.pendingApproval }),
+    ...(result.workspace === undefined ? {} : { workspace: compactWorkspace(result.workspace) }),
+    ...(result.failure === undefined ? {} : { failure: result.failure }),
+    ...(result.usageLimit === undefined ? {} : { usageLimit: result.usageLimit }),
+  };
+}
+
+function compactWorkspace(
+  workspace: NonNullable<OrchestratorMcpDelegateTaskResult["workspace"]>,
+): NonNullable<OrchestratorMcpCompactTaskResult["workspace"]> {
+  if (workspace.status === "unavailable") return workspace;
+  return {
+    status: workspace.status,
+    branch: workspace.branch,
+    worktreePath: workspace.worktreePath,
+    headCommitSha: workspace.headCommitSha,
+    commitCount: workspace.commitCount,
+    dirtyFileCount: workspace.dirtyFileCount,
+  };
+}
+
+/** The compact handle of an accepted structured value a row does not inline. */
+function acceptedHandle(
+  result: Extract<DelegatedStructuredResult, { status: "accepted" }>,
+): OrchestratorMcpStructuredResultHandle {
+  return { status: "accepted", sourceRunId: result.sourceRunId, valueOmitted: true };
+}
+
+/**
+ * A compact row shrunk until it adds at most `maxBytes` to the tool result: the row, then
+ * `summary: null` with an inline accepted value replaced by its handle, then the task handle.
+ */
+export function compactWaveMemberWithin(
+  entry: WaveStatusMember,
+  maxBytes: number,
+): WaveStatusMember {
+  const label = entry.label === null ? null : truncateUtf8Head(entry.label, WAVE_LABEL_BYTES, "…");
+  const member = { ...entry, label };
+  const { task } = member;
+  if (task === null || !("childThreadId" in task) || "childNodeId" in task) return member;
+  const row = label === entry.label ? task : { ...task, summaryTruncated: true as const };
+  if (toolResultBytes({ ...member, task: row }) <= maxBytes) return { ...member, task: row };
+  const { structuredResult } = row;
+  const reduced: OrchestratorMcpCompactTaskResult = {
+    ...row,
+    ...(structuredResult !== undefined && "value" in structuredResult
+      ? { structuredResult: acceptedHandle(structuredResult) }
+      : {}),
+    summary: null,
+    summaryTruncated: true,
+  };
+  if (toolResultBytes({ ...member, task: reduced }) <= maxBytes) {
+    return { ...member, task: reduced };
+  }
+  return waveHandleTail(member, task, maxBytes);
 }
 
 export const waveCounts = (statuses: ReadonlyArray<WaveStatusMember["status"]>) => {

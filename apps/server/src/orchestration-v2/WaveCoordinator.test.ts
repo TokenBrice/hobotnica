@@ -337,13 +337,25 @@ const finish = Effect.fn("WaveTest.finish")(function* (
   yield* orchestrator.recoverDelegatedTask(threadId, { completedRunId: run.id });
 });
 
-/** A wave page member's full task result, or undefined for a compact handle or no task. */
+/** A wave page member's full (`detail: true`) task result, or undefined for a compact row, handle or no task. */
 const fullTask = (member: OrchestratorMcpWaveStatusResult["members"][number] | undefined) =>
-  member?.task !== null && member?.task !== undefined && "childThreadId" in member.task
+  member?.task !== null && member?.task !== undefined && "childNodeId" in member.task
     ? member.task
     : undefined;
 
-/** Every member of the wave, read page by page, checking each whole tool result stays bounded. */
+// The byte cap A7 fixes for a compact row's summary.
+const COMPACT_SUMMARY_BYTES = 600;
+
+/** A wave page member's compact task row, or undefined for a full record, handle or no task. */
+const compactTask = (member: OrchestratorMcpWaveStatusResult["members"][number] | undefined) =>
+  member?.task !== null &&
+  member?.task !== undefined &&
+  "childThreadId" in member.task &&
+  !("childNodeId" in member.task)
+    ? member.task
+    : undefined;
+
+/** Every member of the wave, read page by page in full, checking each whole tool result stays bounded. */
 const pageWave = Effect.fn("WaveTest.pageWave")(function* (
   mcp: OrchestratorMcpService.OrchestratorMcpService["Service"],
   scope: McpInvocationScope,
@@ -354,6 +366,7 @@ const pageWave = Effect.fn("WaveTest.pageWave")(function* (
   do {
     const page = yield* mcp.taskStatus(scope, {
       waveId,
+      detail: true,
       ...(cursor === undefined ? {} : { cursor }),
     });
     if (!("members" in page)) throw new Error("Expected a wave page");
@@ -4286,49 +4299,52 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
     }),
   );
 
-  it.effect("reads one seat losslessly when it fits the cap", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const parent = yield* seed("wave-seat-lossless");
-      const command = request(parent, "seat-lossless", "all_settled", 1);
-      const { wave } = yield* orchestrator.dispatch({
-        ...command,
-        manifest: {
-          ...command.manifest,
-          seats: command.manifest.seats.map((seat) => ({
-            ...seat,
-            outputSchema: { type: "object" },
-          })),
-        },
-      });
-      const waveId = wave!.waveId;
-      const child = childId(yield* launch(parent.threadId, waveId, 0));
-      const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
-      yield* orchestrator.dispatch({
-        type: "run.output.submit",
-        commandId: CommandId.make("command:seat-lossless:submit"),
-        threadId: child,
-        runId: runs[0]!.id,
-        value: { findings: "f".repeat(2_000) },
-      });
-      yield* finishWithOutput(child, "s".repeat(4_000));
-      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
-        Effect.provide(makeMcpLayer(orchestrator)),
-      );
-      const scope = mcpScope(parent.threadId);
-      const seat = yield* mcp.taskStatus(scope, { waveId, seatIndex: 0 });
-      if (!("members" in seat)) throw new Error("Expected a wave page");
-      const task = fullTask(seat.members[0]);
-      assert.isDefined(task);
-      const single = yield* mcp.taskStatus(scope, { taskId: task!.taskId });
-      const { next: _, ...withoutNext } = single;
-      assert.deepEqual(task, withoutNext);
-      assert.isUndefined(task?.summaryTruncated);
-      assert.deepInclude(task?.structuredResult, {
-        status: "accepted",
-        value: { findings: "f".repeat(2_000) },
-      });
-    }),
+  it.effect.each([true, false])(
+    "reads one seat losslessly when it fits the cap (detail: %s)",
+    (detail) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* seed(`wave-seat-lossless-${detail}`);
+        const command = request(parent, `seat-lossless-${detail}`, "all_settled", 1);
+        const { wave } = yield* orchestrator.dispatch({
+          ...command,
+          manifest: {
+            ...command.manifest,
+            seats: command.manifest.seats.map((seat) => ({
+              ...seat,
+              outputSchema: { type: "object" },
+            })),
+          },
+        });
+        const waveId = wave!.waveId;
+        const child = childId(yield* launch(parent.threadId, waveId, 0));
+        const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+        yield* orchestrator.dispatch({
+          type: "run.output.submit",
+          commandId: CommandId.make(`command:seat-lossless:${detail}:submit`),
+          threadId: child,
+          runId: runs[0]!.id,
+          value: { findings: "f".repeat(2_000) },
+        });
+        yield* finishWithOutput(child, "s".repeat(4_000));
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(makeMcpLayer(orchestrator)),
+        );
+        const scope = mcpScope(parent.threadId);
+        // A seat read ignores `detail`.
+        const seat = yield* mcp.taskStatus(scope, { waveId, seatIndex: 0, detail });
+        if (!("members" in seat)) throw new Error("Expected a wave page");
+        const task = fullTask(seat.members[0]);
+        assert.isDefined(task);
+        const single = yield* mcp.taskStatus(scope, { taskId: task!.taskId });
+        const { next: _, ...withoutNext } = single;
+        assert.deepEqual(task, withoutNext);
+        assert.isUndefined(task?.summaryTruncated);
+        assert.deepInclude(task?.structuredResult, {
+          status: "accepted",
+          value: { findings: "f".repeat(2_000) },
+        });
+      }),
   );
 
   it.effect("excerpts an over-cap seat read with the seat hint", () =>
@@ -4968,11 +4984,20 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         task.telemetry!.workingSet,
         Array.from({ length: 8 }, (_, index) => `read-${7 - index}.ts`),
       );
-      const status = yield* mcp.taskStatus(scope, { waveId });
+      const detailed = yield* mcp.taskStatus(scope, { waveId, detail: true });
       assert.deepEqual(
-        "members" in status && fullTask(status.members[0])?.telemetry,
+        "members" in detailed && fullTask(detailed.members[0])?.telemetry,
         task.telemetry,
       );
+      // The default page row skips the telemetry overlay.
+      const compact = yield* mcp.taskStatus(scope, { waveId });
+      const row = "members" in compact ? compactTask(compact.members[0]) : undefined;
+      assert.deepEqual(
+        { status: row?.status, workState: row?.workState, summary: row?.summary },
+        { status: task.status, workState: task.workState, summary: task.summary },
+      );
+      assert.notProperty(row ?? {}, "telemetry");
+      assert.notProperty(row ?? {}, "childNodeId");
     }),
   );
 
@@ -5151,25 +5176,54 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
   );
 
   it.effect.each([
-    { seats: 50, outputBytes: 2_000 },
-    { seats: 50, outputBytes: 40_000 },
-    { seats: 100, outputBytes: 2_000 },
-    { seats: 100, outputBytes: 40_000 },
+    { seats: 50, outputBytes: 2_000, detail: true },
+    { seats: 50, outputBytes: 40_000, detail: true },
+    { seats: 100, outputBytes: 2_000, detail: true },
+    { seats: 100, outputBytes: 40_000, detail: true },
+    { seats: 50, outputBytes: 2_000, detail: false },
+    { seats: 50, outputBytes: 40_000, detail: false },
+    { seats: 100, outputBytes: 2_000, detail: false },
+    { seats: 100, outputBytes: 40_000, detail: false },
   ])(
-    "pages a $seats-seat wave with $outputBytes-byte outputs, loading only each page",
-    ({ seats, outputBytes }) =>
+    "pages a $seats-seat wave with $outputBytes-byte outputs (detail: $detail), loading only each page",
+    ({ seats, outputBytes, detail }) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-        const parent = yield* seed(`wave-pages-${seats}-${outputBytes}`);
-        const { wave } = yield* orchestrator.dispatch(
-          request(parent, "pages", "all_settled", seats),
-        );
+        const parent = yield* seed(`wave-pages-${seats}-${outputBytes}-${detail}`);
+        const command = request(parent, `pages-${detail}`, "all_settled", seats);
+        // A compact row replaces an accepted value too large to inline with its handle.
+        const acceptedValue = { findings: "f".repeat(2_000) };
+        const { wave } = yield* orchestrator.dispatch({
+          ...command,
+          ...(detail
+            ? {}
+            : {
+                manifest: {
+                  ...command.manifest,
+                  seats: command.manifest.seats.map((seat, index) =>
+                    index === 0 ? { ...seat, outputSchema: { type: "object" } } : seat,
+                  ),
+                },
+              }),
+        });
         const waveId = wave!.waveId;
         const children: Array<ThreadId> = [];
+        const firstRunId: Array<RunId> = [];
         for (let seatIndex = 0; seatIndex < seats - 1; seatIndex++) {
           const child = childId(yield* launch(parent.threadId, waveId, seatIndex));
           children.push(child);
+          if (!detail && seatIndex === 0) {
+            const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+            firstRunId.push(runs[0]!.id);
+            yield* orchestrator.dispatch({
+              type: "run.output.submit",
+              commandId: CommandId.make(`command:wave-pages-${seats}-${outputBytes}:output`),
+              threadId: child,
+              runId: runs[0]!.id,
+              value: acceptedValue,
+            });
+          }
           yield* finishWithOutput(child, `seat-${seatIndex}:${"r".repeat(outputBytes)}`);
         }
         const last = childId(yield* launch(parent.threadId, waveId, seats - 1));
@@ -5200,6 +5254,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             yield* Ref.set(reads, []);
             const page = yield* mcp.taskStatus(mcpScope(caller), {
               waveId,
+              detail,
               ...(cursor === undefined ? {} : { cursor }),
             });
             assert.isTrue("members" in page);
@@ -5207,6 +5262,12 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             assert.isAtMost(callToolResultBytes(page), 30_000);
             assert.isAtLeast(page.members.length, 1);
             assert.isAtMost(page.members.length, 8);
+            if (!detail) {
+              // A compact row is small enough that only a wave's last page is short.
+              const total = page.counts?.total ?? 0;
+              const lastPageMembers = total - 8 * (Math.ceil(total / 8) - 1);
+              assert.equal(page.members.length, page.nextCursor == null ? lastPageMembers : 8);
+            }
             // A page reads its own members and, at most, the member that starts the next page.
             const read = [
               ...page.members.map(({ seatIndex }) => seatIndex),
@@ -5245,11 +5306,27 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           skipped: 0,
         });
         for (const member of ownedMembers.slice(0, seats - 1)) {
-          const summary = fullTask(member)?.summary ?? "";
+          const summary = (detail ? fullTask(member) : compactTask(member))?.summary ?? "";
           assert.isTrue(summary.startsWith(`seat-${member.seatIndex}:`));
-          assert.isAtMost(Buffer.byteLength(summary, "utf8"), 1_500);
-          assert.isAbove(Buffer.byteLength(summary, "utf8"), 1_400);
+          const summaryBytes = Buffer.byteLength(summary, "utf8");
+          // 600 and 1,500 are byte caps; a cut lands a few bytes under, before "...".
+          assert.isAtMost(summaryBytes, detail ? 1_500 : COMPACT_SUMMARY_BYTES);
+          assert.isAbove(summaryBytes, detail ? 1_400 : COMPACT_SUMMARY_BYTES - 8);
           assert.isTrue(member.task?.summaryTruncated);
+        }
+        if (!detail) {
+          const first = compactTask(ownedMembers[0]);
+          assert.deepEqual(first?.structuredResult, {
+            status: "accepted",
+            sourceRunId: firstRunId[0]!,
+            valueOmitted: true,
+          });
+          for (const member of ownedMembers.slice(1, seats - 1)) {
+            assert.notProperty(compactTask(member) ?? {}, "structuredResult");
+            assert.notProperty(compactTask(member) ?? {}, "telemetry");
+            assert.notProperty(compactTask(member) ?? {}, "childNodeId");
+          }
+          assert.include(owned[0]?.next ?? "", "task_status({ waveId, seatIndex })");
         }
         assert.include(owned[0]?.next, "task_status({ taskId })");
         assert.include(owned[0]?.next, "cursor: nextCursor");
@@ -5293,7 +5370,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
 
         yield* orchestrator.dispatch({
           type: "thread.delete",
-          commandId: CommandId.make(`command:wave-pages-${seats}-${outputBytes}:delete`),
+          commandId: CommandId.make(`command:wave-pages-${seats}-${outputBytes}-${detail}:delete`),
           threadId: children[0]!,
         });
         yield* maintenance.purgeDeletedThread(children[0]!);
@@ -5304,7 +5381,12 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         );
         assert.equal(afterDelete[0]?.counts?.total, seats - 1);
         assert.equal(afterDelete[0]?.counts?.completed, seats - 2);
-        assert.isTrue(fullTask(afterDelete[0]?.members[0])?.summary?.startsWith("seat-1:"));
+        assert.isTrue(
+          (detail
+            ? fullTask(afterDelete[0]?.members[0])
+            : compactTask(afterDelete[0]?.members[0])
+          )?.summary?.startsWith("seat-1:"),
+        );
         // A cursor issued before the deletion still resumes where it pointed.
         const resumed = yield* mcp.taskStatus(mcpScope(parent.threadId), {
           waveId,
@@ -5360,9 +5442,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       });
       const waveId = wave!.waveId;
       const structured = { findings: "f".repeat(12_000) };
+      const runIds: Array<RunId> = [];
       for (let seatIndex = 0; seatIndex < 12; seatIndex++) {
         const child = childId(yield* launch(parent.threadId, waveId, seatIndex));
         const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+        runIds.push(runs[0]!.id);
         yield* orchestrator.dispatch({
           type: "run.output.submit",
           commandId: CommandId.make(`command:wave-page-oversized:${seatIndex}`),
@@ -5400,6 +5484,47 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       assert.isAtMost(Buffer.byteLength(excerpt, "utf8"), 1_500);
       const full = yield* mcp.taskStatus(scope, { taskId: first!.task!.taskId });
       assert.deepInclude(full.structuredResult, { status: "accepted", value: structured });
+
+      // Compact rows: a large accepted value becomes a handle and a small one stays inline.
+      const compactMembers: Array<OrchestratorMcpWaveStatusResult["members"][number]> = [];
+      for (let cursor: string | undefined; ;) {
+        const page = yield* mcp.taskStatus(scope, {
+          waveId,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        if (!("members" in page)) throw new Error("Expected a wave page");
+        assert.isAtMost(callToolResultBytes(page), 30_000);
+        compactMembers.push(...page.members);
+        cursor = page.nextCursor ?? undefined;
+        if (cursor === undefined) break;
+      }
+      const compactRows = compactMembers.map(compactTask);
+      assert.deepEqual(
+        compactRows.map((row) => row?.status),
+        Array(12).fill("completed"),
+      );
+      assert.deepEqual(compactRows[0]?.structuredResult, {
+        status: "accepted",
+        sourceRunId: runIds[0]!,
+        valueOmitted: true,
+      });
+      assert.isTrue(compactRows[0]?.summaryTruncated);
+      assert.deepEqual(compactRows[2]?.structuredResult, {
+        status: "accepted",
+        sourceRunId: runIds[2]!,
+        value: { findings: "none" },
+      });
+      assert.isAtMost(Buffer.byteLength(compactMembers[1]?.label ?? "", "utf8"), 96);
+      assert.isTrue(compactRows[1]?.summaryTruncated);
+      assert.isTrue(compactRows[3]?.summary?.endsWith("🙂..."));
+      assert.isAtMost(
+        Buffer.byteLength(compactRows[3]?.summary ?? "", "utf8"),
+        COMPACT_SUMMARY_BYTES,
+      );
+      for (const row of compactRows) {
+        assert.notProperty(row ?? {}, "telemetry");
+        assert.notProperty(row ?? {}, "latestTerminalSummary");
+      }
     }),
   );
 
@@ -5544,7 +5669,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         ],
       );
       const first = yield* mcp.taskStatus(mcpScope(parent.threadId), { waveId });
-      assert.include("next" in first ? first.next : "", "Seat 0 has a task ID too long");
+      assert.include("next" in first ? first.next : "", "seatIndex 0 has a task ID too long");
     }),
   );
 

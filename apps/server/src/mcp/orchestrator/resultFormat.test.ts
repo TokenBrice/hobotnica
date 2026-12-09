@@ -1,0 +1,378 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  ContextTransferId,
+  EnvironmentId,
+  NodeId,
+  OrchestratorMcpTaskBatchStatusResult,
+  OrchestratorMcpTaskStatusResult,
+  OrchestratorMcpWaveStatusResult,
+  ProviderInstanceId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  type DelegatedStructuredResult,
+  type OrchestratorMcpCompactTaskResult,
+  type OrchestratorMcpDelegateTaskResult,
+} from "@hobotnica/contracts";
+import * as Schema from "effect/Schema";
+import {
+  WAVE_PAGE_NEXT_TRUNCATED,
+  WAVE_SEAT_NEXT_TRUNCATED,
+  compactTaskResult,
+  compactWaveMemberWithin,
+  jsonBytes,
+  toolResultBytes,
+  wavePageUnlisted,
+  type WaveStatusMember,
+} from "./resultFormat.ts";
+
+// The caps A7 fixes; the module keeps its own copies private.
+const COMPACT_SUMMARY_BYTES = 600;
+const runId = RunId.make("run:result-format");
+const taskId = NodeId.make("node:result-format");
+const childThreadId = ThreadId.make("thread:result-format");
+
+type Accepted = Extract<DelegatedStructuredResult, { status: "accepted" }>;
+const accepted = (value: Schema.Json): Accepted => ({
+  status: "accepted",
+  sourceRunId: runId,
+  value,
+});
+const valueHandle = { status: "accepted", sourceRunId: runId, valueOmitted: true } as const;
+
+const fullRecord = (
+  overrides: Partial<OrchestratorMcpDelegateTaskResult> = {},
+): OrchestratorMcpDelegateTaskResult => ({
+  taskId,
+  childThreadId,
+  link: "hobotnica://thread/thread:result-format",
+  childRunId: runId,
+  childNodeId: taskId,
+  status: "completed",
+  workState: "result_available",
+  hasPendingChildRuns: false,
+  latestTerminalRunId: runId,
+  latestTerminalStatus: "completed",
+  latestTerminalSummary: null,
+  latestTerminalResultContextTransferId: null,
+  providerInstanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-5.4",
+  options: [],
+  summary: "Done.",
+  structuredResult: { status: "not_requested", sourceRunId: null },
+  resultContextTransferId: ContextTransferId.make("transfer:result-format"),
+  hasPendingQuestion: false,
+  pendingApproval: null,
+  waitTimedOut: false,
+  ...overrides,
+});
+
+type Pause = NonNullable<OrchestratorMcpDelegateTaskResult["pause"]>;
+const pause = (overrides: Partial<Pause> = {}): Pause => ({
+  sourceRunId: runId,
+  reason: "turn_limit",
+  partialSummary: null,
+  requiredNativeSessionId: null,
+  canContinueInSession: true,
+  remainingContinuations: 2,
+  ...overrides,
+});
+
+const member = (task: WaveStatusMember["task"]): WaveStatusMember => ({
+  seatIndex: 0,
+  label: "Reviewer",
+  status: "completed",
+  task,
+});
+
+type Keys = Record<string, unknown>;
+const encodeBatch = Schema.encodeUnknownSync(OrchestratorMcpTaskBatchStatusResult);
+const encodeStatus = Schema.encodeUnknownSync(OrchestratorMcpTaskStatusResult);
+const encodeWave = Schema.encodeUnknownSync(OrchestratorMcpWaveStatusResult);
+const encodedTasks = (batch: unknown) => (batch as { tasks: Keys[] }).tasks;
+const encodedTask = (page: unknown) =>
+  (page as { members: Array<{ task: Keys }> }).members[0]!.task;
+const wavePage = (entry: WaveStatusMember): OrchestratorMcpWaveStatusResult => ({
+  waveId: "wave:result-format",
+  status: "settled",
+  members: [entry],
+});
+
+describe("compactTaskResult", () => {
+  it("keeps the allowlisted keys and drops the rest of the full record", () => {
+    assert.deepEqual(compactTaskResult(fullRecord({ next: "Completion wakes this thread." })), {
+      taskId,
+      childThreadId,
+      link: "hobotnica://thread/thread:result-format",
+      status: "completed",
+      workState: "result_available",
+      summary: "Done.",
+    });
+  });
+
+  it("cuts a summary to 600 UTF-8 bytes without splitting a character and flags it", () => {
+    const exact = "a".repeat(COMPACT_SUMMARY_BYTES);
+    const kept = compactTaskResult(fullRecord({ summary: exact }));
+    assert.equal(kept.summary, exact);
+    assert.notProperty(kept, "summaryTruncated");
+
+    const cut = compactTaskResult(fullRecord({ summary: "é".repeat(1_000) }));
+    assert.isTrue(cut.summaryTruncated);
+    assert.isAtMost(Buffer.byteLength(cut.summary ?? "", "utf8"), COMPACT_SUMMARY_BYTES);
+    assert.isTrue(cut.summary?.endsWith("..."));
+
+    const emoji = compactTaskResult(fullRecord({ summary: "😀".repeat(300) }));
+    assert.isTrue(emoji.summary?.isWellFormed());
+    assert.isTrue(emoji.summary?.endsWith("..."));
+    assert.isAtMost(Buffer.byteLength(emoji.summary ?? "", "utf8"), COMPACT_SUMMARY_BYTES);
+    assert.isAbove(Buffer.byteLength(emoji.summary ?? "", "utf8"), COMPACT_SUMMARY_BYTES - 4);
+  });
+
+  it("keeps an accepted value inline up to 1,500 bytes, then a handle", () => {
+    const overhead = jsonBytes(accepted(""));
+    const value = (bytes: number) => accepted("v".repeat(bytes - overhead));
+    assert.equal(jsonBytes(value(1_500)), 1_500);
+    const inline = compactTaskResult(fullRecord({ structuredResult: value(1_500) }));
+    assert.deepEqual(inline.structuredResult, value(1_500));
+    assert.notProperty(inline, "summaryTruncated");
+
+    const omitted = compactTaskResult(fullRecord({ structuredResult: value(1_501) }));
+    assert.deepEqual(omitted.structuredResult, valueHandle);
+    assert.isTrue(omitted.summaryTruncated);
+
+    assert.deepEqual(
+      compactTaskResult(fullRecord({ structuredResult: { status: "missing", sourceRunId: null } }))
+        .structuredResult,
+      { status: "missing", sourceRunId: null },
+    );
+    assert.notProperty(compactTaskResult(fullRecord()), "structuredResult");
+  });
+
+  it("keeps a pause's resume handle and flags a dropped partial summary", () => {
+    const resumeHandle = {
+      sourceRunId: runId,
+      reason: "turn_limit",
+      canContinueInSession: true,
+      remainingContinuations: 2,
+    };
+    const truncated = compactTaskResult(
+      fullRecord({
+        status: "paused",
+        workState: "paused",
+        summary: "Partial report",
+        pause: pause({
+          partialSummary: "Partial report",
+          occurrenceRunId: RunId.make("run:occurrence"),
+          requiredNativeSessionId: "native:session",
+        }),
+      }),
+    );
+    assert.deepEqual(truncated.pause, resumeHandle);
+    assert.equal(truncated.summary, "Partial report");
+    assert.isTrue(truncated.summaryTruncated);
+
+    const uncut = compactTaskResult(fullRecord({ pause: pause() }));
+    assert.deepEqual(uncut.pause, resumeHandle);
+    assert.notProperty(uncut, "summaryTruncated");
+  });
+
+  it("shows the latest terminal status only on a task that is not terminal itself", () => {
+    const resumed = compactTaskResult(
+      fullRecord({ status: "running", workState: "working", latestTerminalStatus: "cancelled" }),
+    );
+    assert.equal(resumed.latestTerminalStatus, "cancelled");
+    for (const record of [
+      fullRecord(),
+      fullRecord({ status: "running", latestTerminalStatus: null }),
+    ]) {
+      assert.notProperty(compactTaskResult(record), "latestTerminalStatus");
+    }
+  });
+
+  it("keeps failure, usageLimit, workspace and a pending approval, and only a true question", () => {
+    const pendingApproval = {
+      requestId: RuntimeRequestId.make("request:result-format"),
+      kind: "command",
+      runId,
+    } as const;
+    const rich = compactTaskResult(
+      fullRecord({
+        status: "failed",
+        failure: { class: "usage_limit", code: "1308", retryable: false },
+        usageLimit: { limitedUntil: "2026-12-10T10:00:00.000Z" },
+        workspace: {
+          status: "ready",
+          branch: "main",
+          worktreePath: "/tmp/result-format",
+          baseCommitSha: "a".repeat(40),
+          headCommitSha: "b".repeat(40),
+          commitCount: 1,
+          dirtyFileCount: 0,
+          diffStat: "1 file changed",
+        },
+        cancellationReason: "execution_timeout",
+        remoteChild: {
+          environmentId: EnvironmentId.make("environment:remote"),
+          threadId: ThreadId.make("thread:remote"),
+          label: "Remote child",
+        },
+        pendingApproval,
+        hasPendingQuestion: true,
+      }),
+    );
+    assert.deepEqual(rich.failure, { class: "usage_limit", code: "1308", retryable: false });
+    assert.deepEqual(rich.usageLimit, { limitedUntil: "2026-12-10T10:00:00.000Z" });
+    const compactWorkspace = {
+      status: "ready" as const,
+      branch: "main",
+      worktreePath: "/tmp/result-format",
+      headCommitSha: "b".repeat(40),
+      commitCount: 1,
+      dirtyFileCount: 0,
+    };
+    assert.deepEqual(rich.workspace, compactWorkspace);
+    assert.deepEqual<unknown>(encodeBatch({ tasks: [rich] }).tasks[0]?.workspace, compactWorkspace);
+    assert.deepEqual(
+      compactTaskResult(
+        fullRecord({ workspace: { status: "unavailable", reason: "No worktree." } }),
+      ).workspace,
+      { status: "unavailable", reason: "No worktree." },
+    );
+    assert.equal(rich.cancellationReason, "execution_timeout");
+    assert.deepEqual(rich.remoteChild?.threadId, "thread:remote");
+    assert.deepEqual(rich.pendingApproval, pendingApproval);
+    assert.isTrue(rich.hasPendingQuestion);
+
+    const plain = compactTaskResult(fullRecord());
+    for (const key of [
+      "failure",
+      "usageLimit",
+      "workspace",
+      "pendingApproval",
+      "hasPendingQuestion",
+      "remoteChild",
+    ]) {
+      assert.notProperty(plain, key);
+    }
+  });
+
+  it("flags a record the server already cut and never falls back to a partial summary", () => {
+    assert.isTrue(compactTaskResult(fullRecord({ summaryTruncated: true })).summaryTruncated);
+    assert.isNull(compactTaskResult(fullRecord({ summary: null, pause: pause() })).summary);
+  });
+
+  it("survives encoding through the batch result union", () => {
+    const [encodedFull, encodedCompact] = encodedTasks(
+      encodeBatch({
+        tasks: [
+          fullRecord({ next: "Completion wakes this thread." }),
+          compactTaskResult(
+            fullRecord({ summary: "s".repeat(900), structuredResult: accepted(null) }),
+          ),
+        ],
+      }),
+    );
+    assert.equal(encodedFull!.childRunId, runId);
+    assert.equal(encodedCompact!.childThreadId, childThreadId);
+    assert.notProperty(encodedCompact!, "childRunId");
+    assert.isTrue(encodedCompact!.summaryTruncated === true);
+    assert.deepEqual(encodedCompact!.structuredResult, accepted(null));
+
+    const omitted = encodeBatch({
+      next: "Completion wakes this thread.",
+      tasks: [compactTaskResult(fullRecord({ structuredResult: accepted("v".repeat(2_000)) }))],
+    });
+    assert.equal((omitted as Keys).next, "Completion wakes this thread.");
+    const [handleRow] = encodedTasks(omitted);
+    assert.deepEqual(handleRow!.structuredResult, valueHandle);
+    assert.isTrue(handleRow!.summaryTruncated === true);
+    assert.doesNotThrow(() => encodeStatus(omitted));
+  });
+});
+
+describe("compactWaveMemberWithin", () => {
+  const row = () =>
+    compactTaskResult(
+      fullRecord({
+        status: "paused",
+        workState: "paused",
+        summary: "s".repeat(900),
+        structuredResult: accepted("v".repeat(1_000)),
+        pause: pause({ partialSummary: "Partial report" }),
+      }),
+    );
+  const handle = { taskId, status: "paused" as const, summaryTruncated: true as const };
+
+  it("returns a row that fits as is, and passes full records, handles and empty seats through", () => {
+    const entry = member(row());
+    assert.deepEqual(compactWaveMemberWithin(entry, toolResultBytes(entry)), entry);
+    const full = member(fullRecord());
+    assert.deepEqual(compactWaveMemberWithin(full, 1), full);
+    const pointer = member(handle);
+    assert.deepEqual(compactWaveMemberWithin(pointer, 1), pointer);
+    assert.deepEqual(compactWaveMemberWithin(member(null), 1), member(null));
+  });
+
+  it("step 2 nulls the summary, replaces an inline accepted value and keeps the resume handle", () => {
+    const source = row();
+    const reduced: OrchestratorMcpCompactTaskResult = {
+      ...source,
+      structuredResult: valueHandle,
+      summary: null,
+      summaryTruncated: true,
+    };
+    assert.notDeepEqual(source.structuredResult, reduced.structuredResult);
+    const entry = member(source);
+    const fitted = compactWaveMemberWithin(entry, toolResultBytes({ ...entry, task: reduced }));
+    assert.isAbove(toolResultBytes(entry), toolResultBytes(fitted));
+    assert.deepEqual(fitted.task, reduced);
+    // A truncated compact row must not collapse into the handle member of the union.
+    const task = encodedTask(encodeWave(wavePage(fitted)));
+    assert.equal(task.taskId, taskId);
+    assert.equal(task.childThreadId, childThreadId);
+    assert.equal(task.workState, "paused");
+    assert.deepEqual(task.pause, reduced.pause);
+    assert.isNull(task.summary);
+    assert.isTrue(task.summaryTruncated === true);
+    assert.deepEqual(task.structuredResult, valueHandle);
+  });
+
+  it("falls back to the handle, then an unlabeled handle, then no task", () => {
+    const entry = member(row());
+    const pointerBytes = toolResultBytes({ ...entry, task: handle });
+    const pointer = compactWaveMemberWithin(entry, pointerBytes);
+    assert.deepEqual(pointer.task, handle);
+    assert.equal(pointer.label, "Reviewer");
+    const unlabeled = compactWaveMemberWithin(entry, pointerBytes - 1);
+    assert.isNull(unlabeled.label);
+    assert.deepEqual(unlabeled.task, handle);
+    const { label: _label, ...withoutLabel } = entry;
+    const empty = { ...withoutLabel, label: null, task: null };
+    assert.deepEqual(compactWaveMemberWithin(entry, toolResultBytes(empty)), empty);
+  });
+
+  it("cuts an oversized label and flags the row", () => {
+    const entry = { ...member(row()), label: "界".repeat(300) };
+    const fitted = compactWaveMemberWithin(entry, toolResultBytes(entry));
+    assert.isAtMost(Buffer.byteLength(fitted.label ?? "", "utf8"), 96);
+    assert.isTrue(fitted.label?.endsWith("…"));
+    assert.isTrue((fitted.task as OrchestratorMcpCompactTaskResult).summaryTruncated);
+  });
+});
+
+describe("wave page hints", () => {
+  it("name both full reads and keep the seat hint to the single-task read", () => {
+    assert.equal(
+      WAVE_PAGE_NEXT_TRUNCATED,
+      "Members with summaryTruncated show excerpts and may omit detail such as structuredResult; read one in full with task_status({ taskId }) or task_status({ waveId, seatIndex }).",
+    );
+    assert.equal(
+      WAVE_SEAT_NEXT_TRUNCATED,
+      "This seat's task is over the 30,000-byte read cap and shows an excerpt; read it in full with task_status({ taskId }).",
+    );
+    assert.equal(
+      wavePageUnlisted(0),
+      "seatIndex 0 has a task ID too long for any page, so its task is not listed.",
+    );
+  });
+});

@@ -97,7 +97,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Inspect by taskId, taskIds (1–20), or waveId (its id or the clientRequestId you gave delegate_wave; seatIndex reads one seat). Single own-task reads acknowledge individual results. Do not poll.",
+    "Inspect by taskId, taskIds (1–20), or waveId (its id or the clientRequestId you gave delegate_wave; seatIndex reads one seat). Single own-task reads acknowledge individual results. Do not poll. Batch and wave rows are compact; detail: true returns full records.",
   parameters: OrchestratorMcpTaskStatusInput,
   success: OrchestratorMcpTaskStatusResult,
   failure: OrchestratorMcpFailure,

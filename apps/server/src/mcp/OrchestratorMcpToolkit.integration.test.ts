@@ -12,6 +12,7 @@ import {
   type ModelSelection,
   NodeId,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpTaskBatchStatusResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadReadResult,
   type OrchestrationV2ProviderFailure,
@@ -93,7 +94,10 @@ const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadRes
 const longFollowupResult = "Long delegated follow-up line. ".repeat(1_500);
 
 const decodeDelegateTaskResult = Schema.decodeUnknownEffect(OrchestratorMcpDelegateTaskResult);
+const decodeBatch = Schema.decodeUnknownEffect(OrchestratorMcpTaskBatchStatusResult);
 const decodeThreadSendResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendResult);
+// The byte cap A7 fixes for a compact row's summary.
+const COMPACT_SUMMARY_BYTES = 600;
 
 const failureParentThreadId = ThreadId.make("thread:mcp-failure-parent");
 const failureChildThreadId = ThreadId.make("thread:mcp-failure-child");
@@ -765,6 +769,33 @@ describe("orchestrator MCP toolkit", () => {
           expect(batch.structuredContent).toMatchObject({
             tasks: taskIds.map((taskId) => ({ taskId, status: "completed" })),
           });
+          // Rows are compact by default; the text carries the same rows as structuredContent.
+          const rows = (batch.structuredContent as { tasks: Array<Record<string, unknown>> }).tasks;
+          for (const row of rows) {
+            expect(row).not.toHaveProperty("childRunId");
+            expect(row).not.toHaveProperty("telemetry");
+            expect(row.link).toBeDefined();
+          }
+          const [text] = batch.content;
+          expect(text?.type === "text" ? JSON.parse(text.text) : undefined).toEqual(
+            batch.structuredContent,
+          );
+          const followupRow = rows.find((row) => row.taskId === followupId);
+          if (Buffer.byteLength(result, "utf8") > COMPACT_SUMMARY_BYTES) {
+            expect(followupRow?.summaryTruncated).toBe(true);
+            expect(Buffer.byteLength(String(followupRow?.summary), "utf8")).toBeLessThanOrEqual(
+              COMPACT_SUMMARY_BYTES,
+            );
+          } else {
+            expect(followupRow).not.toHaveProperty("summaryTruncated");
+            expect(followupRow?.summary).toBe(result);
+          }
+          // `detail: true` returns full records through the same result union.
+          const detailed = yield* invoke("task_status", { taskIds, detail: true });
+          expect(detailed.isError).not.toBe(true);
+          const full = yield* decodeBatch(detailed.structuredContent).pipe(Effect.orDie);
+          expect(full.tasks.map((task) => "childRunId" in task)).toEqual(taskIds.map(() => true));
+          expect(full.tasks[taskIds.indexOf(followupId)]?.summary).toBe(result);
         }
         const afterBatch = yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"], {
           subagentIds: [followupId],

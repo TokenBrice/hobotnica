@@ -473,6 +473,62 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
 
+/** An accepted structured value too large to inline; `task_status({ taskId })` returns it in full. */
+export const OrchestratorMcpStructuredResultHandle = Schema.Struct({
+  status: Schema.Literal("accepted"),
+  sourceRunId: RunId,
+  valueOmitted: Schema.Literal(true),
+});
+export type OrchestratorMcpStructuredResultHandle =
+  typeof OrchestratorMcpStructuredResultHandle.Type;
+
+const fullTaskResult = OrchestratorMcpDelegateTaskResult.fields;
+const [readyWorkspace, unavailableWorkspace] = ChildWorkspaceArtifact.members;
+
+// An allowlist: a key the full record gains is dropped from compact rows until it is added here
+// and to the server's compactTaskResult.
+export const OrchestratorMcpCompactTaskResult = Schema.Struct({
+  taskId: fullTaskResult.taskId,
+  childThreadId: fullTaskResult.childThreadId,
+  remoteChild: fullTaskResult.remoteChild,
+  link: fullTaskResult.link,
+  status: fullTaskResult.status,
+  workState: fullTaskResult.workState,
+  cancellationReason: fullTaskResult.cancellationReason,
+  latestTerminalStatus: Schema.optionalKey(OrchestratorMcpTerminalDelegatedTaskStatus),
+  summary: fullTaskResult.summary,
+  summaryTruncated: fullTaskResult.summaryTruncated,
+  structuredResult: Schema.optionalKey(
+    Schema.Union([DelegatedStructuredResult, OrchestratorMcpStructuredResultHandle]),
+  ),
+  pause: Schema.optionalKey(
+    Schema.Struct({
+      sourceRunId: DelegatedTaskPause.fields.sourceRunId,
+      reason: DelegatedTaskPause.fields.reason,
+      canContinueInSession: DelegatedTaskPause.fields.canContinueInSession,
+      remainingContinuations: DelegatedTaskPause.fields.remainingContinuations,
+    }),
+  ),
+  hasPendingQuestion: Schema.optionalKey(Schema.Literal(true)),
+  pendingApproval: Schema.optionalKey(PendingTaskApproval),
+  workspace: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        status: readyWorkspace.fields.status,
+        branch: readyWorkspace.fields.branch,
+        worktreePath: readyWorkspace.fields.worktreePath,
+        headCommitSha: readyWorkspace.fields.headCommitSha,
+        commitCount: readyWorkspace.fields.commitCount,
+        dirtyFileCount: readyWorkspace.fields.dirtyFileCount,
+      }),
+      unavailableWorkspace,
+    ]),
+  ),
+  failure: fullTaskResult.failure,
+  usageLimit: fullTaskResult.usageLimit,
+});
+export type OrchestratorMcpCompactTaskResult = typeof OrchestratorMcpCompactTaskResult.Type;
+
 export const OrchestratorMcpTaskResumeInput = Schema.Struct({
   taskId: NodeId,
   expectedSourceRunId: RunId,
@@ -492,6 +548,8 @@ export const OrchestratorMcpTaskStatusInput = Schema.Struct({
   waveId: Schema.optionalKey(WaveId),
   cursor: Schema.optionalKey(Schema.String),
   seatIndex: Schema.optionalKey(NonNegativeInt),
+  // Batch and wave rows are compact unless true; a single taskId or seatIndex read is always full.
+  detail: Schema.optionalKey(Schema.Boolean),
 }).check(
   Schema.makeFilter(({ taskId, taskIds, waveId, cursor, seatIndex }) =>
     seatIndex !== undefined && (waveId === undefined || cursor !== undefined)
@@ -504,7 +562,11 @@ export const OrchestratorMcpTaskStatusInput = Schema.Struct({
 export type OrchestratorMcpTaskStatusInput = typeof OrchestratorMcpTaskStatusInput.Type;
 
 export const OrchestratorMcpTaskBatchStatusResult = Schema.Struct({
-  tasks: Schema.Array(OrchestratorMcpDelegateTaskResult),
+  // Optional: set once when a compact row's task is running and its completion wakes this thread.
+  next: Schema.optionalKey(Schema.String),
+  tasks: Schema.Array(
+    Schema.Union([OrchestratorMcpDelegateTaskResult, OrchestratorMcpCompactTaskResult]),
+  ),
 });
 export type OrchestratorMcpTaskBatchStatusResult = typeof OrchestratorMcpTaskBatchStatusResult.Type;
 
@@ -531,8 +593,10 @@ export const OrchestratorMcpWaveStatusResult = Schema.Struct({
       label: Schema.NullOr(Schema.String),
       status: OrchestratorMcpWaveMemberStatus,
       task: Schema.NullOr(
+        // Full, then compact, then the handle: a truncated compact row would otherwise pass as a handle.
         Schema.Union([
           OrchestratorMcpDelegateTaskResult,
+          OrchestratorMcpCompactTaskResult,
           // A member too large for its page keeps only the handle task_status({ taskId }) reads.
           Schema.Struct({
             taskId: NodeId,

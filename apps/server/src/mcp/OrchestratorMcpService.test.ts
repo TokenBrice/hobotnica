@@ -6,6 +6,7 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  OrchestratorMcpTaskBatchStatusResult,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -21,6 +22,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -47,6 +49,12 @@ import {
   providerThreadFixture,
   turnItemFixture,
 } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+
+const encodeBatch = Schema.encodeUnknownEffect(OrchestratorMcpTaskBatchStatusResult);
+
+/** A batch row's full (`detail: true`) record; undefined for a compact row. */
+const fullRow = (row: OrchestratorMcpTaskBatchStatusResult["tasks"][number] | undefined) =>
+  row !== undefined && "childNodeId" in row ? row : undefined;
 
 const codex = ProviderDriverKind.make("codex");
 
@@ -192,6 +200,19 @@ describe("OrchestratorMcpService", () => {
           hasNestedWork = false;
           const batch = yield* service.taskStatus(scope, { taskIds: [taskId] });
           assert.equal("tasks" in batch && batch.tasks[0]?.summary, "terminal result");
+          assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
+          // A batch row is compact by default and never acknowledges, `detail: true` included.
+          const compact = "tasks" in batch ? batch.tasks[0] : undefined;
+          assert.notProperty(batch, "next");
+          assert.notProperty(compact ?? {}, "childRunId");
+          assert.notProperty(compact ?? {}, "telemetry");
+          assert.notProperty(compact ?? {}, "summaryTruncated");
+          const detailed = yield* service.taskStatus(scope, { taskIds: [taskId], detail: true });
+          const full = "tasks" in detailed ? detailed.tasks[0] : undefined;
+          assert.property(full ?? {}, "childRunId");
+          assert.property(full ?? {}, "providerInstanceId");
+          assert.property(full ?? {}, "hasPendingChildRuns");
+          assert.equal(compact?.link, full?.link);
           assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
           if (policy === "individual") {
             const error = yield* service.taskStatus(scope, { taskId }).pipe(Effect.flip);
@@ -690,6 +711,16 @@ describe("OrchestratorMcpService", () => {
         const running = yield* service.taskStatus(scope, { taskId });
         assert.equal(running.status, "running");
         assert.equal(running.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+        // A running batch row carries no `next`; the envelope states it once.
+        const batch = yield* service.taskStatus(scope, { taskIds: [taskId] });
+        assert.equal("next" in batch && batch.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+        assert.notProperty("tasks" in batch ? batch.tasks[0] : {}, "next");
+        const detailed = yield* service.taskStatus(scope, { taskIds: [taskId], detail: true });
+        assert.notProperty(detailed, "next");
+        assert.equal(
+          fullRow("tasks" in detailed ? detailed.tasks[0] : undefined)?.next,
+          ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+        );
         const waiting = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.isTrue(waiting.timedOut);
         assert.equal(waiting.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
@@ -720,6 +751,9 @@ describe("OrchestratorMcpService", () => {
         const completed = yield* service.taskStatus(scope, { taskId });
         assert.equal(completed.status, "completed");
         assert.notProperty(completed, "next");
+        const settledBatch = yield* service.taskStatus(scope, { taskIds: [taskId] });
+        assert.notProperty(settledBatch, "next");
+        assert.equal("tasks" in settledBatch && settledBatch.tasks[0]?.summary, "done");
         const waited = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(waited.status, "completed");
         assert.notProperty(waited, "next");
@@ -1546,6 +1580,17 @@ describe("OrchestratorMcpService", () => {
           retryable: false,
         });
         assert.deepEqual(original.usageLimit, { limitedUntil: resetAt });
+        // Compact batch rows keep both through the result union's encoding.
+        const [originalRow, followupRow] = (yield* encodeBatch(
+          yield* service.taskStatus(scope, { taskIds: [originalTaskId, followupTaskId] }),
+        ).pipe(Effect.orDie)).tasks;
+        assert.equal(originalRow!.taskId, originalTaskId);
+        assert.deepEqual(originalRow!.failure, original.failure);
+        assert.deepEqual(originalRow!.usageLimit, original.usageLimit);
+        assert.notProperty(originalRow!, "latestTerminalStatus");
+        assert.equal(followupRow!.taskId, followupTaskId);
+        assert.notProperty(followupRow!, "failure");
+        assert.notProperty(followupRow!, "usageLimit");
       }).pipe(Effect.provide(layerService));
     }),
   );
@@ -1700,6 +1745,213 @@ describe("OrchestratorMcpService", () => {
         assert.deepEqual(followup.usageLimit, { limitedUntil: resetAt });
       }).pipe(Effect.provide(layerService));
     }),
+  );
+
+  it.effect(
+    "keeps a resumed terminal status, a pause handle and a pending approval in compact rows",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-compact-parent");
+        const resumedId = NodeId.make("node:mcp-compact-resumed");
+        const pausedId = NodeId.make("node:mcp-compact-paused");
+        const uncutId = NodeId.make("node:mcp-compact-uncut");
+        const resumedChild = ThreadId.make("thread:mcp-compact-resumed-child");
+        const pausedChild = ThreadId.make("thread:mcp-compact-paused-child");
+        const uncutChild = ThreadId.make("thread:mcp-compact-uncut-child");
+        const firstRun = RunId.make("run:mcp-compact-first");
+        const laterRun = RunId.make("run:mcp-compact-later");
+        const cutRun = RunId.make("run:mcp-compact-cut");
+        const approvalRun = RunId.make("run:mcp-compact-approval");
+        const uncutRun = RunId.make("run:mcp-compact-uncut");
+        const childRoot = NodeId.make("node:mcp-compact-child-root");
+        const approvalRoot = NodeId.make("node:mcp-compact-approval-root");
+        const uncutRoot = NodeId.make("node:mcp-compact-uncut-root");
+        const at = DateTime.makeUnsafe("2026-10-03T10:00:00Z");
+        const rootTurn = (nodeId: NodeId, runId: RunId) => ({
+          id: nodeId,
+          threadId: pausedChild,
+          runId,
+          rootNodeId: nodeId,
+          parentNodeId: null,
+          kind: "root_turn" as const,
+          status: "running" as const,
+          countsForRun: true,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: null,
+          completedAt: null,
+        });
+        const pausedTask = (
+          id: NodeId,
+          childThreadId: ThreadId,
+          partialSummary: string | null,
+        ) => ({
+          id,
+          threadId: parentThreadId,
+          origin: "app_owned" as const,
+          childThreadId,
+          driver: codex,
+          model: "gpt-5.6-terra",
+          status: "waiting" as const,
+          result: null,
+          workState: "paused" as const,
+          completedAt: null,
+          pause: {
+            sourceRunId: cutRun,
+            reason: "turn_limit" as const,
+            partialSummary,
+            requiredNativeSessionId: null,
+            canContinueInSession: true,
+            remainingContinuations: 3,
+          },
+          completionDelivery: { state: "pending" as const },
+        });
+        const cutRunFixture = (rootNodeId: NodeId) => ({
+          id: cutRun,
+          ordinal: 1,
+          status: "failed" as const,
+          rootNodeId,
+          startedAt: at,
+          completedAt: at,
+        });
+        const parentProjection = makeThreadProjection({
+          thread: { id: parentThreadId },
+          subagents: [
+            {
+              id: resumedId,
+              threadId: parentThreadId,
+              origin: "app_owned",
+              childThreadId: resumedChild,
+              driver: codex,
+              model: "gpt-5.6-terra",
+              status: "running",
+              result: null,
+              completionDelivery: { state: "pending" },
+            },
+            pausedTask(pausedId, pausedChild, "Partial report"),
+            pausedTask(uncutId, uncutChild, null),
+          ],
+        });
+        const resumedProjection = makeThreadProjection({
+          thread: {
+            id: resumedChild,
+            title: "Resumed",
+            forkedFrom: { type: "node", nodeId: resumedId },
+          },
+          runs: [
+            {
+              id: firstRun,
+              ordinal: 1,
+              status: "completed",
+              delegatedTaskId: resumedId,
+              startedAt: at,
+              completedAt: at,
+            },
+            {
+              id: laterRun,
+              ordinal: 2,
+              status: "running",
+              delegatedTaskId: resumedId,
+              startedAt: at,
+            },
+          ],
+        });
+        const pausedProjection = makeThreadProjection({
+          thread: { id: pausedChild, title: "Paused" },
+          runs: [
+            cutRunFixture(childRoot),
+            {
+              id: approvalRun,
+              ordinal: 2,
+              status: "running",
+              rootNodeId: approvalRoot,
+              delegatedTaskId: pausedId,
+              startedAt: at,
+            },
+          ],
+          nodes: [rootTurn(childRoot, cutRun), rootTurn(approvalRoot, approvalRun)],
+          runtimeRequests: [
+            {
+              id: RuntimeRequestId.make("request:mcp-compact-approval"),
+              nodeId: approvalRoot,
+              kind: "command",
+              status: "pending",
+              providerTurnId: null,
+              nativeRequestRef: null,
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("mcp-compact-paused"),
+              },
+              resolvedAt: null,
+              createdAt: at,
+            },
+          ],
+        });
+        const uncutProjection = makeThreadProjection({
+          thread: { id: uncutChild, title: "Uncut" },
+          runs: [{ ...cutRunFixture(uncutRoot), id: uncutRun }],
+          nodes: [{ ...rootTurn(uncutRoot, uncutRun), threadId: uncutChild }],
+        });
+        const layerService = layerOrchestratorWithDefaultMocks({
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? parentProjection
+                : threadId === resumedChild
+                  ? resumedProjection
+                  : threadId === pausedChild
+                    ? pausedProjection
+                    : uncutProjection,
+            ),
+          dispatch: () => Effect.die("a batch read never acknowledges"),
+        });
+        const scope = makeScope({
+          environmentId: EnvironmentId.make("environment:mcp-compact"),
+          requestNamespace: "provider-session:mcp-compact",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-compact",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const encoded = yield* encodeBatch(
+            yield* service.taskStatus(scope, { taskIds: [resumedId, pausedId, uncutId] }),
+          ).pipe(Effect.orDie);
+          const [resumed, paused, uncut] = [
+            encoded.tasks[0]!,
+            encoded.tasks[1]!,
+            encoded.tasks[2]!,
+          ];
+          // A relaunched task keeps the outcome of the run that ended before its current one.
+          assert.equal(resumed.status, "running");
+          assert.equal(resumed.latestTerminalStatus, "completed");
+          // The pause keeps only its resume handle; a dropped partial summary flags the row.
+          assert.equal(paused.status, "paused");
+          assert.deepEqual(paused.pause, {
+            sourceRunId: cutRun,
+            reason: "turn_limit",
+            canContinueInSession: true,
+            remainingContinuations: 3,
+          });
+          assert.equal(paused.summary, "Partial report");
+          assert.isTrue(paused.summaryTruncated);
+          assert.deepEqual(paused.pendingApproval, {
+            requestId: "request:mcp-compact-approval",
+            kind: "command",
+            runId: approvalRun,
+          });
+          assert.deepEqual(uncut.pause, paused.pause);
+          assert.isNull(uncut.summary);
+          assert.notProperty(uncut, "summaryTruncated");
+          assert.notProperty(uncut, "pendingApproval");
+        }).pipe(Effect.provide(layerService));
+      }),
   );
 
   it.effect("refuses seatIndex without waveId and with cursor", () =>
