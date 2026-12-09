@@ -22,6 +22,7 @@ import {
   type SubagentActivityPhase,
   type SubagentPendingAction,
   type SubagentTelemetryEntry,
+  type SubagentTokenUsage,
   type SubagentWorkingSetEntry,
   type SubagentWorkingSetOp,
   type ThreadId,
@@ -45,6 +46,7 @@ import * as Stream from "effect/Stream";
 
 import { withoutParentSpan } from "../serverActivation.ts";
 import * as EventSink from "./EventSink.ts";
+import type { HydratedDelegatedTask } from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type { ProviderEventIngestInput } from "./ProviderEventIngestor.ts";
 import {
@@ -175,6 +177,14 @@ function threadNodeKey(threadId: string, nodeId: string): string {
 
 function waveTrackerKey(owningThreadId: string, runId: string): string {
   return `${owningThreadId}\u0000${runId}`;
+}
+
+function readOptionalSinkField<T extends object, K extends keyof T>(
+  target: T,
+  key: K,
+): T[K] | undefined {
+  // Layer.mock proxies return a dying Effect on `get` for omitted optional fields; own-property check skips the trap.
+  return Object.hasOwn(target, key) ? target[key] : undefined;
 }
 
 function setBoundedLru<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
@@ -466,6 +476,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   const byProviderThread = new Map<string, string>();
   const byThreadId = new Map<string, string>();
   const threadMeta = new Map<string, CachedThreadMetadata>();
+  const checkedNonChildThreads = new Map<string, true>();
   const requestSummaryHints = new Map<string, string>();
   const projectNames = new Map<string, CachedProjectName>();
   const sessionMeta = new Map<
@@ -615,11 +626,12 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       { discard: true },
     );
 
-  const evictIfNeeded = (): Array<string> => {
+  const evictIfNeeded = (protectedKey?: string): Array<string> => {
     if (entries.size <= maxEntries) return [];
     const evictable = [...entries.values()]
       .filter(
         (entry) =>
+          entry.key !== protectedKey &&
           !isDelegatedTaskObservationPaused(entry) &&
           (entry.lifecycle
             ? entry.lifecycle.phase === "settled"
@@ -710,6 +722,32 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       const found = entries.get(existingThreadKey);
       if (found !== undefined) return { entry: found, created: false };
     }
+    const cachedBeforeLookup = threadMeta.get(input.threadId);
+    const findByChild = Option.isSome(eventSink)
+      ? readOptionalSinkField(eventSink.value, "findDelegatedTaskByChildThread")
+      : undefined;
+    if (
+      cachedBeforeLookup?.isSubagent !== false &&
+      !checkedNonChildThreads.has(input.threadId) &&
+      findByChild !== undefined
+    ) {
+      const hydrated = yield* findByChild(input.threadId).pipe(Effect.orElseSucceed(() => null));
+      const concurrentKey = byThreadId.get(input.threadId);
+      if (concurrentKey !== undefined) {
+        const found = entries.get(concurrentKey);
+        if (found !== undefined) return { entry: found, created: false };
+      }
+      if (hydrated !== null) {
+        yield* hydrateDelegatedTask(hydrated);
+        const hydratedKey = byThreadId.get(input.threadId);
+        if (hydratedKey !== undefined) {
+          const found = entries.get(hydratedKey);
+          if (found !== undefined) return { entry: found, created: false };
+        }
+      } else {
+        setBoundedLru(checkedNonChildThreads, input.threadId, true, MAX_THREAD_META);
+      }
+    }
     const cachedMeta = threadMeta.get(input.threadId);
     const hydratedMeta =
       cachedMeta !== undefined && cachedMeta.projectName === null
@@ -745,7 +783,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     extraRemoved: ReadonlyArray<string> = [],
   ) {
     entries.set(next.key, next);
-    const evicted = evictIfNeeded();
+    const evicted = evictIfNeeded(next.key);
     const removed = extraRemoved.length === 0 ? evicted : [...extraRemoved, ...evicted];
 
     const isNew = previous === undefined;
@@ -776,7 +814,14 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     subagent: OrchestrationV2Subagent,
     nowMs: number,
     source: IngestSource,
+    seed?: {
+      readonly toolCallCount: number;
+      readonly tokenUsage: SubagentTokenUsage | null;
+    },
   ) {
+    if (subagent.childThreadId !== null) {
+      checkedNonChildThreads.delete(subagent.childThreadId);
+    }
     const ownerKey = ownerSubagentKey(subagent.threadId, subagent.id);
     const eventUpdatedAtMs = DateTime.toEpochMillis(subagent.updatedAt);
     const targetKey =
@@ -901,6 +946,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       existingAtTarget?.toolCallCount ?? 0,
       priorEntry?.toolCallCount ?? 0,
       seenToolItemIdsByKey.get(targetKey)?.size ?? 0,
+      seed?.toolCallCount ?? 0,
     );
     const clearedFailure =
       subagent.status === "completed" || isSettledNativeIdle(subagent.status, subagent.origin);
@@ -1002,7 +1048,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       latestSnippet: snippet,
       toolCallCount,
       planProgress: base.planProgress ?? priorEntry?.planProgress ?? null,
-      tokenUsage: base.tokenUsage ?? priorEntry?.tokenUsage ?? null,
+      tokenUsage: base.tokenUsage ?? priorEntry?.tokenUsage ?? seed?.tokenUsage ?? null,
       pendingActions: mergedPendingActions,
       failureSummary,
       failureClass,
@@ -1010,7 +1056,12 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       updatedAtMs,
       ...(isPaused || subagent.status === "pending"
         ? {}
-        : { lastTurnActivityAtMs: lastTurnActivity(base, eventUpdatedAtMs) }),
+        : {
+            lastTurnActivityAtMs: lastTurnActivity(
+              base,
+              Math.max(eventUpdatedAtMs, seed === undefined ? 0 : nowMs),
+            ),
+          }),
       completedAtMs,
       ...(migratedFrom !== null ? { supersedes: migratedFrom } : {}),
     };
@@ -1660,22 +1711,28 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       updatedAtMs,
     };
     setBoundedLru(threadMeta, thread.id, cached, MAX_THREAD_META);
+    if (isSubagent) {
+      checkedNonChildThreads.delete(thread.id);
+    }
 
     const existingKey = byThreadId.get(thread.id) ?? thread.id;
     const existing = entries.get(existingKey);
     if (existing === undefined) {
       return;
     }
+    const promotedFromRoot = isSubagent && existing.origin === "root";
     const next: SubagentTelemetryEntry = {
       ...withoutSupersedes(existing),
       owningThreadId: isSubagent
-        ? (existing.owningThreadId ?? thread.lineage.parentThreadId ?? thread.id)
+        ? promotedFromRoot
+          ? (thread.lineage.parentThreadId ?? existing.owningThreadId)
+          : (existing.owningThreadId ?? thread.lineage.parentThreadId ?? thread.id)
         : thread.id,
       parentThreadId: isSubagent
         ? (thread.lineage.parentThreadId ?? existing.parentThreadId)
         : null,
       childThreadId: isSubagent ? thread.id : existing.childThreadId,
-      origin: existing.origin,
+      origin: promotedFromRoot ? origin : existing.origin,
       title: thread.title,
       providerInstanceId: thread.providerInstanceId,
       model: thread.modelSelection.model,
@@ -1686,6 +1743,16 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     };
     byThreadId.set(thread.id, next.key);
     yield* commitEntry(existing, next);
+  });
+
+  const hydrateDelegatedTask = Effect.fnUntraced(function* (
+    hydrated: HydratedDelegatedTask,
+  ): Effect.fn.Return<void> {
+    yield* handleThreadMetadata(hydrated.childThread, hydrated.lastActivityAtMs);
+    yield* handleSubagentUpdated(hydrated.subagent, hydrated.lastActivityAtMs, "sink", {
+      toolCallCount: hydrated.toolCallCount,
+      tokenUsage: hydrated.tokenUsage,
+    });
   });
 
   const syncWaveTeam = Effect.fn("SubagentActivityHub.syncWaveTeam")(function* (
@@ -1775,6 +1842,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
           return handleThreadMetadata(event.payload, nowMs);
         case "thread.deleted": {
           threadMeta.delete(event.threadId);
+          checkedNonChildThreads.delete(event.threadId);
           const key = byThreadId.get(event.threadId);
           if (key === undefined || !entries.has(key)) return Effect.void;
           entries.delete(key);
@@ -1904,8 +1972,13 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   if (Option.isSome(eventSink)) {
     const sink = eventSink.value;
     const startSequence = yield* sink.latestSequence().pipe(Effect.orElseSucceed(() => 0));
-    if (sink.pausedDelegatedTasks !== undefined) {
-      const paused = yield* sink.pausedDelegatedTasks.pipe(Effect.orElseSucceed(() => []));
+    const openDelegatedTasks = readOptionalSinkField(sink, "openDelegatedTasks");
+    const pausedDelegatedTasks = readOptionalSinkField(sink, "pausedDelegatedTasks");
+    if (openDelegatedTasks !== undefined) {
+      const openTasks = yield* openDelegatedTasks.pipe(Effect.orElseSucceed(() => []));
+      yield* Effect.forEach(openTasks, hydrateDelegatedTask, { discard: true });
+    } else if (pausedDelegatedTasks !== undefined) {
+      const paused = yield* pausedDelegatedTasks.pipe(Effect.orElseSucceed(() => []));
       const now = yield* Clock.currentTimeMillis;
       yield* Effect.forEach(paused, (task) => handleSubagentUpdated(task, now, "sink"), {
         discard: true,

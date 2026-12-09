@@ -1,8 +1,10 @@
 import { threadErrorSummary } from "@hobotnica/shared/orchestrationV2ThreadError";
-import { RunId, ThreadId } from "@hobotnica/contracts";
+import { RunId, type SubagentTokenUsage, ThreadId } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { tokenUsageFromProviderTurn } from "../subagentDiagnostics.ts";
 import {
   ProjectionStoreReadError,
   ProjectionStoreSetupError,
@@ -10,6 +12,7 @@ import {
   isProjectionStoreThreadNotFoundError,
 } from "./errors.ts";
 import {
+  type HydratedDelegatedTask,
   type PayloadRow,
   type ProjectionLimitRecoveryCandidate,
   type ProjectionRecoveryKind,
@@ -946,6 +949,110 @@ export const makeRecoveryReads = (ctx: Deps) => {
         ),
     );
 
+  const hydrateDelegatedTaskRows = Effect.fnUntraced(function* (
+    rows: ReadonlyArray<{
+      readonly payload_json: string;
+      readonly thread_id: string;
+      readonly child_thread_id: string;
+      readonly child_payload_json: string;
+    }>,
+    record: string,
+  ) {
+    if (rows.length === 0) return [] as ReadonlyArray<HydratedDelegatedTask>;
+    const decoded = (yield* Effect.forEach(rows, (row) =>
+      Effect.gen(function* () {
+        const subagent = yield* isolateDisplayRow(decodeSubagentPayload(row.payload_json), {
+          threadId: ThreadId.make(row.thread_id),
+          record,
+        });
+        if (subagent === null) return null;
+        const childThread = yield* isolateDisplayRow(decodeThreadPayload(row.child_payload_json), {
+          threadId: ThreadId.make(row.child_thread_id),
+          record: `${record} child thread`,
+        });
+        if (childThread === null) return null;
+        return { subagent, childThread };
+      }),
+    )).filter((entry) => entry !== null);
+    if (decoded.length === 0) return [] as ReadonlyArray<HydratedDelegatedTask>;
+    const encodedChildIds = encodeIdList([
+      ...new Set(decoded.map((entry) => entry.childThread.id)),
+    ]);
+    const [itemRows, turnRows] = yield* Effect.all([
+      sql<{
+        readonly thread_id: string;
+        readonly tool_count: number;
+        readonly latest_updated_at: string | null;
+      }>`
+        SELECT
+          thread_id,
+          SUM(
+            CASE
+              WHEN type IN ('file_change', 'command_execution', 'file_search', 'web_search', 'dynamic_tool')
+              THEN 1
+              ELSE 0
+            END
+          ) AS tool_count,
+          MAX(updated_at) AS latest_updated_at
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id IN (SELECT value FROM json_each(${encodedChildIds}))
+        GROUP BY thread_id
+      `,
+      sql<{ readonly thread_id: string; readonly payload_json: string }>`
+        WITH ranked AS (
+          SELECT
+            rowid AS row_id,
+            ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ordinal DESC, rowid DESC) AS rn
+          FROM orchestration_v2_projection_provider_turns
+          WHERE thread_id IN (SELECT value FROM json_each(${encodedChildIds}))
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
+        )
+        SELECT latest.thread_id, latest.payload_json
+        FROM ranked
+        JOIN orchestration_v2_projection_provider_turns latest ON latest.rowid = ranked.row_id
+        WHERE ranked.rn = 1
+      `,
+    ]);
+    const itemStatsByThread = new Map(
+      itemRows.map((row) => [
+        row.thread_id,
+        {
+          toolCallCount: Number(row.tool_count ?? 0),
+          latestItemMs:
+            row.latest_updated_at === null
+              ? null
+              : Option.getOrNull(
+                  Option.map(DateTime.make(row.latest_updated_at), DateTime.toEpochMillis),
+                ),
+        },
+      ]),
+    );
+    const tokenUsageByThread = new Map<string, SubagentTokenUsage>();
+    for (const row of turnRows) {
+      const turn = yield* decodeProviderTurnPayload(row.payload_json).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const usage = turn === null ? null : tokenUsageFromProviderTurn(turn);
+      if (usage !== null) tokenUsageByThread.set(row.thread_id, usage);
+    }
+    return decoded.map(({ subagent, childThread }): HydratedDelegatedTask => {
+      const stats = itemStatsByThread.get(childThread.id);
+      const lastActivityAtMs = Math.max(
+        DateTime.toEpochMillis(subagent.updatedAt),
+        DateTime.toEpochMillis(childThread.updatedAt),
+        stats?.latestItemMs ?? 0,
+      );
+      return {
+        subagent,
+        childThread,
+        toolCallCount: stats?.toolCallCount ?? 0,
+        tokenUsage: tokenUsageByThread.get(childThread.id) ?? null,
+        lastActivityAtMs,
+      };
+    });
+  });
+
   const listPausedDelegatedTasks = Effect.fn("ProjectionStore.listPausedDelegatedTasks")(
     function* () {
       const rows = yield* sql<PayloadRow & { readonly thread_id: string }>`
@@ -966,6 +1073,62 @@ export const makeRecoveryReads = (ctx: Deps) => {
     Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
   );
 
+  const listOpenDelegatedTasks = Effect.fn("ProjectionStore.listOpenDelegatedTasks")(
+    function* () {
+      const rows = yield* sql<
+        PayloadRow & {
+          readonly thread_id: string;
+          readonly child_thread_id: string;
+          readonly child_payload_json: string;
+        }
+      >`
+        SELECT task.payload_json, task.thread_id, task.child_thread_id, child.payload_json AS child_payload_json
+        FROM orchestration_v2_projection_subagents task
+        JOIN orchestration_v2_projection_threads parent ON parent.thread_id = task.thread_id
+        JOIN orchestration_v2_projection_threads child ON child.thread_id = task.child_thread_id
+        WHERE (
+            (task.origin = 'app_owned' AND task.status IN ('paused', 'pending', 'running', 'waiting', 'idle'))
+            OR (task.origin = 'provider_native' AND task.status IN ('pending', 'running', 'waiting'))
+          )
+          AND parent.deleted_at IS NULL AND child.deleted_at IS NULL
+        ORDER BY COALESCE(task.started_at, task.updated_at) ASC, task.updated_at ASC, task.rowid ASC
+      `;
+      return yield* hydrateDelegatedTaskRows(rows, "open delegated task");
+    },
+    Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+  );
+
+  const findDelegatedTaskByChildThread = Effect.fn(
+    "ProjectionStore.findDelegatedTaskByChildThread",
+  )(
+    function* (childThreadId: ThreadId) {
+      const rows = yield* sql<
+        PayloadRow & {
+          readonly thread_id: string;
+          readonly child_thread_id: string;
+          readonly child_payload_json: string;
+        }
+      >`
+        SELECT task.payload_json, task.thread_id, task.child_thread_id, child.payload_json AS child_payload_json
+        FROM orchestration_v2_projection_subagents task
+        JOIN orchestration_v2_projection_threads parent ON parent.thread_id = task.thread_id
+        JOIN orchestration_v2_projection_threads child ON child.thread_id = task.child_thread_id
+        WHERE task.child_thread_id = ${childThreadId}
+          AND parent.deleted_at IS NULL AND child.deleted_at IS NULL
+        ORDER BY COALESCE(task.started_at, task.updated_at) DESC, task.updated_at DESC, task.rowid DESC
+        LIMIT 1
+      `;
+      const hydrated = yield* hydrateDelegatedTaskRows(rows, "delegated task by child thread");
+      return hydrated[0] ?? null;
+    },
+    (effect, childThreadId) =>
+      effect.pipe(
+        Effect.mapError(
+          (cause) => new ProjectionStoreReadError({ threadId: childThreadId, cause }),
+        ),
+      ),
+  );
+
   return {
     getLimitRecoveryCandidates,
     getLimitRecoveryWakeAt,
@@ -973,5 +1136,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
     getUnreadableThreadIds,
     getRuntimeRecoveryProjection,
     listPausedDelegatedTasks,
+    listOpenDelegatedTasks,
+    findDelegatedTaskByChildThread,
   };
 };

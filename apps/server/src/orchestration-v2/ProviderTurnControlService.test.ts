@@ -133,6 +133,8 @@ function layerProjectionStore(
       wakeGroups: Effect.die("unused wakeGroups"),
       taskTimeouts: Effect.die("unused taskTimeouts"),
       listPausedDelegatedTasks: Effect.succeed([]),
+      listOpenDelegatedTasks: Effect.succeed([]),
+      findDelegatedTaskByChildThread: () => Effect.succeed(null),
       getLimitRecoveryCandidates: () => Effect.die("unused getLimitRecoveryCandidates"),
       getLimitRecoveryWakeAt: () => Effect.die("unused getLimitRecoveryWakeAt"),
       getShellSnapshot: () => Effect.die("unused getShellSnapshot"),

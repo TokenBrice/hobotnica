@@ -380,6 +380,14 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+export interface HydratedDelegatedTask {
+  readonly subagent: OrchestrationV2Subagent;
+  readonly childThread: OrchestrationV2AppThread;
+  readonly toolCallCount: number;
+  readonly tokenUsage: SubagentTokenUsage | null;
+  readonly lastActivityAtMs: number;
+}
+
 export type ThreadSubagentPageRow = Omit<OrchestrationV2Subagent, "waveId"> & {
   readonly waveId: string | null;
   readonly effort?: string | null;
@@ -430,6 +438,13 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<OrchestrationV2Subagent>,
     ProjectionStoreV2Error
   >;
+  readonly listOpenDelegatedTasks: Effect.Effect<
+    ReadonlyArray<HydratedDelegatedTask>,
+    ProjectionStoreV2Error
+  >;
+  readonly findDelegatedTaskByChildThread: (
+    childThreadId: ThreadId,
+  ) => Effect.Effect<HydratedDelegatedTask | null, ProjectionStoreV2Error>;
   readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Child threads of the thread's app-owned tasks, in task order, without decoding the tasks. */
   readonly listAppOwnedChildThreadIds: (

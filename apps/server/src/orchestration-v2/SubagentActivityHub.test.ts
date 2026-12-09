@@ -26,6 +26,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as EventSink from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
@@ -2657,6 +2658,487 @@ describe("SubagentActivityHub", () => {
           (yield* hub.getSnapshot()).find((entry) => entry.key === appChildId),
           { phase: "starting", completedAtMs: null },
         );
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "hydrates active and resumed delegated subagents across restarts and routes live child activity to the parent",
+    () =>
+      Effect.gen(function* () {
+        const layerDb = SqlitePersistence.layerMemory;
+        const layerStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
+        yield* Effect.gen(function* () {
+          const store = yield* ProjectionStore.ProjectionStoreV2;
+          const projectId = ProjectId.make("proj-restart-hydration");
+          const parentId = ThreadId.make("thread-parent-restart");
+          const activeChildId = ThreadId.make("thread-child-active-restart");
+          const settledChildId = ThreadId.make("thread-child-settled-restart");
+          const rootOtherId = ThreadId.make("thread-unrelated-root");
+          const activeSubId = NodeId.make("sub-active-restart");
+          const settledSubId = NodeId.make("sub-settled-restart");
+          const claudeSelection = {
+            instanceId: CLAUDE_INSTANCE,
+            model: "claude-opus-4-6",
+            options: [{ id: "effort", value: "high" }],
+          } as const;
+
+          const t0 = DateTime.makeUnsafe("2026-12-09T14:00:00.000Z");
+          const t1 = DateTime.makeUnsafe("2026-12-09T14:15:50.000Z");
+          const t2 = DateTime.makeUnsafe("2026-12-09T14:16:00.000Z");
+          const t3 = DateTime.makeUnsafe("2026-12-09T14:16:15.000Z");
+
+          let seq = 0;
+          const nextEventId = () => {
+            seq += 1;
+            return EventId.make(`evt-restart-seed-${seq}`);
+          };
+
+          yield* store.apply({
+            id: nextEventId(),
+            type: "thread.created",
+            threadId: parentId,
+            occurredAt: t0,
+            payload: threadFixture({
+              id: parentId,
+              projectId,
+              title: "FS-VISUALS",
+              providerInstanceId: CLAUDE_INSTANCE,
+              modelSelection: claudeSelection,
+              createdAt: t0,
+              updatedAt: t0,
+            }),
+          });
+          yield* store.apply({
+            id: nextEventId(),
+            type: "thread.created",
+            threadId: activeChildId,
+            occurredAt: t0,
+            payload: threadFixture({
+              id: activeChildId,
+              projectId,
+              title: "E1 Wasp fix",
+              providerInstanceId: CLAUDE_INSTANCE,
+              modelSelection: claudeSelection,
+              worktreePath: "/tmp/wt-e1",
+              lineage: {
+                rootThreadId: parentId,
+                parentThreadId: parentId,
+                relationshipToParent: "subagent",
+              },
+              createdAt: t0,
+              updatedAt: t0,
+            }),
+          });
+          yield* store.apply({
+            id: nextEventId(),
+            type: "thread.created",
+            threadId: settledChildId,
+            occurredAt: t0,
+            payload: threadFixture({
+              id: settledChildId,
+              projectId,
+              title: "E0 Settled sibling",
+              providerInstanceId: CLAUDE_INSTANCE,
+              modelSelection: claudeSelection,
+              lineage: {
+                rootThreadId: parentId,
+                parentThreadId: parentId,
+                relationshipToParent: "subagent",
+              },
+              createdAt: t0,
+              updatedAt: t0,
+            }),
+          });
+          yield* store.apply({
+            id: nextEventId(),
+            type: "subagent.updated",
+            threadId: parentId,
+            occurredAt: t0,
+            payload: {
+              ...makeSubagentRecord({
+                id: activeSubId,
+                threadId: parentId,
+                origin: "app_owned",
+                childThreadId: activeChildId,
+                title: "E1 Wasp fix",
+                model: "claude-opus-4-6",
+                status: "running",
+                startedAt: t0,
+                updatedAt: t0,
+              }),
+              waveId: "wave-21",
+              rosterName: "Wave 21",
+              seatIndex: 0,
+            },
+          });
+          yield* store.apply({
+            id: nextEventId(),
+            type: "subagent.updated",
+            threadId: parentId,
+            occurredAt: t0,
+            payload: {
+              ...makeSubagentRecord({
+                id: settledSubId,
+                threadId: parentId,
+                origin: "app_owned",
+                childThreadId: settledChildId,
+                title: "E0 Settled sibling",
+                status: "completed",
+                startedAt: t0,
+                completedAt: t1,
+                updatedAt: t1,
+              }),
+              waveId: "wave-20",
+              seatIndex: 0,
+            },
+          });
+          yield* store.apply({
+            id: nextEventId(),
+            type: "turn-item.updated",
+            threadId: activeChildId,
+            runId: RunId.make("run-e1-1"),
+            occurredAt: t0,
+            payload: turnItemFixture({
+              id: TurnItemId.make("item-e1-tool-1"),
+              threadId: activeChildId,
+              runId: RunId.make("run-e1-1"),
+              nodeId: NodeId.make("node-e1-1"),
+              type: "command_execution",
+              status: "completed",
+              input: "vitest",
+              ordinal: 1,
+              startedAt: t0,
+              completedAt: t0,
+              updatedAt: t0,
+            }),
+          });
+          yield* store.apply({
+            id: nextEventId(),
+            type: "turn-item.updated",
+            threadId: activeChildId,
+            runId: RunId.make("run-e1-1"),
+            occurredAt: t1,
+            payload: turnItemFixture({
+              id: TurnItemId.make("item-e1-tool-2"),
+              threadId: activeChildId,
+              runId: RunId.make("run-e1-1"),
+              nodeId: NodeId.make("node-e1-1"),
+              type: "file_change",
+              status: "completed",
+              fileName: "src/wasp.ts",
+              ordinal: 2,
+              startedAt: t1,
+              completedAt: t1,
+              updatedAt: t1,
+            }),
+          });
+          yield* store.apply({
+            id: nextEventId(),
+            type: "provider-turn.updated",
+            threadId: activeChildId,
+            occurredAt: t1,
+            payload: {
+              id: ProviderTurnId.make("pturn-e1-1"),
+              providerThreadId: ProviderThreadId.make("pthread-e1-1"),
+              nodeId: NodeId.make("node-e1-1"),
+              runAttemptId: null,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running",
+              tokenUsage: {
+                usedTokens: 129_000,
+                inputTokens: 100_000,
+                outputTokens: 29_000,
+                updatedAt: "2026-12-09T14:15:50.000Z",
+              },
+              startedAt: t0,
+              completedAt: null,
+            },
+          });
+
+          // Advance TestClock to restart time (16m after launch, 10s after last persisted child activity).
+          yield* TestClock.setTime(DateTime.toEpochMillis(t2));
+          let lookupCalls = 0;
+          const mockSink = Layer.mock(EventSink.EventSinkV2)({
+            latestSequence: () => Effect.succeed(seq),
+            openDelegatedTasks: store.listOpenDelegatedTasks,
+            findDelegatedTaskByChildThread: (childThreadId) => {
+              lookupCalls += 1;
+              return store.findDelegatedTaskByChildThread(childThreadId);
+            },
+            stream: () => Stream.empty,
+          });
+          const hub = yield* SubagentActivityHub.make({ cockpitThrottleMs: 0 }).pipe(
+            Effect.provide(mockSink),
+          );
+
+          // Startup hydration loads only open delegated tasks under parentThreadId with real activity stats.
+          const initialParentEntries = yield* hub.getSnapshot({ parentThreadId: parentId });
+          assert.equal(initialParentEntries.length, 1);
+          assert.deepInclude(initialParentEntries[0], {
+            key: activeChildId,
+            subagentId: activeSubId,
+            owningThreadId: parentId,
+            parentThreadId: parentId,
+            childThreadId: activeChildId,
+            origin: "app_owned",
+            waveId: "wave-21",
+            rosterName: "Wave 21",
+            seatIndex: 0,
+            effort: "high",
+            cwd: "/tmp/wt-e1",
+            toolCallCount: 2,
+            startedAtMs: DateTime.toEpochMillis(t0),
+            updatedAtMs: DateTime.toEpochMillis(t1),
+          });
+          assert.equal(initialParentEntries[0]?.tokenUsage?.totalTokens, 129_000);
+          const initialOverlay = yield* hub.getOverlayForThread(parentId);
+          assert.isDefined(initialOverlay.get(activeChildId));
+
+          const received = yield* Queue.unbounded<OrchestrationV2SubagentTelemetryFrame>();
+          const subFiber = yield* hub.subscribe({ parentThreadId: parentId }).pipe(
+            Stream.runForEach((frame) => Queue.offer(received, frame)),
+            Effect.forkScoped,
+          );
+          const snapshotFrame = yield* Queue.take(received);
+          assert.equal(snapshotFrame.type, "snapshot");
+          if (snapshotFrame.type === "snapshot") {
+            assert.equal(snapshotFrame.entries.length, 1);
+          }
+
+          // Simulate restart recovery on activeChildId: old run interrupted -> continuation run -> new tool & reply.
+          yield* TestClock.setTime(DateTime.toEpochMillis(t3));
+          yield* hub.ingestDomainEvent({
+            id: EventId.make("evt-old-run-interrupted"),
+            type: "run.updated",
+            threadId: activeChildId,
+            occurredAt: t2,
+            payload: runFixture({
+              id: RunId.make("run-e1-1"),
+              threadId: activeChildId,
+              providerInstanceId: CLAUDE_INSTANCE,
+              modelSelection: claudeSelection,
+              userMessageId: MessageId.make("msg-e1-u1"),
+              status: "interrupted",
+              requestedAt: t0,
+              startedAt: t0,
+              completedAt: t2,
+            }),
+          });
+          yield* hub.ingestDomainEvent({
+            id: EventId.make("evt-recovery-run-running"),
+            type: "run.updated",
+            threadId: activeChildId,
+            occurredAt: t3,
+            payload: runFixture({
+              id: RunId.make("run-e1-2"),
+              threadId: activeChildId,
+              providerInstanceId: CLAUDE_INSTANCE,
+              modelSelection: claudeSelection,
+              userMessageId: MessageId.make("msg-e1-u2"),
+              status: "running",
+              requestedAt: t3,
+              startedAt: t3,
+            }),
+          });
+          yield* hub.ingestProviderEvent({
+            providerSessionId: SESSION_1,
+            providerInstanceId: CLAUDE_INSTANCE,
+            threadId: activeChildId,
+            event: {
+              type: "turn_item.updated",
+              driver: CLAUDE_DRIVER,
+              turnItem: turnItemFixture({
+                id: TurnItemId.make("item-e1-tool-3"),
+                threadId: activeChildId,
+                runId: RunId.make("run-e1-2"),
+                nodeId: NodeId.make("node-e1-2"),
+                type: "file_change",
+                status: "running",
+                fileName: "REPORT.md",
+                ordinal: 3,
+                startedAt: t3,
+                completedAt: null,
+                updatedAt: t3,
+              }),
+            },
+          });
+          yield* hub.ingestProviderEvent({
+            providerSessionId: SESSION_1,
+            providerInstanceId: CLAUDE_INSTANCE,
+            threadId: activeChildId,
+            event: {
+              type: "message.updated",
+              driver: CLAUDE_DRIVER,
+              message: messageFixture({
+                id: MessageId.make("msg-e1-live"),
+                threadId: activeChildId,
+                runId: RunId.make("run-e1-2"),
+                nodeId: NodeId.make("node-e1-2"),
+                role: "assistant",
+                text: "Writing REPORT.md.",
+                createdBy: "agent",
+                creationSource: "provider",
+                createdAt: t3,
+                updatedAt: t3,
+              }),
+            },
+          });
+
+          const firstUpsert = yield* Queue.take(received);
+          assert.equal(firstUpsert.type, "upsert");
+          const liveEntry = (yield* hub.getSnapshot({ parentThreadId: parentId })).find(
+            (entry) => entry.key === activeChildId,
+          );
+          assert.deepInclude(liveEntry, {
+            owningThreadId: parentId,
+            parentThreadId: parentId,
+            origin: "app_owned",
+            phase: "tool_running",
+            activeToolName: "file_change",
+            latestSnippet: "Writing REPORT.md.",
+            toolCallCount: 3,
+            startedAtMs: DateTime.toEpochMillis(t0),
+            updatedAtMs: DateTime.toEpochMillis(t3),
+            completedAtMs: null,
+          });
+
+          // Lazy lookup hydrates a previously settled app_owned child when a follow-up starts after restart.
+          const lookupsBeforeSettled = lookupCalls;
+          yield* hub.ingestDomainEvent({
+            id: EventId.make("evt-settled-child-followup"),
+            type: "run.created",
+            threadId: settledChildId,
+            occurredAt: t3,
+            payload: runFixture({
+              id: RunId.make("run-e0-2"),
+              threadId: settledChildId,
+              providerInstanceId: CLAUDE_INSTANCE,
+              modelSelection: claudeSelection,
+              userMessageId: MessageId.make("msg-e0-u2"),
+              status: "starting",
+              requestedAt: t3,
+              startedAt: t3,
+            }),
+          });
+          assert.equal(lookupCalls, lookupsBeforeSettled + 1);
+          const resumedSibling = (yield* hub.getSnapshot({ parentThreadId: parentId })).find(
+            (entry) => entry.key === settledChildId,
+          );
+          assert.deepInclude(resumedSibling, {
+            owningThreadId: parentId,
+            parentThreadId: parentId,
+            origin: "app_owned",
+            phase: "starting",
+            updatedAtMs: DateTime.toEpochMillis(t3),
+          });
+
+          // An unrelated root thread caches its negative lookup and does not re-query SQLite.
+          const lookupsBeforeRoot = lookupCalls;
+          yield* hub.ingestDomainEvent({
+            id: EventId.make("evt-root-other-run"),
+            type: "run.created",
+            threadId: rootOtherId,
+            occurredAt: t3,
+            payload: runFixture({
+              id: RunId.make("run-root-1"),
+              threadId: rootOtherId,
+              providerInstanceId: CLAUDE_INSTANCE,
+              modelSelection: claudeSelection,
+              userMessageId: MessageId.make("msg-root-u1"),
+              status: "running",
+              requestedAt: t3,
+              startedAt: t3,
+            }),
+          });
+          assert.equal(lookupCalls, lookupsBeforeRoot + 1);
+          yield* hub.ingestDomainEvent({
+            id: EventId.make("evt-root-other-run-2"),
+            type: "run.updated",
+            threadId: rootOtherId,
+            occurredAt: t3,
+            payload: runFixture({
+              id: RunId.make("run-root-1"),
+              threadId: rootOtherId,
+              providerInstanceId: CLAUDE_INSTANCE,
+              modelSelection: claudeSelection,
+              userMessageId: MessageId.make("msg-root-u1"),
+              status: "completed",
+              requestedAt: t3,
+              startedAt: t3,
+              completedAt: t3,
+            }),
+          });
+          assert.equal(lookupCalls, lookupsBeforeRoot + 1);
+
+          yield* Fiber.interrupt(subFiber);
+        }).pipe(Effect.provide(layerStore));
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "promotes a misclassified root placeholder entry to app_owned when subagent thread metadata arrives",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make();
+        const projectId = ProjectId.make("proj-promote");
+        const parentId = ThreadId.make("thread-promote-parent");
+        const childId = ThreadId.make("thread-promote-child");
+        const t0 = DateTime.makeUnsafe("2026-12-09T14:20:00.000Z");
+        const claudeSelection = {
+          instanceId: CLAUDE_INSTANCE,
+          model: "claude-opus-4-6",
+        } as const;
+
+        // Run event arrives before thread metadata or subagent registration -> placeholder root entry.
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-promote-run"),
+          type: "run.created",
+          threadId: childId,
+          occurredAt: t0,
+          payload: runFixture({
+            id: RunId.make("run-promote-1"),
+            threadId: childId,
+            providerInstanceId: CLAUDE_INSTANCE,
+            modelSelection: claudeSelection,
+            userMessageId: MessageId.make("msg-promote-u1"),
+            status: "running",
+            requestedAt: t0,
+            startedAt: t0,
+          }),
+        });
+        assert.equal((yield* hub.getSnapshot({ parentThreadId: parentId })).length, 0);
+
+        yield* hub.ingestDomainEvent({
+          id: EventId.make("evt-promote-meta"),
+          type: "thread.metadata-updated",
+          threadId: childId,
+          occurredAt: t0,
+          payload: threadFixture({
+            id: childId,
+            projectId,
+            title: "Promoted child",
+            providerInstanceId: CLAUDE_INSTANCE,
+            modelSelection: claudeSelection,
+            lineage: {
+              rootThreadId: parentId,
+              parentThreadId: parentId,
+              relationshipToParent: "subagent",
+            },
+            createdAt: t0,
+            updatedAt: t0,
+          }),
+        });
+        const promoted = yield* hub.getSnapshot({ parentThreadId: parentId });
+        assert.equal(promoted.length, 1);
+        assert.deepInclude(promoted[0], {
+          key: childId,
+          owningThreadId: parentId,
+          parentThreadId: parentId,
+          childThreadId: childId,
+          origin: "app_owned",
+          title: "Promoted child",
+        });
       }).pipe(Effect.scoped),
   );
 });

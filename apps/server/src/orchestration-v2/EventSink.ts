@@ -142,6 +142,8 @@ export interface EventSinkV2Shape {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly pausedDelegatedTasks?: ProjectionStore.ProjectionStoreV2["Service"]["listPausedDelegatedTasks"];
+  readonly openDelegatedTasks?: ProjectionStore.ProjectionStoreV2["Service"]["listOpenDelegatedTasks"];
+  readonly findDelegatedTaskByChildThread?: ProjectionStore.ProjectionStoreV2["Service"]["findDelegatedTaskByChildThread"];
   readonly waves?: Pick<
     Effect.Success<typeof WaveCoordinator.make>,
     | "find"
@@ -1410,6 +1412,8 @@ const layerBase: Layer.Layer<
     return EventSinkV2.of({
       withDelegatedHistoryFence,
       pausedDelegatedTasks: projectionStore.listPausedDelegatedTasks,
+      openDelegatedTasks: projectionStore.listOpenDelegatedTasks,
+      findDelegatedTaskByChildThread: projectionStore.findDelegatedTaskByChildThread,
       streamRunLedgerChanges: (threadId) =>
         Stream.unwrap(
           ledgerRoutes
