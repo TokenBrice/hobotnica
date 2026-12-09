@@ -746,10 +746,14 @@ const CheckLogsTool = Tool.make("ci_logs", {
     ...ThreadPullRequestInput.fields,
     check: Schema.optional(TrimmedNonEmptyString),
     filter: Schema.optionalKey(TrimmedNonEmptyString),
-    failedStepOnly: Schema.optionalKey(Schema.Boolean),
+    failedStepOnly: Schema.optionalKey(
+      Schema.Boolean.annotate({
+        description: "Keep only the steps that failed. Default true for failed checks.",
+      }),
+    ),
     tailLines: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2000 })).annotate({
-        description: "Default: 200.",
+        description: "Default: 80 when only failed steps are kept, else 200.",
       }),
     ),
   }),

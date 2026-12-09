@@ -1,3 +1,4 @@
+import { splitsSurrogatePair } from "@hobotnica/shared/assistantCitations";
 import { isSshRemoteUrl } from "@hobotnica/shared/sourceControl";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -95,6 +96,25 @@ function supersedesReading(current: PullRequestReading | undefined, next: PullRe
   if (current.state === "merged" && next.state !== "merged") return false;
   if (next.updatedAt !== current.updatedAt) return next.updatedAt > current.updatedAt;
   return (next.observedAt ?? -Infinity) >= (current.observedAt ?? -Infinity);
+}
+
+/** Caps the logs that have text to an even share of `totalChars`, keeping each tail. */
+function capLogTails(
+  logs: ReadonlyArray<ProviderCheckLog>,
+  totalChars: number,
+): ReadonlyArray<ProviderCheckLog> {
+  const withText = logs.filter((log) => log.log !== null && log.log.length > 0);
+  if (withText.length === 0) return logs;
+  const share = Math.floor(totalChars / withText.length);
+  return logs.map((log) => {
+    if (log.log === null || log.log.length <= share) return log;
+    const start = log.log.length - share;
+    return {
+      ...log,
+      log: log.log.slice(splitsSurrogatePair(log.log, start) ? start + 1 : start),
+      truncated: true,
+    };
+  });
 }
 
 // Providers request one extra row; 99 stays within GitHub/GitLab's 100-row API limit.
@@ -242,7 +262,8 @@ export class PullRequestService extends Context.Service<
     readonly checkLogs: (
       input: PullRequestRef & {
         readonly check?: string;
-        readonly tailLines: number;
+        /** Default 80 when only failed steps are kept, else 200. */
+        readonly tailLines?: number;
         readonly filter?: string;
         readonly failedStepOnly?: boolean;
       },
@@ -3315,6 +3336,9 @@ export const make = Effect.gen(function* () {
   });
 
   const DEFAULT_CHECK_LOGS = 5;
+  const DEFAULT_FAILED_STEP_TAIL_LINES = 80;
+  const DEFAULT_TAIL_LINES = 200;
+  const CHECK_LOG_TOTAL_CHARS = 16_000;
   const checkLogs: PullRequestService["Service"]["checkLogs"] = Effect.fn(
     "PullRequestService.checkLogs",
   )(function* (input) {
@@ -3352,15 +3376,22 @@ export const make = Effect.gen(function* () {
     // Many failing checks would flood the agent's context; the rest stay a name away.
     const shown = checks.slice(0, DEFAULT_CHECK_LOGS);
     const rest = checks.slice(DEFAULT_CHECK_LOGS);
+    const failedChecks = input.check === undefined;
+    const failedStepOnly = input.failedStepOnly ?? failedChecks;
+    const tailLines =
+      input.tailLines ?? (failedStepOnly ? DEFAULT_FAILED_STEP_TAIL_LINES : DEFAULT_TAIL_LINES);
     const logs = yield* read({
       cwd: project.project.workspaceRoot,
       repository: project.repository,
       host: project.host,
       checks: shown,
-      tailLines: input.tailLines,
+      tailLines,
       ...(input.filter === undefined ? {} : { filter: input.filter }),
-      ...(input.failedStepOnly === undefined ? {} : { failedStepOnly: input.failedStepOnly }),
-    }).pipe(Effect.mapError(toPullRequestError("checkLogs")));
+      ...(failedStepOnly ? { failedStepOnly } : {}),
+    }).pipe(
+      Effect.map((result) => capLogTails(result, CHECK_LOG_TOTAL_CHARS)),
+      Effect.mapError(toPullRequestError("checkLogs")),
+    );
     return [
       ...logs,
       ...rest.map((check) => ({

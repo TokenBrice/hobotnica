@@ -120,3 +120,20 @@ it("advertises annotated transformed fields and both model selection option form
     ],
   });
 });
+
+it("advertises a description annotated inside an optional key", () => {
+  const tool = Tool.make("choices", {
+    parameters: Schema.Struct({
+      flag: Schema.optionalKey(Schema.Boolean.annotate({ description: "A boolean flag." })),
+      choice: Schema.optionalKey(
+        Schema.Literals(["a", "b"]).annotate({ description: "Two choices." }),
+      ),
+    }),
+  });
+  const properties = advertisedJsonSchema(tool).properties as {
+    flag: { description: string };
+    choice: { description: string };
+  };
+  expect(properties.flag.description).toBe("A boolean flag.");
+  expect(properties.choice.description).toBe("Two choices.");
+});

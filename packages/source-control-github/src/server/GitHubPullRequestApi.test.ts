@@ -958,6 +958,80 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect(
+    "strips the BOM, ANSI sequences and line time stamps before the failed-step and line filters",
+    () =>
+      Effect.gen(function* () {
+        const stamp = "2026-12-06T16:55:12.6458087Z ";
+        const stamped = (line: string) => `${stamp}${line}`;
+        const failing = [
+          "\uFEFF" + stamped("##[group]Run setup"),
+          stamped("\x1b[32m✓\x1b[22m leaves a fetched tail"),
+          stamped("##[group]Run tests"),
+          stamped("\x1b[2m##[error]Tests failed\x1b[22m"),
+          stamped("\x1b]8;;https://example.com\x1b\\linked output\x1b]8;;\x1b\\"),
+        ].join("\n");
+        const job = (id: number) => ({
+          name: `job ${id}`,
+          url: `https://github.com/octo/repo/actions/runs/30/job/${id}`,
+        });
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind !== "rest") return Effect.succeed(output("{}"));
+          const log = /actions\/jobs\/(\d+)\/logs$/.exec(call.path);
+          if (log?.[1] === "60") return Effect.succeed(output(failing));
+          if (log?.[1] === "61") return Effect.succeed(output(stamped("no error here")));
+          if (log?.[1] === "62") return Effect.succeed(output(""));
+          return Effect.succeed(output("{}"));
+        });
+        const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const base = { host: "github.com", repository: "octo/repo" };
+
+        const [stripped] = yield* api.readCheckLogs({
+          ...base,
+          checks: [job(60)],
+          failedStepOnly: true,
+          filter: "failed",
+          tailLines: 80,
+        });
+        expect(stripped?.log).toBe("##[error]Tests failed");
+        for (const banned of ["\uFEFF", "\x1b", stamp]) expect(stripped?.log).not.toContain(banned);
+
+        const [whole] = yield* api.readCheckLogs({
+          ...base,
+          checks: [job(60)],
+          failedStepOnly: false,
+          tailLines: 80,
+        });
+        expect(whole?.log).toBe(
+          [
+            "##[group]Run setup",
+            "✓ leaves a fetched tail",
+            "##[group]Run tests",
+            "##[error]Tests failed",
+            "linked output",
+          ].join("\n"),
+        );
+
+        const [fallback] = yield* api.readCheckLogs({
+          ...base,
+          checks: [job(61)],
+          failedStepOnly: true,
+          tailLines: 80,
+        });
+        expect(fallback?.log).toBe("no error here");
+        expect(fallback?.detail).toBe("No step reports a failure, so this is the job's whole log.");
+
+        const [empty] = yield* api.readCheckLogs({
+          ...base,
+          checks: [job(62)],
+          failedStepOnly: true,
+          tailLines: 80,
+        });
+        expect(empty?.log).toBe("");
+        expect(empty?.detail).toBeNull();
+      }),
+  );
+
   it.effect.each(["mixed", "merges", "unavailable"] as const)(
     "reads stats only for displayed non-merge commits (%s)",
     (kind) =>

@@ -1260,6 +1260,79 @@ it.effect(
     }),
 );
 
+it.effect("defaults the ci_logs mode and caps the returned log text", () =>
+  Effect.gen(function* () {
+    const seen: Array<{ readonly failedStepOnly?: boolean; readonly tailLines: number }> = [];
+    const returned: Array<string> = [];
+    const check = (name: string, status: "failure" | "cancelled") => ({
+      name,
+      status,
+      description: null,
+      url: `https://github.com/acme/web/runs/${name.length}`,
+    });
+    let checks = [check("Test", "failure"), check("E2E", "cancelled")];
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestChecks: () => Effect.succeed({ state: "open", checks }),
+          getCheckLogs: (input) =>
+            Effect.sync(() => {
+              seen.push({
+                ...(input.failedStepOnly === undefined
+                  ? {}
+                  : { failedStepOnly: input.failedStepOnly }),
+                tailLines: input.tailLines,
+              });
+              return input.checks.map((entry, index) => ({
+                ...entry,
+                log: returned[index] ?? "boom",
+                truncated: false,
+                detail: null,
+              }));
+            }),
+        }),
+      ],
+    });
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+    yield* service.checkLogs({ ...reference });
+    yield* service.checkLogs({ ...reference, check: "test" });
+    yield* service.checkLogs({ ...reference, failedStepOnly: false });
+    yield* service.checkLogs({ ...reference, check: "test", failedStepOnly: true });
+    yield* service.checkLogs({ ...reference, tailLines: 40 });
+    assert.deepStrictEqual(seen, [
+      { failedStepOnly: true, tailLines: 80 },
+      { tailLines: 200 },
+      { tailLines: 200 },
+      { failedStepOnly: true, tailLines: 80 },
+      { failedStepOnly: true, tailLines: 40 },
+    ]);
+
+    seen.length = 0;
+    returned.length = 0;
+    checks = Array.from({ length: 5 }, (_, index) => check(`Shard ${index}`, "failure"));
+    for (let index = 0; index < 5; index++) returned.push("x".repeat(10_000));
+    const five = yield* service.checkLogs({ ...reference, tailLines: 2000 });
+    assert.deepStrictEqual(
+      five.map((log) => [log.log?.length, log.truncated]),
+      Array.from({ length: 5 }, () => [3200, true]),
+    );
+
+    returned.length = 0;
+    checks = [check("Short", "failure"), check("Long", "failure")];
+    returned.push("a".repeat(4_000), "b".repeat(20_000));
+    const mixed = yield* service.checkLogs({ ...reference, tailLines: 2000 });
+    assert.deepStrictEqual(
+      mixed.map((log) => [log.log?.length, log.truncated]),
+      [
+        [4000, false],
+        [8000, true],
+      ],
+    );
+  }),
+);
+
 it.effect.each([false, true])(
   "re-reads checks after a rerun instead of serving the failed ones (rerun fails: %s)",
   (failAfterRerun) =>

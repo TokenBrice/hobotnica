@@ -1604,7 +1604,7 @@ const make = Effect.gen(function* () {
         const checks = yield* pullRequests
           .checkLogs({
             ...ref,
-            tailLines: input.tailLines ?? 200,
+            ...(input.tailLines === undefined ? {} : { tailLines: input.tailLines }),
             ...(input.filter === undefined ? {} : { filter: input.filter }),
             ...(input.failedStepOnly === undefined ? {} : { failedStepOnly: input.failedStepOnly }),
             ...(input.check === undefined ? {} : { check: input.check }),

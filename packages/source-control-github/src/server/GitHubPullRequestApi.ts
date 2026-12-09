@@ -771,6 +771,19 @@ function failedGitHubLogSteps(text: string): string {
   return failed.join("\n");
 }
 
+// Actions writes the time before each line of a job log; tools colour or link their output.
+const LOG_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z /u;
+const ANSI_SEQUENCE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]/gu;
+// GitHubRest decodes with ignoreBOM, so the download keeps the BOM GitHub writes first.
+function readableJobLog(text: string): string {
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  return body
+    .replace(ANSI_SEQUENCE, "")
+    .split("\n")
+    .map((line) => line.replace(LOG_STAMP, ""))
+    .join("\n");
+}
+
 const FAILED_CONCLUSIONS = new Set(["failure", "cancelled", "timed_out", "startup_failure"]);
 const ONE_JOB_AT_A_TIME =
   "GitHub re-runs one job of a run at a time. Re-run this one after the other finishes.";
@@ -2738,10 +2751,12 @@ export const make = Effect.gen(function* () {
               })
               .pipe(
                 Effect.map((response) => {
-                  const text =
-                    input.failedStepOnly === true
-                      ? failedGitHubLogSteps(response.body)
-                      : response.body;
+                  const whole = readableJobLog(response.body);
+                  const failedSteps =
+                    input.failedStepOnly === true ? failedGitHubLogSteps(whole) : null;
+                  const fellBack =
+                    failedSteps !== null && failedSteps.trim() === "" && whole.trim() !== "";
+                  const text = fellBack ? whole : (failedSteps ?? whole);
                   const filtered =
                     needle === undefined
                       ? text
@@ -2750,17 +2765,23 @@ export const make = Effect.gen(function* () {
                           .filter((line) => line.toLowerCase().includes(needle))
                           .join("\n");
                   const tail = tailLogLines(filtered, input.tailLines);
+                  const downloadMessage =
+                    response.logTruncation === "deadline"
+                      ? "The download deadline elapsed; this is the latest output received."
+                      : response.truncated
+                        ? "Earlier log output exceeded the download buffer."
+                        : null;
                   return {
                     ...identity,
                     annotations,
                     log: tail.log,
                     truncated: tail.truncated || response.truncated,
                     detail:
-                      response.logTruncation === "deadline"
-                        ? "The download deadline elapsed; this is the latest output received."
-                        : response.truncated
-                          ? "Earlier log output exceeded the download buffer."
-                          : null,
+                      fellBack && downloadMessage !== null
+                        ? `${downloadMessage} No step reports a failure, so this is the job's whole log.`
+                        : fellBack
+                          ? "No step reports a failure, so this is the job's whole log."
+                          : downloadMessage,
                   };
                 }),
                 Effect.catchTags({
