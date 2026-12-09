@@ -44,7 +44,7 @@ export class PullRequestUrlInvalidError extends Schema.TaggedError<PullRequestUr
   {},
 ) {
   override get message(): string {
-    return "This is not a recognised pull request URL. Pass repository and number instead.";
+    return "This is not a recognised pull request URL. Pass number, or repository with number.";
   }
 }
 
@@ -62,7 +62,16 @@ export class PullRequestTargetIncompleteError extends Schema.TaggedError<PullReq
   {},
 ) {
   override get message(): string {
-    return "Pass either url, or both repository and number.";
+    return "Pass url, or number (this project's repository), or repository with number.";
+  }
+}
+
+export class PullRequestDefaultRepositoryUnavailableError extends Schema.TaggedError<PullRequestDefaultRepositoryUnavailableError>()(
+  "PullRequestDefaultRepositoryUnavailableError",
+  {},
+) {
+  override get message(): string {
+    return "A number alone means this project's repository, which this thread's project does not have. Pass url, or repository with number.";
   }
 }
 
@@ -99,7 +108,8 @@ export type PullRequestTargetError =
   | PullRequestBranchHasNoneError
   | PullRequestHostRequiredError
   | PullRequestUrlUnavailableError
-  | PullRequestRepositoryInvalidError;
+  | PullRequestRepositoryInvalidError
+  | PullRequestDefaultRepositoryUnavailableError;
 
 export interface ResolvedTarget {
   readonly host: string;
@@ -135,19 +145,26 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
       url: input.url,
     } satisfies ResolvedTarget;
   }
-  if (input.repository === undefined || input.number === undefined) {
+  if (input.number === undefined) {
     return yield* new PullRequestTargetIncompleteError({});
+  }
+  const named =
+    input.repository ??
+    sourceControlDefinitions.repositorySelector(project?.repositoryIdentity) ??
+    undefined;
+  if (named === undefined) {
+    return yield* new PullRequestDefaultRepositoryUnavailableError({});
   }
   // Azure DevOps tools name the project's repository by its bare name, which no URL can be built
   // from, so it is read as the project's full repository path.
   const own =
-    project?.repositoryIdentity == null || input.repository.includes("/")
+    project?.repositoryIdentity == null || named.includes("/")
       ? null
       : pullRequestSyncKey(
           {
             projectId: project.id,
             host: input.host,
-            repository: input.repository,
+            repository: named,
             number: input.number,
           },
           project.repositoryIdentity,
@@ -157,7 +174,7 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
   if (host === undefined) {
     return yield* new PullRequestHostRequiredError({});
   }
-  const repository = (own?.repository ?? input.repository).toLowerCase();
+  const repository = (own?.repository ?? named).toLowerCase();
   // Without a URL, a public forge host says what shape its change request URLs take;
   // any other host is taken to run the project's own forge.
   const kind = sourceControlDefinitions.findByPublicHost(host)?.kind ?? projectHost.kind;

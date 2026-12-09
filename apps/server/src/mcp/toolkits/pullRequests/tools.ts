@@ -39,6 +39,7 @@ import {
   PullRequestHostRequiredError,
   PullRequestUrlUnavailableError,
   PullRequestRepositoryInvalidError,
+  PullRequestDefaultRepositoryUnavailableError,
 } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 
@@ -67,7 +68,7 @@ export const PullRequestTargetInput = Schema.Struct({
   ),
   number: Schema.optional(
     PositiveInt.annotate({
-      description: "With repository.",
+      description: "PR number. Alone: this project's repository.",
     }),
   ),
   host: Schema.optional(
@@ -167,6 +168,7 @@ export const PullRequestToolError = Schema.Union([
   PullRequestHostRequiredError,
   PullRequestUrlUnavailableError,
   PullRequestRepositoryInvalidError,
+  PullRequestDefaultRepositoryUnavailableError,
   PullRequestThreadRequiredError,
   PullRequestLinkFailedError,
   PullRequestUnlinkFailedError,
@@ -296,7 +298,7 @@ export type ListThreadPullRequestsResult = typeof ListThreadPullRequestsResult.T
 
 const LinkPullRequestTool = Tool.make("link_pull_request", {
   description:
-    "Link PRs by url, repository/number, or urls. Settles the thread on merge. Batch returns groups and invalidUrls.",
+    "Link PRs by url, number, repository/number, or urls. Settles the thread on merge. Batch returns groups and invalidUrls.",
   parameters: Schema.Struct({
     ...PullRequestTargetInput.fields,
     urls: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1))),
@@ -313,7 +315,7 @@ const LinkPullRequestTool = Tool.make("link_pull_request", {
 
 const UnlinkPullRequestTool = Tool.make("unlink_pull_request", {
   description:
-    "Unlink PRs by url, repository/number, urls, or last known states. Unknown states stay linked in state-based batches.",
+    "Unlink PRs by url, number, repository/number, urls, or last known states. Unknown states stay linked in state-based batches.",
   parameters: Schema.Struct({
     ...PullRequestTargetInput.fields,
     urls: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1))),

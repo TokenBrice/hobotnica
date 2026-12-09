@@ -38,7 +38,6 @@ import {
 } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
-import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
 import {
   normalizeThreadPullRequestKey,
   threadPullRequestIdentityOf,
@@ -530,10 +529,6 @@ const make = Effect.gen(function* () {
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
     }
-    const branchRepository =
-      project.repositoryIdentity == null
-        ? undefined
-        : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
     if (input.url !== undefined && (input.number !== undefined || input.repository !== undefined))
       return yield* new PullRequestNothingToDoError({ detail: "Pass exactly one target form." });
     const target =
@@ -549,7 +544,7 @@ const make = Effect.gen(function* () {
         : yield* resolveTarget(
             input.url !== undefined
               ? { url: input.url }
-              : { number: input.number, repository: input.repository ?? branchRepository },
+              : { number: input.number, repository: input.repository },
             project,
           );
     const ref: PullRequestRef = {

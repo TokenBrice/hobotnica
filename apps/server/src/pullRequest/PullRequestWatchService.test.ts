@@ -201,6 +201,35 @@ describe("PullRequestWatchService", () => {
     }),
   );
 
+  it.effect("watches and unwatches a PR named by number alone", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.setWatching(true, { number: 9 });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        {
+          type: "thread.pull-request.watch",
+          host: "github.com",
+          repository: "t3tools/t3code",
+          number: 9,
+          watching: true,
+          link: { url: "https://github.com/t3tools/t3code/pull/9", source: "agent" },
+        },
+      ]);
+
+      const unwatch = yield* makeHarness({
+        thread: makeThread([makeLink(3, { headBranch: "x" })]),
+      });
+      yield* unwatch.setWatching(false, { number: 3 });
+      expect(yield* Ref.get(unwatch.commands)).toMatchObject([
+        { type: "thread.pull-request.watch", number: 3, watching: false },
+      ]);
+
+      const noRepository = yield* makeHarness({ project: makeProject(null) });
+      const error = yield* noRepository.setWatching(true, { number: 9 }).pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "PullRequestDefaultRepositoryUnavailableError" });
+    }),
+  );
+
   it.effect("tells the caller when the checks already passed, since no wake will report it", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({ readChecksState: "passing" });

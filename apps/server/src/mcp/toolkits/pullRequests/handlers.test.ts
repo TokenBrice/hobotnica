@@ -289,6 +289,39 @@ describe("pull request toolkit handlers", () => {
     }),
   );
 
+  it.effect("links and unlinks a PR named by number alone in the project's repository", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const result = yield* harness.call("link_pull_request", { number: 123 });
+      expect(result).toEqual({
+        host: "github.com",
+        repository: "t3tools/t3code",
+        number: 123,
+        url: "https://github.com/t3tools/t3code/pull/123",
+        alreadyLinked: false,
+      });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        {
+          type: "thread.pull-request.link",
+          threadId: THREAD_ID,
+          host: "github.com",
+          repository: "t3tools/t3code",
+          number: 123,
+          source: "agent",
+        },
+      ]);
+
+      const unlinkHarness = yield* makeHarness({ thread: makeThread([makeLink(123)]) });
+      const unlinked = yield* unlinkHarness.call("unlink_pull_request", { number: 123 });
+      expect(unlinked).toEqual({
+        host: "github.com",
+        repository: "t3tools/t3code",
+        number: 123,
+        wasLinked: true,
+      });
+    }),
+  );
+
   it.effect("asks a subagent thread to end with its PR report after it links", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
@@ -363,10 +396,34 @@ describe("pull request toolkit handlers", () => {
           displayName: "acme/repo",
         }),
       });
-      const error = yield* harness
-        .call("link_pull_request", { repository: "acme/repo", number: 124 })
+      const bareNumber = yield* harness
+        .call("link_pull_request", { number: 124 })
         .pipe(Effect.flip);
-      expect(error).toMatchObject({ _tag: "PullRequestUrlUnavailableError" });
+      expect(bareNumber).toMatchObject({ _tag: "PullRequestUrlUnavailableError" });
+
+      const invalidUrl = yield* harness
+        .call("link_pull_request", { url: "https://example.test/nope" })
+        .pipe(Effect.flip);
+      expect(invalidUrl).toMatchObject({ _tag: "PullRequestUrlInvalidError" });
+      expect(invalidUrl.message).toBe(
+        "This is not a recognised pull request URL. Pass number, or repository with number.",
+      );
+
+      const noRepository = yield* makeHarness({ project: makeProject(null) });
+      const defaultUnavailable = yield* noRepository
+        .call("link_pull_request", { number: 124 })
+        .pipe(Effect.flip);
+      expect(defaultUnavailable).toMatchObject({
+        _tag: "PullRequestDefaultRepositoryUnavailableError",
+      });
+
+      const repositoryAlone = yield* harness
+        .call("link_pull_request", { repository: "acme/repo" })
+        .pipe(Effect.flip);
+      expect(repositoryAlone).toMatchObject({ _tag: "PullRequestTargetIncompleteError" });
+      expect(repositoryAlone.message).toBe(
+        "Pass url, or number (this project's repository), or repository with number.",
+      );
 
       const supplied = "https://scm.example.test/acme/repo/pull/123";
       const fromUrl = yield* harness.call("link_pull_request", { url: supplied });
