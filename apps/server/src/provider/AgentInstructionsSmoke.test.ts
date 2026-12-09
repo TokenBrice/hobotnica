@@ -49,7 +49,13 @@ describe("AgentInstructionsSmoke", () => {
   it("advertises optional output schemas for direct tasks and wave seats", () => {
     const direct = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_task);
     const wave = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_wave);
-    const field = { outputSchema: { type: "object", description: "JSON Schema for the result." } };
+    const field = {
+      outputSchema: {
+        type: "object",
+        description:
+          "JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (16,000-byte cap).",
+      },
+    };
     expect(direct.properties).toMatchObject(field);
     expect(direct.required).not.toContain("outputSchema");
     expect(wave.properties).toMatchObject({

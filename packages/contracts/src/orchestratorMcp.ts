@@ -200,7 +200,8 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 
 const DelegateOutputSchema = Schema.optionalKey(
   Schema.Record(Schema.String, Schema.Json).annotate({
-    description: "JSON Schema for the result.",
+    description:
+      "JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (16,000-byte cap).",
   }),
 );
 
@@ -216,25 +217,41 @@ const ExecutionTimeout = Schema.optionalKey(DelegatedExecutionTimeoutMs).annotat
   description: "Optional execution cap in ms; omit unless bounded or requested.",
 });
 
+// Described copies: rosters, stored events and other tools use the shared schemas undescribed.
+const DelegateWakeGroup = DelegatedWakeGroup.annotate({
+  description:
+    "Wake once after every task sharing this value in your run settles, not once per task. Add the whole batch before any settles; a settled group is closed (max 100). A paused or questioning child still wakes you.",
+});
+const DelegateMaxAutoContinuations = MaxAutoContinuations.annotate({
+  description:
+    "0 to 2 automatic continuations after a child stops at its provider turn limit, when resumable. Default 0: it pauses until task_resume.",
+});
+const DelegateRole = OrchestratorMcpTaskRole.annotate({
+  description:
+    'Prefixes the brief with "Act as the <role> sub-agent for this task." (except general). research and review request read-only access where the driver enforces it.',
+});
+const DelegateTaskBrief = OrchestratorMcpPrompt.annotate({
+  description:
+    'Brief for a child with no history. State the output you need and cap the final report, for example "under 300 words".',
+});
+
 export const OrchestratorMcpIsolationDescription =
   "Shared checkout or new worktree. A worktree child's file tools may be confined to that worktree: pass file contents or in-worktree paths. If the project has a setup script, the result warns and says whether it runs for this child; only then leave install steps out of briefs.";
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
-  wakeGroup: Schema.optionalKey(DelegatedWakeGroup).annotate({
-    description: "Wake after this group settles.",
-  }),
+  wakeGroup: Schema.optionalKey(DelegateWakeGroup),
   executionTimeoutMs: ExecutionTimeout,
   ...WorktreeOverrides,
   contextMode: DelegateContextMode,
   outputSchema: DelegateOutputSchema,
-  maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
-  task: OrchestratorMcpPrompt,
+  maxAutoContinuations: Schema.optionalKey(DelegateMaxAutoContinuations),
+  task: DelegateTaskBrief,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
-  role: Schema.optional(OrchestratorMcpTaskRole),
+  role: Schema.optional(DelegateRole),
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
@@ -274,9 +291,9 @@ const WaveTask = Schema.Struct({
   executionTimeoutMs: ExecutionTimeout,
   ...WorktreeOverrides,
   outputSchema: DelegateOutputSchema,
-  task: OrchestratorMcpPrompt,
+  task: DelegateTaskBrief,
   title: Schema.optional(OrchestratorMcpTitle),
-  role: Schema.optional(OrchestratorMcpTaskRole),
+  role: Schema.optional(DelegateRole),
   target: Schema.optional(WaveTaskTarget),
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
@@ -295,15 +312,26 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
         "Text appended to every seat brief. Max 32,000 characters; all seat briefs together max 2,000,000 bytes.",
     }),
   ),
-  maxAutoContinuations: Schema.optionalKey(MaxAutoContinuations),
+  maxAutoContinuations: Schema.optionalKey(DelegateMaxAutoContinuations),
   clientRequestId: OrchestratorMcpClientRequestId,
   title: Schema.optional(OrchestratorMcpTitle),
   roster: Schema.optional(TrimmedNonEmptyString),
-  brief: Schema.optional(OrchestratorMcpPrompt),
-  seatBriefs: Schema.optional(Schema.Array(OrchestratorMcpPrompt).check(Schema.isMinLength(1))),
+  brief: Schema.optional(
+    OrchestratorMcpPrompt.annotate({ description: "Roster only: one brief for every seat." }),
+  ),
+  seatBriefs: Schema.optional(
+    Schema.Array(OrchestratorMcpPrompt)
+      .check(Schema.isMinLength(1))
+      .annotate({ description: "Roster only: one brief per seat, in seat order." }),
+  ),
   tasks: Schema.optional(Schema.Array(WaveTask).check(Schema.isMinLength(1))),
   maxParallel: Schema.optional(PositiveInt),
-  wakePolicy: Schema.optional(WaveWakePolicy),
+  wakePolicy: Schema.optional(
+    WaveWakePolicy.annotate({
+      description:
+        "all_settled: one wake when every seat settles. first_failure_or_all: also one early wake at the first seat that does not complete, to replace or inspect it. each: one wake per seat (max 20). Default: the roster's policy, else all_settled.",
+    }),
+  ),
 }).check(
   Schema.makeFilter((input) => {
     const sources =
