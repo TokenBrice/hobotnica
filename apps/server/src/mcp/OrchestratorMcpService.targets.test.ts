@@ -1126,6 +1126,114 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  describe("delegation guidance", () => {
+    const roster = {
+      id: "repo-review",
+      name: "Repo Review",
+      keywords: ["repo review"],
+      seats: [{ id: "reviewer" }],
+    };
+
+    const dependenciesWithProjectFile = (input: {
+      readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+      readonly projectFile?: string;
+      readonly getById?: ProjectService.ProjectService["Service"]["getById"];
+    }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-mcp-guidance-",
+        });
+        if (input.projectFile !== undefined) {
+          yield* fileSystem.writeFileString(`${workspaceRoot}/hobotnica.json`, input.projectFile);
+        }
+        return Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+          }),
+          ServerSettings.layerTest(input.settings),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([]),
+          }),
+          adapterRegistryLayer([]),
+          Layer.mock(ProjectService.ProjectService)({
+            getById:
+              input.getById ??
+              (() => Effect.succeedSome({ id: projectId, workspaceRoot } as never)),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+      }).pipe(Effect.provide(NodeServices.layer));
+
+    it.effect("returns operator and project delegation guidance as separate fields", () =>
+      Effect.gen(function* () {
+        const dependencies = yield* dependenciesWithProjectFile({
+          settings: { delegationGuidance: "Keep Gemini credits for reviews." },
+          projectFile: JSON.stringify({
+            delegationGuidance: "  Run vp run check:changed in every implementation seat.  ",
+            teamRosters: [roster],
+          }),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const encoded = yield* encodeCapabilities(yield* service.capabilities(scope));
+          assert.equal(encoded.operatorGuidance, "Keep Gemini credits for reviews.");
+          assert.equal(
+            encoded.projectGuidance,
+            "Run vp run check:changed in every implementation seat.",
+          );
+          assert.deepEqual(
+            encoded.rosters?.map(({ id }) => id),
+            ["repo-review"],
+          );
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+    );
+
+    it.effect("omits blank or unset delegation guidance and keeps the project file's rosters", () =>
+      Effect.gen(function* () {
+        const dependencies = yield* dependenciesWithProjectFile({
+          projectFile: JSON.stringify({ delegationGuidance: "   ", teamRosters: [roster] }),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const encoded = yield* encodeCapabilities(yield* service.capabilities(scope));
+          assert.notProperty(encoded, "operatorGuidance");
+          assert.notProperty(encoded, "projectGuidance");
+          assert.deepEqual(
+            encoded.rosters?.map(({ id }) => id),
+            ["repo-review"],
+          );
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+    );
+
+    it.effect("returns only operatorGuidance to an outside client", () =>
+      Effect.gen(function* () {
+        let projectLookups = 0;
+        const dependencies = yield* dependenciesWithProjectFile({
+          settings: { delegationGuidance: "Keep Gemini credits for reviews." },
+          getById: () =>
+            Effect.sync(() => {
+              projectLookups += 1;
+              return Option.none();
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const encoded = yield* encodeCapabilities(
+            yield* service.capabilities(makeScope({ ...scope, thread: undefined })),
+          );
+          assert.equal(encoded.operatorGuidance, "Keep Gemini credits for reviews.");
+          assert.notProperty(encoded, "projectGuidance");
+          assert.equal(projectLookups, 0);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+    );
+  });
+
   describe("listed models", () => {
     const opencodeInstanceId = ProviderInstanceId.make("opencode");
     const model = (slug: string, extra: Partial<ServerProvider["models"][number]> = {}) => ({

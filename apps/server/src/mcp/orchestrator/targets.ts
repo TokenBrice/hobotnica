@@ -434,21 +434,24 @@ export const makeTargets = (
 ) => {
   const { loadCaller } = access;
 
-  const rostersFor = Effect.fn("OrchestratorMcpService.rostersFor")(function* (
+  const projectFileFor = Effect.fn("OrchestratorMcpService.projectFileFor")(function* (
     projectId: ProjectId,
-    currentSettings?: ReadonlyArray<import("@hobotnica/contracts").TeamRoster>,
   ) {
-    const local =
-      currentSettings ??
-      (yield* serverSettings.getSettings.pipe(
-        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-      )).teamRosters;
     const project = yield* projects
       .getById(projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
-    const projectFile = Option.isSome(project)
+    return Option.isSome(project)
       ? Option.getOrUndefined(yield* projectFiles.load(project.value.workspaceRoot))
       : undefined;
+  });
+
+  const rostersFor = Effect.fn("OrchestratorMcpService.rostersFor")(function* (
+    projectId: ProjectId,
+  ) {
+    const local = (yield* serverSettings.getSettings.pipe(
+      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+    )).teamRosters;
+    const projectFile = yield* projectFileFor(projectId);
     return resolveRosters(local, projectFile?.teamRosters ?? []);
   });
 
@@ -760,6 +763,9 @@ export const makeTargets = (
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
     );
+    const projectFile =
+      parent === undefined ? undefined : yield* projectFileFor(parent.thread.projectId);
+    const projectGuidance = projectFile?.delegationGuidance ?? "";
     const inherited = parent?.thread.modelSelection;
     const now = yield* Clock.currentTimeMillis;
     const searchTerms = parseCapabilitySearchTerms(input.search);
@@ -804,7 +810,7 @@ export const makeTargets = (
       parentThreadId: parent?.thread.id ?? null,
       rosters: (parent === undefined
         ? settings.teamRosters
-        : yield* rostersFor(parent.thread.projectId, settings.teamRosters)
+        : resolveRosters(settings.teamRosters, projectFile?.teamRosters ?? [])
       ).map((roster) => ({
         id: roster.id,
         name: roster.name,
@@ -878,6 +884,10 @@ export const makeTargets = (
           constraints: [...constraints],
         };
       }),
+      ...(settings.delegationGuidance === ""
+        ? {}
+        : { operatorGuidance: settings.delegationGuidance }),
+      ...(projectGuidance === "" ? {} : { projectGuidance }),
       features: {
         appOwnedSubagents: true,
         cancellation: true,

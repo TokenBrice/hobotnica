@@ -5437,6 +5437,7 @@ export interface WireServerSettings {
   readonly desktopNotifications?: "all" | "needs-you" | "off";
   readonly themePreference?: "caelestia" | "obsidian";
   readonly teamRosters?: ReadonlyArray<WireTeamRoster>;
+  readonly delegationGuidance?: string;
   readonly defaultInteractionMode?: WireProviderInteractionMode;
   readonly quotaFailoverChain?: ReadonlyArray<WireModelSelection>;
 }
@@ -5471,6 +5472,7 @@ export interface WireClientServerSettingsPatch {
     readonly maxParallel?: number;
     readonly wakePolicy?: "all_settled" | "each" | "first_failure_or_all";
   }>;
+  readonly delegationGuidance?: string;
   readonly setModelFavorites?: ReadonlyArray<{
     readonly provider: string;
     readonly model: string;

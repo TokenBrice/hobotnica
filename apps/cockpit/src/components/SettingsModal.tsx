@@ -257,10 +257,10 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
         {discardPrompt !== null ? (
           <div
             role="alertdialog"
-            aria-label="Discard unsaved roster edits"
+            aria-label="Discard unsaved edits"
             className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)] px-3 py-1.5 text-2xs text-[var(--ink-primary)]"
           >
-            <span>Discard unsaved roster edits?</span>
+            <span>Discard unsaved edits?</span>
             <span className="flex items-center gap-1.5">
               <button
                 ref={keepEditingRef}

@@ -1,6 +1,6 @@
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { Copy, GitBranch, Pencil, Plus, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -12,6 +12,7 @@ import {
   type RosterDraft,
 } from "../state/teamRosters.ts";
 import { RosterEditor } from "./RosterEditor.tsx";
+import { DelegationGuidance } from "./settings/DelegationGuidance.tsx";
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const ACTION_CLASS =
@@ -63,14 +64,23 @@ export function TeamsSettingsTab({
   readonly onActionError: (message: string | null) => void;
 }) {
   const rosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
+  const savedGuidance = useCockpitStore((state) => state.settings?.delegationGuidance ?? "");
   const settingsLoaded = useCockpitStore((state) => state.settings !== null);
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const providers = useCockpitStore((state) => state.providers);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const setSettingsDirty = useCockpitStore((state) => state.setSettingsDirty);
-  const [editing, setEditingState] = useState<EditingState | null>(null);
+  const [editing, setEditing] = useState<EditingState | null>(null);
+  const [guidanceDraft, setGuidanceDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savingGuidance, setSavingGuidance] = useState(false);
+  const savingGuidanceRef = useRef(false);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
+  const guidanceValue = guidanceDraft ?? savedGuidance;
+  const guidanceDirty = guidanceValue.trim() !== savedGuidance;
+  const rosterDirty =
+    editing !== null && JSON.stringify(editing.draft) !== JSON.stringify(editing.initialDraft);
+  const dirty = rosterDirty || guidanceDirty;
 
   const repoGroups = useMemo<ReadonlyArray<RepoRosterGroup>>(
     () =>
@@ -90,15 +100,12 @@ export function TeamsSettingsTab({
   );
   const localRosterIds = new Set(rosters.map((roster) => roster.id));
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears the modal-level dirty flag when this tab unmounts so a stale editor never blocks later navigation
-  useEffect(() => () => setSettingsDirty(false), [setSettingsDirty]);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors this tab's unsaved roster and guidance edits into the modal-level flag that guards Escape, tab switches and close, and clears it on unmount
+  useEffect(() => {
+    setSettingsDirty(dirty);
+    return () => setSettingsDirty(false);
+  }, [dirty, setSettingsDirty]);
 
-  const setEditing = (next: EditingState | null) => {
-    setEditingState(next);
-    setSettingsDirty(
-      next !== null && JSON.stringify(next.draft) !== JSON.stringify(next.initialDraft),
-    );
-  };
   const startEditing = (originalId: string | null, draft: RosterDraft) => {
     setConfirmingDeleteId(null);
     setEditing({ originalId, initialDraft: draft, draft });
@@ -118,6 +125,36 @@ export function TeamsSettingsTab({
     }
   };
 
+  const handleSaveGuidance = async () => {
+    if (!settingsLoaded || !guidanceDirty || savingGuidanceRef.current) return;
+    // State cannot see a save that started in this render, so the in-flight flag is a ref.
+    savingGuidanceRef.current = true;
+    setSavingGuidance(true);
+    onActionError(null);
+    try {
+      const savedText = guidanceValue.trim();
+      await updateSettings({ patch: { delegationGuidance: savedText } });
+      // Text typed while the save was in flight is still unsaved, so only the saved draft clears.
+      setGuidanceDraft((current) => (current?.trim() === savedText ? null : current));
+    } catch (error) {
+      onActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      savingGuidanceRef.current = false;
+      setSavingGuidance(false);
+    }
+  };
+
+  const guidanceField = (
+    <DelegationGuidance
+      value={guidanceValue}
+      dirty={guidanceDirty}
+      saving={savingGuidance}
+      settingsLoaded={settingsLoaded}
+      onChange={setGuidanceDraft}
+      onSave={() => void handleSaveGuidance()}
+    />
+  );
+
   const otherRosters =
     editing === null ? rosters : rosters.filter((roster) => roster.id !== editing.originalId);
   const validationError =
@@ -136,6 +173,7 @@ export function TeamsSettingsTab({
   if (editing !== null) {
     return (
       <div className="space-y-4 text-xs">
+        {guidanceField}
         <RosterEditor
           draft={editing.draft}
           providers={providers}
@@ -161,6 +199,7 @@ export function TeamsSettingsTab({
 
   return (
     <div className="space-y-4 text-xs">
+      {guidanceField}
       <p className="text-2xs text-[var(--ink-secondary)]">
         A roster defines a named set of agent models and efforts. When a message mentions one of its
         keywords, the orchestrating agent can delegate across those seats.

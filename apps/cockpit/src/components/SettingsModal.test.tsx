@@ -2911,7 +2911,7 @@ describe("SettingsModal", () => {
     pressEscape();
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();
     expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain(
-      "Discard unsaved roster edits?",
+      "Discard unsaved edits?",
     );
     expect(document.activeElement).toBe(findButtonByText(container, "Keep editing"));
     expect(onClose).not.toHaveBeenCalled();
@@ -3147,6 +3147,263 @@ describe("SettingsModal", () => {
     });
     expect(container.querySelector('[data-team-roster="repo-review"]')?.textContent).toContain(
       "Overrides hobotnica.json",
+    );
+  });
+
+  it("saves delegation guidance on explicit Save and guards an unsaved edit like a roster draft", async () => {
+    const codex = makeSettingsProvider({
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+    });
+    const settings = makeSettings({ delegationGuidance: "Keep Gemini credits for reviews." });
+    let holdSaves = false;
+    let releaseHeldSave = () => {};
+    const updateSettings = vi.fn(async (input: { readonly patch: Partial<WireServerSettings> }) => {
+      if (holdSaves) await new Promise<void>((resolve) => (releaseHeldSave = resolve));
+      const next = { ...useCockpitStore.getState().settings!, ...input.patch };
+      useCockpitStore.setState({ settings: next });
+      return next;
+    });
+    useCockpitStore.setState({
+      providers: [codex],
+      settings,
+      serverConfig: makeServerConfigState(settings, [codex]),
+      subscribeProviderAuth: vi.fn(),
+      unsubscribeProviderAuth: vi.fn(),
+      updateSettings: updateSettings as never,
+    });
+    const onClose = vi.fn();
+    act(() => {
+      root.render(<SettingsModal open tab="teams" onTabChange={vi.fn()} onClose={onClose} />);
+    });
+    const textarea = () =>
+      container.querySelector<HTMLTextAreaElement>("#settings-delegation-guidance")!;
+    const saveGuidance = () => findButtonByText(container, "Save guidance")!;
+    const pressEscape = () =>
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+    const prompt = () => container.querySelector('[role="alertdialog"]');
+
+    expect(textarea().value).toBe("Keep Gemini credits for reviews.");
+    expect(textarea().maxLength).toBe(1000);
+    expect(saveGuidance().disabled).toBe(true);
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    act(() => {
+      useCockpitStore.setState({ settings: null });
+    });
+    act(() => {
+      setInputValue(textarea(), "New rule.");
+    });
+    expect(saveGuidance().disabled).toBe(true);
+    act(() => {
+      useCockpitStore.setState({ settings });
+    });
+    expect(saveGuidance().disabled).toBe(false);
+    expect(container.textContent).toContain("9/1000");
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+
+    holdSaves = true;
+    await act(async () => {
+      saveGuidance().click();
+      // A repeated call in the same turn, before the disabled button renders, sends nothing.
+      saveGuidance().click();
+    });
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { delegationGuidance: "New rule." } });
+    expect(saveGuidance().disabled).toBe(true);
+    act(() => {
+      saveGuidance().click();
+    });
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    const release = releaseHeldSave;
+    await act(async () => {
+      release();
+    });
+    holdSaves = false;
+    expect(textarea().value).toBe("New rule.");
+    expect(saveGuidance().disabled).toBe(true);
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    act(() => {
+      setInputValue(textarea(), "");
+    });
+    expect(saveGuidance().disabled).toBe(false);
+    await act(async () => {
+      saveGuidance().click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { delegationGuidance: "" } });
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    act(() => {
+      setInputValue(textarea(), "   ");
+    });
+    expect(saveGuidance().disabled).toBe(true);
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+
+    act(() => {
+      setInputValue(textarea(), "Unsaved rule.");
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+    pressEscape();
+    expect(prompt()?.textContent).toContain("Discard unsaved edits?");
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => {
+      findButtonByText(container, "Keep editing")!.click();
+    });
+    act(() => {
+      findButtonByText(container, "General")!.click();
+    });
+    expect(prompt()?.textContent).toContain("Discard unsaved edits?");
+    expect(container.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-teams");
+    act(() => {
+      findButtonByText(container, "Keep editing")!.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')!.click();
+    });
+    expect(prompt()?.textContent).toContain("Discard unsaved edits?");
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => {
+      findButtonByText(container, "Discard")!.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps guidance typed during a held roster save dirty, so closing Settings still asks", async () => {
+    const codex = makeSettingsProvider({
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+    });
+    let holdSaves = false;
+    let releaseHeldSave = () => {};
+    const updateSettings = vi.fn(async (input: { readonly patch: Partial<WireServerSettings> }) => {
+      if (holdSaves) await new Promise<void>((resolve) => (releaseHeldSave = resolve));
+      const next = { ...useCockpitStore.getState().settings!, ...input.patch };
+      useCockpitStore.setState({ settings: next });
+      return next;
+    });
+    useCockpitStore.setState({
+      providers: [codex],
+      settings: makeSettings(),
+      updateSettings: updateSettings as never,
+    });
+    const onClose = vi.fn();
+    act(() => {
+      root.render(<SettingsModal open tab="teams" onTabChange={vi.fn()} onClose={onClose} />);
+    });
+    const input = (label: string) =>
+      container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+    const textarea = () =>
+      container.querySelector<HTMLTextAreaElement>("#settings-delegation-guidance")!;
+
+    act(() => {
+      findButtonByText(container, "New roster")!.click();
+    });
+    act(() => {
+      setInputValue(input("Roster name"), "Review Council");
+      setInputValue(input("Roster keywords"), "council");
+    });
+    expect(findButtonByText(container, "Save roster")!.disabled).toBe(false);
+
+    holdSaves = true;
+    await act(async () => {
+      findButtonByText(container, "Save roster")!.click();
+    });
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    act(() => {
+      setInputValue(textarea(), "Typed during the roster save.");
+    });
+    const release = releaseHeldSave;
+    await act(async () => {
+      release();
+    });
+    holdSaves = false;
+    expect(container.querySelector('[data-team-roster="review-council"]')).not.toBeNull();
+    expect(textarea().value).toBe("Typed during the roster save.");
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      "Discard unsaved edits?",
+    );
+  });
+
+  it("keeps a roster edit made during a held guidance save dirty, so closing Settings still asks", async () => {
+    const codex = makeSettingsProvider({
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+    });
+    const existing = {
+      id: "legacy-team",
+      name: "Legacy Team",
+      keywords: ["legacy sweep"],
+      seats: [{ id: "seat-1", label: "critic" }],
+    };
+    let holdSaves = false;
+    let releaseHeldSave = () => {};
+    const updateSettings = vi.fn(async (input: { readonly patch: Partial<WireServerSettings> }) => {
+      if (holdSaves) await new Promise<void>((resolve) => (releaseHeldSave = resolve));
+      const next = { ...useCockpitStore.getState().settings!, ...input.patch };
+      useCockpitStore.setState({ settings: next });
+      return next;
+    });
+    useCockpitStore.setState({
+      providers: [codex],
+      settings: makeSettings({ teamRosters: [existing] }),
+      updateSettings: updateSettings as never,
+    });
+    const onClose = vi.fn();
+    act(() => {
+      root.render(<SettingsModal open tab="teams" onTabChange={vi.fn()} onClose={onClose} />);
+    });
+    const input = (label: string) =>
+      container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+    const textarea = () =>
+      container.querySelector<HTMLTextAreaElement>("#settings-delegation-guidance")!;
+
+    act(() => {
+      setInputValue(textarea(), "New rule.");
+    });
+    holdSaves = true;
+    await act(async () => {
+      findButtonByText(container, "Save guidance")!.click();
+    });
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    act(() => {
+      findButtonByText(container, "Edit")!.click();
+    });
+    act(() => {
+      setInputValue(input("Roster name"), "Renamed during the guidance save");
+    });
+    const release = releaseHeldSave;
+    await act(async () => {
+      release();
+    });
+    holdSaves = false;
+    expect(textarea().value).toBe("New rule.");
+    expect(input("Roster name").value).toBe("Renamed during the guidance save");
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')!.click();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      "Discard unsaved edits?",
     );
   });
 

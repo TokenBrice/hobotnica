@@ -6420,6 +6420,7 @@
               "wakePolicy": "first_failure_or_all"
             }
           ],
+          "delegationGuidance": "",
           "favorites": null,
           "providerModelPreferences": null,
           "worktreeCleanup": null,
@@ -6573,6 +6574,7 @@
           "desktopNotifications": "off",
           "themePreference": "obsidian",
           "teamRosters": [],
+          "delegationGuidance": "",
           "favorites": null,
           "providerModelPreferences": null,
           "worktreeCleanup": null,

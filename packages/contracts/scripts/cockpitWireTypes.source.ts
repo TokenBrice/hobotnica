@@ -1211,6 +1211,7 @@ export type WireTeamRoster = JsonEmitted<typeof TeamRoster>;
 export type WireServerSettings = PartialKeys<
   JsonEmitted<typeof ServerSettings>,
   | "teamRosters"
+  | "delegationGuidance"
   | "quotaFailoverChain"
   | "defaultInteractionMode"
   | "waylandPresence"

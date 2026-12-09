@@ -931,6 +931,8 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
   }),
+  operatorGuidance: Schema.optionalKey(TrimmedNonEmptyString),
+  projectGuidance: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type OrchestratorMcpCapabilitiesResult = typeof OrchestratorMcpCapabilitiesResult.Type;
 

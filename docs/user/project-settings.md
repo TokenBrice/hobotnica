@@ -17,7 +17,7 @@ Open **Settings** anytime with `Ctrl+,` (`Cmd+,` on macOS) or from the Navigatio
     - **Show raw delegation tool calls in timeline**: Displays low-level subagent dispatch/status tool rows alongside delegation wave cards.
   - **Integrations**: The ClaudeVille bridge (loopback target `127.0.0.1:4000`, protocol `hobotnica-telemetry.v1`, Hyprland window class, token path, live eligible subagent count, and a **Test Connection** button), **Show ClaudeVille agent portraits**, **Wayland / Hyprland presence** (status file for Waybar and desktop shell badges), and **Desktop notifications** (`Off` by default, `Needs you` for operator requests only, or `All` including run and wave completions).
   - **Open settings.json in editor**: Opens `userdata/settings.json` directly in your configured editor for advanced server settings.
-- **Teams & Rosters**: Create, edit, and delete [team rosters](./subagents.md#team-rosters), and override rosters a repository shares in `hobotnica.json`.
+- **Teams & Rosters**: Create, edit, and delete [team rosters](./subagents.md#team-rosters), override rosters a repository shares in `hobotnica.json`, and set **Delegation guidance**, up to 1,000 characters of rules the orchestrating agent reads as `operatorGuidance`.
 - **Keybindings**: Read-only physical-key (`event.code`) shortcut reference.
 
 ## Remove a project

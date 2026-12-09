@@ -59,6 +59,7 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 | `$schema`                    | Optional JSON Schema URL for editor validation, typically `https://hobotnica.local/schema/hobotnica.json`. Hobotnica does not fetch it.                                                                                                                                                        |
 | `teamRosters`                | Shared [team rosters](./subagents.md#team-rosters): named sets of seats (provider, model, effort, isolation) that agents can delegate across when a message mentions one of the roster's `keywords`. A roster saved in **Settings → Teams & Rosters** with the same `id` overrides it locally. |
 | `defaultInteractionMode`     | `"default"` or `"plan"`: the interaction mode for new threads. A project override in `settings.json` wins; otherwise this value beats the server default.                                                                                                                                      |
+| `delegationGuidance`         | Up to 1,000 characters of delegation rules for this repository, returned to the orchestrating agent as `projectGuidance`. The operator's own **Delegation guidance** (`operatorGuidance`) wins a conflict. A longer value is cut to 1,000 characters when read.                                |
 
 ## Project actions (`scripts`)
 

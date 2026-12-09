@@ -5,6 +5,8 @@ import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { ProviderInteractionMode } from "./providerPolicy.ts";
 import { ProjectScriptIcon } from "./project.ts";
 import {
+  MAX_DELEGATION_GUIDANCE_LENGTH,
+  PersistedDelegationGuidance,
   PersistedTeamRoster,
   TeamRoster,
   type ProjectScopedServerSettingKey,
@@ -75,6 +77,15 @@ export type ProjectFileScript = typeof ProjectFileScript.Type;
 
 export const ProjectFile = Schema.Struct({
   defaultInteractionMode: Schema.optionalKey(ProviderInteractionMode),
+  delegationGuidance: Schema.optionalKey(
+    trimmedNonEmpty(
+      {
+        description:
+          "Delegation rules for this repository. The orchestrating agent reads them as projectGuidance from orchestrator_capabilities, beside the operator's operatorGuidance, which wins a conflict. At most 1,000 characters.",
+      },
+      MAX_DELEGATION_GUIDANCE_LENGTH,
+    ),
+  ),
   teamRosters: Schema.optionalKey(Schema.Array(TeamRoster)),
   $schema: Schema.optionalKey(
     Schema.String.annotate({
@@ -134,6 +145,7 @@ export type ProjectFile = typeof ProjectFile.Type;
 /** Read-side project file: legacy rosters that predate the each-wake seat cap decode as all_settled. */
 export const PersistedProjectFile = ProjectFile.mapFields((fields) => ({
   ...fields,
+  delegationGuidance: Schema.optionalKey(PersistedDelegationGuidance),
   teamRosters: Schema.optionalKey(Schema.Array(PersistedTeamRoster)),
 }));
 

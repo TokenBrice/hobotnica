@@ -1,6 +1,7 @@
 import {
   DEFAULT_SERVER_SETTINGS,
   ModelSelection,
+  PersistedDelegationGuidance,
   PersistedTeamRoster,
   ProjectId,
   ProjectScript,
@@ -395,6 +396,9 @@ const PersistedServerSettings = Schema.Struct({
   ...ServerSettings.fields,
   teamRosters: Schema.Array(PersistedTeamRoster).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  delegationGuidance: PersistedDelegationGuidance.pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
   ),
   responseStreamingMode: PersistedResponseStreamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),

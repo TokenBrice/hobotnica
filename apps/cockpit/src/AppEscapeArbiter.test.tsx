@@ -566,7 +566,7 @@ describe("App topmost-layer Escape arbiter", () => {
 
     pressEscape();
     expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
-    expect(prompt()?.textContent).toContain("Discard unsaved roster edits?");
+    expect(prompt()?.textContent).toContain("Discard unsaved edits?");
 
     pressEscape();
     expect(prompt()).toBeNull();

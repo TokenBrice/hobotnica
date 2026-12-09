@@ -12,6 +12,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   globalIdleCompaction,
   idleCompactionPatch,
+  PersistedDelegationGuidance,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -409,5 +410,24 @@ describe("TeamRoster wake policy", () => {
     expect(String(rejected)).toContain('wakePolicy "each" allows at most 20 expanded seats.');
     expect(decodeRoster(roster(100, "all_settled"))._tag).toBe("Success");
     expect(decodeRoster(roster(100))._tag).toBe("Success");
+  });
+});
+
+describe("delegation guidance", () => {
+  const decodePatch = Schema.decodeUnknownExit(ServerSettingsPatch);
+  const decodePersistedGuidance = Schema.decodeUnknownSync(PersistedDelegationGuidance);
+
+  it("defaults to empty and caps the write side at 1,000 characters", () => {
+    expect(decodeServerSettings({}).delegationGuidance).toBe("");
+    expect(
+      decodeServerSettingsPatch({ delegationGuidance: "r".repeat(1_000) }).delegationGuidance,
+    ).toHaveLength(1_000);
+    expect(decodePatch({ delegationGuidance: "r".repeat(1_001) })._tag).toBe("Failure");
+  });
+
+  it("trims and cuts a hand-edited value on read without splitting a surrogate pair", () => {
+    expect(decodePersistedGuidance(`  ${"r".repeat(1_001)}  `)).toBe("r".repeat(1_000));
+    expect(decodePersistedGuidance(`${"r".repeat(999)}\u{1F600}`)).toBe("r".repeat(999));
+    expect(decodePersistedGuidance("   ")).toBe("");
   });
 });

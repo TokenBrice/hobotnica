@@ -24,6 +24,15 @@ A `runOnWorktreeCreate` script ([`hobotnica-json.md`](./hobotnica-json.md)) runs
 
 A **team roster** is a saved wave layout. Create rosters in **Settings → Teams & Rosters**, or check them into [`hobotnica.json`](./hobotnica-json.md) under `teamRosters` to share them with everyone using the repository. Each roster has a name, a list of `keywords`, and its seats. When a message mentions one of the keywords, the orchestrating agent can delegate across that roster's seats. A repository roster appears under its project in the tab; **Override locally** saves your own copy under the same ID.
 
+### Delegation guidance
+
+Delegation guidance is free text the orchestrating agent reads before it delegates. Two independent texts exist:
+
+- **Operator guidance** (`operatorGuidance`): set in **Settings → Teams & Rosters** under **Delegation guidance**, up to 1,000 characters, saved with **Save guidance**. It applies to every project on the machine.
+- **Project guidance** (`projectGuidance`): set by the repository as `delegationGuidance` in [`hobotnica.json`](./hobotnica-json.md), up to 1,000 characters. It is read from the project's main checkout and carries the same trust as `AGENTS.md`.
+
+`orchestrator_capabilities` returns both, each absent when unset. On a conflict the operator guidance wins. Both are advisory: nothing is enforced and no warning is emitted. The texts are read on every call, so an edit reaches a thread on its next call to `orchestrator_capabilities`.
+
 ## Fleet Rail, Live Child Inspector, and Council Compare
 
 Cockpit provides dedicated spatial panels for steering parallel agent waves:

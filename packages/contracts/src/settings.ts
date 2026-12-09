@@ -557,6 +557,23 @@ export const MAX_WAVE_MEMBERS = MAX_WAVE_SEATS + 1;
 export const MAX_EACH_WAKE_SEATS = 20;
 /** Every resolved seat brief is stored in `wave.created`, so their UTF-8 total is capped. */
 export const MAX_WAVE_TOTAL_BRIEF_BYTES = 2_000_000;
+export const MAX_DELEGATION_GUIDANCE_LENGTH = 1_000;
+const DelegationGuidance = TrimmedString.check(Schema.isMaxLength(MAX_DELEGATION_GUIDANCE_LENGTH));
+const clampDelegationGuidance = (text: string) => {
+  const cut = text.trim().slice(0, MAX_DELEGATION_GUIDANCE_LENGTH);
+  const lastUnit = cut.charCodeAt(cut.length - 1);
+  return (lastUnit >= 0xd800 && lastUnit <= 0xdbff ? cut.slice(0, -1) : cut).trimEnd();
+};
+/** Read side: a hand-edited value is trimmed and cut to the cap instead of failing its file. */
+export const PersistedDelegationGuidance = Schema.String.pipe(
+  Schema.decodeTo(
+    Schema.toType(DelegationGuidance),
+    SchemaTransformation.transform({
+      decode: clampDelegationGuidance,
+      encode: (text) => text,
+    }),
+  ),
+);
 
 export const TeamRosterSeat = Schema.Struct({
   outputSchema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
@@ -646,6 +663,7 @@ export const ServerSettings = Schema.Struct({
   ),
   themePreference: ThemePreference.pipe(Schema.withDecodingDefault(Effect.succeed("obsidian"))),
   teamRosters: Schema.Array(TeamRoster).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  delegationGuidance: DelegationGuidance.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -976,6 +994,7 @@ export const ServerSettingsPatch = Schema.Struct({
   desktopNotifications: Schema.optionalKey(DesktopNotificationMode),
   themePreference: Schema.optionalKey(ThemePreference),
   teamRosters: Schema.optionalKey(Schema.Array(TeamRoster)),
+  delegationGuidance: Schema.optionalKey(DelegationGuidance),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
   ),

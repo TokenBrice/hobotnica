@@ -82,6 +82,29 @@ it.layer(layerTest)("ProjectFileLoader", (it) => {
       }),
     );
 
+    it.effect("trims and cuts a committed delegationGuidance and keeps the file's scripts", () =>
+      Effect.gen(function* () {
+        const loader = yield* ProjectFileLoader.ProjectFileLoader;
+        const cwd = yield* makeTempDir;
+        const scripts = [{ name: "Dev", command: "vp run dev" }];
+        yield* writeProjectFile(
+          cwd,
+          "hobotnica.json",
+          JSON.stringify({ delegationGuidance: `  ${"r".repeat(1_001)}  `, scripts }),
+        );
+        expect(yield* loader.load(cwd)).toEqual(
+          Option.some({ delegationGuidance: "r".repeat(1_000), scripts }),
+        );
+
+        yield* writeProjectFile(
+          cwd,
+          "hobotnica.json",
+          JSON.stringify({ delegationGuidance: "   " }),
+        );
+        expect(yield* loader.load(cwd)).toEqual(Option.some({ delegationGuidance: "" }));
+      }),
+    );
+
     it.effect("ignores the removed verifyGates key and keeps the file's scripts", () =>
       Effect.gen(function* () {
         const loader = yield* ProjectFileLoader.ProjectFileLoader;

@@ -371,6 +371,81 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("trims and cuts an over-long delegationGuidance on load and keeps other settings", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          enableAgentBrowserAccess: true,
+          delegationGuidance: `  ${"r".repeat(1_001)}  `,
+        }),
+      );
+
+      const settings = yield* service.getSettings;
+      assert.equal(settings.delegationGuidance, "r".repeat(1_000));
+      assert.isTrue(settings.enableAgentBrowserAccess);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("reads a blank delegationGuidance as unset and keeps other settings", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          responseStreamingMode: "turn",
+          enableAgentBrowserAccess: true,
+          delegationGuidance: "   ",
+        }),
+      );
+
+      const settings = yield* service.getSettings;
+      assert.equal(settings.delegationGuidance, "");
+      assert.equal(settings.responseStreamingMode, "turn");
+      assert.isTrue(settings.enableAgentBrowserAccess);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("saves, clears and keeps delegation guidance sparse on disk", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+
+      const saved = yield* service.updateSettings({
+        delegationGuidance: "Keep Gemini credits for reviews.",
+      });
+      assert.equal(saved.delegationGuidance, "Keep Gemini credits for reviews.");
+      assert.equal(
+        JSON.parse(yield* fs.readFileString(config.settingsPath)).delegationGuidance,
+        "Keep Gemini credits for reviews.",
+      );
+
+      const cleared = yield* service.updateSettings({ delegationGuidance: "" });
+      assert.equal(cleared.delegationGuidance, "");
+      assert.notProperty(
+        JSON.parse(yield* fs.readFileString(config.settingsPath)),
+        "delegationGuidance",
+      );
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("rejects an over-long delegationGuidance update", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const rejected = yield* service
+        .updateSettings({ delegationGuidance: "r".repeat(1_001) })
+        .pipe(Effect.flip);
+      assert.include(String(rejected), "ServerSettingsError");
+      assert.equal((yield* service.getSettings).delegationGuidance, "");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("keeps an override key a newer server saved when a project setting is edited", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
