@@ -2559,6 +2559,8 @@ describe("OrchestratorMcpService provider resolution", () => {
         readonly scripts: ReadonlyArray<ProjectScript>;
         readonly runtimeMode?: RuntimeMode;
         readonly busySibling?: boolean;
+        /** Collects each command the scene dispatches. */
+        readonly commands?: Array<OrchestrationV2ServerCommand>;
       }
       // Each scene builds its own service so the parent's mode and the project's scripts vary.
       const scene = (input: Scene) => {
@@ -2616,6 +2618,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             dispatch: (command) =>
               Effect.sync(() => {
                 dispatched = true;
+                input.commands?.push(command);
                 const storedEvents = [{ event: { type: "subagent.updated", payload: task } }];
                 return (
                   command.type === "wave.request" && command.manifest !== undefined
@@ -2699,6 +2702,19 @@ describe("OrchestratorMcpService provider resolution", () => {
           });
           return result.warnings ?? [];
         }).pipe(Effect.provide(scene(input)));
+      // The brief of each worktree child the scene dispatched, in dispatch order.
+      const worktreeBriefs = (commands: ReadonlyArray<OrchestrationV2ServerCommand>) =>
+        commands.flatMap((command) =>
+          command.type === "delegated_task.request"
+            ? command.workspaceStrategy === undefined
+              ? []
+              : [command.task]
+            : command.type === "wave.request" && command.manifest !== undefined
+              ? command.manifest.seats.flatMap((seat) =>
+                  seat.workspaceStrategy === undefined ? [] : [seat.brief],
+                )
+              : [],
+        );
 
       // A task: one warning for a worktree, naming whether and when the script runs.
       assert.deepEqual(yield* runTask({ scripts: [setupScript(true)] }, "worktree"), [
@@ -2768,6 +2784,22 @@ describe("OrchestratorMcpService provider resolution", () => {
       ]);
       assert.equal(withoutScript[0], checkoutWarning);
       assert.lengthOf(withoutScript, 2);
+
+      // A `stopOnSettle` setup script is a server: no warning, and the child's brief goes out as
+      // the caller wrote it.
+      const serverScript: ProjectScript = { ...setupScript(false), stopOnSettle: true };
+      const taskCommands: Array<OrchestrationV2ServerCommand> = [];
+      assert.deepEqual(
+        yield* runTask({ scripts: [serverScript], commands: taskCommands }, "worktree"),
+        [],
+      );
+      assert.deepEqual(worktreeBriefs(taskCommands), ["Add a line to README.md."]);
+      const waveCommands: Array<OrchestrationV2ServerCommand> = [];
+      assert.deepEqual(
+        yield* runWave({ scripts: [serverScript], commands: waveCommands }, ["worktree"]),
+        [],
+      );
+      assert.deepEqual(worktreeBriefs(waveCommands), ["Seat 0"]);
     }),
   );
 

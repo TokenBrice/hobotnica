@@ -537,6 +537,8 @@ it.live.each([
   "another UID",
   "vanished",
   "non-Linux",
+  "stat not found",
+  "readlink not found",
 ] as const)("verifies process quiescence before removal (%s)", (scenario) => {
   let cwdOverride: string | null = null;
   return withState(
@@ -572,6 +574,8 @@ it.live.each([
         switch (scenario) {
           case "unreadable cwd":
           case "stat permission denied":
+          case "stat not found":
+          case "readlink not found":
           case "another UID":
           case "vanished":
             assert.equal(cleanup.checkouts[0]?.status, "removed", JSON.stringify(cleanup));
@@ -640,12 +644,20 @@ it.live.each([
                         method: "stat",
                       }),
                     )
-                  : fs.stat("/proc").pipe(
-                      Effect.map((info) => ({
-                        ...info,
-                        uid: Option.some(scenario === "another UID" ? 456 : 123),
-                      })),
-                    )
+                  : scenario === "stat not found"
+                    ? Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "NotFound",
+                          module: "FileSystem",
+                          method: "stat",
+                        }),
+                      )
+                    : fs.stat("/proc").pipe(
+                        Effect.map((info) => ({
+                          ...info,
+                          uid: Option.some(scenario === "another UID" ? 456 : 123),
+                        })),
+                      )
               : fs.stat(target),
           readLink: (target) =>
             target === "/proc/42/cwd"
@@ -674,9 +686,17 @@ it.live.each([
                           cause: { code: "ESRCH" },
                         }),
                       )
-                    : scenario === "still in the workspace"
-                      ? Effect.succeed(cwdOverride ?? "")
-                      : fs.readLink(target)
+                    : scenario === "readlink not found"
+                      ? Effect.fail(
+                          PlatformError.systemError({
+                            _tag: "NotFound",
+                            module: "FileSystem",
+                            method: "readLink",
+                          }),
+                        )
+                      : scenario === "still in the workspace"
+                        ? Effect.succeed(cwdOverride ?? "")
+                        : fs.readLink(target)
               : fs.readLink(target),
           readFileString: (target, encoding) =>
             target === "/proc/42/comm" && scenario === "still in the workspace"
