@@ -99,6 +99,10 @@ describe("AgentInstructionsSmoke", () => {
     expect(cleanup.required ?? []).not.toContain("threadId");
     expect(cleanup.required ?? []).not.toContain("taskIds");
     expect(cleanup.required ?? []).not.toContain("waveId");
+    // A kept row can follow a partial removal, so the text sends the caller to the result.
+    expect(WorktreeToolkit.tools.hobotnica_worktree_cleanup.description).toContain(
+      "A kept row means cleanup was blocked; its result lists what was removed.",
+    );
   });
 
   it("advertises MCP project fields and no tool that routes to another environment", () => {

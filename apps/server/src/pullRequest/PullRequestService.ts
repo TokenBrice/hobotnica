@@ -124,9 +124,12 @@ function capLogTails(
     // A step's lines are introduced by its `##[group]` line, which names them: it keeps its room.
     const keepsFirstLine = firstLine.startsWith("##[group]") && firstLine.length + 1 < share;
     const start = log.log.length - (keepsFirstLine ? share - firstLine.length - 1 : share);
-    let tail = log.log.slice(splitsSurrogatePair(log.log, start) ? start + 1 : start);
+    const from = splitsSurrogatePair(log.log, start) ? start + 1 : start;
+    let tail = log.log.slice(from);
     const lineBreak = tail.indexOf("\n");
-    if (lineBreak !== -1 && lineBreak + 1 < tail.length) tail = tail.slice(lineBreak + 1);
+    // A leading partial line goes only when it is the smaller part: a long error line stays.
+    if (log.log[from - 1] !== "\n" && lineBreak !== -1 && lineBreak < tail.length / 2)
+      tail = tail.slice(lineBreak + 1);
     const cut = `Kept the ${keepsFirstLine ? "first line and the " : ""}last ${tail.length} of ${log.log.length} characters, so the logs of all checks together stay within ${totalChars} characters.`;
     return {
       ...log,

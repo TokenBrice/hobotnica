@@ -749,7 +749,13 @@ const make = Effect.gen(function* () {
     scope: McpInvocationScope,
     callerId: ThreadId,
     input: WorktreeMcpCleanupSingleInput,
-  ): Effect.fn.Return<WorktreeMcpCleanupResult, WorktreeMcpFailure> {
+    check: WorktreeMcpCleanupCheck,
+  ): Effect.fn.Return<
+    WorktreeMcpCleanupResult,
+    WorktreeMcpFailure,
+    WorktreeMcpCleanupCheckServices
+  > {
+    const callerServices = yield* Effect.context<WorktreeMcpCleanupCheckServices>();
     const { thread } = yield* threadManagement
       .getThreadRecords(input.threadId, [])
       .pipe(asOperationFailed("Unable to read child"));
@@ -795,7 +801,9 @@ const make = Effect.gen(function* () {
         ...(thread.worktreeCleanupState === undefined
           ? {}
           : { previous: thread.worktreeCleanupState }),
+        // Runs before each removal, after every wait: with or without a receipt key.
         authorize: Effect.gen(function* () {
+          yield* check.pipe(Effect.mapError(asCheckFailure), Effect.provideContext(callerServices));
           yield* requireWrite(scope);
           if (yield* setupScriptRunner.isActive?.(id) ?? Effect.succeed(false))
             return yield* failure("operation_failed", "A project script is still active.");
@@ -839,7 +847,7 @@ const make = Effect.gen(function* () {
       deleteBranch: input.deleteBranch,
       ...(clientRequestId === undefined ? {} : { clientRequestId }),
     };
-    if (clientRequestId === undefined) return yield* runCleanup(scope, callerId, runInput);
+    if (clientRequestId === undefined) return yield* runCleanup(scope, callerId, runInput, check);
     const deleteBranch = input.deleteBranch === true ? 1 : 0;
     const receiptKey = sql`caller_thread_id = ${callerId} AND client_request_id = ${clientRequestId}`;
     const receiptError = asOperationFailed("Unable to save or read cleanup request");
@@ -873,7 +881,7 @@ const make = Effect.gen(function* () {
           return yield* Schema.decodeEffect(cleanupResultJson)(receipt.result_json).pipe(
             receiptError,
           );
-        const result = yield* runCleanup(scope, callerId, runInput);
+        const result = yield* runCleanup(scope, callerId, runInput, check);
         if (result.reconciliationPending === true) return result;
         const encoded = yield* Schema.encodeEffect(cleanupResultJson)(result).pipe(receiptError);
         const hasMutation =
@@ -919,7 +927,7 @@ const make = Effect.gen(function* () {
     target.seatIndex === undefined
       ? target.label === undefined
         ? `task ${target.taskId}`
-        : `"${target.label}"`
+        : `"${truncateUtf8Head(target.label, CLEANUP_LABEL_BYTES, "…")}"`
       : formatSeatList([
           {
             seatIndex: target.seatIndex,

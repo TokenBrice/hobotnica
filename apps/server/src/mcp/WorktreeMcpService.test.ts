@@ -221,6 +221,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
   let checkRefused = false;
   const receipts = new Set<CommandId>();
   const lookupIds: ThreadId[] = [];
+  const lookupFilters: Array<ReadonlyArray<string> | undefined> = [];
   const dispatch = vi.fn((command: OrchestrationV2ServerCommand) =>
     (options.dispatchGate ?? Effect.void).pipe(
       Effect.andThen(
@@ -260,6 +261,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     ) => {
       if (fields.includes("subagents")) {
         lookupIds.push(id);
+        lookupFilters.push(filter?.subagentIds);
         if (options.tasksReadFails === true)
           return Effect.fail(new OrchestratorProjectionError({ threadId: id })) as never;
         const requested = filter?.subagentIds;
@@ -555,6 +557,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       checkRefused = true;
     },
     lookupIds,
+    lookupFilters,
   };
 };
 
@@ -1285,6 +1288,32 @@ it.effect("carries a process-quiescence kept reason verbatim", () => {
       status: "kept",
       reason: "A process or terminal is still in the workspace: pid 42 (bash)",
     });
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("rechecks the caller before a removal when cleanup has no receipt key", () => {
+  const childId = ThreadId.make("thread:unkeyed");
+  const checkoutPath = "/managed/unkeyed";
+  let refuse = () => {};
+  const harness = makeHarness({
+    cleanupChild: () =>
+      makeChildProjection(childId, { worktreePath: checkoutPath, branch: "feature/unkeyed" }),
+    taskFolders: {
+      // The caller stops being a live orchestrating caller while the cleanup waits.
+      cleanupMerged: (input) =>
+        Effect.sync(() => refuse()).pipe(
+          Effect.andThen(input.authorize),
+          Effect.as({ checkouts: [{ path: checkoutPath, status: "removed" }], branches: [] }),
+        ),
+    },
+  });
+  refuse = harness.refuseCheck;
+  return Effect.gen(function* () {
+    const service = yield* WorktreeMcpService.WorktreeMcpService;
+    const exit = yield* Effect.exit(
+      service.cleanup(harness.scope, harness.check, { threadId: childId }),
+    );
+    expectTypedFailure(exit, { code: "operation_failed" });
   }).pipe(Effect.provide(harness.layer));
 });
 
@@ -2060,6 +2089,8 @@ describe("t3_worktree_cleanup_batch", () => {
       yield* runCleanupBatch(harness, { taskIds: [task] });
       yield* runCleanupBatch(harness, { waveId: "wave:lookup" });
       expect(harness.lookupIds).toEqual([threadId, threadId]);
+      // The task read asks for exactly the requested ids, never every task of the caller.
+      expect(harness.lookupFilters).toEqual([[task]]);
     });
   });
 

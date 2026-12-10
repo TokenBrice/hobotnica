@@ -1436,6 +1436,29 @@ it.effect("gives a short log's unused share to the longer ones and says how each
         ],
       ],
     );
+
+    // A cut that lands inside a long error line keeps that line's tail instead of dropping it.
+    const step = "##[group]Run vitest";
+    const longLine = [
+      step,
+      "setup ok",
+      "e".repeat(19_000),
+      "##[error]Process completed with exit code 1.",
+    ].join("\n");
+    const keptTail = longLine.slice(longLine.length - (16_000 - step.length - 1));
+    assert.isTrue(keptTail.startsWith("eee"));
+    assert.deepStrictEqual(shape(yield* read([longLine])), [
+      [
+        `${step}\n${keptTail}`,
+        true,
+        `Kept the first line and the last ${keptTail.length} of ${longLine.length} characters, ${cap}.`,
+      ],
+    ]);
+    const errorLines = Array.from({ length: 5 }, () => `${"f".repeat(4_000)}\nexit 1`);
+    assert.deepStrictEqual(
+      (yield* read(errorLines)).map((log) => log.log?.length),
+      [3_200, 3_200, 3_200, 3_200, 3_200],
+    );
   }),
 );
 
