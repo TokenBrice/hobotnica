@@ -295,7 +295,8 @@ describe("AcpRegistryAdapterV2", () => {
       assert.equal(zoneless.class, "usage_limit");
       assert.equal(zoneless.code, "429");
       assert.isFalse(zoneless.retryable);
-      assert.isUndefined(zoneless.resetAt);
+      // A 5-hour reset time without a zone is the plan's own clock, UTC+8.
+      assert.equal(zoneless.resetAt, "2026-12-05T10:13:41.000Z");
 
       const zoned = acpRegistryPromptFailure(
         internalError({
