@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-10
+
+> Upgrading from `v0.3.4`: zero SQLite migrations (`001` to `016` unchanged), no new stored event types and no new stored literals, so `hobotnica update rollback` to `v0.3.4` stays possible. Two things change by default for agents: a delegated child that hits a resumable per-turn request limit now continues once on its own (`maxAutoContinuations` defaults to `1`; pass `0` to keep the old pause), and delegations with `role: "review"` get a built-in verdict schema (pass `outputSchema: false` to opt out). Before rolling back to `v0.3.4`, copy your Delegation guidance from **Settings -> Teams & Rosters**. If `v0.3.4` rewrites `settings.json`, including when you save any setting, it removes the saved guidance. Paste your copy back after returning to `v0.3.5`. If you stop a capped delegated child while its automatic continuation is still pending, for example after a transient read failure, `v0.3.4` can resume it on startup despite the Stop. Before rolling back, restart `v0.3.5` and verify that recovery cleared the pending continuation for every stopped child. If a continuation is still pending, postpone rollback until it clears or the delegation is cancelled and settled.
+
+### Added
+
+- **Seat lists, wave aliases and one-seat reads:** `delegate_wave` returns each seat's index, label and status, with task and thread ids once launched. `task_status` and `task_cancel` accept the `clientRequestId` given to `delegate_wave` wherever a wave id goes, and `task_status({ waveId, seatIndex })` reads one seat in full.
+- **Batch worktree cleanup:** `hobotnica_worktree_cleanup` takes one child (`threadId`), up to 20 tasks (`taskIds`) or a whole wave (`waveId`) and returns one row per child, each with its own receipt and an authority recheck. The final wave message names the call when settled seats still hold worktrees.
+- **Failure facts on delegated results:** failed task results carry `failure` (class, code, retryable) and, after a usage limit, `usageLimit.limitedUntil`. `delegate_task` and `delegate_wave` warn when the target model is inside a known usage-limit window, and `orchestrator_capabilities` blocks a model whose reset is still ahead.
+- **Delegation guidance:** an operator text under **Settings -> Teams & Rosters** and a `delegationGuidance` key in `hobotnica.json` are returned by `orchestrator_capabilities` as `operatorGuidance` and `projectGuidance`; the operator text wins.
+- **Built-in review verdicts:** review delegations return a structured verdict (verdict, counts, up to 12 findings). Verdict chips read it instead of parsing the report, and compact rows, wake-ups and large-wave rows carry the verdict when the full value is omitted.
+- **Setup-script notices:** a worktree child is told while the project setup script is still running, and the delegating call says whether that script runs for the child.
+- **`hobotnica_background_wait`** accepts a single `taskId` and says what it returns.
+
+### Changed
+
+- **Automatic continuation by default:** delegated children continue once after a resumable per-turn request limit. A pause the server is about to continue no longer wakes the parent or ends a wait; a refused or failed continuation wakes it exactly once, and a child the operator stopped is never continued.
+- **Compact `task_status` rows:** batch and wave reads return compact rows (ids, link, status, a 600-byte summary, the `task_resume` handle, failure and usage-limit facts, a short workspace record). `detail: true` returns full records; single task reads and seat reads are unchanged.
+- **Large-wave wake-ups:** each failed seat is named with the first line of its error, completed seats drop their task ids, generated "Seat N" labels are gone in favour of 0-based `seatIndex`, and the paging and cleanup hints survive a full message.
+- **PR and issue tools:** `link_pull_request`, `unlink_pull_request` and `watch_pull_request` accept a bare PR number for the project's repository; `set_issue_state` takes open or closed and lists the valid states when it refuses.
+- **`ci_logs`:** strips timestamps, ANSI codes and a leading BOM, keeps the failed step (its last 80 lines) when reading failed checks, and caps the text of one call at 16,000 characters, shared by need across logs. A cut log keeps the line that names its step and says in `detail` how much was kept.
+- **Shared-checkout warnings and wave refusals** are one bounded line that names seats by `seatIndex` and label.
+- **`delegate_wave` `sharedContext`** takes 32,000 characters (was 8,000), and the brief caps are stated in the tool text.
+- **Tool and instruction text:** wake groups, wake policy, continuations, roles, briefs, output schema, PR watch, `ci_logs` and cleanup are described as they behave; orchestrator guidance covers parallel delegates and requires green CI before shipping.
+- **GLM usage-limit resets:** a 5-hour reset time without a zone is read as UTC+8, so GLM threads take part in usage-limit recovery and the queued-start hold.
+
+### Fixed
+
+- **`task_resume` refusals** name their reason, including on replay, instead of the generic dispatch error.
+- **`pull_request_create`** says when it armed no CI watch.
+- **Worktree cleanup on desktops:** the cleanup process probe no longer keeps every checkout when same-user daemons have an unreadable working directory, and a real blocker is named by PID and command.
+
 ## [0.3.4] - 2026-12-05
 
 > Upgrading from `v0.3.3`: zero SQLite migrations (`001` to `016` unchanged) and no new `OrchestrationV2ProviderFailureClass` literals, so rolling back to `v0.3.3` stays safe. Existing `glm-acp` instances preserve `enabled` state and native session history; any plaintext `Z_AI_API_KEY` or `ZAI_API_KEY` entries in `settings.json` are migrated into `ServerSecretStore` on startup, and `maxConcurrentDelegatedSessions` defaults to `3` for GLM unless configured otherwise in **Settings -> Providers & Auth -> GLM (Z.AI)**.
@@ -427,7 +459,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.5...HEAD
+[0.3.5]: https://github.com/TokenBrice/hobotnica/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/TokenBrice/hobotnica/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/TokenBrice/hobotnica/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/TokenBrice/hobotnica/compare/v0.3.1...v0.3.2
