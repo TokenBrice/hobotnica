@@ -39,6 +39,18 @@ const accepted = (value: Schema.Json): Accepted => ({
   value,
 });
 const valueHandle = { status: "accepted", sourceRunId: runId, valueOmitted: true } as const;
+const reviewValue = (summaryBytes: number) => ({
+  verdict: "changes",
+  summary: "s".repeat(summaryBytes),
+  blockersCount: 0,
+  majorsCount: 2,
+  minorsCount: 3,
+  findings: [],
+});
+const reviewHandle = {
+  ...valueHandle,
+  verdict: { verdict: "changes" as const, blockersCount: 0, majorsCount: 2, minorsCount: 3 },
+};
 
 const fullRecord = (
   overrides: Partial<OrchestratorMcpDelegateTaskResult> = {},
@@ -288,6 +300,24 @@ describe("compactTaskResult", () => {
     assert.isTrue(handleRow!.summaryTruncated === true);
     assert.doesNotThrow(() => encodeStatus(omitted));
   });
+
+  it("keeps the verdict on the handle of a review value too large to inline", () => {
+    const review = accepted(reviewValue(1_900));
+    assert.isAbove(jsonBytes(review), 1_500);
+    const omitted = encodeBatch({
+      tasks: [compactTaskResult(fullRecord({ structuredResult: review }))],
+    });
+    const [handleRow] = encodedTasks(omitted);
+    assert.isTrue(handleRow!.summaryTruncated === true);
+    assert.deepEqual(handleRow!.structuredResult, reviewHandle);
+    assert.doesNotThrow(() => encodeStatus(omitted));
+    // A large value that is not a verdict keeps the handle without one.
+    assert.deepEqual(
+      compactTaskResult(fullRecord({ structuredResult: accepted("v".repeat(2_000)) }))
+        .structuredResult,
+      valueHandle,
+    );
+  });
 });
 
 describe("compactWaveMemberWithin", () => {
@@ -335,6 +365,34 @@ describe("compactWaveMemberWithin", () => {
     assert.isNull(task.summary);
     assert.isTrue(task.summaryTruncated === true);
     assert.deepEqual(task.structuredResult, valueHandle);
+  });
+
+  it("step 2 keeps the verdict on the handle that replaces an inline review value", () => {
+    const review = accepted(reviewValue(880));
+    assert.isBelow(jsonBytes(review), 1_500);
+    const source = compactTaskResult(
+      fullRecord({
+        status: "paused",
+        workState: "paused",
+        summary: "s".repeat(900),
+        structuredResult: review,
+      }),
+    );
+    assert.deepEqual(source.structuredResult, review);
+    const reduced: OrchestratorMcpCompactTaskResult = {
+      ...source,
+      structuredResult: reviewHandle,
+      summary: null,
+      summaryTruncated: true,
+    };
+    const entry = member(source);
+    const fitted = compactWaveMemberWithin(entry, toolResultBytes({ ...entry, task: reduced }));
+    assert.deepEqual(fitted.task, reduced);
+    const task = encodedTask(encodeWave(wavePage(fitted)));
+    assert.equal(task.taskId, taskId);
+    assert.isNull(task.summary);
+    assert.isTrue(task.summaryTruncated === true);
+    assert.deepEqual(task.structuredResult, reviewHandle);
   });
 
   it("falls back to the handle, then an unlabeled handle, then no task", () => {

@@ -35,6 +35,7 @@ import { requireThreadScope, type McpThreadInvocationScope } from "../McpInvocat
 import { resolveInteractionMode, resolveRuntimeMode, taskPrompt } from "../delegatedTaskModes.ts";
 import {
   outputRequestProblem,
+  REVIEW_OUTPUT_SCHEMA,
   WAVE_POINTER_LABEL_BYTES,
 } from "../../orchestration-v2/runOutput.ts";
 import { truncateUtf8Head } from "../../orchestration-v2/storageCaps.ts";
@@ -56,6 +57,15 @@ import type { OrchestratorMcpServiceShape } from "../OrchestratorMcpService.ts";
 
 // Requests read-only access; the orchestrator applies it only where the target driver opts in.
 const readOnlyRole = (role: string | undefined) => role === "research" || role === "review";
+
+/** The schema a run is asked for: `false` for none, else the caller's, else a review's verdict schema. */
+const outputSchemaFor = (
+  role: string | undefined,
+  outputSchema: OrchestratorMcpDelegateTaskInput["outputSchema"],
+): Exclude<OrchestratorMcpDelegateTaskInput["outputSchema"], false> | undefined =>
+  outputSchema === false
+    ? undefined
+    : (outputSchema ?? (role === "review" ? REVIEW_OUTPUT_SCHEMA : undefined));
 
 function usageLimitWarning(instanceId: string, model: string, limitedUntil: string): string {
   return `${instanceId}/${model} hit its usage limit and resets at ${limitedUntil}. Delegations to it will likely fail before then; pick another target.`;
@@ -451,11 +461,18 @@ export const makeDelegation = (
               ...(interactionMode === undefined ? {} : { interactionMode }),
             };
           });
+    // Each task's schema is resolved here, so nothing downstream sees `false`.
+    type SeatTask = NonNullable<OrchestratorMcpDelegateWaveInput["tasks"]>[number];
     const tasks: ReadonlyArray<
-      NonNullable<OrchestratorMcpDelegateWaveInput["tasks"]>[number] & {
+      Omit<SeatTask, "outputSchema"> & {
+        readonly outputSchema?: Exclude<SeatTask["outputSchema"], false | undefined>;
         readonly inheritParentOptions?: boolean;
       }
-    > = primaryTasks;
+    > = primaryTasks.map((task) => {
+      const { outputSchema, ...rest } = task;
+      const resolved = outputSchemaFor(task.role, outputSchema);
+      return resolved === undefined ? rest : { ...rest, outputSchema: resolved };
+    });
     const seatFailure = (seatIndex: number, error: OrchestratorMcpFailure) =>
       failure(
         error.code,
@@ -802,6 +819,7 @@ export const makeDelegation = (
       }
     }
     const parentNodeId = parentRun.rootNodeId;
+    const outputSchema = outputSchemaFor(input.role, input.outputSchema);
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         // ThreadManagementService.dispatch is the chokepoint for this command
@@ -822,7 +840,7 @@ export const makeDelegation = (
             ...(input.executionTimeoutMs === undefined
               ? {}
               : { executionTimeoutMs: input.executionTimeoutMs }),
-            ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+            ...(outputSchema === undefined ? {} : { outputSchema }),
             maxAutoContinuations: input.maxAutoContinuations ?? DEFAULT_MCP_AUTO_CONTINUATIONS,
             ...(input.title === undefined ? {} : { title: input.title }),
             modelSelection: target.modelSelection,

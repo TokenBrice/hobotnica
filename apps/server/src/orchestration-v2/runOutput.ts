@@ -169,6 +169,45 @@ export function delegatedVerdict(result: DelegatedStructuredResult) {
   };
 }
 
+/** The output schema of a review delegation that names none, so its result can be read as a verdict. */
+export const REVIEW_OUTPUT_SCHEMA: Readonly<Record<string, Schema.Json>> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["verdict", "summary", "blockersCount", "majorsCount", "minorsCount", "findings"],
+  properties: {
+    verdict: { enum: ["approve", "changes", "block", "warning", "neutral"] },
+    summary: { type: "string", maxLength: 1500 },
+    blockersCount: { type: "integer", minimum: 0 },
+    majorsCount: { type: "integer", minimum: 0 },
+    minorsCount: { type: "integer", minimum: 0 },
+    findings: {
+      type: "array",
+      maxItems: 12,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["priority", "issue"],
+        properties: {
+          priority: { enum: ["blocker", "major", "minor"] },
+          issue: { type: "string", maxLength: 240 },
+          file: { type: "string", maxLength: 200 },
+          line: { type: "integer", minimum: 1 },
+          fix: { type: "string", maxLength: 400 },
+        },
+      },
+    },
+  },
+};
+
+/** The verdict of an accepted structured value, for a handle that omits the value itself. */
+export function verdictHandle(result: DelegatedStructuredResult) {
+  if (result.status !== "accepted") return undefined;
+  const decoded = Option.getOrUndefined(decodeVerdict(result.value));
+  if (decoded === undefined) return undefined;
+  const { summary: _summary, ...verdict } = decoded;
+  return verdict;
+}
+
 interface DelegatedWakeResult {
   readonly cancellationReason?: OrchestrationV2Subagent["cancellationReason"];
   readonly seatIndex?: number;
@@ -188,6 +227,8 @@ interface PointerRow {
   readonly label: string | undefined;
   readonly taskId: string | null;
   readonly status: string;
+  /** Set only on an accepted row whose value decodes as a verdict. */
+  readonly verdict?: (typeof DelegatedVerdict.Type)["verdict"];
   readonly cancellationReason: DelegatedWakeResult["cancellationReason"];
   readonly workspace:
     | { readonly status: NonNullable<DelegatedWakeResult["workspace"]>["status"] }
@@ -216,6 +257,7 @@ const pointerLine = (row: PointerRow, taskId: string | undefined, reason: string
     label: row.label,
     taskId,
     status: row.status,
+    verdict: row.verdict,
     cancellationReason: row.cancellationReason,
     workspace: row.workspace,
     reason,
@@ -313,9 +355,15 @@ function formatDelegatedWake(
           ? null
           : { threadId: result.childThreadId, environmentId: null });
       const structured = structuredResult ?? { status: "not_requested", sourceRunId: null };
+      const verdict = structuredResult === undefined ? undefined : verdictHandle(structuredResult);
       const structuredHandle =
         structured.status === "accepted"
-          ? { status: structured.status, sourceRunId: structured.sourceRunId, valueOmitted: true }
+          ? {
+              status: structured.status,
+              sourceRunId: structured.sourceRunId,
+              valueOmitted: true,
+              ...(verdict === undefined ? {} : { verdict }),
+            }
           : structured;
       const core = {
         seatIndex,
@@ -346,6 +394,7 @@ function formatDelegatedWake(
           label === undefined ? undefined : truncateUtf8Head(label, WAVE_POINTER_LABEL_BYTES, "…"),
         taskId: result.taskId,
         status: result.status,
+        ...(verdict === undefined ? {} : { verdict: verdict.verdict }),
         cancellationReason: result.cancellationReason,
         workspace: workspace === undefined ? undefined : { status: workspace.status },
         failureLine: result.status === "failed" ? firstNonEmptyLine(summary ?? "") : undefined,

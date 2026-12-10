@@ -29,6 +29,7 @@ import * as DateTime from "effect/DateTime";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { type McpInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
 import { truncateUtf8Head } from "../../orchestration-v2/storageCaps.ts";
+import { verdictHandle } from "../../orchestration-v2/runOutput.ts";
 import { THREAD_READ_RESULT_MAX_BYTES } from "./access.ts";
 
 export const DEFAULT_THREAD_LIST_LIMIT = 10;
@@ -661,7 +662,13 @@ function compactWorkspace(
 function acceptedHandle(
   result: Extract<DelegatedStructuredResult, { status: "accepted" }>,
 ): OrchestratorMcpStructuredResultHandle {
-  return { status: "accepted", sourceRunId: result.sourceRunId, valueOmitted: true };
+  const verdict = verdictHandle(result);
+  return {
+    status: "accepted",
+    sourceRunId: result.sourceRunId,
+    valueOmitted: true,
+    ...(verdict === undefined ? {} : { verdict }),
+  };
 }
 
 /**

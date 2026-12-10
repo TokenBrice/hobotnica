@@ -9,10 +9,13 @@ import {
   checkOutput,
   delegatedOutputTooLarge,
   delegatedStructuredResult,
+  delegatedVerdict,
   delegatedWakeDetail,
   longestExcerpt,
   outputRequestProblem,
   rejectionText,
+  REVIEW_OUTPUT_SCHEMA,
+  verdictHandle,
   WAVE_PAGE_HINT,
   WAVE_POINTER_LABEL_BYTES,
   WAVE_POINTER_REASON_UNITS,
@@ -22,6 +25,30 @@ import { runFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const open = { type: "object", properties: { verdict: { type: "string" } }, required: ["verdict"] };
 const closed = { ...open, additionalProperties: false };
+
+// A finding at the schema's string limits (printable ASCII; escapes or multibyte text encode wider).
+const reviewFinding = {
+  priority: "blocker",
+  issue: "i".repeat(240),
+  file: "f".repeat(200),
+  line: 1,
+  fix: "x".repeat(400),
+};
+type ReviewVerdict = "approve" | "changes";
+const reviewValue = (findings: number, verdict: ReviewVerdict = "changes") => ({
+  verdict,
+  summary: "s".repeat(1_500),
+  blockersCount: 0,
+  majorsCount: 2,
+  minorsCount: 3,
+  findings: Array.from({ length: findings }, () => reviewFinding),
+});
+const reviewVerdict = (verdict: ReviewVerdict = "changes") => ({
+  verdict,
+  blockersCount: 0,
+  majorsCount: 2,
+  minorsCount: 3,
+});
 
 it.effect("a closed schema turns down a key it does not name, and an open one keeps it", () =>
   Effect.gen(function* () {
@@ -60,6 +87,49 @@ it("rejects output schemas with invalid keywords or unusable references", () => 
     );
   }
 });
+
+it("accepts the built-in review schema as an output request", () => {
+  assert.isNull(outputRequestProblem(REVIEW_OUTPUT_SCHEMA, { text: "Review the changes" }));
+});
+
+it.effect("checks a review result against the built-in schema", () =>
+  Effect.gen(function* () {
+    const twelve = yield* checkOutput(REVIEW_OUTPUT_SCHEMA, JSON.stringify(reviewValue(12)));
+    assert.isTrue(Result.isSuccess(twelve));
+    if (Result.isSuccess(twelve)) assert.isFalse(delegatedOutputTooLarge(twelve.success));
+    for (const rejected of [
+      JSON.stringify(reviewValue(13)),
+      JSON.stringify({ ...reviewValue(1), note: "a key the schema does not name" }),
+      JSON.stringify({
+        ...reviewValue(1),
+        findings: [{ priority: "minor", issue: "i".repeat(241) }],
+      }),
+    ]) {
+      assert.isTrue(Result.isFailure(yield* checkOutput(REVIEW_OUTPUT_SCHEMA, rejected)));
+    }
+  }),
+);
+
+it.effect("reads an accepted review result as a verdict without its findings", () =>
+  Effect.gen(function* () {
+    const checked = yield* checkOutput(REVIEW_OUTPUT_SCHEMA, JSON.stringify(reviewValue(12)));
+    assert.isTrue(Result.isSuccess(checked));
+    if (!Result.isSuccess(checked)) return;
+    const result = {
+      status: "accepted" as const,
+      sourceRunId: RunId.make("run:review"),
+      value: checked.success,
+    };
+    assert.deepEqual(delegatedVerdict(result), {
+      structuredVerdict: { ...reviewVerdict(), summary: "s".repeat(1_500) },
+    });
+    assert.deepEqual(verdictHandle(result), reviewVerdict());
+    assert.isUndefined(verdictHandle({ status: "missing", sourceRunId: null }));
+    assert.isUndefined(
+      verdictHandle({ status: "accepted", sourceRunId: result.sourceRunId, value: "a string" }),
+    );
+  }),
+);
 
 it("keeps all twenty task handles when multibyte seat labels exceed the wake budget", () => {
   const seats = Array.from({ length: 20 }, (_, index) => ({
@@ -636,6 +706,143 @@ it("keeps sibling summaries whole when one seat returns a large structured value
     sourceRunId: "run:review-0",
     valueOmitted: true,
   });
+});
+
+it("keeps the verdict on wake handles that omit a large review value", () => {
+  // Long summaries take their even share first, so neither value fits after them.
+  const seats = [0, 1].map((index) => ({
+    taskId: `task-${index}`,
+    childThreadId: ThreadId.make(`thread-child-${index}`),
+    label: `Reviewer ${index + 1}`,
+    status: "completed",
+    summary: `Report ${index}: ${"p".repeat(3_000)}`,
+    structuredResult: {
+      status: "accepted" as const,
+      sourceRunId: RunId.make(`run:review-${index}`),
+      value: reviewValue(12, index === 0 ? "approve" : "changes"),
+    },
+  }));
+  for (const { structuredResult } of seats)
+    assert.isAbove(Buffer.byteLength(JSON.stringify(structuredResult.value)), 12_000);
+  const { text, summaryTruncated } = delegatedWakeDetail("Delegated tasks settled.", seats);
+  assert.isTrue(summaryTruncated);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  for (const verdict of ["approve", "changes"] as const) {
+    assert.include(text, `"valueOmitted":true,"verdict":${JSON.stringify(reviewVerdict(verdict))}`);
+  }
+  assert.notInclude(text, '"value":{');
+  const lines = wakeLines(text);
+  assert.deepEqual(
+    lines.map(({ structuredResult }) => structuredResult),
+    seats.map(({ structuredResult }) => ({
+      status: "accepted",
+      sourceRunId: structuredResult.sourceRunId,
+      valueOmitted: true,
+      verdict: reviewVerdict(structuredResult.value.verdict),
+    })),
+  );
+  for (const [index, { summary }] of lines.entries())
+    assert.isTrue(summary.startsWith(`Report ${index}: `));
+});
+
+it("puts the verdict right after status on accepted pointer rows only", () => {
+  const waveId = "wave:verdicts";
+  const seats = Array.from({ length: 100 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}`,
+    childThreadId: null,
+    label: `Reviewer ${index + 1}`,
+    status: index % 10 === 0 ? ("failed" as const) : ("completed" as const),
+    summary: `Finding ${index}: ${"y".repeat(2_000)}`,
+    ...(index % 3 === 0 && index % 10 !== 0
+      ? {
+          structuredResult: {
+            status: "accepted" as const,
+            sourceRunId: RunId.make(`run:review-${index}`),
+            value: reviewValue(1, index % 2 === 0 ? "approve" : "changes"),
+          },
+        }
+      : {}),
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, { waveId });
+  assert.isTrue(summaryTruncated);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  const [heading, counts, ...lines] = text.split("\n");
+  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+  assert.deepEqual(JSON.parse(counts!), {
+    waveId,
+    counts: { total: 100, failed: 10, completed: 90 },
+  });
+  const rows = lines.filter((line) => line.startsWith("{"));
+  assert.isNotEmpty(rows);
+  for (const [line, seat] of rows.map((line, index) => [line, seats[index]!] as const)) {
+    const { structuredResult } = seat;
+    assert.equal(Object.hasOwn(JSON.parse(line), "verdict"), structuredResult !== undefined);
+    if (structuredResult !== undefined)
+      assert.equal(
+        line,
+        JSON.stringify({
+          seatIndex: seat.seatIndex,
+          label: seat.label,
+          status: "completed",
+          verdict: structuredResult.value.verdict,
+        }),
+      );
+  }
+});
+
+it("keeps a 100-seat pointer-mode review wave within budget with its counts line", () => {
+  const waveId = "wave:review-verdicts";
+  const seats = Array.from({ length: 100 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}`,
+    childThreadId: null,
+    label: "R".repeat(WAVE_POINTER_LABEL_BYTES),
+    status: "cancelled" as const,
+    cancellationReason: "execution_timeout" as const,
+    summary: `Finding ${index}: ${"y".repeat(2_000)}`,
+    structuredResult: {
+      status: "accepted" as const,
+      sourceRunId: RunId.make(`run:review-${index}`),
+      value: reviewValue(1),
+    },
+    workspace: {
+      status: "ready" as const,
+      branch: "main",
+      worktreePath: `/worktrees/seat-${index}`,
+      baseCommitSha: "a".repeat(40),
+      headCommitSha: "b".repeat(40),
+      commitCount: 1,
+      dirtyFileCount: 0,
+      diffStat: "",
+    },
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, { waveId });
+  assert.isTrue(summaryTruncated);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  const [heading, counts, ...lines] = text.split("\n");
+  assert.isTrue(heading!.startsWith("Wave settled. 100 settled seats still hold worktrees."));
+  assert.isTrue(heading!.endsWith(WAVE_PAGE_HINT));
+  assert.deepEqual(JSON.parse(counts!), { waveId, counts: { total: 100, cancelled: 100 } });
+  // The verdict is part of each row's measured size, so the rows overflow instead of the text.
+  const more = lines.pop()!;
+  assert.equal(more, `...and ${100 - lines.length} more seats`);
+  assert.isAbove(100 - lines.length, 0);
+  assert.isNotEmpty(lines);
+  // Leftover bytes go to task ids, front rows first; the verdict keeps its place after status.
+  for (const [index, line] of lines.entries())
+    assert.equal(
+      line,
+      JSON.stringify({
+        seatIndex: index,
+        label: "R".repeat(WAVE_POINTER_LABEL_BYTES),
+        ...(Object.hasOwn(JSON.parse(line), "taskId") ? { taskId: `task-${index}` } : {}),
+        status: "cancelled",
+        verdict: "changes",
+        cancellationReason: "execution_timeout",
+        workspace: { status: "ready" },
+      }),
+    );
 });
 
 it("spends wave bytes on excerpts before long display labels", () => {

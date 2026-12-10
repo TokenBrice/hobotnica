@@ -9,7 +9,9 @@ import {
   type ModelSelection,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  type OrchestrationV2ServerCommand,
   OrchestratorMcpCapabilitiesResult,
+  type OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpTarget,
   ProjectId,
   ProviderDriverKind,
@@ -54,6 +56,7 @@ import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderRepl
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { REVIEW_OUTPUT_SCHEMA } from "../orchestration-v2/runOutput.ts";
 import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -2944,6 +2947,75 @@ describe("OrchestratorMcpService provider resolution", () => {
       assert.equal(error.code, "orchestration_error");
       assert.equal(error.message, "Unable to create delegated task: refused by the orchestrator");
     }),
+  );
+
+  it.effect(
+    "a review delegation carries the built-in verdict schema unless outputSchema says otherwise",
+    () =>
+      Effect.gen(function* () {
+        const dispatched: Array<OrchestrationV2ServerCommand> = [];
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched.push(command);
+              }).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new OrchestratorDispatchError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      cause: new Error("refused by the orchestrator"),
+                    }) as never,
+                  ),
+                ),
+              ),
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+        const delegate = (input: Pick<OrchestratorMcpDelegateTaskInput, "role" | "outputSchema">) =>
+          Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service
+              .delegateTask(scope, { task: "Review the diff.", mode: "async", ...input })
+              .pipe(Effect.flip);
+          }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+        const cases: ReadonlyArray<
+          Pick<OrchestratorMcpDelegateTaskInput, "role" | "outputSchema">
+        > = [
+          { role: "review" },
+          { role: "review", outputSchema: { type: "null" } },
+          { role: "review", outputSchema: false },
+          { role: "research" },
+        ];
+        for (const input of cases) {
+          const error = yield* delegate(input);
+          assert.equal(error.code, "orchestration_error");
+        }
+        assert.deepEqual(
+          dispatched.map((command) => command.type),
+          Array.from({ length: cases.length }, () => "delegated_task.request"),
+        );
+        const stored = dispatched.flatMap((command) =>
+          command.type === "delegated_task.request" ? [command.outputSchema] : [],
+        );
+        assert.deepEqual(stored, [REVIEW_OUTPUT_SCHEMA, { type: "null" }, undefined, undefined]);
+      }),
   );
 
   it.effect("omits retired batch thread creation from capabilities and service", () =>

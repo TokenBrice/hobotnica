@@ -106,6 +106,23 @@ describe("orchestrator MCP contracts", () => {
     expect(status({ waveId: "wave", seatIndex: 0 })).toEqual({ waveId: "wave", seatIndex: 0 });
   });
 
+  it("accepts outputSchema false on a task and a wave seat, and refuses true", () => {
+    const seat = { task: "Review the diff.", role: "review" };
+    expect(decodeDelegateTaskInput({ ...seat, outputSchema: false }).outputSchema).toBe(false);
+    const wave = decodeDelegateWaveInput({
+      clientRequestId: "wave-opt-out",
+      tasks: [{ ...seat, outputSchema: false }],
+    });
+    expect(wave.tasks?.[0]?.outputSchema).toBe(false);
+    expect(() => decodeDelegateTaskInput({ ...seat, outputSchema: true })).toThrow();
+    expect(() =>
+      decodeDelegateWaveInput({
+        clientRequestId: "wave-true",
+        tasks: [{ ...seat, outputSchema: true }],
+      }),
+    ).toThrow();
+  });
+
   it("bounds delegate_wave sharedContext at 32,000 characters", () => {
     expect(
       decodeDelegateWaveInput({

@@ -96,6 +96,7 @@ import { rootTurnRunning } from "./ProviderTurnStartService.testkit.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import { matchedRosterContext } from "./MatchedRosterContext.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import { REVIEW_OUTPUT_SCHEMA } from "./runOutput.ts";
 import * as SubagentActivityHub from "./SubagentActivityHub.ts";
 import * as WaveCoordinator from "./WaveCoordinator.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -2056,7 +2057,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
-  it.effect.each(["observed", "structured", "undelivered continuation"] as const)(
+  it.effect.each(["observed", "structured", "review", "undelivered continuation"] as const)(
     "uses durable delivery after a child ends with %s",
     (mode) =>
       Effect.gen(function* () {
@@ -2064,21 +2065,32 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         const sink = yield* EventSink.EventSinkV2;
         const key = `pre-finalization-${mode.replaceAll(" ", "-")}`;
         const parent = yield* seed(key);
-        yield* orchestrator.dispatch({
-          type: "delegated_task.request",
-          commandId: CommandId.make(`command:${key}:child`),
-          parentThreadId: parent.threadId,
-          parentRunId: parent.runId,
-          parentNodeId: parent.rootNodeId,
-          task: "Return the result.",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          createdBy: "agent",
-          creationSource: "mcp",
-          completionWake: "always",
-          ...(mode === "structured" ? { outputSchema: { type: "object" } } : {}),
-        });
+        if (mode === "review") {
+          // The review role gives the child the built-in verdict schema, which it never submits.
+          yield* OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
+            mcp.delegateTask(mcpScope(parent.threadId), {
+              clientRequestId: key,
+              task: "Return the verdict.",
+              role: "review",
+            }),
+          ).pipe(Effect.provide(makeMcpLayer(orchestrator)));
+        } else {
+          yield* orchestrator.dispatch({
+            type: "delegated_task.request",
+            commandId: CommandId.make(`command:${key}:child`),
+            parentThreadId: parent.threadId,
+            parentRunId: parent.runId,
+            parentNodeId: parent.rootNodeId,
+            task: "Return the result.",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "agent",
+            creationSource: "mcp",
+            completionWake: "always",
+            ...(mode === "structured" ? { outputSchema: { type: "object" } } : {}),
+          });
+        }
         const readParent = orchestrator.getThreadRecords(parent.threadId, [
           "subagents",
           "runs",
@@ -2149,7 +2161,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           latestTerminalStatus: failed ? null : "completed",
           resultContextTransferId: null,
         });
-        if (mode === "structured") assert.isUndefined(response.structuredResult);
+        if (mode === "structured" || mode === "review")
+          assert.isUndefined(response.structuredResult);
         const observed = { state: "acknowledged", observedByRunId: parent.runId } as const;
         assert.deepEqual(
           (yield* readParent).subagents[0]?.completionDelivery,
@@ -2185,8 +2198,15 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             workState: "result_available",
             summary: "Final report.",
           });
-          if (mode === "structured")
+          if (mode === "structured" || mode === "review")
             assert.deepEqual(finished.structuredResult, { status: "missing", sourceRunId: null });
+          if (mode === "review") {
+            // A missing verdict starts no continuation: the child keeps the one run and its schema.
+            const childRecords = yield* orchestrator.getThreadRecords(child, ["runs"]);
+            assert.lengthOf(childRecords.runs, 1);
+            assert.deepEqual(childRecords.runs[0]?.outputSchema, REVIEW_OUTPUT_SCHEMA);
+            assert.equal(finished.summary, "Final report.");
+          }
         }
       }),
   );
@@ -3581,6 +3601,38 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             attempts: [overrideAttempt],
           } = yield* orchestrator.getThreadRecords(overrideChild, ["runs", "attempts"]);
           assert.deepEqual(overrideRun?.outputSchema, { type: "null" });
+          // The review role implies the built-in verdict schema; an explicit schema or `false` wins.
+          const seatSchema = (waveId: string, seatIndex: number) =>
+            Effect.gen(function* () {
+              const child = childId(yield* launch(parent.threadId, waveId, seatIndex));
+              const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+              yield* finish(child);
+              return runs[0]?.outputSchema;
+            });
+          const reviewSchemas = yield* mcp.delegateWave(scope, {
+            clientRequestId: "review-schema-defaults",
+            tasks: [
+              { task: "Review A", role: "review" },
+              { task: "Review B", role: "review", outputSchema: { type: "null" } },
+              { task: "Review C", role: "review", outputSchema: false },
+              { task: "Research D", role: "research" },
+            ],
+          });
+          assert.deepEqual(yield* seatSchema(reviewSchemas.waveId, 0), REVIEW_OUTPUT_SCHEMA);
+          assert.deepEqual(yield* seatSchema(reviewSchemas.waveId, 1), { type: "null" });
+          assert.isUndefined(yield* seatSchema(reviewSchemas.waveId, 2));
+          assert.isUndefined(yield* seatSchema(reviewSchemas.waveId, 3));
+          const rosterSchemas = yield* mcp.delegateWave(scope, {
+            clientRequestId: "review-schema-roster",
+            roster: "review",
+            tasks: [
+              { task: "Inspect", role: "review" },
+              { task: "Inspect", role: "review", outputSchema: false },
+            ],
+          });
+          // The roster seat's schema outlives the role; only `false` drops it.
+          assert.deepEqual(yield* seatSchema(rosterSchemas.waveId, 0), { type: "object" });
+          assert.isUndefined(yield* seatSchema(rosterSchemas.waveId, 1));
 
           const projection = yield* ProjectionStore.ProjectionStoreV2;
           const timeouts = yield* projection.taskTimeouts;

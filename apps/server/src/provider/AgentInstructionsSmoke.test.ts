@@ -52,9 +52,9 @@ describe("AgentInstructionsSmoke", () => {
     const wave = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_wave);
     const field = {
       outputSchema: {
-        type: "object",
+        anyOf: [{ type: "object" }, { type: "boolean" }],
         description:
-          "JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (16,000-byte cap).",
+          'JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (16,000-byte cap). role "review" implies a verdict schema unless this is false (no structured result).',
       },
     };
     expect(direct.properties).toMatchObject(field);

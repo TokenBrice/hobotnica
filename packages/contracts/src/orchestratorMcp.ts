@@ -34,6 +34,7 @@ import {
   DelegatedStructuredResult,
   DelegatedExecutionTimeoutMs,
   DelegatedTaskCancellationReason,
+  DelegatedVerdict,
   DelegatedWakeGroup,
   MaxAutoContinuations,
   RunLedgerRollup,
@@ -199,9 +200,9 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
 const DelegateOutputSchema = Schema.optionalKey(
-  Schema.Record(Schema.String, Schema.Json).annotate({
+  Schema.Union([Schema.Record(Schema.String, Schema.Json), Schema.Literal(false)]).annotate({
     description:
-      "JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (16,000-byte cap).",
+      'JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (16,000-byte cap). role "review" implies a verdict schema unless this is false (no structured result).',
   }),
 );
 
@@ -478,6 +479,14 @@ export const OrchestratorMcpStructuredResultHandle = Schema.Struct({
   status: Schema.Literal("accepted"),
   sourceRunId: RunId,
   valueOmitted: Schema.Literal(true),
+  verdict: Schema.optionalKey(
+    Schema.Struct({
+      verdict: DelegatedVerdict.fields.verdict,
+      blockersCount: DelegatedVerdict.fields.blockersCount,
+      majorsCount: DelegatedVerdict.fields.majorsCount,
+      minorsCount: DelegatedVerdict.fields.minorsCount,
+    }),
+  ),
 });
 export type OrchestratorMcpStructuredResultHandle =
   typeof OrchestratorMcpStructuredResultHandle.Type;
