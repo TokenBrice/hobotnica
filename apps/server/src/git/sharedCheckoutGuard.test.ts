@@ -115,6 +115,24 @@ describe("checkout warnings", () => {
       `1 thread is active in this checkout ("Say 'hi' ${"x".repeat(84)}…" (t1)). ${tail}`,
     );
   });
+
+  it("folds the line breaks of a seat label or a thread title into one space", () => {
+    const breaks = /[\v\f\n\r\u0085\u2028\u2029]/u;
+    const seats = [
+      { seatIndex: 0, label: "Fix\nlogin" },
+      { seatIndex: 1, label: "Refactor\r\n\u2028api\u2029now" },
+    ];
+    expect(formatSeatList(seats)).toBe('seatIndex 0 "Fix login", seatIndex 1 "Refactor api now"');
+    expect(formatSeatList(seats)).not.toMatch(breaks);
+    const wave = waveSeatsWarning(seats);
+    expect(wave).toBe(
+      `2 wave seats can share this checkout concurrently (seatIndex 0 "Fix login", seatIndex 1 "Refactor api now"). ${tail}`,
+    );
+    expect(wave).not.toMatch(breaks);
+    const threads = busyCheckoutThreadsWarning([{ id: "thread-1", title: "Fix\nlogin" }]);
+    expect(threads).toBe(`1 thread is active in this checkout ("Fix login" (thread-1)). ${tail}`);
+    expect(threads).not.toMatch(breaks);
+  });
 });
 
 describe("busyThreadsInCheckout", () => {

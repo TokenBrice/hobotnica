@@ -1745,6 +1745,52 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  it.effect("lists capabilities without blocks when the usage-limit read fails", () =>
+    Effect.gen(function* () {
+      const glmInstanceId = ProviderInstanceId.make("glm");
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+          getUsageLimitObservations: () =>
+            Effect.fail(
+              new OrchestratorProjectionError({
+                threadId: parentThreadId,
+                cause: new Error("projection unavailable"),
+              }),
+            ),
+        }),
+        ServerSettings.layerTest({
+          providerInstances: {
+            [glmInstanceId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          },
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            providerSnapshot({
+              instanceId: glmInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "glm-5.4",
+            }),
+          ]),
+        }),
+        adapterRegistryLayer([glmInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const listed = yield* encodeCapabilities(yield* service.capabilities(scope));
+        assert.deepEqual(
+          listed.providers[0]?.models.map(({ id }) => id),
+          ["glm-5.4"],
+        );
+        assert.notProperty(listed.providers[0]!, "modelBlocks");
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
   describe("listed models", () => {
     const opencodeInstanceId = ProviderInstanceId.make("opencode");
     const model = (slug: string, extra: Partial<ServerProvider["models"][number]> = {}) => ({

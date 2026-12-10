@@ -94,8 +94,14 @@ const MAX_NAMED_CHECKOUT_OCCUPANTS = 3;
 const CHECKOUT_WARNING_NAME_BYTES = 96;
 const CHECKOUT_WARNING_TAIL = 'Use isolation: "worktree" to avoid concurrent edits.';
 
+// A title is free text and may hold a line break; each run of them becomes one space, so the
+// warning stays one line before the byte cut.
 const warningName = (text: string) =>
-  truncateUtf8Head(text, CHECKOUT_WARNING_NAME_BYTES, "…").replaceAll('"', "'");
+  truncateUtf8Head(
+    text.replace(/[\v\f\n\r\u0085\u2028\u2029]+/gu, " "),
+    CHECKOUT_WARNING_NAME_BYTES,
+    "…",
+  ).replaceAll('"', "'");
 
 const namedFew = (names: ReadonlyArray<string>): string => {
   const shown = names.slice(0, MAX_NAMED_CHECKOUT_OCCUPANTS);

@@ -17,11 +17,9 @@ import {
   MAX_WAVE_TOTAL_BRIEF_BYTES,
   waveBriefBytes,
 } from "@hobotnica/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { makeParentDigest } from "../../orchestration-v2/ContextHandoffService.ts";
 import type * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
-import type { ProjectionUsageLimitObservation } from "../../orchestration-v2/projection/helpers.ts";
 import { subagentThreadTitle } from "@hobotnica/provider-core/server/subagentProjection";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
@@ -157,6 +155,7 @@ export const makeDelegation = (
 
   const {
     loadProviders,
+    loadUsageLimitObservations,
     parentWorkspaceCwd,
     resolveTargetRechecking,
     rostersFor,
@@ -167,13 +166,6 @@ export const makeDelegation = (
   const { readTask } = taskResults;
 
   const { awaitTask } = taskStatus;
-
-  // One read per launch; an unreadable observation only drops the warning, never the delegation.
-  const usageLimitObservations = Effect.fnUntraced(function* () {
-    return yield* threadManagement
-      .getUsageLimitObservations(yield* DateTime.now)
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectionUsageLimitObservation>));
-  });
 
   const delegatedWorkspaceStrategy = Effect.fn("OrchestratorMcpService.delegatedWorkspaceStrategy")(
     function* (
@@ -593,7 +585,7 @@ export const makeDelegation = (
     );
     const warnings =
       sharedSeats.length === 0 ? [] : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
-    const observations = yield* usageLimitObservations();
+    const observations = yield* loadUsageLimitObservations();
     const observedResets = new Map(
       observations.map((observation) => [
         usageLimitObservationKey(observation.providerInstanceId, observation.model),
@@ -803,7 +795,7 @@ export const makeDelegation = (
       }
     }
     if (!isRetryOfAcceptedDelegation) {
-      const observed = (yield* usageLimitObservations()).find(
+      const observed = (yield* loadUsageLimitObservations()).find(
         (observation) =>
           observation.providerInstanceId === target.modelSelection.instanceId &&
           observation.model === target.modelSelection.model,

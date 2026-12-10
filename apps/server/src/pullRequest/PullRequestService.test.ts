@@ -34,6 +34,7 @@ import {
   PullRequestProviderError,
   type ProviderChangeRequest,
   type ProviderChangeRequestDetail,
+  type ProviderCheckLog,
   type PullRequestProviderApi,
 } from "@hobotnica/source-control-core/server/PullRequestProvider";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
@@ -1327,7 +1328,112 @@ it.effect("defaults the ci_logs mode and caps the returned log text", () =>
       mixed.map((log) => [log.log?.length, log.truncated]),
       [
         [4000, false],
-        [8000, true],
+        [12000, true],
+      ],
+    );
+  }),
+);
+
+it.effect("gives a short log's unused share to the longer ones and says how each was cut", () =>
+  Effect.gen(function* () {
+    const returned: Array<string> = [];
+    const details: Array<string | null> = [];
+    const check = (name: string) => ({
+      name,
+      status: "failure" as const,
+      description: null,
+      url: `https://github.com/acme/web/runs/${name.length}`,
+    });
+    let checks: Array<ReturnType<typeof check>> = [];
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestChecks: () => Effect.succeed({ state: "open", checks }),
+          getCheckLogs: (input) =>
+            Effect.sync(() =>
+              input.checks.map((entry, index) => ({
+                ...entry,
+                log: returned[index] ?? "boom",
+                truncated: false,
+                detail: details[index] ?? null,
+              })),
+            ),
+        }),
+      ],
+    });
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const read = (logs: ReadonlyArray<string>, ownDetails: ReadonlyArray<string> = []) => {
+      checks = logs.map((_, index) => check(`Check ${index}`));
+      returned.splice(0, returned.length, ...logs);
+      details.splice(0, details.length, ...ownDetails);
+      return service.checkLogs(reference);
+    };
+    const shape = (rows: ReadonlyArray<ProviderCheckLog>) =>
+      rows.map((row) => [row.log, row.truncated, row.detail] as const);
+    const cap = "so the logs of all checks together stay within 16000 characters";
+
+    const flowing = yield* read([
+      "x".repeat(20),
+      "y".repeat(20),
+      "z".repeat(20),
+      "w".repeat(20),
+      "l".repeat(20_000),
+    ]);
+    assert.deepStrictEqual(
+      flowing.map((log) => [log.log?.length, log.truncated]),
+      [
+        [20, false],
+        [20, false],
+        [20, false],
+        [20, false],
+        [15920, true],
+      ],
+    );
+    assert.deepStrictEqual(
+      flowing.map((log) => log.detail),
+      [null, null, null, null, `Kept the last 15920 of 20000 characters, ${cap}.`],
+    );
+
+    const under = [`##[group]Run build\n${"a".repeat(7_900)}\n😀 done`, "b".repeat(7_990)];
+    assert.deepStrictEqual(
+      shape(yield* read(under)),
+      under.map((log) => [log, false, null] as const),
+    );
+
+    const body = Array.from({ length: 250 }, (_, index) => `line ${index}`.padEnd(100, "."));
+    assert.deepStrictEqual(shape(yield* read([body.join("\n")])), [
+      [body.slice(92).join("\n"), true, `Kept the last 15957 of 25249 characters, ${cap}.`],
+    ]);
+    const keptStep = ["##[group]Run test", ...body.slice(92)].join("\n");
+    const stepped = yield* read([["##[group]Run test", ...body].join("\n")]);
+    assert.deepStrictEqual(shape(stepped), [
+      [keptStep, true, `Kept the first line and the last 15957 of 25267 characters, ${cap}.`],
+    ]);
+    assert.lengthOf(keptStep, 15_975);
+
+    assert.deepStrictEqual(shape(yield* read([`##[group]Run test\n${"z".repeat(20_000)}`])), [
+      [
+        `##[group]Run test\n${"z".repeat(15_982)}`,
+        true,
+        `Kept the first line and the last 15982 of 20018 characters, ${cap}.`,
+      ],
+    ]);
+
+    assert.deepStrictEqual(shape(yield* read([`${"a".repeat(3_999)}😀${"b".repeat(15_999)}`])), [
+      ["b".repeat(15_999), true, `Kept the last 15999 of 20000 characters, ${cap}.`],
+    ]);
+
+    assert.deepStrictEqual(
+      shape(
+        yield* read(["y".repeat(20_000)], ["Earlier log output exceeded the download buffer."]),
+      ),
+      [
+        [
+          "y".repeat(16_000),
+          true,
+          `Earlier log output exceeded the download buffer. Kept the last 16000 of 20000 characters, ${cap}.`,
+        ],
       ],
     );
   }),

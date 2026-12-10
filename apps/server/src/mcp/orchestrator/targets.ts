@@ -508,6 +508,13 @@ export const makeTargets = (
     return script == null || script.stopOnSettle === true ? null : script;
   });
 
+  // An unreadable observation only drops the warning or the block, never the call.
+  const loadUsageLimitObservations = Effect.fnUntraced(function* () {
+    return yield* threadManagement
+      .getUsageLimitObservations(yield* DateTime.now)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectionUsageLimitObservation>));
+  });
+
   const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string) =>
     projects
       .workspaceScanDirectory(cwd)
@@ -771,9 +778,7 @@ export const makeTargets = (
     const inherited = parent?.thread.modelSelection;
     const now = yield* Clock.currentTimeMillis;
     // An unreadable observation never fails the listing: blocks fall back to snapshots alone.
-    const usageLimitObservations = yield* threadManagement
-      .getUsageLimitObservations(DateTime.makeUnsafe(now))
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectionUsageLimitObservation>));
+    const usageLimitObservations = yield* loadUsageLimitObservations();
     const searchTerms = parseCapabilitySearchTerms(input.search);
     const listForProvider = (
       provider: ServerProvider,
@@ -909,6 +914,7 @@ export const makeTargets = (
   return {
     capabilities,
     loadProviders,
+    loadUsageLimitObservations,
     parentWorkspaceCwd,
     resolveTargetRechecking,
     rostersFor,

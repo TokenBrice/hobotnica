@@ -98,21 +98,41 @@ function supersedesReading(current: PullRequestReading | undefined, next: PullRe
   return (next.observedAt ?? -Infinity) >= (current.observedAt ?? -Infinity);
 }
 
-/** Caps the logs that have text to an even share of `totalChars`, keeping each tail. */
+/** Caps the logs that have text at `totalChars` together, keeping each cut log's tail. */
 function capLogTails(
   logs: ReadonlyArray<ProviderCheckLog>,
   totalChars: number,
 ): ReadonlyArray<ProviderCheckLog> {
-  const withText = logs.filter((log) => log.log !== null && log.log.length > 0);
+  const withText = logs.filter(
+    (log): log is ProviderCheckLog & { readonly log: string } =>
+      log.log !== null && log.log.length > 0,
+  );
   if (withText.length === 0) return logs;
-  const share = Math.floor(totalChars / withText.length);
+  // Smallest first, so a log under its share leaves what it did not need to the longer ones.
+  const shares = new Map<ProviderCheckLog, number>();
+  let left = totalChars;
+  for (const [index, log] of withText.toSorted((a, b) => a.log.length - b.log.length).entries()) {
+    const share = Math.floor(left / (withText.length - index));
+    shares.set(log, share);
+    left -= Math.min(log.log.length, share);
+  }
   return logs.map((log) => {
-    if (log.log === null || log.log.length <= share) return log;
-    const start = log.log.length - share;
+    const share = shares.get(log);
+    if (share === undefined || log.log === null || log.log.length <= share) return log;
+    const firstBreak = log.log.indexOf("\n");
+    const firstLine = firstBreak === -1 ? "" : log.log.slice(0, firstBreak);
+    // A step's lines are introduced by its `##[group]` line, which names them: it keeps its room.
+    const keepsFirstLine = firstLine.startsWith("##[group]") && firstLine.length + 1 < share;
+    const start = log.log.length - (keepsFirstLine ? share - firstLine.length - 1 : share);
+    let tail = log.log.slice(splitsSurrogatePair(log.log, start) ? start + 1 : start);
+    const lineBreak = tail.indexOf("\n");
+    if (lineBreak !== -1 && lineBreak + 1 < tail.length) tail = tail.slice(lineBreak + 1);
+    const cut = `Kept the ${keepsFirstLine ? "first line and the " : ""}last ${tail.length} of ${log.log.length} characters, so the logs of all checks together stay within ${totalChars} characters.`;
     return {
       ...log,
-      log: log.log.slice(splitsSurrogatePair(log.log, start) ? start + 1 : start),
+      log: keepsFirstLine ? `${firstLine}\n${tail}` : tail,
       truncated: true,
+      detail: log.detail === null ? cut : `${log.detail} ${cut}`,
     };
   });
 }
