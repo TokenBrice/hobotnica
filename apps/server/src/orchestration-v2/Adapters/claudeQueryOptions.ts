@@ -6,6 +6,7 @@ import {
   type Settings as ClaudeSdkSettings,
 } from "@anthropic-ai/claude-agent-sdk";
 import { parseCliArgs } from "@hobotnica/shared/cliArgs";
+import { MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
 import { ClaudeSettings, type ModelSelection } from "@hobotnica/contracts";
 import {
   claudeLaunchArgDirectories,
@@ -33,6 +34,11 @@ export const CLAUDE_CODE_PRESET_TOOLS = {
   type: "preset",
   preset: "claude_code",
 } satisfies NonNullable<ClaudeQueryOptions["tools"]>;
+
+// These MCP bridges run their own jobs outside Fleet. Their wait, list and stop tools can still manage existing jobs.
+const EXTERNAL_AGENT_LAUNCH_TOOLS = ["codex", "glm", "deepseek"].flatMap((server) =>
+  ["ask", "start", "continue"].map((tool) => `mcp__${server}__${tool}`),
+);
 
 function claudeAgentSdkQueryToolsForSdk(
   tools: ClaudeAgentSdkQueryTools,
@@ -136,6 +142,10 @@ export function makeClaudeQueryOptions(input: {
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
   const selectedTools = input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  const hasFleet = input.mcpServers?.[MCP_SERVER_ID] !== undefined;
+  const disallowedTools = hasFleet
+    ? [...(input.disallowedTools ?? []), ...EXTERNAL_AGENT_LAUNCH_TOOLS]
+    : input.disallowedTools;
   const selectionSettings =
     Object.keys(compiledSelection.settings).length === 0
       ? undefined
@@ -206,7 +216,7 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(disallowedTools === undefined ? {} : { disallowedTools: [...disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
@@ -243,7 +253,7 @@ export function makeClaudeQueryOptions(input: {
           harness: "Claude Code",
           forge: input.forge,
           subagent: input.subagent,
-          pullRequestLinking: input.mcpServers !== undefined,
+          pullRequestLinking: hasFleet,
           runtimePolicy: {
             cwd: input.cwd,
             workspace: input.workspace,
@@ -252,13 +262,13 @@ export function makeClaudeQueryOptions(input: {
               : { workspaceContext: input.workspaceContext }),
           },
         }) +
-          (input.mcpServers === undefined
-            ? ""
-            : HOBOTNICA_ORCHESTRATION_INSTRUCTIONS +
-              "\nNative Claude Agent children must use run_in_background:false. Use delegate_task for background work.\n" +
+          (hasFleet
+            ? HOBOTNICA_ORCHESTRATION_INSTRUCTIONS +
+              "\nUse delegate_task for cross-provider or background jobs and delegate_wave for batches. Native Agent: run_in_background:false.\n" +
               (input.browserToolsAvailable === true ? HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS : "") +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
-              CLAUDE_SEND_TO_USER_INSTRUCTIONS),
+              CLAUDE_SEND_TO_USER_INSTRUCTIONS
+            : ""),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },

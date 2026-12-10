@@ -25,6 +25,7 @@ Add a second Claude instance under `providerInstances` in `<hobotnica-home>/user
 
 ## Steering, usage limits, and tasks
 
+- Claude uses `delegate_task` for cross-provider work and `delegate_wave` for batches. Each child appears in the [Fleet Rail](./subagents.md). In sessions connected to Hobotnica's MCP, the external `codex`, `glm`, and `deepseek` MCP helpers can still list, wait for, and stop jobs started earlier.
 - **Steering**: Steered messages (`Ctrl+Enter`) wait until Claude finishes its active tool calls, then enter the same turn (or queue for the next turn if Claude exits or drops them).
 - **Usage limits**: Mid-turn limit hits mark the thread **Limited** with the window and reset time; see [Usage and quotas](./usage.md).
 - **Auto mode**: Uses Claude Code's native auto mode (disabled if `disableAutoMode` is set in Claude's managed, user, or project settings). See [Permission modes](./permission-modes.md).

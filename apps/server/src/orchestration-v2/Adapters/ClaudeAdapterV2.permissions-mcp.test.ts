@@ -231,6 +231,7 @@ describe("ClaudeAdapterV2 Hobotnica tool instructions", () => {
       nativeThreadId: "native-thread-claude-tools",
       resume: false,
       cwd: "/workspace",
+      disallowedTools: ["Write"],
       ...(input.mcp
         ? { mcpServers: { hobotnica: { type: "http" as const, url: "http://127.0.0.1/mcp" } } }
         : {}),
@@ -238,6 +239,20 @@ describe("ClaudeAdapterV2 Hobotnica tool instructions", () => {
     });
   const append = (input: Parameters<typeof options>[0]) =>
     (options(input).systemPrompt as { readonly append?: string }).append ?? "";
+
+  it("keeps cross-provider launches in Fleet while existing external jobs can be collected or stopped", () => {
+    const denied = options({ mcp: true }).disallowedTools ?? [];
+    assert.include(denied, "Write");
+    for (const server of ["codex", "glm", "deepseek"]) {
+      for (const tool of ["ask", "start", "continue"]) {
+        assert.include(denied, `mcp__${server}__${tool}`);
+      }
+      for (const tool of ["wait", "stop", "list", "*"]) {
+        assert.notInclude(denied, `mcp__${server}__${tool}`);
+      }
+    }
+    assert.deepEqual(options({ mcp: false }).disallowedTools, ["Write"]);
+  });
 
   it("attaches Hobotnica orchestration instructions only when MCP is enabled and never emits removed tool copy", () => {
     const withMcp = append({ mcp: true });
