@@ -2,6 +2,7 @@ import {
   CommandId,
   type GitCommandError,
   type NodeId,
+  type OrchestratorMcpFailure,
   TaskFolderError,
   type ThreadId,
   type WorktreeMcpCleanupBatchResult,
@@ -36,6 +37,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { truncateUtf8Head } from "../orchestration-v2/storageCaps.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -48,33 +50,62 @@ import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   hasVerificationAuthority,
+  type McpInvocationContext,
   type McpInvocationScope,
   type McpThreadInvocationScope,
 } from "./McpInvocationContext.ts";
 import { errorMessage, makeAccess } from "./orchestrator/access.ts";
 import { formatSeatList } from "../git/sharedCheckoutGuard.ts";
+import type { Caller } from "./threadAccess.ts";
 
 const BLOCKING_SETUP_TIMEOUT = "10 minutes";
+const CLEANUP_LABEL_BYTES = 96;
 
 const cleanupKey = (...parts: ReadonlyArray<string>) =>
   parts.map((part) => `${part.length}:${part}`).join("");
+
+// A decoded clientRequestId is trimmed, so a leading space keeps a batch receipt's key apart from
+// any single-child id, including rows written before batches existed.
+const batchReceiptKey = (clientRequestId: string, childThreadId: ThreadId) =>
+  ` ${clientRequestId}|${childThreadId}`;
 
 type WorktreeMcpCleanupSingleInput = Omit<
   WorktreeMcpCleanupInput,
   "threadId" | "taskIds" | "waveId"
 > & { readonly threadId: ThreadId };
 
+type WorktreeMcpCleanupCheckServices =
+  | McpInvocationContext
+  | ThreadManagementService.ThreadManagementService;
+
+/** The `writesEnvironment` declaration's check, run again inside the receipt lock after any wait. */
+type WorktreeMcpCleanupCheck = Effect.Effect<
+  Caller,
+  OrchestratorMcpFailure,
+  WorktreeMcpCleanupCheckServices
+>;
+
 export class WorktreeMcpService extends Context.Service<
   WorktreeMcpService,
   {
     readonly cleanup: (
       scope: McpInvocationScope,
+      check: WorktreeMcpCleanupCheck,
       input: WorktreeMcpCleanupSingleInput,
-    ) => Effect.Effect<WorktreeMcpCleanupResult, WorktreeMcpFailure>;
+    ) => Effect.Effect<
+      WorktreeMcpCleanupResult,
+      WorktreeMcpFailure,
+      WorktreeMcpCleanupCheckServices
+    >;
     readonly cleanupBatch: (
       scope: McpInvocationScope,
+      check: WorktreeMcpCleanupCheck,
       input: WorktreeMcpCleanupInput,
-    ) => Effect.Effect<WorktreeMcpCleanupBatchResult, WorktreeMcpFailure>;
+    ) => Effect.Effect<
+      WorktreeMcpCleanupBatchResult,
+      WorktreeMcpFailure,
+      WorktreeMcpCleanupCheckServices
+    >;
     readonly handoff: (
       scope: McpInvocationScope,
       input: WorktreeMcpHandoffInput,
@@ -98,6 +129,14 @@ function failure(code: WorktreeMcpFailure["code"], message: string): WorktreeMcp
 const asOperationFailed = (prefix: string) =>
   Effect.mapError((error: unknown) =>
     failure("operation_failed", `${prefix}: ${errorMessage(error, true)}`),
+  );
+
+const asCheckFailure = (error: OrchestratorMcpFailure): WorktreeMcpFailure =>
+  failure(
+    error.code === "capability_denied" || error.code === "thread_not_found"
+      ? error.code
+      : "operation_failed",
+    error.message,
   );
 
 const make = Effect.gen(function* () {
@@ -787,8 +826,13 @@ const make = Effect.gen(function* () {
     callerId: ThreadId,
     input: { readonly threadId: ThreadId; readonly deleteBranch: boolean },
     clientRequestId: string | undefined,
-  ): Effect.fn.Return<WorktreeMcpCleanupResult, WorktreeMcpFailure> {
-    // Recheck before each receipt: a caller that lost Full access mid-batch stops here.
+    check: WorktreeMcpCleanupCheck,
+  ): Effect.fn.Return<
+    WorktreeMcpCleanupResult,
+    WorktreeMcpFailure,
+    WorktreeMcpCleanupCheckServices
+  > {
+    // Refuses a caller that already lost Full access before it queues on the lock below.
     yield* requireWrite(scope);
     const runInput: WorktreeMcpCleanupSingleInput = {
       threadId: input.threadId,
@@ -802,6 +846,10 @@ const make = Effect.gen(function* () {
     return yield* cleanupRequests.withLock(
       cleanupKey(callerId, clientRequestId),
       Effect.gen(function* () {
+        // The lock can queue behind another cleanup: authority is proved again after that wait,
+        // before any receipt access or removal.
+        yield* check.pipe(Effect.mapError(asCheckFailure));
+        yield* requireWrite(scope);
         yield* sql`
           INSERT INTO worktree_cleanup_requests (
             caller_thread_id, client_request_id, target_thread_id, delete_branch
@@ -851,13 +899,14 @@ const make = Effect.gen(function* () {
   });
 
   const cleanup: WorktreeMcpService["Service"]["cleanup"] = Effect.fn("WorktreeMcpService.cleanup")(
-    function* (scope, input) {
+    function* (scope, check, input) {
       const callerId = yield* requireWrite(scope);
       return yield* cleanupChild(
         scope,
         callerId,
         { threadId: input.threadId, deleteBranch: input.deleteBranch === true },
         input.clientRequestId,
+        check,
       );
     },
   );
@@ -887,7 +936,9 @@ const make = Effect.gen(function* () {
     taskId: target.taskId,
     threadId: target.threadId,
     ...(target.seatIndex === undefined ? {} : { seatIndex: target.seatIndex }),
-    ...(target.label === undefined ? {} : { label: target.label }),
+    ...(target.label === undefined
+      ? {}
+      : { label: truncateUtf8Head(target.label, CLEANUP_LABEL_BYTES, "…") }),
   });
 
   const statusOf = (
@@ -927,7 +978,8 @@ const make = Effect.gen(function* () {
     },
     deleteBranch: boolean,
     clientRequestId: string | undefined,
-  ): Effect.fn.Return<WorktreeMcpCleanupChild, never> {
+    check: WorktreeMcpCleanupCheck,
+  ): Effect.fn.Return<WorktreeMcpCleanupChild, never, WorktreeMcpCleanupCheckServices> {
     const skipped = (reason: string): WorktreeMcpCleanupChild => ({
       ...rowBase(target),
       status: "skipped",
@@ -942,8 +994,9 @@ const make = Effect.gen(function* () {
       failure: failureValue,
     });
     return yield* Effect.gen(function* () {
-      if (target.skipReason !== undefined) return skipped(target.skipReason);
-      const childThreadId = target.threadId!;
+      const childThreadId = target.threadId;
+      if (target.skipReason !== undefined || childThreadId === null)
+        return skipped(target.skipReason ?? "No child thread yet.");
       const shell = yield* threadManagement
         .getThreadShell(childThreadId)
         .pipe(asOperationFailed("Unable to read child"));
@@ -954,7 +1007,8 @@ const make = Effect.gen(function* () {
         scope,
         callerId,
         { threadId: childThreadId, deleteBranch },
-        clientRequestId === undefined ? undefined : `${clientRequestId}|${childThreadId}`,
+        clientRequestId === undefined ? undefined : batchReceiptKey(clientRequestId, childThreadId),
+        check,
       ).pipe(
         Effect.map((result) => ({
           ...rowBase(target),
@@ -977,7 +1031,11 @@ const make = Effect.gen(function* () {
 
   const cleanupBatch: WorktreeMcpService["Service"]["cleanupBatch"] = Effect.fn(
     "WorktreeMcpService.cleanupBatch",
-  )(function* (scope, input): Effect.fn.Return<WorktreeMcpCleanupBatchResult, WorktreeMcpFailure> {
+  )(function* (scope, check, input): Effect.fn.Return<
+    WorktreeMcpCleanupBatchResult,
+    WorktreeMcpFailure,
+    WorktreeMcpCleanupCheckServices
+  > {
     const callerId = yield* requireWrite(scope);
     const access = makeAccess({ random, threadManagement, projects });
     const deleteBranch = input.deleteBranch === true;
@@ -1003,24 +1061,29 @@ const make = Effect.gen(function* () {
           `No wave with id or clientRequestId ${input.waveId} on this thread.`,
         );
       }
-      targets = found.members
-        .filter((member) => member.task_id !== null && member.thread_id !== null)
-        .map((member) => ({
-          taskId: member.task_id!,
-          threadId: member.thread_id!,
-          seatIndex: member.seat_index,
-          ...(member.label === null ? {} : { label: member.label }),
-        }));
+      targets = found.members.flatMap((member) =>
+        member.task_id === null || member.thread_id === null
+          ? []
+          : [
+              {
+                taskId: member.task_id,
+                threadId: member.thread_id,
+                seatIndex: member.seat_index,
+                ...(member.label === null ? {} : { label: member.label }),
+              },
+            ],
+      );
     } else {
+      const taskIds = input.taskIds ?? [];
       const { subagents } = yield* threadManagement
-        .getThreadRecords(callerId, ["subagents"], { subagentIds: input.taskIds! })
+        .getThreadRecords(callerId, ["subagents"], { subagentIds: taskIds })
         .pipe(
           Effect.mapError((error) =>
             failure("operation_failed", `Unable to read tasks: ${errorMessage(error, true)}`),
           ),
         );
       const byId = new Map(subagents.map((task) => [task.id, task]));
-      targets = input.taskIds!.map((taskId) => {
+      targets = taskIds.map((taskId) => {
         const task = byId.get(taskId);
         if (task === undefined) {
           return { taskId, threadId: null, skipReason: `No task ${taskId} on this thread.` };
@@ -1043,7 +1106,7 @@ const make = Effect.gen(function* () {
       });
     }
     const children = yield* Effect.forEach(targets, (target) =>
-      cleanupOne(scope, callerId, target, deleteBranch, clientRequestId),
+      cleanupOne(scope, callerId, target, deleteBranch, clientRequestId, check),
     );
     return { children };
   });

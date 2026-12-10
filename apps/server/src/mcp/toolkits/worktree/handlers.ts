@@ -10,13 +10,13 @@ import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 import { WorktreeToolkit } from "./tools.ts";
 
 const handlers = {
-  hobotnica_worktree_cleanup: McpToolAccess.writesEnvironment((input) =>
+  hobotnica_worktree_cleanup: McpToolAccess.writesEnvironment((input, check) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* WorktreeMcpService.WorktreeMcpService;
       return yield* input.threadId !== undefined
-        ? service.cleanup(scope, { ...input, threadId: input.threadId })
-        : service.cleanupBatch(scope, input);
+        ? service.cleanup(scope, check, { ...input, threadId: input.threadId })
+        : service.cleanupBatch(scope, check, input);
     }),
   ),
   hobotnica_worktree_list: McpToolAccess.reads((input) =>
