@@ -31,6 +31,7 @@ import {
   TurnItemId,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2Subagent,
+  type DelegatedStructuredResult,
 } from "@hobotnica/contracts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -44,6 +45,7 @@ import * as Layer from "effect/Layer";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -96,7 +98,7 @@ import { rootTurnRunning } from "./ProviderTurnStartService.testkit.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import { matchedRosterContext } from "./MatchedRosterContext.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
-import { REVIEW_OUTPUT_SCHEMA } from "./runOutput.ts";
+import { REVIEW_OUTPUT_SCHEMA, outputInstructions } from "./runOutput.ts";
 import * as SubagentActivityHub from "./SubagentActivityHub.ts";
 import * as WaveCoordinator from "./WaveCoordinator.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -2829,6 +2831,157 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
+  it.effect.each(["nothing", "a verdict"] as const)(
+    "continues a capped MCP review seat once with its verdict instructions and reports %s",
+    (submitted) => {
+      const prompts: Array<{ readonly runId: RunId; readonly text: string }> = [];
+      // A provider that accepts each turn, records its prompt and then stays quiet.
+      const promptAdapter = {
+        ...adapter,
+        openSession: (session: ProviderAdapter.ProviderAdapterV2OpenSessionInput) =>
+          Effect.gen(function* () {
+            const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+            const now = yield* DateTime.now;
+            return {
+              instanceId,
+              driver: adapter.driver,
+              providerSessionId: session.providerSessionId,
+              providerSession: {
+                id: session.providerSessionId,
+                driver: adapter.driver,
+                providerInstanceId: instanceId,
+                status: "ready",
+                cwd: session.runtimePolicy.cwd ?? ".",
+                model: session.modelSelection.model,
+                capabilities: CodexProviderCapabilitiesV2,
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+              events: Stream.fromQueue(events),
+              ensureThread: () => Effect.die("unused"),
+              resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+              startTurn: (turn) =>
+                Effect.sync(() => prompts.push({ runId: turn.runId, text: turn.message.text })),
+              steerTurn: () => Effect.die("unused"),
+              interruptTurn: () => Effect.void,
+              respondToRuntimeRequest: () => Effect.die("unused"),
+              forkThread: () => Effect.die("unused"),
+            } satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
+          }),
+      } as ProviderAdapter.ProviderAdapterV2["Service"];
+      const key = `review-cap-${submitted.replaceAll(" ", "-")}`;
+      // Provided fresh below: a nested provide would reuse this suite's memoized worker, which
+      // opens no provider session.
+      const runtime = ProviderReplayHarness.layerWithRegistry(
+        { name: key },
+        ProviderAdapterRegistry.layerFromAdapters([promptAdapter]),
+        {
+          databaseLayer: database,
+          runEffectWorker: false,
+          serverSettingsLayer: settingsLayer,
+          wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
+        },
+      );
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sql = yield* SqlClient.SqlClient;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(makeMcpLayer(orchestrator, promptAdapter)),
+        );
+        const parent = yield* seed(key);
+        const scope = mcpScope(parent.threadId);
+        // No maxAutoContinuations, outputSchema or wakePolicy: the MCP defaults carry the seat.
+        const { waveId } = yield* mcp.delegateWave(scope, {
+          clientRequestId: "review-cap",
+          tasks: [{ task: "Review the change", title: "Reviewer", role: "review" }],
+        });
+        const child = childId(yield* launch(parent.threadId, waveId, 0));
+        const verdict = {
+          verdict: "changes",
+          summary: "Two majors",
+          blockersCount: 0,
+          majorsCount: 2,
+          minorsCount: 0,
+          findings: [
+            { priority: "major", issue: "First gap" },
+            { priority: "major", issue: "Second gap" },
+          ],
+        };
+        const source = (yield* runsOf(child))[0]!;
+        if (submitted === "a verdict") {
+          yield* orchestrator.dispatch({
+            type: "run.output.submit",
+            commandId: CommandId.make(`command:${parent.threadId}:verdict`),
+            threadId: child,
+            runId: source.id,
+            value: verdict,
+          });
+        }
+        yield* capRun(child, "Partial review");
+
+        // The first resumable cap continues by itself, and the review default reaches both runs.
+        const task = yield* taskOfChild(parent.threadId, child);
+        assert.equal(task.status, "running");
+        assert.isFalse(task.autoResumePending);
+        assert.equal(task.remainingAutoContinuations, 0);
+        assert.isEmpty(yield* pauseNotices(parent.threadId, task.id));
+        const runs = yield* runsOf(child);
+        assert.lengthOf(runs, 2);
+        const continuation = runs[1]!;
+        assert.deepEqual(source.outputSchema, REVIEW_OUTPUT_SCHEMA);
+        assert.deepEqual(continuation.outputSchema, REVIEW_OUTPUT_SCHEMA);
+
+        // Only the continuation's start is left to run, so it is the turn the provider receives.
+        yield* sql`
+          UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'
+          WHERE NOT (
+            effect_type = 'provider-turn.start'
+            AND json_extract(payload_json, '$.runId') = ${continuation.id}
+          )
+        `;
+        assert.isTrue(yield* worker.runOnce());
+        assert.lengthOf(prompts, 1);
+        assert.equal(prompts[0]!.runId, continuation.id);
+        assert.isTrue(
+          prompts[0]!.text.endsWith(
+            `${AUTO_CONTINUATION_PROMPT}\n\n${outputInstructions(REVIEW_OUTPUT_SCHEMA)}`,
+          ),
+        );
+
+        // The continued child ends without submitting, so the seat settles and wakes the parent once.
+        yield* finishWithOutput(child, "The report in prose.");
+        const readParent = orchestrator.getThreadRecords(parent.threadId, ["subagents", "runs"]);
+        const getParentRun = readParent.pipe(
+          Effect.map(({ runs: parentRuns }) => parentRuns.find((run) => run.id === parent.runId)!),
+        );
+        // A verdict accepted before the cap outlives the capped run; without one it is missing.
+        const structuredResult: DelegatedStructuredResult =
+          submitted === "a verdict"
+            ? { status: "accepted", sourceRunId: source.id, value: verdict }
+            : { status: "missing", sourceRunId: null };
+        const settled = yield* readParent;
+        assert.equal(settled.subagents[0]?.status, "completed");
+        assert.deepEqual(settled.subagents[0]?.structuredResult, structuredResult);
+        const status = yield* mcp.taskStatus(scope, { taskId: task.id });
+        assert.equal(status.status, "completed");
+        assert.deepEqual(status.structuredResult, structuredResult);
+        const cohort = (yield* getParentRun).delegatedCompletion;
+        assert.equal(cohort?.delivery?.waveNotice?.id, `${waveId}:final`);
+        yield* orchestrator.recoverDelegatedTask(child);
+        assert.deepEqual((yield* getParentRun).delegatedCompletion, cohort);
+        yield* deliver(yield* getParentRun);
+        const { messages } = yield* orchestrator.getThreadRecords(parent.threadId, ["messages"]);
+        assert.lengthOf(
+          messages.filter((message) => message.delegatedCompletion?.waveNoticeId !== undefined),
+          1,
+        );
+        assert.isEmpty(yield* pauseNotices(parent.threadId, task.id));
+      }).pipe(Effect.provide(Layer.fresh(layerOver(runtime))));
+    },
+  );
+
   it.effect("refuses a paused supervised child's elevation even under a full-access parent", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -5381,7 +5534,17 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           assert.include(owned[0]?.next ?? "", "task_status({ waveId, seatIndex })");
         }
         assert.include(owned[0]?.next, "task_status({ taskId })");
-        assert.include(owned[0]?.next, "cursor: nextCursor");
+        // The next page keeps the mode of the read that issued the cursor.
+        for (const page of owned) {
+          if (page.nextCursor === null) continue;
+          assert.include(
+            page.next ?? "",
+            detail
+              ? "call task_status({ waveId, cursor: nextCursor, detail: true })."
+              : "call task_status({ waveId, cursor: nextCursor }).",
+          );
+          assert.notInclude(page.next ?? "", detail ? "cursor: nextCursor })" : "detail: true");
+        }
         assert.notInclude(owned.at(-1)?.next ?? "", "cursor: nextCursor");
         assert.isNull(owned.at(-1)?.nextCursor);
         const full = yield* mcp.taskStatus(mcpScope(parent.threadId), {
@@ -5460,7 +5623,10 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         assert.isTrue(notice?.summaryTruncated);
         assert.isAtMost(Buffer.byteLength(notice?.text ?? "", "utf8"), 16_000);
         const [heading, counts, ...seatLines] = (notice?.text ?? "").split("\n");
-        assert.include(heading, "Page full outcomes with task_status({ waveId, cursor }).");
+        assert.include(
+          heading,
+          "Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).",
+        );
         assert.deepEqual(JSON.parse(counts!), {
           waveId,
           counts: { total: seats, completed: seats },

@@ -39,6 +39,7 @@ import { resolveInteractionMode, resolveRuntimeMode } from "../delegatedTaskMode
 import {
   WAVE_PAGE_MAX_MEMBERS,
   WAVE_PAGE_NEXT_PAGE,
+  WAVE_PAGE_NEXT_PAGE_DETAIL,
   WAVE_PAGE_NEXT_TRUNCATED,
   WAVE_SEAT_NEXT_TRUNCATED,
   type WaveStatusMember,
@@ -265,10 +266,11 @@ export const makeTaskStatus = (
       status: wave.status,
       counts: waveCounts(members.map((member) => member.status)),
     };
+    const nextPage = detail ? WAVE_PAGE_NEXT_PAGE_DETAIL : WAVE_PAGE_NEXT_PAGE;
     let used = callToolResultBytes({
       ...envelope,
       nextCursor: encodeWaveCursor(waveId, wave.total_members),
-      next: `${WAVE_PAGE_NEXT_PAGE} ${WAVE_PAGE_NEXT_TRUNCATED} ${wavePageUnlisted(wave.total_members)}`,
+      next: `${nextPage} ${WAVE_PAGE_NEXT_TRUNCATED} ${wavePageUnlisted(wave.total_members)}`,
       members: [],
     });
     const entries: Array<WaveStatusMember> = [];
@@ -318,7 +320,7 @@ export const makeTaskStatus = (
       (entry) => entry.task !== null && entry.task.summaryTruncated === true,
     );
     const next = [
-      ...(nextCursor === null ? [] : [WAVE_PAGE_NEXT_PAGE]),
+      ...(nextCursor === null ? [] : [nextPage]),
       ...(truncated ? [WAVE_PAGE_NEXT_TRUNCATED] : []),
       ...(unlisted === undefined ? [] : [wavePageUnlisted(unlisted)]),
     ].join(" ");

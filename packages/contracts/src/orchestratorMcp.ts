@@ -221,7 +221,7 @@ const ExecutionTimeout = Schema.optionalKey(DelegatedExecutionTimeoutMs).annotat
 // Described copies: rosters, stored events and other tools use the shared schemas undescribed.
 const DelegateWakeGroup = DelegatedWakeGroup.annotate({
   description:
-    "Wake once after every task sharing this value in your run settles, not once per task. Add the whole batch before any settles; a settled group is closed (max 100). A paused or questioning child still wakes you.",
+    "Wake once after every task sharing this value in your run settles, not once per task. Add the whole batch before any settles; a settled group is closed (max 100). A question or a pause not continued automatically still wakes you.",
 });
 const DelegateMaxAutoContinuations = MaxAutoContinuations.annotate({
   description:

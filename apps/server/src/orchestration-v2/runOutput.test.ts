@@ -531,7 +531,7 @@ it("keeps the heading and counts when the rows of a wide wave overflow the budge
     Array.from({ length: rows.length }, (_, index) => index),
   );
   assert.equal(rows.length, 92);
-  assert.equal(rows.filter((row) => row.taskId !== undefined).length, 1);
+  assert.equal(rows.filter((row) => row.taskId !== undefined).length, 0);
   for (const [index, row] of rows.entries()) {
     assert.deepEqual(row, {
       seatIndex: index,
@@ -623,6 +623,133 @@ it("carries the cleanup hint ahead of the page hint when a wide wave leaves no u
   assert.deepEqual(
     lines.map((line) => JSON.parse(line).seatIndex),
     Array.from({ length: 100 }, (_, index) => index),
+  );
+});
+
+it("names the wave read and the one-seat read in the page hint", () => {
+  assert.equal(
+    WAVE_PAGE_HINT,
+    "Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).",
+  );
+});
+
+const titleCutWaveId = "wave:title-cut";
+const titleCutHints = ` 100 settled seats still hold worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "${titleCutWaveId}" }) to remove the merged, clean ones. Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).`;
+const fullWorktreeWave = () =>
+  Array.from({ length: 100 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}`,
+    childThreadId: null,
+    label: "L".repeat(WAVE_POINTER_LABEL_BYTES),
+    status: index % 10 === 0 ? ("failed" as const) : ("completed" as const),
+    summary:
+      index % 10 === 0
+        ? `Finding ${index}: ${"y".repeat(2_000)}`
+        : `Report ${index}: ${"p".repeat(2_000)}`,
+    ...(index % 10 === 0
+      ? {}
+      : {
+          structuredResult: {
+            status: "accepted" as const,
+            sourceRunId: RunId.make(`run:review-${index}`),
+            value: reviewValue(1, index % 2 === 0 ? "approve" : "changes"),
+          },
+        }),
+    workspace: readyWorkspace(index),
+  }));
+/** The rows of `fullWorktreeWave` as serialised, with `reasonYs` characters of each failed seat's reason. */
+const fullWorktreeWaveLines = (reasonYs: ReadonlyArray<number>) =>
+  Array.from({ length: 100 }, (_, index) =>
+    JSON.stringify(
+      index % 10 === 0
+        ? {
+            seatIndex: index,
+            label: "L".repeat(WAVE_POINTER_LABEL_BYTES),
+            status: "failed",
+            workspace: { status: "ready" },
+            reason: `Finding ${index}: ${"y".repeat(reasonYs[index / 10]!)}`,
+          }
+        : {
+            seatIndex: index,
+            label: "L".repeat(WAVE_POINTER_LABEL_BYTES),
+            status: "completed",
+            verdict: index % 2 === 0 ? "approve" : "changes",
+            workspace: { status: "ready" },
+          },
+    ),
+  );
+
+it("keeps both hints and every failure reason when a full wake cuts a long title", () => {
+  const { text, summaryTruncated } = delegatedWakeDetail(
+    `Wave ${"界".repeat(512)} settled (100 members).`,
+    fullWorktreeWave(),
+    { waveId: titleCutWaveId },
+  );
+  assert.isTrue(summaryTruncated);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  const [heading, counts, ...lines] = text.split("\n");
+  // The title floor is 96 bytes, which holds "Wave " and 30 three-byte characters.
+  assert.equal(heading, `Wave ${"界".repeat(30)}${titleCutHints}`);
+  assert.deepEqual(JSON.parse(counts!), {
+    waveId: titleCutWaveId,
+    counts: { total: 100, failed: 10, completed: 90 },
+  });
+  assert.equal(lines.filter((line) => JSON.parse(line).reason !== undefined).length, 10);
+  assert.deepEqual(lines, fullWorktreeWaveLines([76, 75, 76, 76, 76, 76, 76, 76, 76, 76]));
+});
+
+it("leaves a short title whole and gives the rows' leftover bytes to the failure reasons", () => {
+  const { text, summaryTruncated } = delegatedWakeDetail(
+    "Wave settled (100 members).",
+    fullWorktreeWave(),
+    {
+      waveId: titleCutWaveId,
+    },
+  );
+  assert.isTrue(summaryTruncated);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  const [heading, counts, ...lines] = text.split("\n");
+  assert.equal(heading, `Wave settled (100 members).${titleCutHints}`);
+  assert.deepEqual(JSON.parse(counts!), {
+    waveId: titleCutWaveId,
+    counts: { total: 100, failed: 10, completed: 90 },
+  });
+  assert.deepEqual(lines, fullWorktreeWaveLines([83, 82, 82, 82, 83, 83, 83, 83, 83, 83]));
+});
+
+it("cuts a long title on a code-point boundary", () => {
+  const { text } = delegatedWakeDetail(
+    `Wave ${"𠮷".repeat(512)} settled (100 members).`,
+    fullWorktreeWave(),
+    { waveId: titleCutWaveId },
+  );
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  assert.isTrue(text.isWellFormed());
+  const [heading, , ...lines] = text.split("\n");
+  // The 96-byte floor stops short of a 23rd four-byte character rather than splitting it.
+  assert.equal(heading, `Wave ${"𠮷".repeat(22)}${titleCutHints}`);
+  assert.deepEqual(lines, fullWorktreeWaveLines([77, 76, 76, 76, 76, 76, 76, 76, 76, 76]));
+});
+
+it("keeps the task_status hint when a long title yields to detail rows", () => {
+  const seats = Array.from({ length: 20 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}-${"t".repeat(700)}`,
+    childThreadId: null,
+    status: "completed" as const,
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail(
+    `Wave ${"界".repeat(512)} settled (20 members).`,
+    seats,
+    { waveId: "wave:long-title" },
+  );
+  assert.isTrue(summaryTruncated);
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  const [heading, ...lines] = text.split("\n");
+  assert.equal(heading, `Wave ${"界".repeat(32)} Use task_status with taskId for full results.`);
+  assert.deepEqual(
+    lines.map((line) => JSON.parse(line).taskId),
+    seats.map(({ taskId }) => taskId),
   );
 });
 
@@ -830,13 +957,14 @@ it("keeps a 100-seat pointer-mode review wave within budget with its counts line
   assert.isAbove(100 - lines.length, 0);
   assert.isNotEmpty(lines);
   // Leftover bytes go to task ids, front rows first; the verdict keeps its place after status.
+  assert.lengthOf(lines, 82);
   for (const [index, line] of lines.entries())
     assert.equal(
       line,
       JSON.stringify({
         seatIndex: index,
         label: "R".repeat(WAVE_POINTER_LABEL_BYTES),
-        ...(Object.hasOwn(JSON.parse(line), "taskId") ? { taskId: `task-${index}` } : {}),
+        ...(index < 7 ? { taskId: `task-${index}` } : {}),
         status: "cancelled",
         verdict: "changes",
         cancellationReason: "execution_timeout",

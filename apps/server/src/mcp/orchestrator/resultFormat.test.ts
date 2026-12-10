@@ -16,6 +16,8 @@ import {
 } from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
 import {
+  WAVE_PAGE_NEXT_PAGE,
+  WAVE_PAGE_NEXT_PAGE_DETAIL,
   WAVE_PAGE_NEXT_TRUNCATED,
   WAVE_SEAT_NEXT_TRUNCATED,
   compactTaskResult,
@@ -431,6 +433,17 @@ describe("wave page hints", () => {
     assert.equal(
       wavePageUnlisted(0),
       "seatIndex 0 has a task ID too long for any page, so its task is not listed.",
+    );
+  });
+
+  it("keep the next page in the read mode that issued the cursor", () => {
+    assert.equal(
+      WAVE_PAGE_NEXT_PAGE,
+      "More members remain: call task_status({ waveId, cursor: nextCursor }).",
+    );
+    assert.equal(
+      WAVE_PAGE_NEXT_PAGE_DETAIL,
+      "More members remain: call task_status({ waveId, cursor: nextCursor, detail: true }).",
     );
   });
 });

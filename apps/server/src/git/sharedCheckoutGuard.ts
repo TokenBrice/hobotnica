@@ -111,7 +111,7 @@ const namedFew = (names: ReadonlyArray<string>): string => {
 
 const quotedName = (text: string) => `"${warningName(text)}"`;
 
-/** `seatIndex 0 "label"` per seat, at most three, then `and N more`. Shared with B5, B6, D5 and wave refusals. */
+/** `seatIndex 0 "label"` per seat, at most three, then `and N more`. Wave warnings, refusals and cleanup reasons all name a seat this way. */
 export const formatSeatList = (
   seats: ReadonlyArray<{ readonly seatIndex: number; readonly label?: string | undefined }>,
 ): string =>

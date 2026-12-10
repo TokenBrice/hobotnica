@@ -240,9 +240,12 @@ interface PointerRow {
 const MAX_SUMMARY_EXCERPT_UNITS = 1_500;
 // Below this even share per seat, excerpts stop being useful and a wave wake lists pointers only.
 const MIN_USEFUL_EXCERPT_BYTES = 256;
-export const WAVE_PAGE_HINT = "Page full outcomes with task_status({ waveId, cursor }).";
+export const WAVE_PAGE_HINT =
+  "Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).";
 export const WAVE_POINTER_LABEL_BYTES = 48;
 export const WAVE_POINTER_REASON_UNITS = 160;
+// A title gives up everything above this before a row, a failure reason or an excerpt loses a byte.
+const WAKE_TITLE_FLOOR_BYTES = 96;
 
 const firstNonEmptyLine = (text: string) =>
   text
@@ -318,17 +321,15 @@ export function delegatedWakeDetail(
   wave?: { readonly waveId: string },
 ): { text: string; summaryTruncated: boolean } {
   const ready = results.filter(({ workspace }) => workspace?.status === "ready").length;
-  const effectiveHeading =
-    wave !== undefined && ready > 0
-      ? `${heading}${worktreeCleanupHint(ready, wave.waveId)}`
-      : heading;
-  const detail = formatDelegatedWake(effectiveHeading, results, wave, "auto");
+  const cleanup = wave !== undefined && ready > 0 ? worktreeCleanupHint(ready, wave.waveId) : "";
+  const detail = formatDelegatedWake(heading, cleanup, results, wave, "auto");
   if (!detail.summaryTruncated) return detail;
   const hint = detail.pointerOnly
     ? WAVE_PAGE_HINT
     : "Use task_status with taskId for full results.";
   const { text, summaryTruncated } = formatDelegatedWake(
-    `${effectiveHeading} ${hint}`,
+    heading,
+    `${cleanup} ${hint}`,
     results,
     wave,
     detail.pointerOnly ? "pointer" : "detail",
@@ -341,8 +342,10 @@ const headExcerpt = (text: string, maxUnits: number) =>
   text.slice(0, splitsSurrogatePair(text, maxUnits) ? maxUnits - 1 : maxUnits);
 const summaryExcerpt = (summary: string) => headExcerpt(summary, MAX_SUMMARY_EXCERPT_UNITS);
 
+/** `title` yields to a full budget; `suffix` carries hints and is never cut. */
 function formatDelegatedWake(
-  heading: string,
+  title: string,
+  suffix: string,
   results: ReadonlyArray<DelegatedWakeResult>,
   wave: { readonly waveId: string } | undefined,
   mode: "auto" | "pointer" | "detail",
@@ -416,29 +419,37 @@ function formatDelegatedWake(
     },
   );
   const overflowNotice = (count: number) => `\n...and ${count} more seats`;
-  /** Fits the heading and as many `rows`, by their `bytes`, as `reserved` bytes leave room for. */
+  const fullHeading = `${title}${suffix}`;
+  const floorTitle = truncateUtf8Head(title, WAKE_TITLE_FLOOR_BYTES, "");
+  const floorHeadingBytes = Buffer.byteLength(floorTitle) + Buffer.byteLength(suffix);
+  /** Fits as many `rows`, by their `bytes`, as `reserved` bytes leave room for beside the smallest heading. */
   const layout = (reserved: number, rows: ReadonlyArray<{ readonly bytes: number }>) => {
     const rowsBytes = rows.reduce((sum, { bytes }) => sum + bytes, 0);
-    const overflowing = rowsBytes + reserved > MAX_DELEGATED_RESULT_BYTES;
+    const overflowing = rowsBytes + reserved + floorHeadingBytes > MAX_DELEGATED_RESULT_BYTES;
     const reserve =
       reserved + (overflowing ? Buffer.byteLength(overflowNotice(results.length)) : 0);
-    const boundedHeading = truncateUtf8Head(
-      heading,
-      MAX_DELEGATED_RESULT_BYTES - (overflowing ? reserve : rowsBytes + reserve),
-      "",
-    );
-    let remaining = MAX_DELEGATED_RESULT_BYTES - reserve - Buffer.byteLength(boundedHeading);
+    let remaining = MAX_DELEGATED_RESULT_BYTES - reserve - floorHeadingBytes;
     let count = 0;
     for (const { bytes } of rows) {
       if (bytes > remaining) break;
       count += 1;
       remaining -= bytes;
     }
-    const text = (prefix: ReadonlyArray<string>, lines: ReadonlyArray<string>) =>
-      [boundedHeading, ...prefix, ...lines].join("\n") +
-      (count < results.length ? overflowNotice(results.length - count) : "");
-    return { boundedHeading, remaining, count, text };
+    return { count, remaining };
   };
+  /** The heading after everything that outranks the title took from `left`, and what it left. */
+  const headingWithin = (left: number) => {
+    const heading = `${truncateUtf8Head(title, Buffer.byteLength(floorTitle) + left, "")}${suffix}`;
+    return { heading, left: left - (Buffer.byteLength(heading) - floorHeadingBytes) };
+  };
+  const text = (
+    heading: string,
+    count: number,
+    prefix: ReadonlyArray<string>,
+    lines: ReadonlyArray<string>,
+  ) =>
+    [heading, ...prefix, ...lines].join("\n") +
+    (count < results.length ? overflowNotice(results.length - count) : "");
   type Entry = (typeof entries)[number];
   type Fitted = {
     readonly entry: Entry;
@@ -452,7 +463,7 @@ function formatDelegatedWake(
       waveId: wave?.waveId,
       counts: statusCounts(results.map(({ status }) => status)),
     });
-    const { count, remaining, text } = layout(
+    const { count, remaining } = layout(
       Buffer.byteLength(countsLine) + 1,
       entries.map(({ pointerBytes }) => ({ bytes: pointerBytes })),
     );
@@ -483,16 +494,21 @@ function formatDelegatedWake(
         return extra;
       },
     );
+    // The title takes what the reasons leave before a task id does.
+    const titled = headingWithin(left);
+    let spare = titled.left;
     for (const row of rows) {
       const { status, taskId } = row.entry.pointerRow;
       if (status === "completed" || taskId === null) continue;
       const extra = fittedBytes(row, taskId, row.reason) - fittedBytes(row);
-      if (extra > left) continue;
-      left -= extra;
+      if (extra > spare) continue;
+      spare -= extra;
       row.taskId = taskId;
     }
     return {
       text: text(
+        titled.heading,
+        count,
         [countsLine],
         rows.map((row) => pointerLine(row.entry.pointerRow, row.taskId, row.reason)),
       ),
@@ -501,9 +517,9 @@ function formatDelegatedWake(
     };
   };
   if (mode === "pointer" && wave !== undefined) return pointer();
-  const { boundedHeading, count, text, ...fitted } = layout(0, entries);
-  let remaining = fitted.remaining;
-  let summaryTruncated = count < results.length || boundedHeading !== heading;
+  const { count, remaining: fitted } = layout(0, entries);
+  let remaining = fitted;
+  let summaryTruncated = count < results.length;
   type Detail = { readonly [key: string]: unknown };
   const included: Array<Entry & { detail: Detail }> = entries
     .slice(0, count)
@@ -577,8 +593,12 @@ function formatDelegatedWake(
   for (const entry of included) {
     if (entry.workspace !== undefined) fit(entry, { ...entry.detail, workspace: entry.workspace });
   }
+  const { heading } = headingWithin(remaining);
+  summaryTruncated ||= heading !== fullHeading;
   return {
     text: text(
+      heading,
+      count,
       [],
       included.map(({ line }) => line),
     ),

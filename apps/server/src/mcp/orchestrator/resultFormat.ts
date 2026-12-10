@@ -451,6 +451,8 @@ const WAVE_MIN_EXCERPT_BYTES = 256;
 const WAVE_EXCERPT_MARKER = "...";
 export const WAVE_PAGE_NEXT_PAGE =
   "More members remain: call task_status({ waveId, cursor: nextCursor }).";
+export const WAVE_PAGE_NEXT_PAGE_DETAIL =
+  "More members remain: call task_status({ waveId, cursor: nextCursor, detail: true }).";
 export const WAVE_PAGE_NEXT_TRUNCATED =
   "Members with summaryTruncated show excerpts and may omit detail such as structuredResult; read one in full with task_status({ taskId }) or task_status({ waveId, seatIndex }).";
 export const WAVE_SEAT_NEXT_TRUNCATED =

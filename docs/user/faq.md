@@ -28,7 +28,7 @@ Run `hobotnica open` (or `hobotnica open --print`) to mint a fresh single-use `#
 
 ## Worktrees are eating my disk. How do I clean them up?
 
-Configure automatic worktree cleanup in `userdata/settings.json` (see [Settings and project overrides](./project-settings.md#worktree-settings)) and compact the SQLite database offline with `hobotnica doctor` ([Reclaim database space](./background-service.md#reclaim-database-space)).
+Configure automatic worktree cleanup in `userdata/settings.json` (see [Settings and project overrides](./project-settings.md#worktree-settings)) and compact the SQLite database offline with `hobotnica doctor` ([Reclaim database space](./background-service.md#reclaim-database-space)). Agents can also remove merged, clean child worktrees themselves: ask one to call `hobotnica_worktree_cleanup` with a thread, task ids or a wave.
 
 ## Why is my provider not showing up or marked unavailable?
 
