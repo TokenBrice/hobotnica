@@ -13,7 +13,10 @@ const handlers = {
   hobotnica_worktree_cleanup: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
-      return yield* (yield* WorktreeMcpService.WorktreeMcpService).cleanup(scope, input);
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      return yield* input.threadId !== undefined
+        ? service.cleanup(scope, { ...input, threadId: input.threadId })
+        : service.cleanupBatch(scope, input);
     }),
   ),
   hobotnica_worktree_list: McpToolAccess.reads((input) =>

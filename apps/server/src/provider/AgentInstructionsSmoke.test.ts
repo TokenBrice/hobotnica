@@ -11,6 +11,7 @@ import { SERVER_MCP_TOOLKITS } from "../mcp/McpHttpServer.ts";
 import { taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import { WorktreeToolkit } from "../mcp/toolkits/worktree/tools.ts";
 import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/claudeQueryOptions.ts";
 import { CLAUDE_PROVIDER } from "../orchestration-v2/Adapters/claudeIdentity.ts";
 import { ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS } from "./acp/AntigravityAcpSupport.ts";
@@ -88,6 +89,16 @@ describe("AgentInstructionsSmoke", () => {
     expect(direct).toContain("in-worktree paths");
     expect(direct).toContain("setup script");
     expect(wave).toBe(direct);
+  });
+
+  it("advertises threadId, taskIds, and waveId on worktree cleanup, requiring none", () => {
+    const cleanup = advertisedJsonSchema(WorktreeToolkit.tools.hobotnica_worktree_cleanup);
+    expect(cleanup.properties).toHaveProperty("threadId");
+    expect(cleanup.properties).toHaveProperty("taskIds");
+    expect(cleanup.properties).toHaveProperty("waveId");
+    expect(cleanup.required ?? []).not.toContain("threadId");
+    expect(cleanup.required ?? []).not.toContain("taskIds");
+    expect(cleanup.required ?? []).not.toContain("waveId");
   });
 
   it("advertises MCP project fields and no tool that routes to another environment", () => {

@@ -85,6 +85,8 @@ and launch preparation read the fence under their workspace reservation before
 recreating anything. Cleanup retains the task-folder record until removals are
 reconciled, so an interrupted cleanup can resume using the original checkout records.
 A completed request ID replays the stored result, including a refusal to remove a checkout.
+A wave or task id batch cleans only the caller's own children, one at a time, with one receipt per
+child, and rechecks the caller's authority before each receipt.
 
 MCP `localPaths` can read named, recorded checkouts belonging to the caller's task folder. The folder must still match its stored
 canonical root within the managed worktrees directory. Both the named and resolved

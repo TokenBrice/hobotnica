@@ -50,7 +50,9 @@ serializes work on a checkout:
   proof and refuses a branch recreated since. Enforced by `TaskFolders.test.ts` ("proves each checkout
   before merged removal", "preserves recorded branch removals on resume and refuses to delete a
   recreated branch") and [`WorktreeMcpService.test.ts`](../../apps/server/src/mcp/WorktreeMcpService.test.ts)
-  ("rejects cleanup across caller and child ownership boundaries").
+  ("rejects cleanup across caller and child ownership boundaries"). A `taskIds` or `waveId` batch
+  resolves only the caller's own app-owned children, cleans them one at a time with a per-child
+  receipt, and the final wave notice names the batch call when settled seats still hold worktrees.
 
 ## Project files
 

@@ -266,18 +266,27 @@ const statusCounts = (statuses: ReadonlyArray<string>) => {
   return counts;
 };
 
+function worktreeCleanupHint(count: number, waveId: string): string {
+  return ` ${count} settled seat${count === 1 ? "" : "s"} still hold${count === 1 ? "s" : ""} worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "${waveId}" }) to remove the merged, clean ones.`;
+}
+
 export function delegatedWakeDetail(
   heading: string,
   results: ReadonlyArray<DelegatedWakeResult>,
   wave?: { readonly waveId: string },
 ): { text: string; summaryTruncated: boolean } {
-  const detail = formatDelegatedWake(heading, results, wave, "auto");
+  const ready = results.filter(({ workspace }) => workspace?.status === "ready").length;
+  const effectiveHeading =
+    wave !== undefined && ready > 0
+      ? `${heading}${worktreeCleanupHint(ready, wave.waveId)}`
+      : heading;
+  const detail = formatDelegatedWake(effectiveHeading, results, wave, "auto");
   if (!detail.summaryTruncated) return detail;
   const hint = detail.pointerOnly
     ? WAVE_PAGE_HINT
     : "Use task_status with taskId for full results.";
   const { text, summaryTruncated } = formatDelegatedWake(
-    `${heading} ${hint}`,
+    `${effectiveHeading} ${hint}`,
     results,
     wave,
     detail.pointerOnly ? "pointer" : "detail",

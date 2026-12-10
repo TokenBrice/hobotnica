@@ -1,7 +1,7 @@
 import {
   WorktreeMcpFailure,
   WorktreeMcpCleanupInput,
-  WorktreeMcpCleanupResult,
+  WorktreeMcpCleanupOutput,
   OrchestratorMcpFailure,
   VcsListRefsInput,
   VcsListRefsResult,
@@ -33,9 +33,10 @@ const worktreeWritesVisible = McpInvocationContext.allEnabled(
 );
 
 const WorktreeCleanupTool = Tool.make("hobotnica_worktree_cleanup", {
-  description: "Remove a merged, clean child worktree. Optionally delete branches created for it.",
+  description:
+    "Remove merged, clean child worktrees: one child (threadId), up to 20 tasks (taskIds), or a whole wave (waveId). Optionally delete their branches. A kept child loses nothing; its reason says what blocks it.",
   parameters: WorktreeMcpCleanupInput,
-  success: WorktreeMcpCleanupResult,
+  success: WorktreeMcpCleanupOutput,
   failure: WorktreeToolFailure,
   failureMode: "return",
   dependencies,

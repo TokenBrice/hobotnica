@@ -444,7 +444,10 @@ it("keeps the heading and counts when the rows of a wide wave overflow the budge
   assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
   assert.isTrue(summaryTruncated);
   const [heading, counts, ...lines] = text.split("\n");
-  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+  assert.equal(
+    heading,
+    `Wave settled. 100 settled seats still hold worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "wave:overflow" }) to remove the merged, clean ones. ${WAVE_PAGE_HINT}`,
+  );
   assert.deepEqual(JSON.parse(counts!), {
     waveId: "wave:overflow",
     counts: { total: 100, cancelled: 100 },
@@ -457,6 +460,8 @@ it("keeps the heading and counts when the rows of a wide wave overflow the budge
     rows.map(({ seatIndex }) => seatIndex),
     Array.from({ length: rows.length }, (_, index) => index),
   );
+  assert.equal(rows.length, 92);
+  assert.equal(rows.filter((row) => row.taskId !== undefined).length, 1);
   for (const [index, row] of rows.entries()) {
     assert.deepEqual(row, {
       seatIndex: index,
@@ -464,6 +469,7 @@ it("keeps the heading and counts when the rows of a wide wave overflow the budge
       status: "cancelled",
       cancellationReason: "execution_timeout",
       workspace: { status: "ready" },
+      ...(row.taskId === undefined ? {} : { taskId: seats[index]!.taskId }),
     });
   }
 });
@@ -484,6 +490,69 @@ it("keeps excerpts and omits the counts line for a wave that fits", () => {
   assert.deepEqual(
     wakeLines(text).map(({ seatIndex, summary }) => [seatIndex, summary]),
     seats.map(({ seatIndex, summary }) => [seatIndex, summary]),
+  );
+});
+
+const readyWorkspace = (index: number) => ({
+  status: "ready" as const,
+  branch: `hbt/child/seat-${index}`,
+  worktreePath: `/worktrees/seat-${index}`,
+  baseCommitSha: "a".repeat(40),
+  headCommitSha: "b".repeat(40),
+  commitCount: 1,
+  dirtyFileCount: 0,
+  diffStat: "x".repeat(1024),
+});
+
+it("ends the heading with a cleanup hint when settled seats still hold worktrees", () => {
+  const seats = Array.from({ length: 2 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}`,
+    childThreadId: null,
+    status: "completed",
+    summary: `Finding ${index}`,
+    workspace: readyWorkspace(index),
+  }));
+  const hint =
+    ' 2 settled seats still hold worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "wave:small" }) to remove the merged, clean ones.';
+  const { text } = delegatedWakeDetail("Wave settled.", seats, { waveId: "wave:small" });
+  assert.equal(text.split("\n")[0], `Wave settled.${hint}`);
+  assert.notInclude(delegatedWakeDetail("Wave settled.", seats).text, "settled seats still hold");
+  const unavailable = seats.map(({ workspace: _workspace, ...rest }) => ({
+    ...rest,
+    workspace: { status: "unavailable" as const, reason: "Test finalization completed." },
+  }));
+  assert.notInclude(
+    delegatedWakeDetail("Wave settled.", unavailable, { waveId: "wave:small" }).text,
+    "settled seats still hold",
+  );
+});
+
+it("carries the cleanup hint ahead of the page hint when a wide wave leaves no useful excerpt", () => {
+  const waveId = "wave:command:wide-ready";
+  const seats = Array.from({ length: 100 }, (_, index) => ({
+    seatIndex: index,
+    taskId: `task-${index}`,
+    childThreadId: ThreadId.make(`thread-child-${index}`),
+    label: `Reviewer ${index + 1}`,
+    status: index % 10 === 0 ? ("failed" as const) : ("completed" as const),
+    summary: `Finding ${index}: ${"y".repeat(2_000)}`,
+    workspace: readyWorkspace(index),
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, { waveId });
+  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
+  assert.isTrue(summaryTruncated);
+  const [heading, counts, ...lines] = text.split("\n");
+  assert.include(heading!, "100 settled seats still hold worktrees.");
+  assert.include(heading!, WAVE_PAGE_HINT);
+  assert.isBelow(heading!.indexOf("settled seats still hold"), heading!.indexOf(WAVE_PAGE_HINT));
+  assert.deepEqual(JSON.parse(counts!), {
+    waveId,
+    counts: { total: 100, failed: 10, completed: 90 },
+  });
+  assert.deepEqual(
+    lines.map((line) => JSON.parse(line).seatIndex),
+    Array.from({ length: 100 }, (_, index) => index),
   );
 });
 

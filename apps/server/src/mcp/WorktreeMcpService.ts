@@ -1,8 +1,11 @@
 import {
   CommandId,
   type GitCommandError,
+  type NodeId,
   TaskFolderError,
   type ThreadId,
+  type WorktreeMcpCleanupBatchResult,
+  type WorktreeMcpCleanupChild,
   type WorktreeMcpCleanupInput,
   WorktreeMcpCleanupResult,
   MessageId,
@@ -48,20 +51,30 @@ import {
   type McpInvocationScope,
   type McpThreadInvocationScope,
 } from "./McpInvocationContext.ts";
-import { errorMessage } from "./orchestrator/access.ts";
+import { errorMessage, makeAccess } from "./orchestrator/access.ts";
+import { formatSeatList } from "../git/sharedCheckoutGuard.ts";
 
 const BLOCKING_SETUP_TIMEOUT = "10 minutes";
 
 const cleanupKey = (...parts: ReadonlyArray<string>) =>
   parts.map((part) => `${part.length}:${part}`).join("");
 
+type WorktreeMcpCleanupSingleInput = Omit<
+  WorktreeMcpCleanupInput,
+  "threadId" | "taskIds" | "waveId"
+> & { readonly threadId: ThreadId };
+
 export class WorktreeMcpService extends Context.Service<
   WorktreeMcpService,
   {
     readonly cleanup: (
       scope: McpInvocationScope,
-      input: WorktreeMcpCleanupInput,
+      input: WorktreeMcpCleanupSingleInput,
     ) => Effect.Effect<WorktreeMcpCleanupResult, WorktreeMcpFailure>;
+    readonly cleanupBatch: (
+      scope: McpInvocationScope,
+      input: WorktreeMcpCleanupInput,
+    ) => Effect.Effect<WorktreeMcpCleanupBatchResult, WorktreeMcpFailure>;
     readonly handoff: (
       scope: McpInvocationScope,
       input: WorktreeMcpHandoffInput,
@@ -696,7 +709,7 @@ const make = Effect.gen(function* () {
   const runCleanup = Effect.fnUntraced(function* (
     scope: McpInvocationScope,
     callerId: ThreadId,
-    input: WorktreeMcpCleanupInput,
+    input: WorktreeMcpCleanupSingleInput,
   ): Effect.fn.Return<WorktreeMcpCleanupResult, WorktreeMcpFailure> {
     const { thread } = yield* threadManagement
       .getThreadRecords(input.threadId, [])
@@ -768,67 +781,274 @@ const make = Effect.gen(function* () {
   });
 
   const cleanupResultJson = Schema.fromJsonString(WorktreeMcpCleanupResult);
+
+  const cleanupChild = Effect.fn("WorktreeMcpService.cleanupChild")(function* (
+    scope: McpInvocationScope,
+    callerId: ThreadId,
+    input: { readonly threadId: ThreadId; readonly deleteBranch: boolean },
+    clientRequestId: string | undefined,
+  ): Effect.fn.Return<WorktreeMcpCleanupResult, WorktreeMcpFailure> {
+    // Recheck before each receipt: a caller that lost Full access mid-batch stops here.
+    yield* requireWrite(scope);
+    const runInput: WorktreeMcpCleanupSingleInput = {
+      threadId: input.threadId,
+      deleteBranch: input.deleteBranch,
+      ...(clientRequestId === undefined ? {} : { clientRequestId }),
+    };
+    if (clientRequestId === undefined) return yield* runCleanup(scope, callerId, runInput);
+    const deleteBranch = input.deleteBranch === true ? 1 : 0;
+    const receiptKey = sql`caller_thread_id = ${callerId} AND client_request_id = ${clientRequestId}`;
+    const receiptError = asOperationFailed("Unable to save or read cleanup request");
+    return yield* cleanupRequests.withLock(
+      cleanupKey(callerId, clientRequestId),
+      Effect.gen(function* () {
+        yield* sql`
+          INSERT INTO worktree_cleanup_requests (
+            caller_thread_id, client_request_id, target_thread_id, delete_branch
+          ) VALUES (${callerId}, ${clientRequestId}, ${input.threadId}, ${deleteBranch})
+          ON CONFLICT (caller_thread_id, client_request_id) DO NOTHING
+        `.pipe(receiptError);
+        const [receipt] = yield* sql<{
+          target_thread_id: string;
+          delete_branch: number;
+          result_json: string | null;
+        }>`SELECT target_thread_id, delete_branch, result_json
+           FROM worktree_cleanup_requests WHERE ${receiptKey}`.pipe(receiptError);
+        if (receipt === undefined)
+          return yield* failure("operation_failed", "The cleanup request record is missing.");
+        if (receipt.target_thread_id !== input.threadId || receipt.delete_branch !== deleteBranch)
+          return yield* failure(
+            "invalid_request",
+            "This clientRequestId already binds a different cleanup request.",
+          );
+        if (receipt.result_json !== null)
+          return yield* Schema.decodeEffect(cleanupResultJson)(receipt.result_json).pipe(
+            receiptError,
+          );
+        const result = yield* runCleanup(scope, callerId, runInput);
+        if (result.reconciliationPending === true) return result;
+        const encoded = yield* Schema.encodeEffect(cleanupResultJson)(result).pipe(receiptError);
+        const hasMutation =
+          result.checkouts.some((outcome) => outcome.status !== "kept") ||
+          result.branches.some((outcome) => outcome.status !== "kept");
+        // Refuse to acknowledge a pre-mutation `kept` result until its replay receipt is durable.
+        return yield* sql`UPDATE worktree_cleanup_requests SET result_json = ${encoded} WHERE ${receiptKey}`.pipe(
+          Effect.as(result),
+          Effect.catch((error) =>
+            hasMutation
+              ? Effect.succeed({
+                  ...result,
+                  reconciliationPending: true as const,
+                  reconciliationReason: error.message,
+                })
+              : Effect.fail(
+                  failure("operation_failed", `Unable to save cleanup receipt: ${error.message}`),
+                ),
+          ),
+        );
+      }),
+    );
+  });
+
   const cleanup: WorktreeMcpService["Service"]["cleanup"] = Effect.fn("WorktreeMcpService.cleanup")(
     function* (scope, input) {
       const callerId = yield* requireWrite(scope);
-      const { clientRequestId, threadId } = input;
-      if (clientRequestId === undefined) return yield* runCleanup(scope, callerId, input);
-      const deleteBranch = input.deleteBranch === true ? 1 : 0;
-      const receiptKey = sql`caller_thread_id = ${callerId} AND client_request_id = ${clientRequestId}`;
-      const receiptError = asOperationFailed("Unable to save or read cleanup request");
-      return yield* cleanupRequests.withLock(
-        cleanupKey(callerId, clientRequestId),
-        Effect.gen(function* () {
-          yield* sql`
-            INSERT INTO worktree_cleanup_requests (
-              caller_thread_id, client_request_id, target_thread_id, delete_branch
-            ) VALUES (${callerId}, ${clientRequestId}, ${threadId}, ${deleteBranch})
-            ON CONFLICT (caller_thread_id, client_request_id) DO NOTHING
-          `.pipe(receiptError);
-          const [receipt] = yield* sql<{
-            target_thread_id: string;
-            delete_branch: number;
-            result_json: string | null;
-          }>`SELECT target_thread_id, delete_branch, result_json
-             FROM worktree_cleanup_requests WHERE ${receiptKey}`.pipe(receiptError);
-          if (receipt === undefined)
-            return yield* failure("operation_failed", "The cleanup request record is missing.");
-          if (receipt.target_thread_id !== threadId || receipt.delete_branch !== deleteBranch)
-            return yield* failure(
-              "invalid_request",
-              "This clientRequestId already binds a different cleanup request.",
-            );
-          if (receipt.result_json !== null)
-            return yield* Schema.decodeEffect(cleanupResultJson)(receipt.result_json).pipe(
-              receiptError,
-            );
-          const result = yield* runCleanup(scope, callerId, input);
-          if (result.reconciliationPending === true) return result;
-          const encoded = yield* Schema.encodeEffect(cleanupResultJson)(result).pipe(receiptError);
-          const hasMutation =
-            result.checkouts.some((outcome) => outcome.status !== "kept") ||
-            result.branches.some((outcome) => outcome.status !== "kept");
-          // Refuse to acknowledge a pre-mutation `kept` result until its replay receipt is durable.
-          return yield* sql`UPDATE worktree_cleanup_requests SET result_json = ${encoded} WHERE ${receiptKey}`.pipe(
-            Effect.as(result),
-            Effect.catch((error) =>
-              hasMutation
-                ? Effect.succeed({
-                    ...result,
-                    reconciliationPending: true as const,
-                    reconciliationReason: error.message,
-                  })
-                : Effect.fail(
-                    failure("operation_failed", `Unable to save cleanup receipt: ${error.message}`),
-                  ),
-            ),
-          );
-        }),
+      return yield* cleanupChild(
+        scope,
+        callerId,
+        { threadId: input.threadId, deleteBranch: input.deleteBranch === true },
+        input.clientRequestId,
       );
     },
   );
 
-  return WorktreeMcpService.of({ handoff, status, listRefs, cleanup });
+  const referenceFor = (target: {
+    readonly taskId: NodeId;
+    readonly seatIndex?: number;
+    readonly label?: string;
+  }): string =>
+    target.seatIndex === undefined
+      ? target.label === undefined
+        ? `task ${target.taskId}`
+        : `"${target.label}"`
+      : formatSeatList([
+          {
+            seatIndex: target.seatIndex,
+            ...(target.label === undefined ? {} : { label: target.label }),
+          },
+        ]);
+
+  const rowBase = (target: {
+    readonly taskId: NodeId;
+    readonly threadId: ThreadId | null;
+    readonly seatIndex?: number;
+    readonly label?: string;
+  }) => ({
+    taskId: target.taskId,
+    threadId: target.threadId,
+    ...(target.seatIndex === undefined ? {} : { seatIndex: target.seatIndex }),
+    ...(target.label === undefined ? {} : { label: target.label }),
+  });
+
+  const statusOf = (
+    result: WorktreeMcpCleanupResult,
+    deleteBranch: boolean,
+  ): { status: "removed" | "already_removed" | "kept"; reason?: string } => {
+    const considered = [...result.checkouts, ...(deleteBranch ? result.branches : [])];
+    const firstKeptReason = considered.find((outcome) => outcome.status === "kept")?.reason;
+    if (result.reconciliationPending === true) {
+      const reason = result.reconciliationReason ?? firstKeptReason;
+      return { status: "kept", ...(reason === undefined ? {} : { reason }) };
+    }
+    if (considered.every((outcome) => outcome.status === "already_removed")) {
+      return { status: "already_removed" };
+    }
+    if (
+      !considered.some((outcome) => outcome.status === "kept") &&
+      considered.some((outcome) => outcome.status === "removed")
+    ) {
+      return { status: "removed" };
+    }
+    return {
+      status: "kept",
+      ...(firstKeptReason === undefined ? {} : { reason: firstKeptReason }),
+    };
+  };
+
+  const cleanupOne = Effect.fn("WorktreeMcpService.cleanupOne")(function* (
+    scope: McpInvocationScope,
+    callerId: ThreadId,
+    target: {
+      readonly taskId: NodeId;
+      readonly threadId: ThreadId | null;
+      readonly seatIndex?: number;
+      readonly label?: string;
+      readonly skipReason?: string;
+    },
+    deleteBranch: boolean,
+    clientRequestId: string | undefined,
+  ): Effect.fn.Return<WorktreeMcpCleanupChild, never> {
+    const skipped = (reason: string): WorktreeMcpCleanupChild => ({
+      ...rowBase(target),
+      status: "skipped",
+      reason,
+    });
+    const failed = (failureValue: {
+      readonly code: WorktreeMcpFailure["code"];
+      readonly message: string;
+    }): WorktreeMcpCleanupChild => ({
+      ...rowBase(target),
+      status: "failed",
+      failure: failureValue,
+    });
+    return yield* Effect.gen(function* () {
+      if (target.skipReason !== undefined) return skipped(target.skipReason);
+      const childThreadId = target.threadId!;
+      const shell = yield* threadManagement
+        .getThreadShell(childThreadId)
+        .pipe(asOperationFailed("Unable to read child"));
+      if (shell !== null && shell.worktreePath === null) {
+        return skipped(`${referenceFor(target)} has no worktree (shared checkout).`);
+      }
+      return yield* cleanupChild(
+        scope,
+        callerId,
+        { threadId: childThreadId, deleteBranch },
+        clientRequestId === undefined ? undefined : `${clientRequestId}|${childThreadId}`,
+      ).pipe(
+        Effect.map((result) => ({
+          ...rowBase(target),
+          ...statusOf(result, deleteBranch),
+          result,
+        })),
+      );
+    }).pipe(
+      Effect.catch((error: WorktreeMcpFailure) => Effect.succeed(failed(error))),
+      Effect.catchDefect((defect) =>
+        Effect.succeed(
+          failed({
+            code: "operation_failed",
+            message: `Unexpected failure while cleaning up: ${errorMessage(defect, true)}`,
+          }),
+        ),
+      ),
+    );
+  });
+
+  const cleanupBatch: WorktreeMcpService["Service"]["cleanupBatch"] = Effect.fn(
+    "WorktreeMcpService.cleanupBatch",
+  )(function* (scope, input): Effect.fn.Return<WorktreeMcpCleanupBatchResult, WorktreeMcpFailure> {
+    const callerId = yield* requireWrite(scope);
+    const access = makeAccess({ random, threadManagement, projects });
+    const deleteBranch = input.deleteBranch === true;
+    const clientRequestId = input.clientRequestId;
+    let targets: ReadonlyArray<{
+      readonly taskId: NodeId;
+      readonly threadId: ThreadId | null;
+      readonly seatIndex?: number;
+      readonly label?: string;
+      readonly skipReason?: string;
+    }>;
+    if (input.waveId !== undefined) {
+      const found = yield* access
+        .findWave(callerId, input.waveId)
+        .pipe(
+          Effect.mapError((error) =>
+            failure("operation_failed", `Unable to read wave: ${error.message}`),
+          ),
+        );
+      if (found === undefined) {
+        return yield* failure(
+          "invalid_request",
+          `No wave with id or clientRequestId ${input.waveId} on this thread.`,
+        );
+      }
+      targets = found.members
+        .filter((member) => member.task_id !== null && member.thread_id !== null)
+        .map((member) => ({
+          taskId: member.task_id!,
+          threadId: member.thread_id!,
+          seatIndex: member.seat_index,
+          ...(member.label === null ? {} : { label: member.label }),
+        }));
+    } else {
+      const { subagents } = yield* threadManagement
+        .getThreadRecords(callerId, ["subagents"], { subagentIds: input.taskIds! })
+        .pipe(
+          Effect.mapError((error) =>
+            failure("operation_failed", `Unable to read tasks: ${errorMessage(error, true)}`),
+          ),
+        );
+      const byId = new Map(subagents.map((task) => [task.id, task]));
+      targets = input.taskIds!.map((taskId) => {
+        const task = byId.get(taskId);
+        if (task === undefined) {
+          return { taskId, threadId: null, skipReason: `No task ${taskId} on this thread.` };
+        }
+        if (task.childThreadId === null) {
+          return {
+            taskId,
+            threadId: null,
+            ...(task.seatIndex === undefined ? {} : { seatIndex: task.seatIndex }),
+            ...(task.title === null ? {} : { label: task.title }),
+            skipReason: "No child thread yet.",
+          };
+        }
+        return {
+          taskId,
+          threadId: task.childThreadId,
+          ...(task.seatIndex === undefined ? {} : { seatIndex: task.seatIndex }),
+          ...(task.title === null ? {} : { label: task.title }),
+        };
+      });
+    }
+    const children = yield* Effect.forEach(targets, (target) =>
+      cleanupOne(scope, callerId, target, deleteBranch, clientRequestId),
+    );
+    return { children };
+  });
+
+  return WorktreeMcpService.of({ handoff, status, listRefs, cleanup, cleanupBatch });
 });
 
 export const layer: Layer.Layer<

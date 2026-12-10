@@ -6409,6 +6409,52 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
   );
 
   it.effect(
+    "names the batch cleanup call in the final wave notice when a seat holds a worktree",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const parent = yield* seed("cleanup-hint");
+        const { wave } = yield* orchestrator.dispatch(request(parent, "hint", "all_settled", 1));
+        const waveId = wave!.waveId;
+        const child = childId(yield* launch(parent.threadId, waveId, 0));
+        yield* finish(parent.threadId);
+        const { runs } = yield* orchestrator.getThreadRecords(child, ["runs"]);
+        const run = runs.at(-1)!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              type: "run.workspace-artifact.updated",
+              id: EventId.make("event:cleanup-hint-workspace"),
+              threadId: child,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                runId: run.id,
+                workspace: {
+                  status: "ready",
+                  branch: "hbt/child/hint",
+                  worktreePath: "/worktrees/hint",
+                  baseCommitSha: "a".repeat(40),
+                  headCommitSha: "b".repeat(40),
+                  commitCount: 1,
+                  dirtyFileCount: 0,
+                  diffStat: "0 files",
+                },
+              },
+            },
+          ],
+        });
+        yield* finish(child);
+        const projection = yield* orchestrator.getThreadProjection(parent.threadId);
+        const notice = projection.runs[0]?.delegatedCompletion?.delivery?.waveNotice?.text ?? "";
+        assert.include(notice, "1 settled seat still holds worktrees.");
+        assert.include(notice, waveId);
+      }),
+  );
+
+  it.effect(
     "resends an unaccepted wave wake with its original message after runtime recovery",
     () =>
       Effect.gen(function* () {

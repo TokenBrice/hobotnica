@@ -1,6 +1,13 @@
 import * as Schema from "effect/Schema";
 
-import { GitRefName, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  GitRefName,
+  NodeId,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { RepositoryIdentity } from "./environment.ts";
 import { ThreadIssueLink } from "./issue.ts";
 import { OrchestratorMcpClientRequestId } from "./orchestratorMcp.ts";
@@ -83,10 +90,20 @@ export const WorktreeMcpHandoffResult = Schema.Struct({
 export type WorktreeMcpHandoffResult = typeof WorktreeMcpHandoffResult.Type;
 
 export const WorktreeMcpCleanupInput = Schema.Struct({
-  threadId: ThreadId,
+  threadId: Schema.optionalKey(ThreadId),
+  taskIds: Schema.optionalKey(
+    Schema.Array(NodeId).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  ),
+  waveId: Schema.optionalKey(TrimmedNonEmptyString),
   clientRequestId: Schema.optionalKey(OrchestratorMcpClientRequestId),
   deleteBranch: Schema.optionalKey(Schema.Boolean),
-});
+}).check(
+  Schema.makeFilter(
+    ({ threadId, taskIds, waveId }) =>
+      [threadId, taskIds, waveId].filter((selector) => selector !== undefined).length === 1 ||
+      "Pass exactly one of threadId, taskIds (1 to 20), or waveId.",
+  ),
+);
 export type WorktreeMcpCleanupInput = typeof WorktreeMcpCleanupInput.Type;
 
 export const WorktreeMcpCleanupResult = Schema.Struct({
@@ -96,6 +113,48 @@ export const WorktreeMcpCleanupResult = Schema.Struct({
   reconciliationReason: Schema.optionalKey(Schema.String),
 });
 export type WorktreeMcpCleanupResult = typeof WorktreeMcpCleanupResult.Type;
+
+export class WorktreeMcpFailure extends Schema.TaggedError<WorktreeMcpFailure>()(
+  "WorktreeMcpFailure",
+  {
+    code: Schema.Literals([
+      "capability_denied",
+      "thread_not_found",
+      "project_not_found",
+      "already_in_worktree",
+      "handoff_in_progress",
+      "invalid_request",
+      "operation_failed",
+      "thread_credential_required",
+    ]),
+    message: Schema.String,
+  },
+) {}
+
+export const WorktreeMcpCleanupChild = Schema.Struct({
+  taskId: NodeId,
+  threadId: Schema.NullOr(ThreadId),
+  seatIndex: Schema.optionalKey(NonNegativeInt),
+  label: Schema.optionalKey(Schema.String),
+  status: Schema.Literals(["removed", "already_removed", "kept", "skipped", "failed"]),
+  reason: Schema.optionalKey(Schema.String),
+  result: Schema.optionalKey(WorktreeMcpCleanupResult),
+  failure: Schema.optionalKey(
+    Schema.Struct({ code: WorktreeMcpFailure.fields.code, message: Schema.String }),
+  ),
+});
+export type WorktreeMcpCleanupChild = typeof WorktreeMcpCleanupChild.Type;
+
+export const WorktreeMcpCleanupBatchResult = Schema.Struct({
+  children: Schema.Array(WorktreeMcpCleanupChild),
+});
+export type WorktreeMcpCleanupBatchResult = typeof WorktreeMcpCleanupBatchResult.Type;
+
+export const WorktreeMcpCleanupOutput = Schema.Union([
+  WorktreeMcpCleanupResult,
+  WorktreeMcpCleanupBatchResult,
+]);
+export type WorktreeMcpCleanupOutput = typeof WorktreeMcpCleanupOutput.Type;
 
 export const WorktreeMcpStatusResult = Schema.Struct({
   projectId: ProjectId,
@@ -116,20 +175,3 @@ export const WorktreeMcpStatusResult = Schema.Struct({
   }),
 });
 export type WorktreeMcpStatusResult = typeof WorktreeMcpStatusResult.Type;
-
-export class WorktreeMcpFailure extends Schema.TaggedError<WorktreeMcpFailure>()(
-  "WorktreeMcpFailure",
-  {
-    code: Schema.Literals([
-      "capability_denied",
-      "thread_not_found",
-      "project_not_found",
-      "already_in_worktree",
-      "handoff_in_progress",
-      "invalid_request",
-      "operation_failed",
-      "thread_credential_required",
-    ]),
-    message: Schema.String,
-  },
-) {}

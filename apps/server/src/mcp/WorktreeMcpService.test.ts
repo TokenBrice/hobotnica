@@ -99,6 +99,24 @@ const makeProjection = (overrides: ThreadFixture = {}): OrchestrationV2ThreadPro
     },
   }) as OrchestrationV2ThreadProjection;
 
+const makeChildProjection = (
+  childId: ThreadId,
+  overrides: ThreadFixture = {},
+): OrchestrationV2ThreadProjection => ({
+  ...makeProjection(overrides),
+  thread: {
+    ...makeProjection(overrides).thread,
+    id: childId,
+    projectId,
+    lineage: {
+      parentThreadId: threadId,
+      rootThreadId: threadId,
+      relationshipToParent: "subagent",
+    },
+    forkedFrom: { type: "node", nodeId: NodeId.make(`node:child:${childId}`) },
+  },
+});
+
 const project: Project = {
   id: projectId,
   title: "Worktree test project",
@@ -147,17 +165,38 @@ interface HarnessOptions {
   readonly deleteLocalBranchFails?: boolean;
   readonly createWorktreeGate?: Effect.Effect<void>;
   readonly existsFails?: boolean;
-  readonly cleanupChild?: () => OrchestrationV2ThreadProjection;
+  readonly cleanupChild?: (id: ThreadId) => OrchestrationV2ThreadProjection;
   readonly cleanupRecord?: (
     command: Extract<OrchestrationV2ServerCommand, { type: "thread.worktree-cleanup.record" }>,
   ) => Effect.Effect<void, OrchestratorDispatchError>;
+  readonly subagents?: ReadonlyArray<{
+    readonly id: NodeId;
+    readonly childThreadId: ThreadId | null;
+    readonly title?: string | null;
+    readonly seatIndex?: number;
+  }>;
+  readonly wave?: {
+    readonly waveId: string;
+    readonly members: ReadonlyArray<{
+      readonly seat_index: number;
+      readonly task_id: NodeId | null;
+      readonly thread_id: ThreadId | null;
+      readonly label: string | null;
+      readonly status: string;
+    }>;
+  };
+  readonly waveKey?: string;
+  readonly waveReadFails?: boolean;
+  readonly tasksReadFails?: boolean;
 }
 
 const makeHarness = (options: HarnessOptions = {}) => {
   const thread = options.thread === undefined ? {} : options.thread;
   const scope = makeScope(options.capabilities ?? new Set(["preview", "worktree"]));
   let setupHasStarted = false;
+  let callerDowngraded = false;
   const receipts = new Set<CommandId>();
+  const lookupIds: ThreadId[] = [];
   const dispatch = vi.fn((command: OrchestrationV2ServerCommand) =>
     (options.dispatchGate ?? Effect.void).pipe(
       Effect.andThen(
@@ -189,48 +228,61 @@ const makeHarness = (options: HarnessOptions = {}) => {
         : ["dev", "feature/taken", "feature/taken-idle"],
     ),
   );
-  const getThreadRecords = vi.fn((id: ThreadId) => {
-    const child = options.cleanupChild?.();
-    if (child?.thread.id === id) return Effect.succeed(child);
-    if (options.threadReadError === "dispatch") {
-      return Effect.fail(
-        new OrchestratorDispatchError({
-          commandId: CommandId.make("command:test:read"),
-          commandType: "thread.metadata.update",
-        }),
-      ) as never;
-    }
-    if (
-      (options.threadReadFailsOnRecheck === true && getThreadRecords.mock.calls.length > 1) ||
-      (options.threadReadFailsAfterSetup === true && setupHasStarted)
-    ) {
-      return Effect.fail(
-        new OrchestratorDispatchError({
-          commandId: CommandId.make("command:test:recheck"),
-          commandType: "thread.metadata.update",
-        }),
-      ) as never;
-    }
-    if (
-      options.threadAttachedOnRecheck === true &&
-      getThreadRecords.mock.calls.length > 1 &&
-      thread !== null
-    ) {
-      return Effect.succeed(
-        makeProjection({ ...thread, worktreePath: "/worktrees/project/raced" }),
-      );
-    }
-    if (
-      options.threadArchivedOnRecheck === true &&
-      getThreadRecords.mock.calls.length > 1 &&
-      thread !== null
-    ) {
-      return Effect.succeed(makeProjection({ ...thread, archivedAt: "2026-01-02T00:00:00.000Z" }));
-    }
-    return id === threadId && thread !== null
-      ? Effect.succeed(makeProjection(thread))
-      : Effect.fail(new OrchestratorProjectionError({ threadId: id }));
-  });
+  const getThreadRecords = vi.fn(
+    (id: ThreadId, fields: ReadonlyArray<string> = [], _filter?: unknown) => {
+      if (fields.includes("subagents")) {
+        lookupIds.push(id);
+        if (options.tasksReadFails === true)
+          return Effect.fail(new OrchestratorProjectionError({ threadId: id })) as never;
+        return Effect.succeed({
+          thread: makeProjection(thread === null ? {} : thread).thread,
+          subagents: options.subagents ?? [],
+        } as never);
+      }
+      const child = options.cleanupChild?.(id);
+      if (child?.thread.id === id) return Effect.succeed(child);
+      if (options.threadReadError === "dispatch") {
+        return Effect.fail(
+          new OrchestratorDispatchError({
+            commandId: CommandId.make("command:test:read"),
+            commandType: "thread.metadata.update",
+          }),
+        ) as never;
+      }
+      if (
+        (options.threadReadFailsOnRecheck === true && getThreadRecords.mock.calls.length > 1) ||
+        (options.threadReadFailsAfterSetup === true && setupHasStarted)
+      ) {
+        return Effect.fail(
+          new OrchestratorDispatchError({
+            commandId: CommandId.make("command:test:recheck"),
+            commandType: "thread.metadata.update",
+          }),
+        ) as never;
+      }
+      if (
+        options.threadAttachedOnRecheck === true &&
+        getThreadRecords.mock.calls.length > 1 &&
+        thread !== null
+      ) {
+        return Effect.succeed(
+          makeProjection({ ...thread, worktreePath: "/worktrees/project/raced" }),
+        );
+      }
+      if (
+        options.threadArchivedOnRecheck === true &&
+        getThreadRecords.mock.calls.length > 1 &&
+        thread !== null
+      ) {
+        return Effect.succeed(
+          makeProjection({ ...thread, archivedAt: "2026-01-02T00:00:00.000Z" }),
+        );
+      }
+      return id === threadId && thread !== null
+        ? Effect.succeed(makeProjection(thread))
+        : Effect.fail(new OrchestratorProjectionError({ threadId: id }));
+    },
+  );
   const getById = vi.fn((id: ProjectId) =>
     options.projectReadFails
       ? (Effect.fail("simulated project read failure") as never)
@@ -346,6 +398,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     },
   );
 
+  const sqlLayer = SqlitePersistence.layerMemory.pipe(Layer.orDie);
   const layer = WorktreeMcpService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -354,8 +407,36 @@ const makeHarness = (options: HarnessOptions = {}) => {
           hasReceipt: (id) => Effect.sync(() => receipts.has(id)),
           hasAcceptedReceipt: (id) => Effect.sync(() => receipts.has(id)),
           getThreadRecords,
-          getThreadShell: () =>
-            Effect.succeed(thread === null ? null : (makeProjection(thread).thread as never)),
+          getThreadShell: (id: ThreadId) => {
+            if (id === threadId) {
+              const caller = thread === null ? null : makeProjection(thread).thread;
+              return Effect.succeed(
+                callerDowngraded && caller !== null
+                  ? ({ ...caller, runtimeMode: "read_only" } as never)
+                  : (caller as never),
+              );
+            }
+            const child = options.cleanupChild?.(id);
+            return Effect.succeed(
+              child === undefined || child.thread.deletedAt !== null
+                ? null
+                : (child.thread as never),
+            );
+          },
+          getWave: (id: ThreadId, key: string | { readonly clientRequestId: string }) => {
+            if (options.waveReadFails === true)
+              return Effect.fail(new OrchestratorProjectionError({ threadId: id })) as never;
+            const wave = options.wave;
+            if (wave === undefined) return Effect.undefined;
+            lookupIds.push(id);
+            const matched =
+              typeof key === "string"
+                ? key === wave.waveId
+                : key.clientRequestId === options.waveKey;
+            return matched
+              ? Effect.succeed({ wave: {}, members: wave.members } as never)
+              : Effect.undefined;
+          },
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
         Layer.mock(ProjectService.ProjectService)({
           getById,
@@ -405,7 +486,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         } satisfies Partial<VcsStatusBroadcaster.VcsStatusBroadcaster["Service"]>),
         NodeServices.layer,
         NodeCrypto.layer,
-        SqlitePersistence.layerMemory.pipe(Layer.orDie),
+        sqlLayer,
         options.existsFails
           ? FileSystem.layerNoop({
               exists: (path) =>
@@ -421,6 +502,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
           : Layer.empty,
       ),
     ),
+    Layer.provideMerge(sqlLayer),
   );
 
   return {
@@ -435,6 +517,10 @@ const makeHarness = (options: HarnessOptions = {}) => {
     localStatus,
     runForThread,
     cancelSetup,
+    downgradeCaller: () => {
+      callerDowngraded = true;
+    },
+    lookupIds,
   };
 };
 
@@ -466,6 +552,15 @@ const runStatus = (harness: ReturnType<typeof makeHarness>) =>
   Effect.gen(function* () {
     const service = yield* WorktreeMcpService.WorktreeMcpService;
     return yield* service.status(harness.scope);
+  }).pipe(Effect.provide(harness.layer));
+
+const runCleanupBatch = (
+  harness: ReturnType<typeof makeHarness>,
+  input: Parameters<WorktreeMcpService.WorktreeMcpService["Service"]["cleanupBatch"]>[1],
+) =>
+  Effect.gen(function* () {
+    const service = yield* WorktreeMcpService.WorktreeMcpService;
+    return yield* service.cleanupBatch(harness.scope, input);
   }).pipe(Effect.provide(harness.layer));
 
 const decodeHandoffInput = Schema.decodeUnknownEffect(WorktreeMcpHandoffInput);
@@ -1157,6 +1252,769 @@ it.effect("carries a process-quiescence kept reason verbatim", () => {
       reason: "A process or terminal is still in the workspace: pid 42 (bash)",
     });
   }).pipe(Effect.provide(harness.layer));
+});
+
+describe("t3_worktree_cleanup_batch", () => {
+  it.effect("cleans taskIds in input order and skips a shared child", () => {
+    const worktreeA = "/managed/worktree-a";
+    const worktreeB = "/managed/worktree-b";
+    const taskA = NodeId.make("task:a");
+    const taskB = NodeId.make("task:b");
+    const taskC = NodeId.make("task:c");
+    const childA = ThreadId.make("thread:child-a");
+    const childB = ThreadId.make("thread:child-b");
+    const childC = ThreadId.make("thread:child-c");
+    const harness = makeHarness({
+      subagents: [
+        { id: taskA, childThreadId: childA, title: "Reviewer A" },
+        { id: taskB, childThreadId: childB, title: "Reviewer B", seatIndex: 1 },
+        { id: taskC, childThreadId: childC, title: null, seatIndex: 2 },
+      ],
+      cleanupChild: (id) => {
+        if (id === childA)
+          return makeChildProjection(childA, { worktreePath: worktreeA, branch: "feature/a" });
+        if (id === childB)
+          return makeChildProjection(childB, { worktreePath: worktreeB, branch: "feature/b" });
+        return makeChildProjection(childC, { worktreePath: null, branch: null });
+      },
+      taskFolders: {
+        cleanupMerged: (input) =>
+          Effect.succeed({
+            checkouts: [{ path: input.worktreePath, status: "removed" }],
+            branches: [],
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      const result = yield* runCleanupBatch(harness, { taskIds: [taskA, taskB, taskC] });
+      expect(result.children).toEqual([
+        {
+          taskId: taskA,
+          threadId: childA,
+          label: "Reviewer A",
+          status: "removed",
+          result: { checkouts: [{ path: worktreeA, status: "removed" }], branches: [] },
+        },
+        {
+          taskId: taskB,
+          threadId: childB,
+          seatIndex: 1,
+          label: "Reviewer B",
+          status: "removed",
+          result: { checkouts: [{ path: worktreeB, status: "removed" }], branches: [] },
+        },
+        {
+          taskId: taskC,
+          threadId: childC,
+          seatIndex: 2,
+          status: "skipped",
+          reason: "seatIndex 2 has no worktree (shared checkout).",
+        },
+      ]);
+    });
+  });
+
+  it.effect("renders seat references in shared-checkout skip reasons", () => {
+    const labelled = NodeId.make("task:labelled");
+    const unlabelled = NodeId.make("task:unlabelled");
+    const titled = NodeId.make("task:titled");
+    const bare = NodeId.make("task:7");
+    const harness = makeHarness({
+      subagents: [
+        {
+          id: labelled,
+          childThreadId: ThreadId.make("thread:labelled"),
+          title: "Reviewer 3",
+          seatIndex: 2,
+        },
+        {
+          id: unlabelled,
+          childThreadId: ThreadId.make("thread:unlabelled"),
+          title: null,
+          seatIndex: 2,
+        },
+        { id: titled, childThreadId: ThreadId.make("thread:titled"), title: "Fix login" },
+        { id: bare, childThreadId: ThreadId.make("thread:bare"), title: null },
+      ],
+      cleanupChild: (id) => makeChildProjection(id, { worktreePath: null, branch: null }),
+    });
+    return Effect.gen(function* () {
+      const result = yield* runCleanupBatch(harness, {
+        taskIds: [labelled, unlabelled, titled, bare],
+      });
+      expect(result.children.map(({ reason }) => reason)).toEqual([
+        'seatIndex 2 "Reviewer 3" has no worktree (shared checkout).',
+        "seatIndex 2 has no worktree (shared checkout).",
+        '"Fix login" has no worktree (shared checkout).',
+        "task task:7 has no worktree (shared checkout).",
+      ]);
+    });
+  });
+
+  it.effect("skips unknown task ids and tasks without a child thread", () => {
+    const known = NodeId.make("task:known");
+    const missing = NodeId.make("task:missing");
+    const harness = makeHarness({
+      subagents: [{ id: known, childThreadId: null, title: null }],
+      cleanupChild: (id) => makeChildProjection(id, { worktreePath: null, branch: null }),
+    });
+    return Effect.gen(function* () {
+      const result = yield* runCleanupBatch(harness, { taskIds: [missing, known] });
+      expect(result.children).toEqual([
+        {
+          taskId: missing,
+          threadId: null,
+          status: "skipped",
+          reason: `No task ${missing} on this thread.`,
+        },
+        { taskId: known, threadId: null, status: "skipped", reason: "No child thread yet." },
+      ]);
+    });
+  });
+
+  it.effect(
+    "resolves a wave in seat order, omitting unlaunched members, via id or delegate_wave key",
+    () => {
+      const task1 = NodeId.make("task:wave-1");
+      const task2 = NodeId.make("task:wave-2");
+      const task3 = NodeId.make("task:wave-3");
+      const child1 = ThreadId.make("thread:wave-child-1");
+      const child2 = ThreadId.make("thread:wave-child-2");
+      const worktree1 = "/managed/wave-1";
+      const worktree2 = "/managed/wave-2";
+      const harness = makeHarness({
+        wave: {
+          waveId: "wave:canonical",
+          members: [
+            {
+              seat_index: 0,
+              task_id: task1,
+              thread_id: child1,
+              label: "Reviewer 1",
+              status: "completed",
+            },
+            { seat_index: 1, task_id: task2, thread_id: child2, label: null, status: "completed" },
+            {
+              seat_index: 2,
+              task_id: task3,
+              thread_id: null,
+              label: "Unlaunched",
+              status: "queued",
+            },
+          ],
+        },
+        waveKey: "delegate-wave-key",
+        cleanupChild: (id) => {
+          if (id === child1)
+            return makeChildProjection(child1, { worktreePath: worktree1, branch: "feature/w1" });
+          if (id === child2)
+            return makeChildProjection(child2, { worktreePath: worktree2, branch: "feature/w2" });
+          throw new Error(`unexpected child ${id}`);
+        },
+        taskFolders: {
+          cleanupMerged: (input) =>
+            Effect.succeed({
+              checkouts: [{ path: input.worktreePath, status: "removed" }],
+              branches: [],
+            }),
+        },
+      });
+      return Effect.gen(function* () {
+        const byId = yield* runCleanupBatch(harness, { waveId: "wave:canonical" });
+        expect(byId.children).toEqual([
+          {
+            taskId: task1,
+            threadId: child1,
+            seatIndex: 0,
+            label: "Reviewer 1",
+            status: "removed",
+            result: { checkouts: [{ path: worktree1, status: "removed" }], branches: [] },
+          },
+          {
+            taskId: task2,
+            threadId: child2,
+            seatIndex: 1,
+            status: "removed",
+            result: { checkouts: [{ path: worktree2, status: "removed" }], branches: [] },
+          },
+        ]);
+        const byKey = yield* runCleanupBatch(harness, { waveId: "delegate-wave-key" });
+        expect(byKey.children).toEqual(byId.children);
+      });
+    },
+  );
+
+  it.effect("fails a wave lookup that matches neither the id nor the delegate_wave key", () => {
+    const harness = makeHarness({
+      wave: { waveId: "wave:canonical", members: [] },
+      waveKey: "delegate-wave-key",
+    });
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(runCleanupBatch(harness, { waveId: "wave:missing" }));
+      expectTypedFailure(exit, {
+        code: "invalid_request",
+        message: "No wave with id or clientRequestId wave:missing on this thread.",
+      });
+    });
+  });
+
+  it.effect("counts a kept branch as a blocker only when branch deletion was requested", () =>
+    Effect.gen(function* () {
+      const task = NodeId.make("task:branch");
+      const child = ThreadId.make("thread:branch");
+      const path = "/managed/branch";
+      const result = {
+        checkouts: [{ path, status: "already_removed" as const }],
+        branches: [{ path, status: "kept" as const, reason: "Branch deletion was not requested." }],
+      };
+      const withBranch = makeHarness({
+        subagents: [{ id: task, childThreadId: child }],
+        cleanupChild: () =>
+          makeChildProjection(child, { worktreePath: path, branch: "feature/branch" }),
+        taskFolders: { cleanupMerged: () => Effect.succeed(result) },
+      });
+      const first = yield* runCleanupBatch(withBranch, { taskIds: [task], deleteBranch: true });
+      expect(first.children[0]).toMatchObject({
+        status: "kept",
+        reason: "Branch deletion was not requested.",
+      });
+      const withoutBranch = makeHarness({
+        subagents: [{ id: task, childThreadId: child }],
+        cleanupChild: () =>
+          makeChildProjection(child, { worktreePath: path, branch: "feature/branch" }),
+        taskFolders: { cleanupMerged: () => Effect.succeed(result) },
+      });
+      const second = yield* runCleanupBatch(withoutBranch, { taskIds: [task] });
+      expect(second.children[0]).toMatchObject({ status: "already_removed" });
+    }),
+  );
+
+  it.effect("keeps a child when one checkout is kept, using that checkout's reason", () =>
+    Effect.gen(function* () {
+      const task = NodeId.make("task:kept-checkout");
+      const child = ThreadId.make("thread:kept-checkout");
+      const path = "/managed/kept-checkout";
+      const harness = makeHarness({
+        subagents: [{ id: task, childThreadId: child }],
+        cleanupChild: () => makeChildProjection(child, { worktreePath: path, branch: "feature/k" }),
+        taskFolders: {
+          cleanupMerged: () =>
+            Effect.succeed({
+              checkouts: [
+                { path, status: "removed" },
+                { path, status: "kept", reason: "The checkout has working tree changes." },
+              ],
+              branches: [],
+            }),
+        },
+      });
+      const result = yield* runCleanupBatch(harness, { taskIds: [task] });
+      expect(result.children[0]).toMatchObject({
+        status: "kept",
+        reason: "The checkout has working tree changes.",
+      });
+    }),
+  );
+
+  it.effect("keeps a child with its reconciliation reason when reconciliation is pending", () =>
+    Effect.gen(function* () {
+      const task = NodeId.make("task:reconcile");
+      const child = ThreadId.make("thread:reconcile");
+      const path = "/managed/reconcile";
+      const harness = makeHarness({
+        subagents: [{ id: task, childThreadId: child }],
+        cleanupChild: () => makeChildProjection(child, { worktreePath: path, branch: "feature/r" }),
+        taskFolders: {
+          cleanupMerged: () =>
+            Effect.succeed({
+              checkouts: [{ path, status: "removed" }],
+              branches: [],
+              reconciliationPending: true,
+              reconciliationReason: "Receipt update failed.",
+            }),
+        },
+      });
+      const result = yield* runCleanupBatch(harness, { taskIds: [task] });
+      expect(result.children[0]).toMatchObject({
+        status: "kept",
+        reason: "Receipt update failed.",
+      });
+    }),
+  );
+
+  it.effect("keeps the batch going when one child's cleanup defects", () => {
+    const good = NodeId.make("task:good");
+    const bad = NodeId.make("task:bad");
+    const childGood = ThreadId.make("thread:good");
+    const childBad = ThreadId.make("thread:bad");
+    const harness = makeHarness({
+      subagents: [
+        { id: bad, childThreadId: childBad },
+        { id: good, childThreadId: childGood },
+      ],
+      cleanupChild: (id) =>
+        id === childGood
+          ? makeChildProjection(childGood, {
+              worktreePath: "/managed/good",
+              branch: "feature/good",
+            })
+          : makeChildProjection(childBad, { worktreePath: "/managed/bad", branch: "feature/bad" }),
+      taskFolders: {
+        cleanupMerged: (input) =>
+          input.threadId === childBad
+            ? Effect.die(new Error("boom"))
+            : Effect.succeed({
+                checkouts: [{ path: input.worktreePath, status: "removed" }],
+                branches: [],
+              }),
+      },
+    });
+    return Effect.gen(function* () {
+      const result = yield* runCleanupBatch(harness, { taskIds: [bad, good] });
+      expect(result.children[0]).toMatchObject({
+        taskId: bad,
+        threadId: childBad,
+        status: "failed",
+        failure: {
+          code: "operation_failed",
+          message: "Unexpected failure while cleaning up: boom",
+        },
+      });
+      expect(result.children[1]).toMatchObject({ taskId: good, status: "removed" });
+    });
+  });
+
+  it.effect(
+    "replays a batch by derived key, re-running only the child whose receipt was not stored",
+    () => {
+      const taskA = NodeId.make("task:replay-a");
+      const taskB = NodeId.make("task:replay-b");
+      const childA = ThreadId.make("thread:replay-a");
+      const childB = ThreadId.make("thread:replay-b");
+      const calls: string[] = [];
+      let aRuns = 0;
+      const harness = makeHarness({
+        subagents: [
+          { id: taskA, childThreadId: childA },
+          { id: taskB, childThreadId: childB },
+        ],
+        cleanupChild: (id) =>
+          id === childA
+            ? makeChildProjection(childA, { worktreePath: "/managed/a", branch: "feature/a" })
+            : makeChildProjection(childB, { worktreePath: "/managed/b", branch: "feature/b" }),
+        taskFolders: {
+          cleanupMerged: (input) => {
+            calls.push(input.threadId);
+            if (input.threadId === childA && aRuns === 0) {
+              aRuns += 1;
+              return Effect.succeed({
+                checkouts: [{ path: input.worktreePath, status: "removed" }],
+                branches: [],
+                reconciliationPending: true,
+                reconciliationReason: "Receipt update failed.",
+              });
+            }
+            return Effect.succeed({
+              checkouts: [{ path: input.worktreePath, status: "removed" }],
+              branches: [],
+            });
+          },
+        },
+      });
+      return Effect.gen(function* () {
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        const first = yield* service.cleanupBatch(harness.scope, {
+          taskIds: [taskA, taskB],
+          clientRequestId: "req",
+        });
+        expect(first.children[0]).toMatchObject({
+          taskId: taskA,
+          status: "kept",
+          reason: "Receipt update failed.",
+        });
+        expect(first.children[1]).toMatchObject({ taskId: taskB, status: "removed" });
+        calls.length = 0;
+        const second = yield* service.cleanupBatch(harness.scope, {
+          taskIds: [taskA, taskB],
+          clientRequestId: "req",
+        });
+        expect(second.children[0]).toMatchObject({ taskId: taskA, status: "removed" });
+        expect(second.children[1]).toMatchObject({ taskId: taskB, status: "removed" });
+        expect(calls).toEqual([childA]);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect("replays a kept child under the same key and re-runs it under a new key", () => {
+    const task = NodeId.make("task:kept-replay");
+    const child = ThreadId.make("thread:kept-replay");
+    const calls: string[] = [];
+    const harness = makeHarness({
+      subagents: [{ id: task, childThreadId: child }],
+      cleanupChild: () =>
+        makeChildProjection(child, { worktreePath: "/managed/kept", branch: "feature/kept" }),
+      taskFolders: {
+        cleanupMerged: (input) => {
+          calls.push(input.threadId);
+          return Effect.succeed({
+            checkouts: [
+              {
+                path: input.worktreePath,
+                status: "kept",
+                reason: "A process or terminal is still in the workspace: pid 42 (bash).",
+              },
+            ],
+            branches: [],
+          });
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const first = yield* service.cleanupBatch(harness.scope, {
+        taskIds: [task],
+        clientRequestId: "req-kept",
+      });
+      expect(first.children[0]).toMatchObject({
+        status: "kept",
+        reason: "A process or terminal is still in the workspace: pid 42 (bash).",
+      });
+      calls.length = 0;
+      const replay = yield* service.cleanupBatch(harness.scope, {
+        taskIds: [task],
+        clientRequestId: "req-kept",
+      });
+      expect(replay.children[0]).toMatchObject({ status: "kept" });
+      expect(calls).toEqual([]);
+      const again = yield* service.cleanupBatch(harness.scope, {
+        taskIds: [task],
+        clientRequestId: "req-kept-2",
+      });
+      expect(again.children[0]).toMatchObject({ status: "kept" });
+      expect(calls).toEqual([child]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("rechecks authority before each child's receipt", () => {
+    const taskA = NodeId.make("task:auth-a");
+    const taskB = NodeId.make("task:auth-b");
+    const childA = ThreadId.make("thread:auth-a");
+    const childB = ThreadId.make("thread:auth-b");
+    let downgrade = () => {};
+    const harness = makeHarness({
+      subagents: [
+        { id: taskA, childThreadId: childA },
+        { id: taskB, childThreadId: childB },
+      ],
+      cleanupChild: (id) =>
+        id === childA
+          ? makeChildProjection(childA, { worktreePath: "/managed/a", branch: "feature/a" })
+          : makeChildProjection(childB, { worktreePath: "/managed/b", branch: "feature/b" }),
+      taskFolders: {
+        cleanupMerged: (input) => {
+          if (input.threadId === childA) downgrade();
+          return Effect.succeed({
+            checkouts: [{ path: input.worktreePath, status: "removed" }],
+            branches: [],
+          });
+        },
+      },
+    });
+    downgrade = harness.downgradeCaller;
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const sql = yield* SqlClient.SqlClient;
+      const result = yield* service.cleanupBatch(harness.scope, {
+        taskIds: [taskA, taskB],
+        clientRequestId: "req-auth",
+      });
+      expect(result.children[0]).toMatchObject({ taskId: taskA, status: "removed" });
+      expect(result.children[1]).toMatchObject({
+        taskId: taskB,
+        status: "failed",
+        failure: { code: "capability_denied" },
+      });
+      const rows = yield* sql<{ client_request_id: string }>`
+        SELECT client_request_id FROM worktree_cleanup_requests WHERE target_thread_id = ${childB}
+      `;
+      expect(rows).toEqual([]);
+      const firstRows = yield* sql<{ client_request_id: string }>`
+        SELECT client_request_id FROM worktree_cleanup_requests WHERE target_thread_id = ${childA}
+      `;
+      expect(firstRows).toEqual([{ client_request_id: `req-auth|${childA}` }]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("rejects a batch from a subagent caller before any child runs", () => {
+    const task = NodeId.make("task:subagent-caller");
+    const child = ThreadId.make("thread:subagent-caller");
+    let cleaned = false;
+    const harness = makeHarness({
+      subagents: [{ id: task, childThreadId: child }],
+      cleanupChild: () =>
+        makeChildProjection(child, { worktreePath: "/managed/child", branch: "feature/child" }),
+      taskFolders: {
+        cleanupMerged: () => {
+          cleaned = true;
+          return Effect.succeed({ checkouts: [], branches: [] });
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const scope = makeScope(new Set(["worktree"]));
+      const error = yield* service
+        .cleanupBatch(
+          { ...scope, thread: { ...scope.thread!, subagent: true } },
+          { taskIds: [task] },
+        )
+        .pipe(Effect.flip);
+      expect(error.code).toBe("capability_denied");
+      expect(cleaned).toBe(false);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("reports a deleted child as failed, not skipped", () => {
+    const task = NodeId.make("task:deleted");
+    const child = ThreadId.make("thread:deleted");
+    const harness = makeHarness({
+      subagents: [{ id: task, childThreadId: child }],
+      cleanupChild: () =>
+        makeChildProjection(child, {
+          worktreePath: "/managed/deleted",
+          branch: "feature/deleted",
+          deletedAt: "2026-01-02T00:00:00.000Z",
+        }),
+      taskFolders: { cleanupMerged: () => Effect.succeed({ checkouts: [], branches: [] }) },
+    });
+    return Effect.gen(function* () {
+      const result = yield* runCleanupBatch(harness, { taskIds: [task] });
+      expect(result.children[0]).toMatchObject({
+        taskId: task,
+        threadId: child,
+        status: "failed",
+        failure: { code: "invalid_request", message: "Choose an app-owned child with a worktree." },
+      });
+    });
+  });
+
+  it.effect("replays a stored receipt for a child deleted since", () => {
+    const task = NodeId.make("task:deleted-replay");
+    const child = ThreadId.make("thread:deleted-replay");
+    let deleted = false;
+    let calls = 0;
+    const harness = makeHarness({
+      subagents: [{ id: task, childThreadId: child }],
+      cleanupChild: () =>
+        makeChildProjection(child, {
+          worktreePath: "/managed/deleted-replay",
+          branch: "feature/deleted-replay",
+          ...(deleted ? { deletedAt: "2026-01-02T00:00:00.000Z" } : {}),
+        }),
+      taskFolders: {
+        cleanupMerged: (input) => {
+          calls += 1;
+          return Effect.succeed({
+            checkouts: [{ path: input.worktreePath, status: "removed" }],
+            branches: [],
+          });
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const first = yield* service.cleanupBatch(harness.scope, {
+        taskIds: [task],
+        clientRequestId: "req-del",
+      });
+      expect(first.children[0]).toMatchObject({ status: "removed" });
+      calls = 0;
+      deleted = true;
+      const replay = yield* service.cleanupBatch(harness.scope, {
+        taskIds: [task],
+        clientRequestId: "req-del",
+      });
+      expect(replay.children[0]).toMatchObject({ status: "removed" });
+      expect(replay.children[0]!.result).toEqual(first.children[0]!.result);
+      expect(calls).toBe(0);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("resolves both batch selectors with the caller's thread id", () => {
+    const task = NodeId.make("task:lookup");
+    const child = ThreadId.make("thread:lookup");
+    const harness = makeHarness({
+      subagents: [{ id: task, childThreadId: child }],
+      wave: { waveId: "wave:lookup", members: [] },
+      cleanupChild: () =>
+        makeChildProjection(child, { worktreePath: "/managed/lookup", branch: "feature/lookup" }),
+      taskFolders: {
+        cleanupMerged: (input) =>
+          Effect.succeed({
+            checkouts: [{ path: input.worktreePath, status: "removed" }],
+            branches: [],
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      yield* runCleanupBatch(harness, { taskIds: [task] });
+      yield* runCleanupBatch(harness, { waveId: "wave:lookup" });
+      expect(harness.lookupIds).toEqual([threadId, threadId]);
+    });
+  });
+
+  it.effect("refuses a batch whose deleteBranch differs from a stored receipt", () => {
+    const task = NodeId.make("task:branch-mismatch");
+    const child = ThreadId.make("thread:branch-mismatch");
+    const harness = makeHarness({
+      subagents: [{ id: task, childThreadId: child }],
+      cleanupChild: () =>
+        makeChildProjection(child, {
+          worktreePath: "/managed/mismatch",
+          branch: "feature/mismatch",
+        }),
+      taskFolders: {
+        cleanupMerged: (input) =>
+          Effect.succeed({
+            checkouts: [{ path: input.worktreePath, status: "removed" }],
+            branches: [],
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const first = yield* service.cleanupBatch(harness.scope, {
+        taskIds: [task],
+        clientRequestId: "req-mismatch",
+      });
+      expect(first.children[0]).toMatchObject({ status: "removed" });
+      const second = yield* service.cleanupBatch(harness.scope, {
+        taskIds: [task],
+        clientRequestId: "req-mismatch",
+        deleteBranch: true,
+      });
+      expect(second.children[0]).toMatchObject({
+        status: "failed",
+        failure: {
+          code: "invalid_request",
+          message: "This clientRequestId already binds a different cleanup request.",
+        },
+      });
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("fails a wave batch before any child runs when the wave lookup fails", () => {
+    let cleaned = false;
+    const harness = makeHarness({
+      waveReadFails: true,
+      taskFolders: {
+        cleanupMerged: () => {
+          cleaned = true;
+          return Effect.succeed({ checkouts: [], branches: [] });
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(runCleanupBatch(harness, { waveId: "wave:fail" }));
+      expectTypedFailure(exit, {
+        code: "operation_failed",
+        message: expect.stringContaining("Unable to read wave"),
+      });
+      expect(cleaned).toBe(false);
+    });
+  });
+
+  it.effect("fails a taskIds batch before any child runs when the task lookup fails", () => {
+    let cleaned = false;
+    const harness = makeHarness({
+      tasksReadFails: true,
+      subagents: [{ id: NodeId.make("task:fail"), childThreadId: ThreadId.make("thread:fail") }],
+      taskFolders: {
+        cleanupMerged: () => {
+          cleaned = true;
+          return Effect.succeed({ checkouts: [], branches: [] });
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(
+        runCleanupBatch(harness, { taskIds: [NodeId.make("task:fail")] }),
+      );
+      expectTypedFailure(exit, {
+        code: "operation_failed",
+        message: expect.stringContaining("Unable to read tasks"),
+      });
+      expect(cleaned).toBe(false);
+    });
+  });
+
+  it.effect("includes a member launched since a replay and replays the earlier ones", () => {
+    const taskA = NodeId.make("task:new-a");
+    const taskB = NodeId.make("task:new-b");
+    const taskC = NodeId.make("task:new-c");
+    const childA = ThreadId.make("thread:new-a");
+    const childB = ThreadId.make("thread:new-b");
+    const childC = ThreadId.make("thread:new-c");
+    const members = [
+      {
+        seat_index: 0,
+        task_id: taskA,
+        thread_id: childA,
+        label: "Reviewer 1",
+        status: "completed",
+      },
+      {
+        seat_index: 1,
+        task_id: taskB,
+        thread_id: childB,
+        label: "Reviewer 2",
+        status: "completed",
+      },
+    ];
+    const calls: string[] = [];
+    const harness = makeHarness({
+      wave: { waveId: "wave:new", members },
+      cleanupChild: (id) => {
+        if (id === childA)
+          return makeChildProjection(childA, { worktreePath: "/managed/a", branch: "feature/a" });
+        if (id === childB)
+          return makeChildProjection(childB, { worktreePath: "/managed/b", branch: "feature/b" });
+        return makeChildProjection(childC, { worktreePath: "/managed/c", branch: "feature/c" });
+      },
+      taskFolders: {
+        cleanupMerged: (input) => {
+          calls.push(input.threadId);
+          return Effect.succeed({
+            checkouts: [{ path: input.worktreePath, status: "removed" }],
+            branches: [],
+          });
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const first = yield* service.cleanupBatch(harness.scope, {
+        waveId: "wave:new",
+        clientRequestId: "req-new",
+      });
+      expect(first.children.map(({ taskId }) => taskId)).toEqual([taskA, taskB]);
+      calls.length = 0;
+      members.push({
+        seat_index: 2,
+        task_id: taskC,
+        thread_id: childC,
+        label: "Reviewer 3",
+        status: "completed",
+      });
+      const second = yield* service.cleanupBatch(harness.scope, {
+        waveId: "wave:new",
+        clientRequestId: "req-new",
+      });
+      expect(second.children.map(({ taskId }) => taskId)).toEqual([taskA, taskB, taskC]);
+      expect(second.children[2]).toMatchObject({ taskId: taskC, status: "removed" });
+      expect(calls).toEqual([childC]);
+    }).pipe(Effect.provide(harness.layer));
+  });
 });
 
 it.live.each(["fresh", "same", "new"] as const)(
