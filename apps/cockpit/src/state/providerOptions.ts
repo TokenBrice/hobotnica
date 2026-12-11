@@ -9,6 +9,8 @@ import type {
   WireServerProviderUsageWindow,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { usageWindowsForModel } from "@hobotnica/shared/usageWindows";
+
 export type CanonicalProviderKey = "codex" | "claude" | "gemini" | "glm" | "grok" | "deepseek";
 
 export interface ProviderVisualMeta {
@@ -584,14 +586,6 @@ export function evaluateQuotaWindow(
   };
 }
 
-export function summarizeProviderQuota(
-  provider: Pick<WireProviderStatus, "usageLimits">,
-  nowMs: number,
-): ReadonlyArray<QuotaWindowEvaluation> {
-  const windows = provider.usageLimits?.windows ?? [];
-  return windows.map((window) => evaluateQuotaWindow(window, nowMs));
-}
-
 export interface QuotaMicroBarWindow extends QuotaWindowEvaluation {
   readonly shortLabel: string;
 }
@@ -605,13 +599,20 @@ function resolveQuotaShortLabel(win: QuotaWindowEvaluation): string {
 
 export function selectProviderQuotaWindows(
   provider: WireProviderStatus | null,
+  model?: string,
 ): ReadonlyArray<QuotaMicroBarWindow> {
   if (!provider?.usageLimits?.windows.length) return [];
   const anchorMs = Date.parse(provider.usageLimits.checkedAt);
   if (!Number.isFinite(anchorMs)) return [];
-  const all = summarizeProviderQuota(provider, anchorMs);
-  const session = all.find((win) => win.kind === "session");
-  const weekly = all.find((win) => win.kind === "weekly");
+  const all = usageWindowsForModel(provider.usageLimits.windows, provider, model).map((window) =>
+    evaluateQuotaWindow(window, anchorMs),
+  );
+  const tightest = (kind: QuotaWindowEvaluation["kind"]) =>
+    all
+      .filter((win) => win.kind === kind)
+      .sort((a, b) => a.remainingPercent - b.remainingPercent)[0];
+  const session = tightest("session");
+  const weekly = tightest("weekly");
   const primary = [session, weekly].filter(
     (win): win is QuotaWindowEvaluation => win !== undefined,
   );
@@ -624,8 +625,9 @@ export function selectProviderQuotaWindows(
 
 export function selectPrimaryWarningQuotaWindow(
   provider: WireProviderStatus | null,
+  model?: string,
 ): QuotaMicroBarWindow | null {
-  const warnings = selectProviderQuotaWindows(provider).filter((win) => win.isWarning);
+  const warnings = selectProviderQuotaWindows(provider, model).filter((win) => win.isWarning);
   if (warnings.length === 0) return null;
   return warnings.reduce((lowest, candidate) =>
     candidate.remainingPercent < lowest.remainingPercent ? candidate : lowest,

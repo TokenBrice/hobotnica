@@ -12,22 +12,13 @@ import {
   type UsageLimitSourceSnapshots,
 } from "@hobotnica/contracts";
 
+import { usageWindowsForModel } from "@hobotnica/shared/usageWindows";
 import { isLocalLoopbackHost, isWildcardHost } from "@hobotnica/shared/hostClassification";
 
 const MINUTE = 60_000;
 
 export function applicableUsageWindows(provider: ServerProvider | undefined, model?: string) {
-  const windows = provider?.usageLimits?.windows ?? [];
-  const hasCodexPlanWindows =
-    provider?.driver === "codex" &&
-    windows.some((window) => window.id === "primary" || window.id === "secondary");
-  return windows.filter(
-    (window) =>
-      (window.modelIds === undefined || (model !== undefined && window.modelIds.includes(model))) &&
-      (window.providerIds === undefined ||
-        (model !== undefined && window.providerIds.includes(model.split("/")[0] ?? ""))) &&
-      (!hasCodexPlanWindows || window.id !== "individual"),
-  );
+  return provider ? usageWindowsForModel(provider.usageLimits?.windows ?? [], provider, model) : [];
 }
 
 function isExhausted(window: ServerProviderUsageWindow, now: number) {
@@ -40,11 +31,7 @@ export function exhaustedUsageWindow(
   now: number,
   model?: string,
 ) {
-  const windows =
-    model === undefined
-      ? (provider?.usageLimits?.windows ?? [])
-      : applicableUsageWindows(provider, model);
-  return windows.find((window) => isExhausted(window, now));
+  return applicableUsageWindows(provider, model).find((window) => isExhausted(window, now));
 }
 
 export function usageHeadroom(provider: ServerProvider, now: number, model: string) {

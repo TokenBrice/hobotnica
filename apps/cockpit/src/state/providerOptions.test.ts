@@ -4,6 +4,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
+import { makeProvider } from "../testUtils/cockpitFixtures.ts";
 import { findProviderForCanonicalKey } from "./cockpitHelpers.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -25,7 +26,8 @@ import {
   resolveProviderIdentityMeta,
   resolveProviderVisualMeta,
   setOptionValue,
-  summarizeProviderQuota,
+  selectPrimaryWarningQuotaWindow,
+  selectProviderQuotaWindows,
 } from "./providerOptions.ts";
 
 describe("providerOptions", () => {
@@ -236,17 +238,35 @@ describe("providerOptions", () => {
     expect(codexDescriptors.map((d) => d.id)).toEqual(["reasoningEffort", "serviceTier"]);
     const updated = setOptionValue([], "serviceTier", "fast");
     expect(getOptionValue(updated, "serviceTier")).toBe("fast");
-    expect(
-      summarizeProviderQuota(
+  });
+
+  it("warns only for the selected model's tightest applicable window", () => {
+    const checkedAt = "2026-11-27T12:00:00.000Z";
+    const weekly = { id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 25 } as const;
+    const provider = makeProvider({
+      driver: "claudeAgent",
+      models: [
         {
-          usageLimits: {
-            checkedAt: "2026-11-27T12:00:00.000Z",
-            windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 25 }],
-          },
+          slug: "claude-fable-5",
+          name: "Fable",
+          aliases: ["fable"],
+          isCustom: false,
+          capabilities: null,
         },
-        Date.parse("2026-11-27T12:00:00.000Z"),
-      )[0]?.remainingPercent,
-    ).toBe(75);
+      ],
+      usageLimits: {
+        checkedAt,
+        windows: [
+          weekly,
+          { ...weekly, id: "seven_day_unknown", usedPercent: 100, modelIds: [] },
+          { ...weekly, id: "seven_day_fable", usedPercent: 100, modelIds: ["claude-fable-5"] },
+        ],
+      },
+    });
+    expect(selectProviderQuotaWindows(provider, "claude-sonnet-5")[0]?.remainingPercent).toBe(75);
+    expect(selectPrimaryWarningQuotaWindow(provider, "claude-sonnet-5")).toBeNull();
+    expect(selectPrimaryWarningQuotaWindow(provider, "Fable")?.id).toBe("seven_day_fable");
+    expect(selectPrimaryWarningQuotaWindow(provider)).toBeNull();
   });
 
   it("evaluates 5h/7d quota windows, pace tick ratio, reset countdown, and amber warning threshold", () => {

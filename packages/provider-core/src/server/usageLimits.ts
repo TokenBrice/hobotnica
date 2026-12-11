@@ -64,6 +64,12 @@ export function applyUsageLimitsUpdate(input: {
     const next: ServerProviderUsageWindow = {
       ...window,
       usedPercent: clampPercent(window.usedPercent),
+      ...(window.modelIds === undefined && existing?.modelIds !== undefined
+        ? { modelIds: existing.modelIds }
+        : {}),
+      ...(window.providerIds === undefined && existing?.providerIds !== undefined
+        ? { providerIds: existing.providerIds }
+        : {}),
       ...(window.resetsAt === undefined && existing?.resetsAt !== undefined
         ? { resetsAt: existing.resetsAt }
         : {}),

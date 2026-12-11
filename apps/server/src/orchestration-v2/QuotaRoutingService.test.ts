@@ -10,7 +10,13 @@ import {
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
-import { capabilityQuotaHeadroom, selectQuotaFailoverCandidates } from "./QuotaRoutingService.ts";
+import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
+import { codexRateLimitsToLimits, codexUsageLimitResetAt } from "../provider/codexUsageLimits.ts";
+import {
+  capabilityQuotaHeadroom,
+  providerQuotaBlockedUntil,
+  selectQuotaFailoverCandidates,
+} from "./QuotaRoutingService.ts";
 import { providerRuntimeMode } from "./RuntimePolicy.ts";
 
 const codex = ProviderInstanceId.make("codex");
@@ -111,6 +117,103 @@ it("reports only numeric headroom from quota telemetry", () => {
     },
   );
 });
+
+it.effect("keeps Sonnet available for delegation and fallback when only Fable is exhausted", () =>
+  Effect.gen(function* () {
+    const fable = { instanceId: claude, model: "claude-fable-5" };
+    const sonnet = { instanceId: claude, model: "claude-sonnet-5" };
+    const models = [fable, sonnet].map(({ model }) => ({
+      slug: model,
+      name: model,
+      isCustom: false,
+      capabilities: null,
+    }));
+    const { limits } = claudeUsageResponseToLimits({
+      checkedAt: start,
+      models,
+      response: {
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: { utilization: 54, resets_at: reset },
+          seven_day: { utilization: 18.4, resets_at: reset },
+          ...({
+            model_scoped: [
+              { display_name: "Fable", utilization: 100, resets_at: reset },
+              { display_name: "Unknown", utilization: 100, resets_at: null },
+            ],
+          } as object),
+        },
+      },
+    });
+    const account = provider(claude, 0, { models, usageLimits: limits });
+    const now = Date.parse(start);
+    assert.isUndefined(providerQuotaBlockedUntil(account, now));
+    assert.deepEqual(
+      capabilityQuotaHeadroom(
+        account,
+        models.map(({ slug }) => slug),
+        now,
+        [],
+      ),
+      {
+        remainingPercent: 46,
+        modelBlocks: [{ model: fable.model, blockedUntil: reset }],
+      },
+    );
+    const input = {
+      providers: [account],
+      settings: {
+        ...settings,
+        quotaFailoverMode: "same-driver" as const,
+        quotaFailoverChain: [fable, sonnet],
+      },
+    };
+    assert.deepEqual(
+      (yield* select({ ...input, sourceSelection: fable })).map(({ selection }) => selection),
+      [sonnet],
+    );
+    assert.isEmpty(yield* select({ ...input, sourceSelection: sonnet }));
+    const unknownOnly = {
+      ...limits,
+      windows: limits.windows.filter((window) => !window.modelIds?.length),
+    };
+    assert.isEmpty(
+      yield* select({
+        ...input,
+        providers: [{ ...account, usageLimits: unknownOnly }],
+        purpose: "automatic",
+        sourceSelection: sonnet,
+      }),
+    );
+  }),
+);
+
+it.effect("uses the same team plan reset for delegation, fallback and retries", () =>
+  Effect.gen(function* () {
+    const snapshot = {
+      planType: "team",
+      primary: { usedPercent: 100, resetsAt: 1_784_600_000 },
+      secondary: { usedPercent: 14 },
+      individualLimit: { remainingPercent: 0, resetsAt: 1_796_083_200 },
+    };
+    const checkedAt = "2026-07-18T10:00:00.000Z";
+    const now = Date.parse(checkedAt);
+    const account = provider(codex, 0, {
+      usageLimits: codexRateLimitsToLimits({ checkedAt, snapshot }),
+    });
+    const blockedUntil = "2026-07-21T02:13:20.000Z";
+    assert.equal(providerQuotaBlockedUntil(account, now), blockedUntil);
+    assert.equal(codexUsageLimitResetAt(snapshot), blockedUntil);
+    const providers = [account, provider(claude, 0)];
+    assert.deepEqual(
+      (yield* select({ providers, now })).map(({ selection }) => selection),
+      [fallback],
+    );
+    const after = Date.parse(blockedUntil);
+    assert.isUndefined(providerQuotaBlockedUntil(account, after));
+    assert.isEmpty(yield* select({ providers, now: after }));
+  }),
+);
 
 it("merges observed usage-limit resets into capability model blocks", () => {
   const now = Date.parse(start);

@@ -9,6 +9,8 @@ When a provider reports active allowance windows (such as 5-hour session, 7-day 
 - **Model Picker (`Alt+M`)**: Displays compact quota micro-bars (`5h`, `7d`, `30d`) with remaining percentage and a pace indicator tick.
 - **Composer warning**: When any quota window drops into the warning threshold, a low-quota indicator highlights the tightest window right in the composer.
 
+The picker shows the tightest session and weekly allowances for the highlighted model. The composer checks the selected model. For example, if Claude reports that Fable is out of weekly quota, Sonnet remains available while the shared limits have room. A model limit that matches no catalog entry appears only in quota reports.
+
 Pure API-key accounts generally do not report subscription quota windows.
 
 ## Usage-limit pauses and recovery
@@ -19,6 +21,8 @@ When a provider hits a rate or subscription limit mid-turn:
 - Once the limit resets, Hobotnica's usage-limit recovery worker can resume eligible waiting work automatically, or you can send a follow-up message once your allowance replenishes.
 - When a delegated child fails on a usage limit with a known reset, `orchestrator_capabilities` lists that model under `modelBlocks` until the reset, and new delegations to it carry a warning. Hobotnica does not hold or reroute them.
 - Token counts for active threads and subagents also appear in the **Fleet Rail** (`Alt+3`).
+
+When Codex reports plan windows, Hobotnica uses those windows for delegation, failover, and retries. A separate monthly credit cap applies only when there are no plan windows. If several applicable windows are exhausted, the retry time is the latest of their resets. A missing reset leaves the snapshot’s retry time unknown.
 
 ## Quotas and failover settings
 

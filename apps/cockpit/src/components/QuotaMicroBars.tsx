@@ -1,11 +1,7 @@
-import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
-import { useMemo } from "react";
-
-import { selectProviderQuotaWindows, type QuotaMicroBarWindow } from "../state/providerOptions.ts";
+import type { QuotaMicroBarWindow } from "../state/providerOptions.ts";
 
 export interface QuotaMicroBarsProps {
-  readonly provider?: WireProviderStatus | null;
-  readonly windows?: ReadonlyArray<
+  readonly windows: ReadonlyArray<
     Pick<
       QuotaMicroBarWindow,
       | "id"
@@ -21,19 +17,8 @@ export interface QuotaMicroBarsProps {
   readonly className?: string | undefined;
 }
 
-export function QuotaMicroBars({
-  provider = null,
-  windows,
-  layout = "inline",
-  className,
-}: QuotaMicroBarsProps) {
-  // Recomputes when provider status updates; avoids wall-clock polling loops.
-  const evaluations = useMemo(
-    () => windows ?? selectProviderQuotaWindows(provider),
-    [provider, windows],
-  );
-
-  if (evaluations.length === 0) return null;
+export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaMicroBarsProps) {
+  if (windows.length === 0) return null;
 
   const isStacked = layout === "stacked";
   const containerClass = isStacked
@@ -42,7 +27,7 @@ export function QuotaMicroBars({
 
   return (
     <div data-slot="quota-micro-bars" className={containerClass}>
-      {evaluations.map((win) => {
+      {windows.map((win) => {
         const remainingRounded = Math.round(win.remainingPercent);
         const barColor = win.isWarning ? "var(--status-needs-you)" : "var(--ink-secondary)";
         const ariaLabel = `${win.label}: ${remainingRounded}% remaining${
@@ -57,7 +42,7 @@ export function QuotaMicroBars({
             className={`flex items-center gap-2 text-2xs ${isStacked ? "w-full" : ""}`}
           >
             <span
-              className={`shrink-0 font-mono text-[var(--ink-muted)] ${isStacked && windows === undefined ? "w-5" : ""}`}
+              className={`shrink-0 font-mono text-[var(--ink-muted)] ${isStacked ? "min-w-5" : ""}`}
             >
               {win.shortLabel}
             </span>

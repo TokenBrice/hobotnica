@@ -58,6 +58,22 @@ describe("applyUsageLimitsUpdate", () => {
     ).toEqual(["opencode/b"]);
   });
 
+  it("retains omitted scopes on sparse updates and honors an explicit empty scope", () => {
+    const window = { ...weekly, modelIds: ["opencode/a"], providerIds: ["opencode"] };
+    const previous = { checkedAt, windows: [window] };
+    const update = { ...weekly, usedPercent: 100 };
+    expect(
+      applyUsageLimitsUpdate({ previous, checkedAt, update: { windows: [update] } })?.windows,
+    ).toEqual([{ ...window, usedPercent: 100 }]);
+    expect(
+      applyUsageLimitsUpdate({
+        previous,
+        checkedAt,
+        update: { windows: [{ ...update, modelIds: [] }] },
+      })?.windows,
+    ).toEqual([{ ...window, usedPercent: 100, modelIds: [] }]);
+  });
+
   it("upserts by id and keeps the reset a percent-only update omits", () => {
     const next = applyUsageLimitsUpdate({
       previous: published,

@@ -758,6 +758,13 @@ describe("ModelPicker", () => {
             resetsAt: "2026-12-02T10:00:00.000Z",
             windowDurationMins: 10080,
           },
+          {
+            id: "seven_day_sonnet",
+            kind: "weekly",
+            label: "Weekly · Sonnet",
+            modelIds: ["claude-sonnet-4-6"],
+            usedPercent: 100,
+          },
         ],
       },
     });
@@ -793,6 +800,13 @@ describe("ModelPicker", () => {
       ultrathinkSwitch.click();
     });
     expect(onToggleUltrathink).toHaveBeenCalledTimes(1);
+
+    const search = container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
+    act(() => {
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(quotaBars?.querySelector('[aria-label="Weekly · Sonnet: 0% remaining"]')).not.toBeNull();
+    expect(quotaBars?.textContent).not.toContain("14%");
   });
 
   it("clamps ModelPickerPopover horizontally within viewport gutters at 390px for both left and right overflow", async () => {

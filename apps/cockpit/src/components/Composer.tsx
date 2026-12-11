@@ -499,8 +499,8 @@ export const Composer = memo(function Composer({
   );
 
   const warningQuotaWindow = useMemo(
-    () => selectPrimaryWarningQuotaWindow(activeProvider),
-    [activeProvider],
+    () => selectPrimaryWarningQuotaWindow(activeProvider, modelSelection?.model),
+    [activeProvider, modelSelection?.model],
   );
 
   const fleetSummary = useMemo(

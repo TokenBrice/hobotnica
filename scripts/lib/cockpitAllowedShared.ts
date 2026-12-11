@@ -8,6 +8,7 @@ export const COCKPIT_ALLOWED_SHARED_SOURCES = [
   "orchestrationV2Timeline.ts",
   "pinOrderKey.ts",
   "rosterMatch.ts",
+  "usageWindows.ts",
 ] as const;
 
 export const cockpitAllowedSharedSpecifiers = COCKPIT_ALLOWED_SHARED_SOURCES.map(
