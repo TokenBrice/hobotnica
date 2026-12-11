@@ -1109,8 +1109,9 @@ const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
   Layer.provide(layerPlatformTest),
 );
 
-it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
-  it.effect("resolves delivery intent against the active run and starts after it completes", () =>
+it.effect.each(["completed", "unclaimed", "ended", "running", "retry", "succeeded"] as const)(
+  "resolves active steer delivery (%s)",
+  (outcome) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
@@ -1227,7 +1228,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         ],
       );
 
-      yield* eventSink.write({
+      const complete = eventSink.write({
         commandId: CommandId.make("runtime-delivery-intent-completed"),
         events: [
           testEvents.runUpdated({
@@ -1246,6 +1247,79 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           }),
         ],
       });
+
+      if (outcome !== "completed") {
+        const claim = outbox
+          .claimNext({ workerId: threadId, maxRunningTitleGenerations: 0 })
+          .pipe(Effect.map(Option.getOrThrow));
+        const start = yield* claim;
+        assert.equal(start.request.type, "provider-turn.start");
+        yield* outbox.succeed({ effectId: start.id, workerId: threadId });
+        const unclaimed = outcome === "unclaimed" || outcome === "ended";
+        const laterMessageId = MessageId.make("runtime-delivery-intent-later");
+        if (outcome === "unclaimed") {
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("runtime-delivery-intent-later"),
+              threadId,
+              messageId: laterMessageId,
+              text: "After the steer",
+              dispatchMode: { type: "queue_after_active" },
+            }),
+          );
+        }
+        if (outcome === "ended") yield* complete;
+        if (!unclaimed) {
+          const steer = yield* claim;
+          assert.equal(steer.request.type, "provider-turn.steer");
+          const lease = { effectId: steer.id, workerId: threadId };
+          if (outcome === "retry")
+            yield* outbox.retry({ ...lease, error: "lost connection", delayMs: 1 });
+          if (outcome === "succeeded") yield* outbox.succeed(lease);
+        }
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        yield* recovery.reconcile("startup");
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.recoverDelegatedTasks;
+        const recovered = yield* orchestrator.getThreadProjection(threadId);
+        const queued = recovered.runs.filter(
+          (candidate) => candidate.userMessageId === steerMessageId,
+        );
+        assert.lengthOf(queued, unclaimed ? 1 : 0);
+        if (unclaimed) {
+          assert.deepInclude(queued[0], { status: "queued", queueHeld: true, queuePosition: 1 });
+          if (outcome === "unclaimed") {
+            assert.deepInclude(
+              recovered.runs.find((candidate) => candidate.userMessageId === laterMessageId),
+              { status: "queued", queueHeld: true, queuePosition: 2 },
+            );
+          }
+          assert.equal(
+            recovered.messages.find((message) => message.id === steerMessageId)?.runId,
+            queued[0]!.id,
+          );
+        }
+        const uncertain = outcome === "running" || outcome === "retry";
+        assert.equal(
+          recovered.turnItems.find(
+            (item) => item.type === "user_message" && item.messageId === steerMessageId,
+          )?.status,
+          unclaimed ? "pending" : uncertain ? "cancelled" : "completed",
+        );
+        assert.lengthOf(
+          recovered.turnItems.filter(
+            (item) =>
+              item.type === "system_notice" &&
+              item.message?.includes("Include this in the active work."),
+          ),
+          uncertain ? 1 : 0,
+        );
+        assert.isTrue((yield* (yield* ProjectionReplay.ProjectionReplay).rebuild).valid);
+        return;
+      }
+
+      yield* complete;
       const nextCommandId = CommandId.make("runtime-delivery-intent-next");
       yield* orchestrator.dispatch(
         commands.messageDispatch({
@@ -1265,9 +1339,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         (yield* outbox.listByCommandId(nextCommandId)).map((effect) => effect.request.type),
         ["provider-turn.start"],
       );
-    }),
-  );
+    }).pipe(Effect.provide(layerTest)),
+);
 
+it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
   // regression: #37412 one thread's busy lock held up every other thread's run-end reaction
   it.effect("starts an idle thread's queued run while another thread's lock is busy", () =>
     Effect.gen(function* () {
@@ -9794,6 +9869,29 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
         assert.equal((yield* deferredRun).status, "starting");
         assert.deepEqual(yield* providerStartsFor(threadId, queued.id), [`${threadId}:release`]);
+
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          UPDATE orchestration_v2_effect_outbox SET status = 'succeeded', attempt_count = 1
+          WHERE thread_id = ${threadId} AND effect_type = 'run.workspace.prepare'
+        `;
+        yield* (yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService).reconcile(
+          "startup",
+        );
+        assert.deepInclude(yield* deferredRun, { status: "queued", queueHeld: true });
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make(`${threadId}:resume`),
+          threadId,
+        });
+        assert.equal((yield* deferredRun).status, "starting");
+        const starts = yield* outbox.listByCommandId(
+          CommandId.make(`command:system:start-queued:${queued.id}`),
+        );
+        assert.deepEqual(
+          starts.filter((effect) => effect.status === "pending").map((effect) => effect.request),
+          [{ type: "provider-turn.start", runId: queued.id }],
+        );
       }),
   );
 

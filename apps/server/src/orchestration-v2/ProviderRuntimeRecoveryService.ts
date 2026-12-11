@@ -2,6 +2,7 @@ import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import {
   CommandId,
   isProviderNativeSubagentThread,
+  MessageId,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type RunAttemptId,
@@ -31,6 +32,7 @@ import {
   restartStopRequested,
 } from "./RestartContinuation.ts";
 import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
+import { truncateBoundedText } from "./subagentDiagnostics.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import {
   endOrphanedNativeSubagent,
@@ -59,6 +61,7 @@ export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRun
 }
 
 const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
+const isMessageId = Schema.is(MessageId);
 
 const MAX_RESENDS = 3;
 
@@ -256,11 +259,19 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  type InterruptedSteer = {
+    readonly thread_id: string;
+    readonly message_id: unknown;
+    readonly provider_turn_id: string;
+    readonly unclaimed: number;
+  };
+
   const reconcileProjection = Effect.fn("ProviderRuntimeRecoveryService.reconcileProjection")(
     function* (
       stored: ProjectionStore.ProjectionRuntimeRecoveryState,
       trigger: "startup" | "shutdown",
       continueAfterRestart: boolean,
+      steers: ReadonlyArray<InterruptedSteer>,
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
     ) {
       const now = yield* DateTime.now;
@@ -349,6 +360,76 @@ export const make = Effect.gen(function* () {
           ),
         );
       const events: Array<OrchestrationV2DomainEvent> = [];
+      // Active steers are recorded as completed before delivery. Only a never-claimed
+      // effect proves nothing was sent. Commit that evidence with the outbox cancellation.
+      for (const steer of steers) {
+        if (!isMessageId(steer.message_id)) continue;
+        const threadId = projection.thread.id;
+        const item = yield* projections
+          .getTurnItem({
+            threadId,
+            itemId: ids.derive.userTurnItem({ messageId: steer.message_id }),
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "read-projections",
+                  threadId,
+                  cause,
+                }),
+            ),
+          );
+        if (
+          item?.type !== "user_message" ||
+          item.runId === null ||
+          item.providerTurnId !== steer.provider_turn_id ||
+          (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer") ||
+          (item.status !== "completed" && item.status !== "pending")
+        )
+          continue;
+        const event = {
+          type: "turn-item.updated" as const,
+          threadId,
+          runId: item.runId,
+          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+          occurredAt: now,
+        };
+        events.push({
+          ...event,
+          id: yield* allocateEventId(),
+          payload: steer.unclaimed
+            ? { ...item, status: "pending", startedAt: null, completedAt: null, updatedAt: now }
+            : cancelledItem(item, now),
+        });
+        if (steer.unclaimed) continue;
+        const preview = truncateBoundedText(item.text, 160) ?? "Attachment";
+        events.push({
+          ...event,
+          id: yield* allocateEventId(),
+          payload: {
+            id: ids.derive.runSignalTurnItem({
+              runId: item.runId,
+              signal: `interrupted-steer:${item.messageId}`,
+            }),
+            threadId,
+            runId: item.runId,
+            nodeId: item.nodeId,
+            providerThreadId: item.providerThreadId ?? null,
+            providerTurnId: item.providerTurnId ?? null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            type: "system_notice",
+            status: "completed",
+            title: "Steer delivery not confirmed",
+            message: `The agent may have received "${preview}" before the server stopped. The steer was not queued again. Resend it if needed.`,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        });
+      }
       const cancelledBackgroundWork = new Map<
         ProviderThreadId,
         Array<OrchestrationV2RestartCancelledBackgroundWork>
@@ -1119,6 +1200,20 @@ export const make = Effect.gen(function* () {
           (cause) => new ProviderRuntimeRecoveryError({ operation: "read-projections", cause }),
         ),
       );
+    const interruptedSteers = yield* sql<InterruptedSteer>`
+      SELECT thread_id, json_extract(payload_json, '$.messageId') AS message_id,
+        json_extract(payload_json, '$.providerTurnId') AS provider_turn_id,
+        status = 'pending' AND attempt_count = 0 AS unclaimed
+      FROM orchestration_v2_effect_outbox
+      WHERE status IN ('pending', 'running') AND effect_type = 'provider-turn.steer'
+        AND json_valid(payload_json)
+      ORDER BY rowid
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProviderRuntimeRecoveryError({ operation: "read-projections", cause }),
+      ),
+    );
+    const steersByThread = Map.groupBy(interruptedSteers, (steer) => steer.thread_id);
     let terminalizedRuns = 0;
     let stoppedSessions = 0;
     let closedRequests = 0;
@@ -1146,7 +1241,13 @@ export const make = Effect.gen(function* () {
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate;
-          const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+          const result = yield* reconcileProjection(
+            projection,
+            trigger,
+            enabled,
+            steersByThread.get(threadId) ?? [],
+            stoppedThisPass,
+          );
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);

@@ -11,6 +11,9 @@ Use the Cockpit composer (`Alt+2` to focus) to send prompts, attach images and f
 Queued messages appear in the **Queue Tray** above the composer so you can inspect, edit, promote to steer, or cancel queued items before they run.
 
 If you stop an active run or the server restarts, queued messages pause in order until you resume or send a new message.
+If the server stopped before it tried to deliver a steer, the steer joins the paused queue in its original place.
+If delivery was in progress and the agent may have received it, the thread shows a notice. Check the conversation before resending.
+Resuming a message whose workspace was already prepared skips setup and starts the turn in that workspace.
 
 ## Model picker and options
 
