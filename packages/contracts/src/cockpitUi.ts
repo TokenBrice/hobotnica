@@ -74,6 +74,7 @@ export type CockpitUiCommand = typeof CockpitUiCommand.Type;
 export const CockpitSubscribeUiCommandsInput = Schema.Struct({
   windowId: Schema.optionalKey(TrimmedNonEmptyString),
   visible: Schema.optionalKey(Schema.Boolean),
+  focused: Schema.optionalKey(Schema.Boolean),
 });
 export type CockpitSubscribeUiCommandsInput = typeof CockpitSubscribeUiCommandsInput.Type;
 

@@ -79,18 +79,6 @@ pub fn url_origin_root(url: &Url) -> Url {
     Url::parse(&url.origin().ascii_serialization()).expect("configured HTTP origin")
 }
 
-pub fn with_thread_fragment(mut url: Url, thread: &str, preserve_fragment: bool) -> Url {
-    let thread = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("thread", thread)
-        .finish();
-    let fragment = url
-        .fragment()
-        .filter(|_| preserve_fragment)
-        .map_or_else(|| thread.clone(), |existing| format!("{existing}&{thread}"));
-    url.set_fragment(Some(&fragment));
-    url
-}
-
 pub fn sanitize_launch_target(mut url: Url) -> Url {
     let _ = url.set_username("");
     let _ = url.set_password(None);
@@ -98,8 +86,9 @@ pub fn sanitize_launch_target(mut url: Url) -> Url {
         let fragment = fragment
             .split('&')
             .filter(|part| {
-                !url::form_urlencoded::parse(part.as_bytes())
-                    .any(|(key, _)| matches!(key.as_ref(), "nonce" | "token" | "thread"))
+                !url::form_urlencoded::parse(part.as_bytes()).any(|(key, _)| {
+                    matches!(key.as_ref(), "nonce" | "token" | "thread" | "attention")
+                })
             })
             .collect::<Vec<_>>()
             .join("&");
@@ -231,7 +220,7 @@ mod tests {
         let base = Url::parse("http://127.0.0.1:5833/").unwrap();
         let nonce = "a".repeat(43);
         let current = Url::parse(&format!(
-            "http://user:pass@127.0.0.1:5833/thread/123?foo=1&nonce=stale&token=secret#nonce={nonce}&thread=parent%3Achild&section"
+            "http://user:pass@127.0.0.1:5833/thread/123?foo=1&nonce=stale&token=secret#nonce={nonce}&thread=parent%3Achild&attention=oldest&section"
         ))
         .unwrap();
         assert_eq!(

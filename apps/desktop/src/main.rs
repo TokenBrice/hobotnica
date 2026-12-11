@@ -11,7 +11,7 @@ mod webview;
 use config::{DesktopConfig, EnvSnapshot};
 use navigation::{
     encode_uri_component, is_connecting_fallback, is_local_fallback, is_same_app_origin,
-    is_same_server_origin, needs_launch, recovery_target, url_origin_root, with_thread_fragment,
+    is_same_server_origin, needs_launch, recovery_target, url_origin_root,
 };
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -187,7 +187,7 @@ struct LaunchRecovery {
     config: DesktopConfig,
     env: EnvSnapshot,
     initial_launch: Mutex<Option<Url>>,
-    pending_thread: Arc<Mutex<Option<String>>>,
+    pending_target: Arc<Mutex<LaunchTarget>>,
     verified_origin: Mutex<Option<url::Origin>>,
     server: Mutex<ServerRecovery>,
     pending: AtomicBool,
@@ -199,6 +199,25 @@ enum LaunchTarget {
     Cockpit,
     Thread(String),
     NeedsYou,
+}
+
+impl LaunchTarget {
+    fn with_fragment(&self, mut url: Url, preserve_fragment: bool) -> Url {
+        let (key, value) = match self {
+            Self::Cockpit => return url,
+            Self::Thread(thread) => ("thread", thread.as_str()),
+            Self::NeedsYou => ("attention", "oldest"),
+        };
+        let pair = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair(key, value)
+            .finish();
+        let fragment = match url.fragment().filter(|_| preserve_fragment) {
+            Some(existing) => format!("{existing}&{pair}"),
+            None => pair,
+        };
+        url.set_fragment(Some(&fragment));
+        url
+    }
 }
 
 /// Parses `hobotnica://thread/<id>`, `--desktop-entry [<uri>]`, `--thread <id>`, and `--needs-you`.
@@ -290,27 +309,16 @@ impl LaunchRecovery {
         current.is_some_and(|url| is_same_server_origin(url, &self.config.base_url))
     }
 
-    fn warm_thread_target(&self, current: Url, thread: &str) -> Option<Url> {
+    fn warm_target(&self, current: Url, target: &LaunchTarget) -> Option<Url> {
         (self.is_on_server(Some(&current))
             && self.verified_origin.lock().unwrap().as_ref() == Some(&current.origin())
             && navigation::launch_nonce(&current).is_none())
-        .then(|| with_thread_fragment(current, thread, false))
+        .then(|| target.with_fragment(current, false))
     }
 
-    /// Resolves the verified instance's oldest Needs You thread off the main thread, then opens it.
     fn open_needs_you(self: &Arc<Self>, window: &tauri::WebviewWindow) {
-        let recovery = Arc::clone(self);
-        let window = window.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if let Some(thread) = recovery
-                .config
-                .presence_status(&recovery.env)
-                .and_then(|status| status.needs_you_thread_id)
-            {
-                *recovery.pending_thread.lock().unwrap() = Some(thread);
-            }
-            recovery.try_launch(&window, true);
-        });
+        *self.pending_target.lock().unwrap() = LaunchTarget::NeedsYou;
+        self.try_launch(window, true);
     }
 
     fn try_launch(self: &Arc<Self>, window: &tauri::WebviewWindow, manual: bool) {
@@ -337,12 +345,12 @@ impl LaunchRecovery {
                     boot,
                 );
                 drop(server);
-                if ready && recovery.pending_thread.lock().unwrap().is_some() {
+                if ready && *recovery.pending_target.lock().unwrap() != LaunchTarget::Cockpit {
                     let main_window = window.clone();
                     let main_recovery = Arc::clone(&recovery);
                     if window
                         .run_on_main_thread(move || {
-                            main_recovery.navigate_warm_thread(&main_window);
+                            main_recovery.navigate_warm_target(&main_window);
                             main_recovery.pending.store(false, Ordering::Release);
                         })
                         .is_ok()
@@ -397,13 +405,12 @@ impl LaunchRecovery {
         });
     }
 
-    /// Opens a pending thread in an already verified cockpit without a fresh launch.
-    fn navigate_warm_thread(&self, window: &tauri::WebviewWindow) {
-        let mut pending = self.pending_thread.lock().unwrap();
-        if let (Some(thread), Ok(current)) = (pending.as_ref(), window.url()) {
-            if let Some(target) = self.warm_thread_target(current, thread) {
+    fn navigate_warm_target(&self, window: &tauri::WebviewWindow) {
+        let mut pending = self.pending_target.lock().unwrap();
+        if let Ok(current) = window.url() {
+            if let Some(target) = self.warm_target(current, &pending) {
                 if window.navigate(target).is_ok() {
-                    pending.take();
+                    *pending = LaunchTarget::Cockpit;
                 }
             }
         }
@@ -457,18 +464,22 @@ impl LaunchRecovery {
         target.set_fragment(route.fragment());
         if let Some(path) = replacement {
             let mut command = replacement_command(&path, &target);
-            if let Some(thread) = self.pending_thread.lock().unwrap().as_ref() {
-                command.args(["--thread", thread]);
+            match &*self.pending_target.lock().unwrap() {
+                LaunchTarget::Thread(thread) => {
+                    command.args(["--thread", thread]);
+                }
+                LaunchTarget::NeedsYou => {
+                    command.arg("--needs-you");
+                }
+                LaunchTarget::Cockpit => {}
             }
             *self.replacement.lock().unwrap() = Some(command);
             window.app_handle().exit(0);
             return;
         }
         target.set_fragment(launch.fragment());
-        let mut pending = self.pending_thread.lock().unwrap();
-        if let Some(thread) = pending.as_ref() {
-            target = with_thread_fragment(target, thread, true);
-        }
+        let mut pending = self.pending_target.lock().unwrap();
+        target = pending.with_fragment(target, true);
         let origin = target.origin();
         let navigation = if restarted
             && current
@@ -485,7 +496,7 @@ impl LaunchRecovery {
         };
         if navigation.is_ok() {
             *self.verified_origin.lock().unwrap() = Some(origin);
-            pending.take();
+            *pending = LaunchTarget::Cockpit;
             self.initial_launch.lock().unwrap().take();
         }
     }
@@ -504,29 +515,22 @@ fn main() {
 
     let replacement = Arc::new(Mutex::new(None));
     let setup_replacement = Arc::clone(&replacement);
-    let open_needs_you = target == LaunchTarget::NeedsYou;
-    let pending_thread = Arc::new(Mutex::new(match target {
-        LaunchTarget::Thread(thread) => Some(thread),
-        LaunchTarget::Cockpit | LaunchTarget::NeedsYou => None,
-    }));
-    let forwarded_thread = Arc::clone(&pending_thread);
+    let pending_target = Arc::new(Mutex::new(target));
+    let forwarded_target = Arc::clone(&pending_target);
     // Forwarding uses the bus name bound to this profile and origin.
     let single_instance = tauri_plugin_single_instance::Builder::new()
         .callback(move |app, args, _cwd| {
-            let target = launch_target(args.into_iter().skip(1));
-            if let Ok(LaunchTarget::Thread(thread)) = &target {
-                *forwarded_thread.lock().unwrap() = Some(thread.clone());
+            if let Ok(target @ (LaunchTarget::Thread(_) | LaunchTarget::NeedsYou)) =
+                launch_target(args.into_iter().skip(1))
+            {
+                *forwarded_target.lock().unwrap() = target;
             }
             let Some(window) = app.get_webview_window("main") else {
                 return;
             };
             show_window(&window);
             if let Some(recovery) = app.try_state::<Arc<LaunchRecovery>>() {
-                if target == Ok(LaunchTarget::NeedsYou) {
-                    recovery.open_needs_you(&window);
-                } else {
-                    recovery.try_launch(&window, true);
-                }
+                recovery.try_launch(&window, true);
             }
         })
         .dbus_id(instance_bus_id(&config));
@@ -542,7 +546,7 @@ fn main() {
                 WebviewUrl::App(format!("index.html?reason=connecting&target={encoded}").into());
             let recovery = Arc::new(LaunchRecovery {
                 initial_launch: Mutex::new(config.initial_launch_url.take()),
-                pending_thread,
+                pending_target,
                 verified_origin: Mutex::new(None),
                 server: Mutex::new(ServerRecovery::default()),
                 pending: AtomicBool::new(false),
@@ -578,11 +582,7 @@ fn main() {
             ));
             webview::configure(&window, Arc::clone(&recovery));
             window.show()?;
-            if open_needs_you {
-                recovery.open_needs_you(&window);
-            } else {
-                recovery.try_launch(&window, false);
-            }
+            recovery.try_launch(&window, false);
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -638,12 +638,12 @@ mod tests {
             Ok(LaunchTarget::Thread(id.into()))
         );
         let cold = Url::parse("http://127.0.0.1:3873/?tab=active#nonce=secret").unwrap();
-        let cold_target = with_thread_fragment(cold.clone(), id, true);
+        let cold_target = LaunchTarget::Thread(id.into()).with_fragment(cold.clone(), true);
         assert_eq!(
             cold_target.fragment().unwrap(),
             "nonce=secret&thread=delegate%3Aparent%253Achild+%2B+detail"
         );
-        let warm_target = with_thread_fragment(cold.clone(), id, false);
+        let warm_target = LaunchTarget::Thread(id.into()).with_fragment(cold.clone(), false);
         assert_eq!(warm_target.origin(), cold.origin());
         assert_eq!(warm_target.query(), cold.query());
         assert_eq!(
@@ -658,7 +658,8 @@ mod tests {
             Ok(LaunchTarget::Thread(id.clone()))
         );
         for preserve_nonce in [true, false] {
-            let target = with_thread_fragment(cold.clone(), &id, preserve_nonce);
+            let target =
+                LaunchTarget::Thread(id.clone()).with_fragment(cold.clone(), preserve_nonce);
             let fragment = target.fragment().unwrap();
             let decoded = url::form_urlencoded::parse(fragment.as_bytes())
                 .find(|(key, _)| key == "thread")
@@ -732,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn warm_thread_navigation_requires_the_allowed_and_verified_origin() {
+    fn warm_navigation_requires_the_allowed_and_verified_origin() {
         let home = test_dir();
         let current = Url::parse("http://127.0.0.1:3873/?tab=active").unwrap();
         let env = EnvSnapshot {
@@ -744,32 +745,36 @@ mod tests {
             config: DesktopConfig::from_snapshot(&env).unwrap(),
             env,
             initial_launch: Mutex::new(None),
-            pending_thread: Arc::new(Mutex::new(None)),
+            pending_target: Arc::new(Mutex::new(LaunchTarget::Cockpit)),
             verified_origin: Mutex::new(None),
             server: Mutex::new(ServerRecovery::default()),
             pending: AtomicBool::new(false),
             replacement: Arc::new(Mutex::new(None)),
         };
+        let thread = LaunchTarget::Thread("demo".into());
         assert!(recovery.is_on_server(Some(&current)));
         let other_port = Url::parse("http://127.0.0.1:9999/").unwrap();
         assert!(!recovery.is_on_server(Some(&other_port)));
-        assert!(recovery
-            .warm_thread_target(current.clone(), "demo")
-            .is_none());
+        assert!(recovery.warm_target(current.clone(), &thread).is_none());
         *recovery.verified_origin.lock().unwrap() = Some(current.origin());
-        let target = recovery
-            .warm_thread_target(current.clone(), "demo")
-            .unwrap();
+        let target = recovery.warm_target(current.clone(), &thread).unwrap();
         assert_eq!(target.origin(), current.origin());
         assert_eq!(target.query(), current.query());
         assert_eq!(target.fragment(), Some("thread=demo"));
+        let attention = parse(&["--needs-you"]).unwrap();
+        let warm = recovery.warm_target(target, &attention).unwrap();
+        assert_eq!(warm.fragment(), Some("attention=oldest"));
+        let cold = attention.with_fragment(current.join("#nonce=once").unwrap(), true);
+        assert_eq!(cold.fragment(), Some("nonce=once&attention=oldest"));
         let unverified_alias = Url::parse("http://localhost:3873/").unwrap();
+        assert!(recovery.warm_target(unverified_alias, &thread).is_none());
         assert!(recovery
-            .warm_thread_target(unverified_alias, "demo")
+            .warm_target(other_port, &LaunchTarget::NeedsYou)
             .is_none());
-        assert!(recovery.warm_thread_target(other_port, "demo").is_none());
         let with_nonce = current.join(&format!("#nonce={}", "a".repeat(43))).unwrap();
-        assert!(recovery.warm_thread_target(with_nonce, "demo").is_none());
+        assert!(recovery
+            .warm_target(with_nonce, &LaunchTarget::NeedsYou)
+            .is_none());
         fs::remove_dir_all(home).unwrap();
     }
 

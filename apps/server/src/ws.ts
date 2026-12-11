@@ -1781,6 +1781,7 @@ export const layerWsRpc = (
                   cockpitUiCommandHub?.subscribe({
                     windowId: input.windowId,
                     visible: input.visible,
+                    focused: ownerConnection !== undefined && input.focused === true,
                     ownerConnection,
                   }) ?? Stream.never,
                 ),

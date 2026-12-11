@@ -244,8 +244,7 @@ case "$HOBOTNICA_LAUNCHER" in
     ;;
 esac
 
-# hobotnica-desktop validates thread targets and resolves --needs-you over the verified
-# local-control.sock itself, so the desktop path needs no Node.js.
+# The native shell validates thread targets and forwards the attention intent without Node.js.
 if [[ -n "$DESKTOP_BIN" ]]; then
   TARGET_ARGS=()
   case "$TARGET_KIND" in
@@ -257,63 +256,18 @@ if [[ -n "$DESKTOP_BIN" ]]; then
   exec "$DESKTOP_BIN" "${TARGET_ARGS[@]}" "$@"
 fi
 
-# The Chrome --app fallback still uses Node.js to decode thread URIs, read the presence file for
-# --needs-you, mint the launch URL, and merge the thread into the launch fragment.
 resolve_node_and_cli_bins
-if [[ "$NEEDS_YOU" == 1 && -z "$TARGET_KIND" && "${XDG_RUNTIME_DIR:-}" == /* ]]; then
-  reject_stock_t3_path XDG_RUNTIME_DIR "$XDG_RUNTIME_DIR" "$(resolve_canonical_path "$XDG_RUNTIME_DIR")"
-  if [[ -n "$RESOLVED_NODE_BIN" ]]; then TARGET_KIND=needs-you; fi
-fi
-
 THREAD_ID=""
 if [[ -n "$TARGET_KIND" ]]; then
   if [[ -z "$RESOLVED_NODE_BIN" ]]; then
     printf 'Error: Node.js is required to open a Hobotnica thread.\n' >&2
     exit 1
   fi
-  if ! THREAD_ID="$("$RESOLVED_NODE_BIN" --input-type=module - "$TARGET_KIND" "$TARGET_VALUE" "$CANONICAL_HOME" "${XDG_RUNTIME_DIR:-}" "$HOBOTNICA_PORT" "${HOBOTNICA_URL:-$DEV_URL}" <<'JS'
-import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { join } from "node:path";
-
-const [kind, value, home, runtime, port, configuredUrl] = process.argv.slice(2);
+  if ! THREAD_ID="$("$RESOLVED_NODE_BIN" --input-type=module - "$TARGET_KIND" "$TARGET_VALUE" <<'JS'
+const [kind, value] = process.argv.slice(2);
 function validThreadId(id) {
   return typeof id === "string" && !id.startsWith("-") &&
     /\P{White_Space}/u.test(id) && [...id].length <= 512 && !/\p{Cc}/u.test(id);
-}
-
-const uid = process.geteuid();
-const directory = join(runtime, "hobotnica");
-function readPrivateJson(path) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== uid || stat.nlink !== 1 || (stat.mode & 0o7777) !== 0o600) return null;
-    const bytes = Buffer.alloc(64 * 1024 + 1);
-    const size = readSync(fd, bytes);
-    return size < bytes.length ? JSON.parse(bytes.toString("utf8", 0, size)) : null;
-  } finally {
-    closeSync(fd);
-  }
-}
-function readNeedsYouThread() {
-  for (const path of [runtime, directory]) {
-    const stat = lstatSync(path);
-    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o777) !== 0o700) return;
-  }
-  const origin = configuredUrl ? new URL(configuredUrl).origin : null;
-  for (const kind of ["userdata", "dev"]) {
-    try {
-      const state = realpathSync(join(home, kind));
-      if (!state.startsWith(home + "/")) continue;
-      const record = readPrivateJson(join(state, "server-runtime.json"));
-      if (!record || (origin ? new URL(record.devUrl ?? record.origin).origin !== origin
-                             : record.devUrl || String(record.port) !== port)) continue;
-      const id = createHash("sha256").update(state).digest("hex").slice(0, 24);
-      const status = readPrivateJson(join(directory, `status-${id}.json`));
-      return status?.version === 1 && status.instanceId === id ? status.needsYouThreadId : undefined;
-    } catch {}
-  }
 }
 
 try {
@@ -322,13 +276,11 @@ try {
     const segment = value.slice("hobotnica://thread/".length);
     if (segment.length > 6144 || /[^A-Za-z0-9._~!$&'()*+,;=:@%\-]/u.test(segment)) process.exit(1);
     id = decodeURIComponent(segment);
-  } else if (kind === "needs-you") {
-    id = readNeedsYouThread();
   }
   if (validThreadId(id)) process.stdout.write(id);
-  else if (kind !== "needs-you") process.exit(1);
+  else process.exit(1);
 } catch {
-  if (kind !== "needs-you") process.exit(1);
+  process.exit(1);
 }
 JS
 )"; then
@@ -377,6 +329,12 @@ if [[ -n "$THREAD_ID" && -n "$RESOLVED_NODE_BIN" ]]; then
     url.hash = fragment.toString();
     url.href;
   ' -- "$LAUNCH_URL" "$THREAD_ID")"
+elif [[ "$NEEDS_YOU" == 1 ]]; then
+  if [[ "$LAUNCH_URL" == *'#'* ]]; then
+    LAUNCH_URL+='&attention=oldest'
+  else
+    LAUNCH_URL+='#attention=oldest'
+  fi
 fi
 
 CHROME_ARGS=(

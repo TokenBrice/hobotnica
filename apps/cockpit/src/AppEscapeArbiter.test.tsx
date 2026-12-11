@@ -199,7 +199,16 @@ describe("App topmost-layer Escape arbiter", () => {
                     schemaVersion: 2,
                     snapshotSequence: 1,
                     projects: [project],
-                    threads: [threadShell, { ...threadShell, id: latestId }],
+                    threads: [
+                      {
+                        ...threadShell,
+                        pendingOperatorActionCount: 1,
+                        pendingOperatorActions: [
+                          { id: "check", kind: "approval", summary: "Review", createdAt: T0 },
+                        ],
+                      },
+                      { ...threadShell, id: latestId },
+                    ],
                     archivedThreads: [],
                   },
                 },
@@ -211,6 +220,13 @@ describe("App topmost-layer Escape arbiter", () => {
         await vi.dynamicImportSettled();
       });
       expect(useCockpitStore.getState().activeThreadId).toBe(latestId);
+      act(() => {
+        window.history.replaceState(null, "", "#attention=oldest");
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      expect(window.location.hash).toBe("");
+      expect(useCockpitStore.getState().activeThreadId).toBe(threadShell.id);
+      expect(useCockpitStore.getState().focusNeedsYouTarget.requestId).toBe("check");
     } finally {
       window.history.replaceState(null, "", originalUrl);
     }

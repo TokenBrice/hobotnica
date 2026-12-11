@@ -3716,6 +3716,68 @@ describe("cockpitStore", () => {
     expect(store.getState().providerAuthByInstanceId).toEqual({});
   });
 
+  it("resolves cold and reconnecting Needs You links once against the synchronized shell", async () => {
+    const { createStore, initialize, sockets } = makeStoreHarness({
+      bootstrapLocalAuth: async () => ({
+        authenticated: true,
+        mode: "local",
+        pendingAttention: true,
+      }),
+    });
+    const store = createStore();
+    const synchronize = (socket: FakeWebSocket, sequence: number, oldest: string) => {
+      const request = socket.findRequests("orchestration.subscribeShell")[0]!;
+      socket.receiveJson({
+        _tag: "Chunk",
+        requestId: request.id,
+        values: [
+          {
+            kind: "snapshot",
+            snapshot: {
+              schemaVersion: 2,
+              snapshotSequence: sequence,
+              projects: [],
+              threads: ["first", "second"].map((id) =>
+                makeThreadShell(id, {
+                  pendingOperatorActions: [
+                    {
+                      id: `approval-${id}`,
+                      kind: "approval",
+                      summary: "Review",
+                      createdAt: id === oldest ? "2026-04-11T11:00:00Z" : "2026-04-11T12:00:00Z",
+                    },
+                  ],
+                }),
+              ),
+              archivedThreads: [],
+            },
+          },
+          { kind: "synchronized" },
+        ],
+      });
+    };
+    const first = await initialize(store);
+    expect(store.getState().activeThreadId).toBeNull();
+    synchronize(first, 10, "second");
+    expect(store.getState().focusNeedsYouTarget.requestId).toBe("approval-second");
+    first.dropConnection();
+    store.getState().openOldestAttention();
+    expect(store.getState().focusNeedsYouNonce).toBe(1);
+    await vi.advanceTimersByTimeAsync(250);
+    const next = sockets[1]!;
+    next.open();
+    expect(next.findRequests("cockpit.subscribeUiCommands")[0]?.payload).toMatchObject({
+      visible: document.visibilityState !== "hidden",
+      focused: document.hasFocus(),
+    });
+    synchronize(next, 11, "first");
+    expect(store.getState().focusNeedsYouTarget.requestId).toBe("approval-first");
+    expect(store.getState().focusNeedsYouNonce).toBe(2);
+    synchronize(next, 12, "second");
+    expect(store.getState().focusNeedsYouNonce).toBe(2);
+    store.getState().reset();
+  });
+
   it("waits for the authenticated shell and opens the oldest attention card on a warm link", async () => {
     const { createStore, initialize } = makeLaunchHarness("cold");
     const store = createStore();

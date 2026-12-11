@@ -6362,6 +6362,7 @@ export interface WireCockpitUiInsertDraftCommand {
 export type WireCockpitUiCommandEvent = WireCockpitUiCommand | WireCockpitUiInsertDraftCommand;
 
 export interface WireCockpitSubscribeUiCommandsInput {
+  readonly focused?: boolean;
   readonly windowId?: string;
   readonly visible?: boolean;
 }

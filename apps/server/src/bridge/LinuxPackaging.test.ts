@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- validates Linux shell scripts with bash -n and dry-run execution in an isolated temp HOME.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -338,56 +337,18 @@ describe("Linux production cutover packaging", () => {
         }
         expect(NodeFS.readFileSync(browserArgsLog, "utf8")).toBe(devArgs);
 
-        const runtimeDir = NodePath.join(tempRoot, "runtime");
-        const presenceDir = NodePath.join(runtimeDir, "hobotnica");
-        const stateDir = NodePath.join(customDataHome, "userdata");
-        NodeFS.mkdirSync(runtimeDir, { mode: 0o700 });
-        NodeFS.mkdirSync(presenceDir, { mode: 0o700 });
-        NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-        NodeFS.writeFileSync(
-          NodePath.join(stateDir, "server-runtime.json"),
-          JSON.stringify({ port: 3873, origin: "http://127.0.0.1:3873" }),
-          { mode: 0o600 },
-        );
-        const instanceId = NodeCrypto.createHash("sha256")
-          .update(stateDir)
-          .digest("hex")
-          .slice(0, 24);
-        const threadId = "delegated:child%3Aseat";
-        const statusPath = NodePath.join(presenceDir, `status-${instanceId}.json`);
-        NodeFS.writeFileSync(
-          statusPath,
-          JSON.stringify({ version: 1, instanceId, needsYouThreadId: threadId }),
-          { mode: 0o600 },
-        );
-        const clicked = NodeChildProcess.spawnSync(openBinPath, ["--needs-you"], {
-          cwd: tempHome,
-          env: {
-            HOME: tempHome,
-            PATH: "/usr/bin:/bin",
-            XDG_RUNTIME_DIR: runtimeDir,
-            HOBOTNICA_BROWSER_EXECUTABLE: stubBrowser,
-          },
-          encoding: "utf8",
-        });
+        const clicked = launchChromium(["--needs-you"]);
         expect(clicked.status, clicked.stderr).toBe(0);
         const clickedArgs = NodeFS.readFileSync(browserArgsLog, "utf8").trim().split("\n");
         expect(clickedArgs).toContain(
-          "--app=http://127.0.0.1:3873/#nonce=TESTNONCE&thread=delegated%3Achild%253Aseat",
+          "--app=http://127.0.0.1:3873/#nonce=TESTNONCE&attention=oldest",
         );
-        expect(clickedArgs).not.toContain("--thread");
         expect(clickedArgs).not.toContain("--needs-you");
-        for (const id of ["", "-demo", "demo\n", "a\0b", "a".repeat(513)]) {
-          NodeFS.writeFileSync(
-            statusPath,
-            JSON.stringify({ version: 1, instanceId, needsYouThreadId: id }),
-          );
-          const invalid = launchChromium(["--needs-you"], { XDG_RUNTIME_DIR: runtimeDir });
-          expect(invalid.status, invalid.stderr).toBe(0);
-          expect(NodeFS.readFileSync(browserArgsLog, "utf8")).toContain(
-            "--app=http://127.0.0.1:3873/#nonce=TESTNONCE\n",
-          );
-        }
+        const explicit = launchChromium(["--needs-you", "--thread", "demo"]);
+        expect(explicit.status, explicit.stderr).toBe(0);
+        expect(NodeFS.readFileSync(browserArgsLog, "utf8")).toContain(
+          "--app=http://127.0.0.1:3873/#nonce=TESTNONCE&thread=demo\n",
+        );
 
         const uriThreadId = `thread:delegated-task:command%3Amcp%3A${"c".repeat(150)}`;
         const uriLaunch = NodeChildProcess.spawnSync(

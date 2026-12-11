@@ -359,11 +359,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
     let loggedNotifyFailure = false;
 
     const notificationQueue = yield* Queue.sliding<void>(1);
-    let pendingAttention: { summary: string; body: string; action: PendingAction } | undefined;
-    const queueAttention = (batch: NonNullable<typeof pendingAttention>) => {
-      pendingAttention = batch;
-      return Queue.offer(notificationQueue, undefined);
-    };
+    const pendingAttention = new Set<string>();
     const completions = new Map<
       string,
       { readonly threadId: ThreadId; readonly kind: "run" | "wave"; readonly summary: string }
@@ -372,7 +368,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       Effect.sync(() => {
         const listener = (mode: NotificationMode) => {
           if (mode !== "all") completions.clear();
-          if (mode === "off") pendingAttention = undefined;
+          if (mode === "off") pendingAttention.clear();
         };
         modeListeners.add(listener);
         return listener;
@@ -417,12 +413,26 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       return supported;
     });
 
+    const readAttention = Effect.fn("WaylandPresence.readAttention")(function* () {
+      const activeThreads = yield* projections.listActiveThreads();
+      const actions = (yield* projections.listPendingOperatorActions(
+        activeThreads.map(({ id }) => id),
+      )).toSorted(
+        (a, b) =>
+          Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+          a.threadId.localeCompare(b.threadId) ||
+          a.kind.localeCompare(b.kind) ||
+          a.id.localeCompare(b.id),
+      );
+      return { activeThreads, actions };
+    });
+
     const notify = Effect.fn("WaylandPresence.notifyOnce")(
-      function* (summary: string, body: string, action?: PendingAction) {
+      function* (summary: string, body: string, alerts?: readonly PendingAction[]) {
         if (getNotificationMode() === "off") return;
         const icon = yield* getNotificationIcon();
         const launcher =
-          action !== undefined && (yield* supportsActions())
+          alerts !== undefined && (yield* supportsActions())
             ? yield* findLocalCockpitLauncher().pipe(Effect.orElseSucceed(() => null))
             : null;
         if (getNotificationMode() === "off") return;
@@ -440,12 +450,13 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
             "Wayland presence could not reach notify-send or the notification daemon.",
           );
         }
-        if (launcher === null || action === undefined || (result !== "open" && result !== "open\n"))
+        if (launcher === null || alerts === undefined || (result !== "open" && result !== "open\n"))
           return;
-        const thread = yield* projections.getThreadShell(action.threadId);
-        if (thread?.archivedAt !== null || thread.deletedAt !== null) return;
-        const actions = yield* projections.listPendingOperatorActions([action.threadId]);
-        if (!actions.some((candidate) => actionKey(candidate) === actionKey(action))) return;
+        const advertised = new Set(alerts.map(actionKey));
+        const action = (yield* readAttention()).actions.find((candidate) =>
+          advertised.has(actionKey(candidate)),
+        );
+        if (action === undefined) return;
         const host = config.host === "::1" ? "[::1]" : "127.0.0.1";
         const origin = config.devUrl ?? new URL(`http://${host}:${config.port}`);
         yield* launchThread(launcher, action.threadId, config.baseDir, origin, config.devUrl);
@@ -471,28 +482,23 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
 
     const refreshStatus = Effect.fn("WaylandPresence.refreshStatus")(function* () {
       const notificationModeAtScan = getNotificationMode();
-      const activeThreads = yield* projections.listActiveThreads();
-      const actions = (yield* projections.listPendingOperatorActions(
-        activeThreads.map(({ id }) => id),
-      )).toSorted(
-        (a, b) =>
-          Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
-          a.threadId.localeCompare(b.threadId) ||
-          a.kind.localeCompare(b.kind) ||
-          a.id.localeCompare(b.id),
-      );
+      const { actions } = yield* readAttention();
+      const notifyNew = notificationModeAtScan !== "off" && getNotificationMode() !== "off";
       const needsYouThreadId = actions[0]?.threadId ?? null;
       const needsYou = new Set<ThreadId>();
       const paused = new Set<ThreadId>();
       const nextPending = new Set<string>();
-      const alerts = actions.filter((action) => {
+      for (const action of actions) {
         needsYou.add(action.threadId);
         if (action.kind === "paused_task") paused.add(action.threadId);
         const key = actionKey(action);
         nextPending.add(key);
-        return !pending.has(key);
-      });
+        if (notifyNew && !pending.has(key)) pendingAttention.add(key);
+      }
       pending = nextPending;
+      for (const key of pendingAttention) {
+        if (!pending.has(key)) pendingAttention.delete(key);
+      }
       if (status !== null) {
         const draining = (yield* drain.snapshot).draining;
         let activeCount = 0;
@@ -529,16 +535,24 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
           else yield* Effect.logWarning("Wayland presence could not write its status file.");
         }
       }
-      if (notificationModeAtScan === "off" || getNotificationMode() === "off") return;
+      if (pendingAttention.size > 0) Queue.offerUnsafe(notificationQueue, undefined);
+    });
+
+    const notifyPending = Effect.fn("WaylandPresence.notifyPending")(function* () {
+      const { activeThreads, actions } = yield* readAttention();
+      const alerts: PendingAction[] = [];
+      for (const action of actions) {
+        if (pendingAttention.delete(actionKey(action))) alerts.push(action);
+      }
       const [first] = alerts;
       if (first === undefined) return;
       if (alerts.length > 1) {
         const secrets = alerts.filter((action) => action.kind === "secret").length;
-        yield* queueAttention({
-          summary: "Hobotnica needs attention",
-          body: `${alerts.length} new operator requests${secrets > 0 ? ` (${secrets} secret)` : ""}`,
-          action: first,
-        });
+        yield* notify(
+          "Hobotnica needs attention",
+          `${alerts.length} new operator requests${secrets > 0 ? ` (${secrets} secret)` : ""}`,
+          alerts,
+        );
       } else {
         const summary = {
           paused_task: "Hobotnica task paused",
@@ -546,11 +560,11 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
           question: "Hobotnica has a question",
           approval: "Hobotnica needs approval",
         }[first.kind];
-        yield* queueAttention({
+        yield* notify(
           summary,
-          body: activeThreads.find(({ id }) => id === first.threadId)?.title ?? "",
-          action: first,
-        });
+          activeThreads.find(({ id }) => id === first.threadId)?.title ?? "",
+          alerts,
+        );
       }
     });
 
@@ -598,21 +612,15 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
     const notificationWorker = Stream.fromQueue(notificationQueue).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
-          const mode = getNotificationMode();
-          if (mode === "off") {
-            pendingAttention = undefined;
+          if (getNotificationMode() === "off") {
+            pendingAttention.clear();
             completions.clear();
             return;
           }
-          if (pendingAttention !== undefined) {
-            const { summary, body, action } = pendingAttention;
-            pendingAttention = undefined;
-            if (mode === "all" && completions.size > 0)
-              Queue.offerUnsafe(notificationQueue, undefined);
-            if (pending.has(actionKey(action))) yield* notify(summary, body, action);
-            return;
+          if (pendingAttention.size > 0) {
+            yield* notifyPending().pipe(Effect.ignore({ log: true }));
           }
-          if (mode !== "all") {
+          if (getNotificationMode() !== "all") {
             completions.clear();
             return;
           }

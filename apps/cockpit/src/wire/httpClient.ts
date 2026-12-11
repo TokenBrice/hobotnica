@@ -133,11 +133,12 @@ export function consumeLaunchFragment(options?: BootstrapLocalAuthOptions) {
   const hist = options?.historyObj ?? globalThis.window?.history;
   const parts = (loc?.hash ?? "").slice(1).split("&");
   const params = new URLSearchParams(loc?.hash.slice(1));
-  if (loc && (params.has("nonce") || params.has("thread"))) {
+  const attention = params.get("attention") === "oldest";
+  if (loc && (params.has("nonce") || params.has("thread") || attention)) {
     const remaining = parts
       .filter((part) => {
         const entry = new URLSearchParams(part);
-        return !entry.has("nonce") && !entry.has("thread");
+        return !entry.has("nonce") && !entry.has("thread") && entry.get("attention") !== "oldest";
       })
       .join("&");
     hist?.replaceState(null, "", `${loc.pathname}${loc.search}${remaining ? `#${remaining}` : ""}`);
@@ -145,6 +146,7 @@ export function consumeLaunchFragment(options?: BootstrapLocalAuthOptions) {
   return {
     nonce: params.get("nonce")?.trim() || null,
     threadId: params.get("thread")?.trim() || null,
+    ...(attention && !params.has("thread") && { pendingAttention: true }),
   };
 }
 
@@ -158,10 +160,13 @@ export async function fetchAuthSession(
   );
 }
 
-export async function bootstrapLocalAuth(
-  options?: BootstrapLocalAuthOptions,
-): Promise<WireLocalAuthSessionState & { readonly pendingThreadId?: string }> {
-  const { nonce, threadId } = consumeLaunchFragment(options);
+export async function bootstrapLocalAuth(options?: BootstrapLocalAuthOptions): Promise<
+  WireLocalAuthSessionState & {
+    readonly pendingThreadId?: string;
+    readonly pendingAttention?: boolean;
+  }
+> {
+  const { nonce, threadId, pendingAttention } = consumeLaunchFragment(options);
 
   if (nonce !== null) {
     try {
@@ -182,6 +187,7 @@ export async function bootstrapLocalAuth(
   }
 
   const session = await fetchAuthSession(options);
+  if (pendingAttention) return { ...session, pendingAttention };
   return threadId === null ? session : { ...session, pendingThreadId: threadId };
 }
 

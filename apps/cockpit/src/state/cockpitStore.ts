@@ -350,7 +350,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     let shellCursor: { base: ShellState["cursor"]; sequence: number } | null = null;
     let shellStreamError: string | null = null;
     type ThreadLink = { readonly threadId: string; readonly warm: boolean };
-    let pendingThreadLink: ThreadLink | null = null;
+    let pendingThreadLink: ThreadLink | "oldest" | null = null;
     let resolvingThreadLink: ThreadLink | null = null;
 
     const readShellCursor = (shell: ShellState) =>
@@ -861,6 +861,13 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         return;
       }
 
+      if (link === "oldest") {
+        pendingThreadLink = null;
+        const oldest = deriveAttentionInbox(get().shell)[0];
+        if (oldest) get().jumpToAttention(oldest.destination, oldest.focus);
+        return;
+      }
+
       let snapshot: WireOrchestrationV2ThreadBoundedSnapshot | undefined;
       if (!get().shell.threadsById[link.threadId]) {
         resolvingThreadLink = link;
@@ -933,15 +940,18 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       }
     };
 
+    const windowPresence = () => ({
+      windowId: uiCommandsWindowId,
+      visible: globalThis.document?.visibilityState !== "hidden",
+      focused: globalThis.document?.hasFocus() ?? false,
+    });
+
     const startUiCommandsSubscription = () => {
       const client = ctx.connectedClient();
       if (client === null) return;
       uiCommandsStream.start(
         client,
-        {
-          windowId: uiCommandsWindowId,
-          visible: globalThis.document?.visibilityState !== "hidden",
-        },
+        windowPresence(),
         { onValue: applyCockpitUiCommand },
         startUiCommandsSubscription,
       );
@@ -1044,14 +1054,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       markWindowPresence: () => {
         const client = ctx.connectedClient();
         if (client === null) return;
-        const doc = globalThis.document;
         void client
-          .callUnary("cockpit.markWindowPresence", {
-            windowId: uiCommandsWindowId,
-            visible: doc?.visibilityState !== "hidden",
-            focused: doc?.hasFocus() ?? false,
-          })
+          .callUnary("cockpit.markWindowPresence", windowPresence())
           .catch(() => undefined);
+      },
+
+      openOldestAttention: () => {
+        pendingThreadLink = "oldest";
+        void applyPendingThreadLink();
       },
 
       openThreadLink: (threadId) => {
@@ -1068,6 +1078,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             if (epoch !== runtime.epoch) return session;
             if (session.pendingThreadId) {
               pendingThreadLink ??= { threadId: session.pendingThreadId, warm: false };
+            } else if (session.pendingAttention) {
+              pendingThreadLink ??= "oldest";
             }
             set({
               session,
