@@ -5,6 +5,10 @@ import type {
   WireOrchestrationV2ThreadBoundedSnapshot,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import {
+  CLIENT_SHELL_OPT_INS,
+  CLIENT_SHELL_SUBSCRIPTION,
+} from "@hobotnica/shared/orchestrationV2Transfer";
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
 
@@ -425,10 +429,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       const client = runtime.rpcClient;
       shellResyncInFlight = request;
       try {
-        const response = await fetchShellSnapshotHttp({
-          omitIdleSubagents: "1",
-          omitOlderSettled: "1",
-        });
+        const response = await fetchShellSnapshotHttp(CLIENT_SHELL_OPT_INS);
         if (shellResyncInFlight !== request || runtime.rpcClient !== client) return;
         if (!("resumable" in response)) {
           knownProjectIdentitiesSequence =
@@ -534,9 +535,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       shellStream.start(
         client,
         {
-          requestCompletionMarker: true,
-          omitIdleSubagents: true,
-          omitOlderSettled: true,
+          ...CLIENT_SHELL_SUBSCRIPTION,
           ...(cursor !== null
             ? { afterSequence: cursor, httpSnapshotFallback: true as const }
             : {}),

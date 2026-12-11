@@ -6,6 +6,7 @@ export const COCKPIT_ALLOWED_SHARED_SOURCES = [
   "orchestrationV2DedupedBodies.ts",
   "orchestrationV2RunMerge.ts",
   "orchestrationV2Timeline.ts",
+  "orchestrationV2Transfer.ts",
   "pinOrderKey.ts",
   "rosterMatch.ts",
 ] as const;

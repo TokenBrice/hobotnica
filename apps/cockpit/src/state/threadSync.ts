@@ -16,6 +16,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { restoreSnapshotBodies } from "@hobotnica/shared/orchestrationV2DedupedBodies";
+import { expandThreadIds, INVALID_THREAD_IDS } from "../wire/threadIds.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
   getProjectionTurnItemTypeKey,
@@ -250,21 +251,16 @@ function normalizeSnapshotProjection(
   const rawVisible = (rawProjection.visibleTurnItems ?? []).filter(
     (row): row is WireOrchestrationV2ProjectedTurnItem => isKnownTurnItem(row.item),
   );
-  let turnItems = rawTurnItems;
-  if (turnItemsOmitLocalVisible === true) {
-    const byId = new Map<string, WireOrchestrationV2TurnItem>();
-    for (const item of rawTurnItems) {
-      byId.set(item.id, item);
-    }
-    for (const row of rawVisible) {
-      if (row.visibility === "local" || row.sourceThreadId === rawProjection.thread.id) {
-        if (!byId.has(row.item.id)) {
-          byId.set(row.item.id, row.item);
-        }
-      }
-    }
-    turnItems = [...byId.values()];
-  }
+  const turnItems = turnItemsOmitLocalVisible
+    ? [
+        ...rawVisible
+          .filter(
+            (row) => row.visibility === "local" || row.sourceThreadId === rawProjection.thread.id,
+          )
+          .map((row) => row.item),
+        ...rawTurnItems,
+      ]
+    : rawTurnItems;
   const normalized: WireOrchestrationV2ThreadProjection = {
     ...rawProjection,
     turnItems,
@@ -323,9 +319,6 @@ function mergeSubagents(
   return [...byId.values()];
 }
 
-const UNEXPECTED_COMPACTED_SNAPSHOT =
-  "Protocol error: received an unexpected compacted thread snapshot.";
-
 export function applyThreadStreamItem(
   state: ActiveThreadState,
   threadId: string,
@@ -333,8 +326,8 @@ export function applyThreadStreamItem(
 ): ActiveThreadState {
   if (state.threadId !== threadId) return state;
 
+  if (state.error === INVALID_THREAD_IDS && item.kind !== "snapshot") return state;
   if (item.kind === "synchronized") {
-    if (state.error === UNEXPECTED_COMPACTED_SNAPSHOT) return state;
     return { ...state, synchronized: true, error: null };
   }
 
@@ -357,7 +350,11 @@ export function applyThreadStreamItem(
 
   if (item.kind === "snapshot") {
     if ("ids" in item) {
-      return { ...state, synchronized: false, error: UNEXPECTED_COMPACTED_SNAPSHOT };
+      try {
+        item = expandThreadIds(item);
+      } catch {
+        return { ...state, synchronized: false, lastSequence: null, error: INVALID_THREAD_IDS };
+      }
     }
     const projection = normalizeSnapshotProjection(item.projection, item.turnItemsOmitLocalVisible);
     const next = {

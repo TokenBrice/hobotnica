@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import golden from "../../../../packages/contracts/src/__fixtures__/orchestrationV2.golden.json" with { type: "json" };
 import {
   CockpitHttpError,
   ORCHESTRATION_PROTOCOL_HEADER,
@@ -7,6 +8,7 @@ import {
   bootstrapLocalAuth,
   consumeLaunchFragment,
   fetchAuthSession,
+  fetchBoundedThreadSnapshot,
   fetchShellSnapshot,
   fetchThreadHistory,
   signInWithToken,
@@ -31,23 +33,51 @@ describe("httpClient", () => {
     expect(replaceState).toHaveBeenCalledWith(null, "", "/#section&foo=a%20b");
   });
 
-  it("rejects an unexpected compacted thread history page", async () => {
-    const fetchImpl = vi.fn(async () =>
-      jsonResponse({
-        snapshotSequence: 50,
-        items: [],
-        nextCursor: null,
-        hasMoreHistory: false,
-        ids: [],
-      }),
-    );
-    const params = { cursor: "cur-1", compactIds: "1" };
-    await expect(fetchThreadHistory("thread-1", params, { fetchImpl })).rejects.toThrow(
-      "Unexpected compacted thread history page.",
-    );
+  it("expands bounded snapshot IDs without changing attachment IDs or opaque cursors", async () => {
+    const { kind: _kind, ...compact } = golden.threadStream.snapshotBoundedWithIdTable;
+    const { kind: _plainKind, ...plain } = golden.threadStream.snapshotBounded;
+    const fetchImpl = vi.fn(async () => jsonResponse(compact));
+    expect(await fetchBoundedThreadSnapshot("thread-1", { fetchImpl })).toEqual(plain);
     expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
-      "/api/orchestration/threads/thread-1/history?cursor=cur-1",
+      "/api/orchestration/threads/thread-1/bounded?compactTurnItems=1&dedupeBodies=1&compactIds=1&deferWork=1",
       expect.anything(),
+    );
+  });
+
+  it.each([
+    { cursor: "older" },
+    { cursor: "work", throughEntryId: "anchor", view: "work" as const },
+  ])("expands row and subagent IDs in $cursor pages", async (params) => {
+    const { standardPage, standardPageWithIdTable } = golden.threadHistoryPages;
+    const fetchImpl = async () => jsonResponse(standardPageWithIdTable);
+    expect(await fetchThreadHistory("thread-1", params, { fetchImpl })).toEqual(standardPage);
+  });
+
+  it("expands numeric IDs once and leaves opaque tool data untouched", async () => {
+    const payload = { id: 0, childIds: [1], item: { id: 2 } };
+    const fetchImpl = async () =>
+      jsonResponse({
+        ids: ["row", 42],
+        items: [{ sourceItemId: 0, item: { id: 0, requestId: 1, output: payload } }],
+      });
+    const page = await fetchThreadHistory(
+      "thread-1",
+      { cursor: "work", view: "work" },
+      { fetchImpl },
+    );
+    expect(page.items).toEqual([
+      { sourceItemId: "row", item: { id: "row", requestId: 42, output: payload } },
+    ]);
+  });
+
+  it("rejects invalid history references before merging rows", async () => {
+    const fetchImpl = async () =>
+      jsonResponse({
+        ...golden.threadHistoryPages.standardPageWithIdTable,
+        ids: [],
+      });
+    await expect(fetchThreadHistory("thread-1", { cursor: "cur" }, { fetchImpl })).rejects.toThrow(
+      /ID/,
     );
   });
 
@@ -174,11 +204,7 @@ describe("httpClient", () => {
       { omitIdleSubagents: "1", omitOlderSettled: "1", resumeFrom: "12" },
       { fetchImpl },
     );
-    await fetchThreadHistory(
-      "thread/with space",
-      { cursor: "cur-1", deferWork: "1" },
-      { fetchImpl },
-    );
+    await fetchThreadHistory("thread/with space", { cursor: "cur-1" }, { fetchImpl });
     await fetchThreadHistory(
       "thread-1",
       { cursor: "work-cur-9", throughEntryId: "item-anchor-1", view: "work" },
@@ -190,11 +216,11 @@ describe("httpClient", () => {
       headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION },
     });
     expect(requests[1]).toEqual({
-      url: "/api/orchestration/threads/thread%2Fwith%20space/history?cursor=cur-1&deferWork=1",
+      url: "/api/orchestration/threads/thread%2Fwith%20space/history?cursor=cur-1&compactIds=1&deferWork=1",
       headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION },
     });
     expect(requests[2]).toEqual({
-      url: "/api/orchestration/threads/thread-1/history?cursor=work-cur-9&throughEntryId=item-anchor-1&view=work",
+      url: "/api/orchestration/threads/thread-1/history?cursor=work-cur-9&throughEntryId=item-anchor-1&view=work&compactIds=1",
       headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION },
     });
   });

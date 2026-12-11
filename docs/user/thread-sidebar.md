@@ -30,6 +30,10 @@ Configure automatic settlement in **Settings → General** (`Ctrl+,`):
 - **Auto-settle inactive threads after (days)**: Automatically settles idle threads after the configured number of days (leave blank to disable).
 - **Auto-settle thread on PR merge**: Moves a thread to **Settled** automatically once its linked GitHub pull request merges. Active work, pending approvals/questions, and watched PRs block auto-settlement.
 
+## Loading long threads
+
+Cockpit opens a recent window of the conversation and requests compact responses automatically. Choose **Load earlier history** at the top of the thread for older messages, or expand a finished turn’s work group to fetch its details. After a reconnect, Cockpit resumes from the last event it received or loads a fresh window if the gap is too large.
+
 ## Search threads and messages
 
 - Use the Navigation Rail search box (`Alt+1`) or the Command Palette (`Ctrl+K`) to search threads by title, branch, project, and message contents across active and settled threads.
